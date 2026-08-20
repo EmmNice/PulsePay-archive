@@ -652,9 +652,10 @@ export async function registerRoutes(
    * how a trail ends up recording `SUPPORT` in one table and `ADMIN` in another for the
    * same person.
    */
-  const adminRoleOf = (user: { isSuperAdmin?: boolean | null; isFinanceAdmin?: boolean | null; isSupportAdmin?: boolean | null; isCardAdmin?: boolean | null; isAdmin?: boolean | null } | null | undefined): string =>
+  const adminRoleOf = (user: { isSuperAdmin?: boolean | null; isFinanceAdmin?: boolean | null; isComplianceAdmin?: boolean | null; isSupportAdmin?: boolean | null; isCardAdmin?: boolean | null; isAdmin?: boolean | null } | null | undefined): string =>
     user?.isSuperAdmin ? "SUPER_ADMIN"
       : user?.isFinanceAdmin ? "FINANCE"
+      : user?.isComplianceAdmin ? "COMPLIANCE"
       : user?.isSupportAdmin ? "SUPPORT"
       : user?.isCardAdmin ? "CARD"
       : user?.isAdmin ? "ADMIN"
@@ -1543,17 +1544,44 @@ export async function registerRoutes(
     next();
   };
 
-  const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
+  /*
+   * ── One role gate, five roles ────────────────────────────────────────────────
+   *
+   * This was four near-identical 25-line middleware bodies. Duplication in an
+   * authorisation gate is not a tidiness problem: it is the shape of a fix that
+   * lands in three copies and not the fourth. Everything that must hold for EVERY
+   * role check — the admin session, the IP/User-Agent binding, the refusal record,
+   * the 404 rather than a 403 — now exists in exactly one place.
+   *
+   * Two deliberate tightenings live in here:
+   *
+   *  1. `allowBootstrap` is set on the super-admin gate ONLY. The ADMIN_USER_ID
+   *     identity exists to recover an installation where no super-admin flag was
+   *     ever written to the database. That is not a reason for it to also satisfy
+   *     the finance, compliance, support and card checks, which is what it did.
+   *     Every use of it is now recorded, because a credential that lives in an
+   *     environment variable and outranks the database must not be the one that
+   *     leaves no trace.
+   *
+   *  2. The support and card predicates no longer accept a bare `isAdmin`. A role
+   *     that every admin already holds distinguishes nobody, and the requirement is
+   *     explicit that support staff must not reach raw account details or
+   *     money-moving endpoints. Consequence, stated plainly: staff who today hold
+   *     only `isAdmin` lose the support and card consoles until a super-admin grants
+   *     them the specific role via PATCH /api/admin/users/:userId/rbac. Super-admins
+   *     are unaffected.
+   */
+  const requireAdminRole = (
+    roleLabel: string,
+    hasRole: (user: any) => boolean,
+    options: { allowBootstrap?: boolean } = {},
+  ) => async (req: any, res: any, next: any) => {
     const userId = getUserId(req);
     if (!userId) return res.status(404).json({ message: "Not found" });
     /*
-     * The admin session is required here too.
-     *
-     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
-     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
-     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
-     * The env var is still the strongest credential in the system; it should not
-     * also be the one that skips two-factor.
+     * The admin session is checked here too, and BEFORE the bootstrap identity is
+     * considered: 24 routes mount a role middleware without isAdminMiddleware in
+     * front of it, so for those this is the only place two-factor is enforced.
      */
     const roleClaim = readAdminSessionForRequest(req).claim;
     if (!roleClaim || roleClaim.userId !== userId) {
@@ -1562,95 +1590,31 @@ export async function registerRoutes(
         message: "Sign in through the admin console to continue.",
       });
     }
-    if (isBootstrapSuperAdmin(userId)) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isSuperAdmin) {
-      logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
-      return res.status(404).json({ message: "Not found" });
+    if (options.allowBootstrap && isBootstrapSuperAdmin(userId)) {
+      logSecurityEvent("admin_bootstrap_role_use", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Bootstrap ADMIN_USER_ID identity satisfied ${roleLabel} without a database role`,
+      }).catch(() => {});
+      return next();
     }
-    next();
-  };
-
-  // Finance Admin: super-admin OR isFinanceAdmin — allowed on revenue, balance-adjustment, reconciliation routes
-  const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(404).json({ message: "Not found" });
-    /*
-     * The admin session is required here too.
-     *
-     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
-     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
-     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
-     * The env var is still the strongest credential in the system; it should not
-     * also be the one that skips two-factor.
-     */
-    const roleClaim = readAdminSessionForRequest(req).claim;
-    if (!roleClaim || roleClaim.userId !== userId) {
-      return res.status(401).json({
-        code: "ADMIN_2FA_REQUIRED",
-        message: "Sign in through the admin console to continue.",
-      });
-    }
-    if (isBootstrapSuperAdmin(userId)) return next();
     const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
+    if (hasRole(userRecord)) return next();
+    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: `Insufficient role: ${roleLabel} required` });
     return res.status(404).json({ message: "Not found" });
   };
 
-  // Support Admin: super-admin OR isAdmin OR isSupportAdmin — allowed on support/chat routes
-  const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(404).json({ message: "Not found" });
-    /*
-     * The admin session is required here too.
-     *
-     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
-     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
-     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
-     * The env var is still the strongest credential in the system; it should not
-     * also be the one that skips two-factor.
-     */
-    const roleClaim = readAdminSessionForRequest(req).claim;
-    if (!roleClaim || roleClaim.userId !== userId) {
-      return res.status(401).json({
-        code: "ADMIN_2FA_REQUIRED",
-        message: "Sign in through the admin console to continue.",
-      });
-    }
-    if (isBootstrapSuperAdmin(userId)) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
-    return res.status(404).json({ message: "Not found" });
-  };
-
-  // Card Admin: super-admin OR isAdmin OR isCardAdmin — allowed on card management + card support routes
-  const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(404).json({ message: "Not found" });
-    /*
-     * The admin session is required here too.
-     *
-     * `isBootstrapSuperAdmin` short-circuited BEFORE any second-factor check, and
-     * 24 routes use a role middleware without isAdminMiddleware in front of it — so
-     * the ADMIN_USER_ID identity reached them on a plain customer-login session.
-     * The env var is still the strongest credential in the system; it should not
-     * also be the one that skips two-factor.
-     */
-    const roleClaim = readAdminSessionForRequest(req).claim;
-    if (!roleClaim || roleClaim.userId !== userId) {
-      return res.status(401).json({
-        code: "ADMIN_2FA_REQUIRED",
-        message: "Sign in through the admin console to continue.",
-      });
-    }
-    if (isBootstrapSuperAdmin(userId)) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
-    return res.status(404).json({ message: "Not found" });
-  };
+  // Super Admin: the database flag, or the bootstrap environment identity.
+  const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin, { allowBootstrap: true });
+  // Finance Admin: revenue, balance adjustments, settlement and reconciliation.
+  const isFinanceAdminMiddleware = requireAdminRole("Finance Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin));
+  // Compliance Admin: KYC/AML review, sanctions, fraud alerts, STR export.
+  const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
+  // Support Admin: tickets and chat. No raw PII, no money movement.
+  const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
+  // Card Admin: card issuing, freezing, disputes and card reconciliation.
+  const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
 
   /*
    * Provider configuration diagnostics — admin only now.
@@ -2241,7 +2205,7 @@ export async function registerRoutes(
       }
 
       // Determine target users
-      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
+      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isComplianceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
 
       if (deleteAllNonAdmin) {
         // Fetch all users, optionally excluding specific IDs
@@ -2251,6 +2215,7 @@ export async function registerRoutes(
           isAdmin: users.isAdmin,
           isSuperAdmin: users.isSuperAdmin,
           isFinanceAdmin: users.isFinanceAdmin,
+          isComplianceAdmin: users.isComplianceAdmin,
           isSupportAdmin: users.isSupportAdmin,
           isCardAdmin: users.isCardAdmin,
         }).from(users);
@@ -2262,6 +2227,7 @@ export async function registerRoutes(
           isAdmin: users.isAdmin,
           isSuperAdmin: users.isSuperAdmin,
           isFinanceAdmin: users.isFinanceAdmin,
+          isComplianceAdmin: users.isComplianceAdmin,
           isSupportAdmin: users.isSupportAdmin,
           isCardAdmin: users.isCardAdmin,
         }).from(users).where(inArray(users.id, userIds));
@@ -2272,7 +2238,7 @@ export async function registerRoutes(
       const toDelete: string[] = [];
 
       for (const u of targetUsers) {
-        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isSupportAdmin || u.isCardAdmin) {
+        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isComplianceAdmin || u.isSupportAdmin || u.isCardAdmin) {
           skippedAdmins.push(u.id);
         } else {
           toDelete.push(u.id);
@@ -2637,7 +2603,7 @@ export async function registerRoutes(
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, requireMutableTx(), async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
@@ -2685,7 +2651,7 @@ export async function registerRoutes(
   // Admin: requery a pending bank transfer with the provider and resolve its STATUS.
   // This NEVER moves money. SUCCESS → completed; FAILED → flagged for refund approval;
   // still pending → left as-is. The wallet is only credited later via approve-refund.
-  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
@@ -11151,11 +11117,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── RBAC Admin Role Management ────────────────────────────────────────────────
 
-  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isSupportAdmin / isCardAdmin flags
+  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isComplianceAdmin / isSupportAdmin / isCardAdmin flags
   app.patch("/api/admin/users/:userId/rbac", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
-      const { isFinanceAdmin, isSupportAdmin, isCardAdmin } = req.body;
+      const { isFinanceAdmin, isSupportAdmin, isCardAdmin, isComplianceAdmin } = req.body;
       const adminId = getUserId(req);
 
       const [target] = await db.select().from(users).where(eq(users.id, userId));
@@ -11166,6 +11132,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
       if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
       if (typeof isCardAdmin === "boolean") updates.isCardAdmin = isCardAdmin;
+      if (typeof isComplianceAdmin === "boolean") updates.isComplianceAdmin = isComplianceAdmin;
       if (Object.keys(updates).length === 0) { res.status(400).json({ message: "No valid RBAC flags provided." }); return; }
 
       await db.update(users).set(updates).where(eq(users.id, userId));
@@ -13277,6 +13244,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         firstName: users.firstName, lastName: users.lastName,
         isSuperAdmin: users.isSuperAdmin,
         isFinanceAdmin: users.isFinanceAdmin,
+        isComplianceAdmin: users.isComplianceAdmin,
         isSupportAdmin: users.isSupportAdmin,
         isCardAdmin: users.isCardAdmin,
       }).from(users).where(eq(users.isAdmin, true));
@@ -13372,7 +13340,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Compliance Admin Routes (super-admin only) ──────────────────────────────
 
   // GET /api/admin/compliance/users — paginated user compliance list
-  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
       const limit = Math.min(50, parseInt(req.query.limit as string) || 20);
@@ -13441,7 +13409,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // PATCH /api/admin/compliance/users/:id/override — manual risk rating override
-  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { riskRating, reason } = req.body;
@@ -14097,7 +14065,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /** Pending KYB queue. */
-  app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const status = (req.query.status as string) || "PENDING";
       const rows = await db
@@ -14138,7 +14106,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * controls remain in force — because "unlimited" is the word most likely to be
    * misread as "unchecked".
    */
-  app.post("/api/admin/business/verifications/:id/decide", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/verifications/:id/decide", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid application id" }); return; }
@@ -14252,7 +14220,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Uses 9PSB's documented operations only: POST /api/v1/corporates/submit and
    * GET /api/v1/corporates/status?tin=. Nothing invented.
    */
-  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
@@ -14343,7 +14311,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /** Ask 9PSB what happened to a corporate submission. */
-  app.get("/api/admin/business/verifications/:id/provider-status", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/business/verifications/:id/provider-status", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
@@ -14379,7 +14347,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * tier limits immediately — `assertSpendWithinLimits` re-reads account_type
    * inside the debit transaction, so this takes effect on the very next payment.
    */
-  app.post("/api/admin/business/:userId/revoke", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/:userId/revoke", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { note } = req.body ?? {};
@@ -14426,7 +14394,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Defaults to alerts with no review yet, because an alert nobody has looked at
    * is the only kind that is actually outstanding. `status=all` shows history.
    */
-  app.get("/api/admin/fraud/alerts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/fraud/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -14514,7 +14482,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /** Queue counters plus the rules that are firing most, for tuning. */
-  app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
     try {
       const [counts] = await db.execute(sql`
         SELECT
@@ -14582,7 +14550,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * did Y" are one auditable step rather than two things an admin might do
    * inconsistently.
    */
-  app.post("/api/admin/fraud/alerts/:id/review", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/fraud/alerts/:id/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const alertId = parseInt(req.params.id, 10);
       if (!Number.isFinite(alertId)) { res.status(400).json({ message: "Invalid alert id" }); return; }
@@ -14641,7 +14609,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /** Every alert raised against one customer, newest first. */
-  app.get("/api/admin/fraud/users/:userId/alerts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/fraud/users/:userId/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const rows = await db
         .select()
@@ -14662,7 +14630,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -14706,7 +14674,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/transactions — risk-flagged transaction ledger
-  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
 
@@ -14769,7 +14737,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/str-export — Suspicious Transaction Reports (NFIU format)
-  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const format = (req.query.format as string) || "json";
       const preview = req.query.preview === "1";
@@ -14865,7 +14833,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/compliance/documents — document vault list (super-admin only for consistency)
-  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req, res) => {
     try {
       const docs = await db
         .select()
@@ -14878,7 +14846,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // POST /api/admin/compliance/documents — add a compliance document record
-  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { title, category, version, fileUrl, notes } = req.body;
       if (!title?.trim()) { res.status(400).json({ message: "title required" }); return; }

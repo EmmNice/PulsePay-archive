@@ -316,29 +316,68 @@ describe("the admin gate", () => {
 });
 
 describe("the role middlewares", () => {
-  const rolesSrc = (() => {
-    const at = routes.indexOf("const isSuperAdminMiddleware");
-    return routes.slice(at, routes.indexOf("const isCardAdminMiddleware") + 1400);
+  /*
+   * These were four hand-copied bodies and are now one factory. The assertions moved
+   * with them: instead of checking the same ordering four times, each property is
+   * checked once against `requireAdminRole`, plus a check that every role middleware
+   * is in fact built from it — which is the part that would silently regress if
+   * somebody hand-wrote a fifth gate.
+   */
+  const factory = (() => {
+    const at = routes.indexOf("const requireAdminRole = (");
+    expect(at, "requireAdminRole not found").toBeGreaterThan(-1);
+    return routes.slice(at, routes.indexOf("\n  };", at));
   })();
 
-  for (const name of [
-    "isSuperAdminMiddleware",
-    "isFinanceAdminMiddleware",
-    "isSupportAdminMiddleware",
-    "isCardAdminMiddleware",
-  ]) {
-    it(`${name} requires the admin session before the bootstrap bypass`, () => {
-      const at = rolesSrc.indexOf(`const ${name}`);
-      expect(at, name).toBeGreaterThan(-1);
-      const body = rolesSrc.slice(at, rolesSrc.indexOf("\n  };", at));
-      const cookieAt = body.indexOf("readAdminSessionForRequest(req)");
-      const bypassAt = body.indexOf("isBootstrapSuperAdmin(userId)");
-      expect(cookieAt, `${name} does not check the admin session`).toBeGreaterThan(-1);
-      // 24 routes use a role middleware WITHOUT isAdminMiddleware in front, and
-      // ADMIN_USER_ID short-circuited before any second factor.
-      expect(cookieAt, `${name} checks the bypass first`).toBeLessThan(bypassAt);
+  const rolesSrc = (() => {
+    const at = routes.indexOf("const requireAdminRole = (");
+    return routes.slice(at, routes.indexOf("const isCardAdminMiddleware") + 400);
+  })();
+
+  it("checks the admin session before it considers the bootstrap identity", () => {
+    const cookieAt = factory.indexOf("readAdminSessionForRequest(req)");
+    const bypassAt = factory.indexOf("isBootstrapSuperAdmin(userId)");
+    expect(cookieAt, "the role gate does not check the admin session").toBeGreaterThan(-1);
+    // 24 routes use a role middleware WITHOUT isAdminMiddleware in front, and
+    // ADMIN_USER_ID short-circuited before any second factor.
+    expect(cookieAt, "the role gate checks the bypass first").toBeLessThan(bypassAt);
+  });
+
+  it("only consults the bootstrap identity when a gate opts in", () => {
+    // `if (isBootstrapSuperAdmin(userId)) return next();` in all four bodies meant the
+    // env var satisfied finance, support and card too.
+    expect(factory).toContain("options.allowBootstrap && isBootstrapSuperAdmin(userId)");
+  });
+
+  it("records every use of the bootstrap identity", () => {
+    expect(factory).toContain('logSecurityEvent("admin_bootstrap_role_use"');
+  });
+
+  for (const [name, expected] of [
+    ["isSuperAdminMiddleware", "{ allowBootstrap: true }"],
+    ["isFinanceAdminMiddleware", null],
+    ["isComplianceAdminMiddleware", null],
+    ["isSupportAdminMiddleware", null],
+    ["isCardAdminMiddleware", null],
+  ] as const) {
+    it(`${name} is built from the shared gate${expected ? " and opts into the bootstrap identity" : " without a bootstrap bypass"}`, () => {
+      const at = rolesSrc.indexOf(`const ${name} = `);
+      expect(at, `${name} is not defined via requireAdminRole`).toBeGreaterThan(-1);
+      const line = rolesSrc.slice(at, rolesSrc.indexOf("\n", at));
+      expect(line, name).toContain("requireAdminRole(");
+      if (expected) expect(line, name).toContain(expected);
+      else expect(line, `${name} must not accept the ADMIN_USER_ID bypass`).not.toContain("allowBootstrap");
     });
   }
+
+  it("no longer lets a bare isAdmin stand in for the support or card role", () => {
+    // `userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin`
+    // — a role every admin already holds granted the role that was meant to narrow it.
+    const support = rolesSrc.slice(rolesSrc.indexOf("const isSupportAdminMiddleware"));
+    const card = rolesSrc.slice(rolesSrc.indexOf("const isCardAdminMiddleware"));
+    expect(support.slice(0, support.indexOf("\n"))).not.toMatch(/u\?\.isAdmin/);
+    expect(card.slice(0, card.indexOf("\n"))).not.toMatch(/u\?\.isAdmin/);
+  });
 
   it("none of them name the role they guard in a refusal", () => {
     expect(rolesSrc).not.toContain("Finance Admin access required");
@@ -747,13 +786,26 @@ describe("the admin session is bound to one client", () => {
      * none of them call the unbound reader any more.
      */
     expect(routes).not.toMatch(/readAdminSession\(adminSessionCookieValue\(req\)\)/);
+    // Nothing in the route table may call the unbound reader. `readAdminSessionForRequest`
+    // does not match this pattern; a bare `readAdminSession(` would.
+    expect(routes).not.toMatch(/[^A-Za-z]readAdminSession\(/);
     const gate = routes.slice(
       routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const isSuperAdminMiddleware"),
+      routes.indexOf("const requireAdminRole"),
     );
     expect(gate).toContain("readAdminSessionForRequest(req)");
-    // All four role middlewares.
-    expect(routes.match(/readAdminSessionForRequest\(req\)\.claim/g) ?? []).toHaveLength(5);
+    /*
+     * The five role middlewares share one body now, so the binding is read once on
+     * their behalf. What has to hold is that all five are built from that body — the
+     * role describe block below pins each one — and that the shared body reads the
+     * bound cookie.
+     */
+    const factory = routes.slice(
+      routes.indexOf("const requireAdminRole"),
+      routes.indexOf("const isSuperAdminMiddleware"),
+    );
+    expect(factory).toContain("readAdminSessionForRequest(req).claim");
+    expect(routes.match(/= requireAdminRole\(/g) ?? []).toHaveLength(5);
   });
 
   it("clears the cookie when the binding changed, so the console stops retrying it", () => {

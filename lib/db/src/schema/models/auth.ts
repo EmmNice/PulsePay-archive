@@ -26,6 +26,10 @@ export const users = pgTable("users", {
   isFinanceAdmin: boolean("is_finance_admin").default(false).notNull(),
   isSupportAdmin: boolean("is_support_admin").default(false).notNull(),
   isCardAdmin: boolean("is_card_admin").default(false).notNull(),
+  // KYC/AML reviewer. Separate from finance because reading a customer's identity
+  // documents and moving that customer's money are different jobs, and an operator
+  // who cannot express the difference ends up granting both.
+  isComplianceAdmin: boolean("is_compliance_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
   adminOtpCode: varchar("admin_otp_code"),

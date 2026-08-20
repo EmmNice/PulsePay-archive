@@ -39,6 +39,16 @@ export type SecurityEventType =
    * the signal, so a spike is meaningful on its own.
    */
   | "admin_pii_unmask"
+  /*
+   * The ADMIN_USER_ID environment identity was used to satisfy a role check.
+   *
+   * This credential outranks the database — the account it names is treated as a
+   * super-admin whether or not any row says so — and it is the one privilege that
+   * cannot be revoked from inside the product. Recording each use is what makes it
+   * auditable: without this, the strongest identity in the system is also the only
+   * silent one.
+   */
+  | "admin_bootstrap_role_use"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -281,6 +291,13 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * reveal is work, two hundred in an afternoon is an incident.
    */
   admin_pii_unmask: "medium",
+  /*
+   * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
+   * every request, so paging on it would be useless; the value is in the record and
+   * in noticing it arriving from an address nobody recognises. Migrating the operator
+   * onto a database super-admin flag is what makes this event rare enough to alarm on.
+   */
+  admin_bootstrap_role_use: "medium",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",

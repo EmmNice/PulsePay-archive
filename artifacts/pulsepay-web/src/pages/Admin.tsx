@@ -97,7 +97,7 @@ function AdminProfilePanel({ user }: { user: any }) {
   const [phone, setPhone] = useState(user?.phone || "");
   const [saving, setSaving] = useState(false);
 
-  const roleLabel = user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin";
+  const roleLabel = user?.isSuperAdmin ? "Super Admin" : user?.isFinanceAdmin ? "Finance Admin" : user?.isComplianceAdmin ? "Compliance Admin" : user?.isSupportAdmin ? "Support Admin" : user?.isCardAdmin ? "Card Admin" : "Admin";
   const initials = ((user?.firstName?.[0] || "") + (user?.lastName?.[0] || "") || user?.email?.[0] || "?").toUpperCase();
   const fullName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "—";
 
@@ -1292,6 +1292,7 @@ export default function Admin() {
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
   const isSuperAdmin = user?.isSuperAdmin === true;
   const isCardAdmin = user?.isCardAdmin === true;
+  const isComplianceAdmin = user?.isComplianceAdmin === true;
   const SUPER_ADMIN_ID = "61070832";
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -2287,7 +2288,7 @@ export default function Admin() {
     // Referral payouts move real money, so the queue is visible to any admin but
     // the Approve/Reject actions are finance-admin-gated on the server.
     { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
-    ...(isSuperAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
+    ...(isSuperAdmin || isComplianceAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
     ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
     ...(isSuperAdmin ? [{ key: "doc-vault" as const, label: "Document Vault", icon: Database }] : []),
     ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
@@ -2901,6 +2902,7 @@ export default function Admin() {
                           <div className="space-y-2">
                             {[
                               { key: "isFinanceAdmin", label: "Finance Admin", desc: "Revenue & balance adjustments" },
+                              { key: "isComplianceAdmin", label: "Compliance Admin", desc: "KYC/AML review, fraud alerts, STR export" },
                               { key: "isSupportAdmin", label: "Support Admin", desc: "Support chat & tickets" },
                               { key: "isCardAdmin", label: "Card Admin", desc: "Card management & support" },
                             ].map(({ key, label, desc }) => (

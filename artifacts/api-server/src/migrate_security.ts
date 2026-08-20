@@ -5,6 +5,9 @@ export async function runMigrations() {
   try {
     await client.query("BEGIN");
     const cmds = [
+      // KYC/AML reviewer role. Defaults false: adding a role must never hand it to
+      // everybody who already has a row, which is what a DEFAULT true would do here.
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_compliance_admin boolean NOT NULL DEFAULT false",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS transfer_pin_hash varchar",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_attempts integer NOT NULL DEFAULT 0",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_locked_until timestamp",
