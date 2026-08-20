@@ -742,7 +742,17 @@ export function recordAdminFailedAttempt(ip: string): void {
 }
 
 export function adminIpBlockCheck(req: Request, res: Response, next: NextFunction): void {
-  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+  /*
+   * `req.ip`, not the left-most X-Forwarded-For entry.
+   *
+   * This block is keyed by address, and the key used to come from a header the caller
+   * writes — the proxy appends to X-Forwarded-For rather than replacing it, so the
+   * first element is attacker-chosen. An attacker could therefore present a new key on
+   * every attempt and never accumulate a count, while a legitimate admin behind a
+   * proxy that forwards someone else's value could be blocked for a stranger's
+   * failures. `req.ip` respects the `trust proxy` depth set in app.ts.
+   */
+  const ip = req.ip ?? "unknown";
   const record = adminAttemptMap.get(ip);
   if (!record) return next();
   const now = Date.now();

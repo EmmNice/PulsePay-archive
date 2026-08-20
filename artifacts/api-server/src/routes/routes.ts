@@ -138,6 +138,7 @@ import {
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
+import { adminIpAllowlist } from "../adminIpAllowlist";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
@@ -615,6 +616,30 @@ export async function registerRoutes(
         email: user?.email ?? "unknown",
         role: adminRoleOf(user),
       };
+    }),
+  );
+
+  /*
+   * Network admission, mounted AFTER the recorder and BEFORE the gate.
+   *
+   * After the recorder because an admin request arriving from an address nobody
+   * recognises is the single most interesting line in the audit trail, and a filter
+   * mounted first would drop it before anything wrote it down. Before the gate because
+   * an unrecognised network should not get as far as guessing a password.
+   *
+   * A strict no-op unless ADMIN_IP_ALLOWLIST_ENABLED=true — see adminIpAllowlist.ts for
+   * why it is opt-in, and why enabling it without a list is a 503 rather than a shrug.
+   */
+  app.use(
+    "/api/admin",
+    adminIpAllowlist({
+      onRefused: ({ ip, path }) => {
+        logSecurityEvent("admin_ip_refused", {
+          ipAddress: ip,
+          endpoint: path,
+          details: `Admin request refused: ${ip} is not in ADMIN_ALLOWED_IPS`,
+        }).catch(() => {});
+      },
     }),
   );
 
@@ -9597,7 +9622,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       if (stored.code !== code.trim()) {
-        const adminIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+        // getClientIp uses req.ip (trust-proxy aware). Keying this counter off the
+        // left-most X-Forwarded-For made the block trivially evadable: the proxy
+        // appends, so the caller chose the key and could pick a fresh one per attempt.
+        const adminIp = getClientIp(req) || "unknown";
         recordAdminFailedAttempt(adminIp);
         { res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` }); return; }
       }

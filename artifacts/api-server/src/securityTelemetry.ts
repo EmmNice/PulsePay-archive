@@ -49,6 +49,16 @@ export type SecurityEventType =
    * silent one.
    */
   | "admin_bootstrap_role_use"
+  /*
+   * An admin request arrived from an address outside ADMIN_ALLOWED_IPS.
+   *
+   * High: once an operator has declared where their administrators work from, traffic
+   * from anywhere else is either a misconfiguration that is about to lock somebody out
+   * or somebody probing the console from a network they should not be on. Both want a
+   * human to look now, and unlike the PII or bootstrap events this one should be rare
+   * by construction — if it is noisy, the allowlist is wrong.
+   */
+  | "admin_ip_refused"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -298,6 +308,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * onto a database super-admin flag is what makes this event rare enough to alarm on.
    */
   admin_bootstrap_role_use: "medium",
+  admin_ip_refused: "high",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",
