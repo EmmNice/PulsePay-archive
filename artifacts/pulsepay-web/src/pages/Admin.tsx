@@ -1755,6 +1755,22 @@ export default function Admin() {
    * and it means a value changed by another admin appears immediately unless this admin
    * is mid-edit.
    */
+  /*
+   * A revealed contact, held only in memory and only for the customer it was revealed for.
+   *
+   * Keyed by user id so switching to another customer cannot show the previous one's
+   * details, and never written to storage: the whole point is that seeing this is a
+   * deliberate, recorded act rather than something that lingers.
+   */
+  const [revealedContact, setRevealedContact] = useState<{
+    userId: string;
+    phone: string | null;
+    accountNumber: string | null;
+  } | null>(null);
+  const [showRevealDialog, setShowRevealDialog] = useState(false);
+  const [revealPassword, setRevealPassword] = useState("");
+  const [revealReason, setRevealReason] = useState("");
+
   const [referralRewardDraft, setReferralRewardDraft] = useState<string | null>(null);
   const [referralThresholdDraft, setReferralThresholdDraft] = useState<string | null>(null);
   const [referralBudgetDraft, setReferralBudgetDraft] = useState<string | null>(null);
@@ -2096,6 +2112,38 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update KYC tier.", variant: "destructive" }),
   });
 
+  /*
+   * Reveal a customer's masked contact details.
+   *
+   * The server masks phone numbers and account numbers on every admin read; this is the
+   * only way to obtain a full one, it re-checks the administrator's OWN password, and it
+   * writes an unmask event naming who looked at whose record. The result is held in memory
+   * for this customer only and is never persisted.
+   */
+  const revealContactMutation = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("POST", `/api/admin/users/${selectedUserId}/reveal-contact`, {
+        password: revealPassword,
+        reason: revealReason,
+      });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.message || "Could not reveal contact details");
+      return body as { userId: string; phone: string | null; accountNumber: string | null };
+    },
+    onSuccess: (data) => {
+      setRevealedContact(data);
+      setShowRevealDialog(false);
+      setRevealPassword("");
+      setRevealReason("");
+      toast({
+        title: "Contact details revealed",
+        description: "This has been recorded against your admin account.",
+      });
+    },
+    onError: (e: any) =>
+      toast({ title: "Not revealed", description: e.message, variant: "destructive" }),
+  });
+
   const permissionsMutation = useMutation({
     mutationFn: (perms: any) =>
       apiRequest("PATCH", `/api/admin/users/${selectedUserId}/permissions`, perms),
@@ -2177,6 +2225,10 @@ export default function Admin() {
     window.history.pushState({ adminNav: true, tab: "users", userId }, "");
     setHistoryDepth(d => d + 1);
     setSelectedUserId(userId);
+    // Drop any revealed details when moving to another customer. Keyed state would make
+    // this unnecessary, but clearing it means a revealed value cannot outlive the reason
+    // it was revealed for.
+    setRevealedContact(null);
   };
 
   const navigateBack = () => {
@@ -2514,6 +2566,59 @@ export default function Admin() {
               )}
             </div>
 
+            {/*
+              Reveal masked contact details.
+
+              A step-up, not a confirmation: the customer's phone and account number are
+              masked by the SERVER on every admin read, and this asks for the
+              administrator's own password because the session is the thing most likely to
+              be lying — an unlocked laptop or a stolen cookie both present a perfectly
+              valid one.
+            */}
+            <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Reveal full contact details?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This customer's phone number and account number are masked by default.
+                    Revealing them is recorded against your admin account, with the time and
+                    your IP address. Enter your own password to continue.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <div className="space-y-3">
+                  <Input
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="Your admin password"
+                    value={revealPassword}
+                    onChange={(e) => setRevealPassword(e.target.value)}
+                    data-testid="input-reveal-password"
+                  />
+                  {/* Optional, and stored on the event — a stated reason is what makes the
+                      trail reviewable rather than just countable. */}
+                  <Input
+                    placeholder="Reason (optional, e.g. case #1234)"
+                    value={revealReason}
+                    onChange={(e) => setRevealReason(e.target.value)}
+                    data-testid="input-reveal-reason"
+                  />
+                </div>
+                <div className="flex gap-3 justify-end">
+                  <AlertDialogCancel asChild>
+                    <Button variant="outline" size="sm">Cancel</Button>
+                  </AlertDialogCancel>
+                  <Button
+                    size="sm"
+                    disabled={!revealPassword || revealContactMutation.isPending}
+                    onClick={() => revealContactMutation.mutate()}
+                    data-testid="button-confirm-reveal"
+                  >
+                    {revealContactMutation.isPending ? "Checking…" : "Reveal"}
+                  </Button>
+                </div>
+              </AlertDialogContent>
+            </AlertDialog>
+
             {/* Purge Non-Admin Users Confirmation Dialog */}
             <AlertDialog open={showPurgeConfirm} onOpenChange={setShowPurgeConfirm}>
               <AlertDialogContent>
@@ -2554,8 +2659,32 @@ export default function Admin() {
                         )}
                         <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
                         <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
+                        {/*
+                          The phone arrives already masked from the server — this is not a
+                          client-side mask, which would be theatre. Revealing it is an
+                          explicit action that re-checks this admin's own password and is
+                          recorded as an unmask event against the customer's record.
+                        */}
                         {(userDetail.user as any)?.phone && (
-                          <p className="text-xs text-muted-foreground">{(userDetail.user as any).phone}</p>
+                          <p className="text-xs text-muted-foreground" data-testid="text-customer-phone">
+                            {revealedContact?.userId === selectedUserId && revealedContact.phone
+                              ? revealedContact.phone
+                              : (userDetail.user as any).phone}
+                          </p>
+                        )}
+                        {revealedContact?.userId === selectedUserId ? (
+                          <p className="text-micro text-warning mt-1">
+                            Full details shown. This was recorded against your account.
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => { setRevealPassword(""); setShowRevealDialog(true); }}
+                            className="text-micro text-primary mt-1 underline"
+                            data-testid="button-reveal-contact"
+                          >
+                            Reveal full contact details
+                          </button>
                         )}
                       </div>
 
@@ -4671,6 +4800,7 @@ export default function Admin() {
               )}
 
               {/* Rejection reason prompt — a reason is mandatory server-side. */}
+              {/* eslint-disable-next-line -- placed with the referrals dialogs; see reveal dialog below the users tab */}
               <AlertDialog open={referralRejectId !== null} onOpenChange={(open) => { if (!open) setReferralRejectId(null); }}>
                 <AlertDialogContent>
                   <AlertDialogHeader>

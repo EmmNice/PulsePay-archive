@@ -22,6 +22,7 @@ import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIOR
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
+import { maskPhone } from "../piiMask.js";
 
 /**
  * Support case routes: customer, public and admin.
@@ -598,15 +599,34 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         customerFacingStatus: customerFacing(ticket.status as TicketStatus),
         allowedTransitions: allowedTransitions(ticket.status as TicketStatus),
       },
+      /*
+       * The phone is masked here too.
+       *
+       * A support agent opening a ticket does not need the full number to answer it, and
+       * this sidebar is the single most-viewed customer record in the console. The
+       * agent-facing reveal lives on the customer's own record
+       * (`POST /api/admin/users/:userId/reveal-contact`), where it is password-checked and
+       * recorded — so the number is one deliberate click away rather than on every ticket.
+       *
+       * A ticket raised by someone who is NOT a customer carries the contact details they
+       * typed into the public form themselves, and those are masked on the same rule: the
+       * console does not need to display a full number to work.
+       */
       customer: customer
         ? {
             id: customer.id,
             name: [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim(),
             email: customer.email,
-            phone: customer.phone,
+            phone: maskPhone(customer.phone),
+            phoneMasked: true,
             kycTier: customer.kycTier,
           }
-        : { name: ticket.contactName, email: ticket.contactEmail, phone: ticket.contactPhone },
+        : {
+            name: ticket.contactName,
+            email: ticket.contactEmail,
+            phone: maskPhone(ticket.contactPhone),
+            phoneMasked: true,
+          },
       messages,
       timeline: events,
       attachments: await db

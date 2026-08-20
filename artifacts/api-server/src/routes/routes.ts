@@ -138,6 +138,7 @@ import {
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
+import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -2025,8 +2026,16 @@ export async function registerRoutes(
    * which creates a real case with a reference the sender can quote.
    */
   app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    /*
+     * Masked here, not in the browser.
+     *
+     * This is the bulk-exposure case: one request returns every customer's phone number,
+     * so an agent opening the Users tab was handed the entire contact database. Masking in
+     * the React component would not have changed that — the values still crossed the
+     * network and sat in the browser's network log.
+     */
     const allUsers = await storage.getAllUsers();
-    res.json(allUsers);
+    res.json(allUsers.map(maskAdminUser));
   });
 
   app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
@@ -2421,12 +2430,126 @@ export async function registerRoutes(
   });
 
   // Admin: get full user detail (profile + wallet + transactions)
+  /**
+   * Reveal a customer's full contact details — deliberately, and on the record.
+   *
+   * ## Why a POST and not a flag on the read
+   *
+   * `GET /users/:id/details?unmask=true` would be reachable by a link, a bookmark, a
+   * browser prefetch or a stray refresh, and a GET has no body to authenticate with.
+   * Unmasking somebody's personal data is an action, so it is modelled as one.
+   *
+   * ## Why the password, when the caller already holds an admin session
+   *
+   * Because the session is the thing most likely to be lying. An unlocked laptop, a
+   * borrowed browser or a stolen cookie all present a perfectly valid admin session; what
+   * none of them have is the administrator's password. Re-checking it is what makes this a
+   * step-up rather than a formality — and it is the strongest step-up available until
+   * WebAuthn is wired for admins.
+   *
+   * The response carries the two contact fields and nothing else. Returning the full row
+   * would make this one endpoint a way around every other field's protection at once.
+   */
+  // Registered on one line, like every other admin route: several tests in this suite
+  // scan the source for a route's guards, and a registration split across lines hides
+  // them from that scan. `adminAuthLimiter` last so it counts only authenticated admin
+  // attempts — harvesting is the abuse case, one reveal is legitimate and two hundred is a
+  // breach.
+  app.post("/api/admin/users/:userId/reveal-contact", isAuthenticated, isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
+      try {
+        const adminId = getUserId(req);
+        const { userId } = req.params;
+        const password = String(req.body?.password ?? "");
+        const reason = String(req.body?.reason ?? "").trim();
+
+        if (!password) {
+          res.status(400).json({
+            code: "PASSWORD_REQUIRED",
+            message: "Enter your own password to reveal a customer's contact details.",
+          });
+          return;
+        }
+
+        /*
+         * The ADMIN's hash, not the target's.
+         *
+         * Stated explicitly because reading the subject's hash here would be a
+         * spectacular own goal — it would let anyone who knows a customer's password read
+         * that customer's data through the admin console.
+         */
+        const [admin] = await db
+          .select({ passwordHash: users.passwordHash })
+          .from(users)
+          .where(eq(users.id, adminId));
+        const valid = admin?.passwordHash
+          ? await bcrypt.compare(password, admin.passwordHash)
+          : false;
+
+        if (!valid) {
+          logSecurityEvent("admin_suspicious", {
+            userId: adminId,
+            ipAddress: getClientIp(req),
+            endpoint: req.path,
+            severity: "high",
+            details: `Failed password step-up while trying to reveal contact details for ${userId}`,
+          }).catch(() => {});
+          res.status(401).json({ code: "PASSWORD_INVALID", message: "That password is not correct." });
+          return;
+        }
+
+        const [target] = await db
+          .select({ phone: users.phone })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!target) {
+          res.status(404).json({ message: "User not found" });
+          return;
+        }
+        const [account] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, userId))
+          .limit(1);
+
+        /*
+         * The unmask event, recorded specifically.
+         *
+         * The audit middleware already records that this endpoint was called, with the
+         * target and the outcome. This adds the security-event record, because "an
+         * administrator read a customer's personal data" is a privacy event a compliance
+         * officer needs to find without reading the whole action log.
+         */
+        logSecurityEvent("admin_pii_unmask", {
+          userId: adminId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          severity: "medium",
+          details: `Revealed contact details for ${userId}${reason ? ` — stated reason: ${reason}` : " — no reason given"}`,
+        }).catch(() => {});
+
+        res.json({
+          userId,
+          phone: target.phone ?? null,
+          accountNumber: account?.accountNumber ?? null,
+          revealedAt: new Date().toISOString(),
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not reveal contact details");
+      }
+  });
+
   app.get("/api/admin/users/:userId/details", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
-      const safeUser = toSafeUser(userRow as any);
+      /*
+       * `toSafeUser` strips the secrets (BVN/NIN ciphertext, hashes); `maskAdminUser`
+       * masks the fields that are legitimately visible sometimes. Both, in that order —
+       * the first is about data an admin must never see, the second about data they must
+       * ask for.
+       */
+      const safeUser = maskAdminUser(toSafeUser(userRow as any));
 
       const wallet = await storage.getWallet(userId);
       const txs = wallet ? await storage.getTransactions(wallet.id) : [];
@@ -2545,7 +2668,15 @@ export async function registerRoutes(
   app.get("/api/admin/transfers/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db.select().from(bankTransfers).where(eq(bankTransfers.status, "pending")).orderBy(bankTransfers.createdAt);
-      res.json(rows);
+      /*
+       * The destination account belongs to a THIRD PARTY.
+       *
+       * They are not a PulsePay customer, they never agreed to appear on an operator's
+       * screen, and this queue was printing their full 10-digit NUBAN next to their name
+       * for every admin who opened it. The name stays — it is what an operator checks a
+       * transfer against — and the account number is revealed only deliberately.
+       */
+      res.json(rows.map(maskAdminTransfer));
     } catch (e: any) {
       internalError(res, e, "Failed to load pending transfers");
     }
@@ -2625,7 +2756,7 @@ export async function registerRoutes(
   // Admin: list transfers awaiting a refund decision.
   app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
-      res.json(await storage.getPendingRefunds());
+      res.json((await storage.getPendingRefunds()).map(maskAdminTransfer));
     } catch (e: any) {
       internalError(res, e, "Failed to load pending refunds");
     }

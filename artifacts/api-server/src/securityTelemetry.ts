@@ -29,6 +29,16 @@ export type SecurityEventType =
   | "api_abuse"
   | "admin_suspicious"
   | "admin_forbidden"
+  /*
+   * An administrator read a customer's full contact details through the console.
+   *
+   * Its own event type rather than a generic admin action, because "who has looked at
+   * whose personal data" is a question a compliance officer has to answer on its own —
+   * and finding it inside the general action log means reading everything an admin did
+   * that week. Every occurrence is a deliberate, password-checked reveal; the volume is
+   * the signal, so a spike is meaningful on its own.
+   */
+  | "admin_pii_unmask"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -264,6 +274,13 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   api_abuse: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  /*
+   * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
+   * paging somebody every time an agent looks up a phone number would train them to
+   * ignore the alerts that matter. It is recorded so the pattern can be reviewed — one
+   * reveal is work, two hundred in an afternoon is an incident.
+   */
+  admin_pii_unmask: "medium",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",
