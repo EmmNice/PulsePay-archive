@@ -6391,7 +6391,21 @@ export async function registerRoutes(
   app.get("/api/cards/:cardId/reveal", isAuthenticated, (_req: any, res) => {
     res.status(410).json({
       code: "CARD_REVEAL_METHOD_CHANGED",
-      message: "Please update the PulsePay app to view your full card details.",
+      /*
+       * `updateRequired` so a client can render this as its own "update available"
+       * state instead of a bare error.
+       *
+       * This is the response a customer reported seeing inside a native "Error / OK"
+       * dialog. The dialog came from a build predating the change — that build called
+       * this route with GET and rendered any failure with `Alert.alert('Error', …)`.
+       * Nothing is wrong with the current client, which POSTs with a PIN or a biometric
+       * grant, and no copy change here can fix an installed binary: only a new build
+       * can. The flag is for the next time, so a client that receives this knows it is
+       * a version problem rather than a card problem.
+       */
+      updateRequired: true,
+      message:
+        "This version of the app cannot show full card details. Update PulsePay to view them.",
     });
   });
 

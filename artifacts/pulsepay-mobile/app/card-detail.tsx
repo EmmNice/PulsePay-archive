@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   StyleSheet,
   Switch,
@@ -18,6 +17,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
 import { CardItem } from '@/components/CardItem';
+import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
 import { PinStepUp } from '@/components/PinStepUp';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
@@ -101,6 +101,20 @@ export default function CardDetailScreen() {
   const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState<CardReveal | null>(null);
   const [actionError, setActionError] = useState('');
+  /*
+   * Dialogs are state, not a fire-and-forget call.
+   *
+   * These were ten `Alert.alert(...)` calls, which render the OS dialog — a grey
+   * Material box on Android with no relationship to anything else on screen. Holding the
+   * dialog here means it is part of what this screen is showing, so two cannot race, and
+   * a handler that navigates can run after the dialog has closed rather than behind it.
+   */
+  const [dialog, setDialog] = useState<{
+    tone?: DialogTone;
+    title: string;
+    message?: string | null;
+    actions?: DialogAction[];
+  } | null>(null);
 
   // Card PIN flow
   const [cardPinStep, setCardPinStep] = useState<CardPinStep>('enter');
@@ -176,15 +190,17 @@ export default function CardDetailScreen() {
     if (code === 'PIN_SETUP_REQUIRED') {
       setMode('detail');
       resetPinState();
-      Alert.alert(
-        'Set your transaction PIN',
-        data.message ??
+      setDialog({
+        tone: 'info',
+        title: 'Set your transaction PIN',
+        message:
+          data.message ??
           'Set your 4-digit transaction PIN first. Your funds are safe — this is a one-time setup.',
-        [
-          { text: 'Not now', style: 'cancel' },
-          { text: 'Set PIN', onPress: () => router.push('/security') },
+        actions: [
+          { label: 'Not now', quiet: true },
+          { label: 'Set PIN', onPress: () => router.push('/security') },
         ],
-      );
+      });
       return true;
     }
     /*
@@ -201,11 +217,13 @@ export default function CardDetailScreen() {
     if (code === 'ACCOUNT_LOCKED') {
       setMode('detail');
       resetPinState();
-      Alert.alert(
-        'Money-out is paused',
-        data.message ??
+      setDialog({
+        tone: 'warning',
+        title: 'Money-out is paused',
+        message:
+          data.message ??
           'Too many incorrect PIN attempts. Money-out is paused for 24 hours. You can still sign in and view your balance.',
-      );
+      });
       return true;
     }
     return false;
@@ -355,10 +373,11 @@ export default function CardDetailScreen() {
         (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: previous } : c)),
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert(
-        freezing ? 'Card is NOT frozen' : 'Card is still frozen',
-        `${toUserMessage(err, 'card')}\n\nYour card was not changed. Please try again, or contact support if this keeps happening.`,
-      );
+      setDialog({
+        tone: 'error',
+        title: freezing ? 'Card is NOT frozen' : 'Card is still frozen',
+        message: `${toUserMessage(err, 'card')}\n\nYour card was not changed. Please try again, or contact support if this keeps happening.`,
+      });
     } finally {
       setBusy(false);
     }
@@ -370,7 +389,7 @@ export default function CardDetailScreen() {
       await api.patch(`/api/cards/${cardId}/alerts`, {});
       await refreshCard();
     } catch (err: any) {
-      Alert.alert('Could not update alerts', toUserMessage(err, 'card'));
+      setDialog({ tone: 'error', title: 'Could not update alerts', message: toUserMessage(err, 'card') });
     } finally {
       setBusy(false);
     }
@@ -395,10 +414,12 @@ export default function CardDetailScreen() {
       setCardPinStep('enter');
       resetPinState();
       setMode('detail');
-      Alert.alert(
-        'Card PIN set',
-        'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.',
-      );
+      setDialog({
+        tone: 'success',
+        title: 'Card PIN set',
+        message:
+          'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.',
+      });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
       setPinError(toUserMessage(err, 'card'));
@@ -423,11 +444,18 @@ export default function CardDetailScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshCard();
       resetPinState();
-      Alert.alert(
-        'Card terminated',
-        'The card was permanently cancelled with the issuer and can no longer be used.',
-      );
-      router.replace('/(tabs)/cards');
+      /*
+       * Navigate from the dialog's own action rather than immediately.
+       *
+       * The native alert was fired and then `router.replace` ran on the next line, so the
+       * confirmation appeared floating over the cards list it had just navigated to.
+       */
+      setDialog({
+        tone: 'success',
+        title: 'Card terminated',
+        message: 'The card was permanently cancelled with the issuer and can no longer be used.',
+        actions: [{ label: 'Done', onPress: () => router.replace('/(tabs)/cards') }],
+      });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
       setPinError(toUserMessage(err, 'card'));
@@ -481,10 +509,11 @@ export default function CardDetailScreen() {
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await merchantsQ.refetch();
-      Alert.alert(
-        'Access revoked',
-        `${result?.merchantName ?? token.merchantName} can no longer charge this card.`,
-      );
+      setDialog({
+        tone: 'success',
+        title: 'Access revoked',
+        message: `${result?.merchantName ?? token.merchantName} can no longer charge this card.`,
+      });
     } catch (err: any) {
       setActionError(toUserMessage(err, 'card'));
     } finally {
@@ -981,38 +1010,42 @@ export default function CardDetailScreen() {
                     onPress={() => {
                       const label = `${card.cardType?.trim() || 'Card'} ending ${last4}`;
                       if (balance > 0) {
-                        Alert.alert(
-                          'Withdraw your balance first',
-                          `${label} still holds ${formatCardAmount(balance, card.currency)}.\n\n` +
+                        setDialog({
+                          tone: 'warning',
+                          title: 'Withdraw your balance first',
+                          message:
+                            `${label} still holds ${formatCardAmount(balance, card.currency)}.\n\n` +
                             'Terminating does NOT move this money for you. The card is cancelled at ' +
                             'the issuer and the balance can only be recovered by contacting support.\n\n' +
                             'Withdraw it to your PulsePay wallet, then terminate.',
-                          [
-                            { text: 'Cancel', style: 'cancel' },
+                          actions: [
+                            { label: 'Cancel', quiet: true },
                             {
-                              text: 'Withdraw now',
+                              label: 'Withdraw now',
                               onPress: () => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); },
                             },
                           ],
-                        );
+                        });
                         return;
                       }
-                      Alert.alert(
-                        'Terminate this card?',
-                        `${label}\nBalance: ${formatCardAmount(balance, card.currency)}\n\n` +
+                      setDialog({
+                        tone: 'warning',
+                        title: 'Terminate this card?',
+                        message:
+                          `${label}\nBalance: ${formatCardAmount(balance, card.currency)}\n\n` +
                           'It will be cancelled with our card issuer and stop working immediately — ' +
                           'including for any merchant that bills it on a subscription.\n\n' +
                           'This cannot be undone. A terminated card can never be reactivated, and you ' +
                           'will need to create a new one.',
-                        [
-                          { text: 'Cancel', style: 'cancel' },
+                        actions: [
+                          { label: 'Cancel', quiet: true },
                           {
-                            text: 'Terminate',
-                            style: 'destructive',
+                            label: 'Terminate',
+                            destructive: true,
                             onPress: () => { resetPinState(); setMode('terminate-pin'); },
                           },
                         ],
-                      );
+                      });
                     }}
                     last
                   />
@@ -1280,18 +1313,19 @@ export default function CardDetailScreen() {
                         </View>
                         <TouchableOpacity
                           onPress={() =>
-                            Alert.alert(
-                              `Revoke ${token.merchantName}?`,
-                              `${token.merchantName} will no longer be able to charge this card. Any active subscription with them may stop working.`,
-                              [
-                                { text: 'Cancel', style: 'cancel' },
+                            setDialog({
+                              tone: 'warning',
+                              title: `Revoke ${token.merchantName}?`,
+                              message: `${token.merchantName} will no longer be able to charge this card. Any active subscription with them may stop working.`,
+                              actions: [
+                                { label: 'Cancel', quiet: true },
                                 {
-                                  text: 'Revoke',
-                                  style: 'destructive',
+                                  label: 'Revoke',
+                                  destructive: true,
                                   onPress: () => void revokeMerchant(token),
                                 },
                               ],
-                            )
+                            })
                           }
                           disabled={busy || card.status === 'frozen'}
                           style={[
@@ -1350,6 +1384,15 @@ export default function CardDetailScreen() {
           </>
         )}
       </ScrollView>
+
+      <AppDialog
+        visible={!!dialog}
+        tone={dialog?.tone}
+        title={dialog?.title ?? ''}
+        message={dialog?.message}
+        actions={dialog?.actions}
+        onDismiss={() => setDialog(null)}
+      />
     </View>
   );
 }

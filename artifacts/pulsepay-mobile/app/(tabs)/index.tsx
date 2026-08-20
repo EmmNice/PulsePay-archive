@@ -17,7 +17,6 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { BalanceCard } from '@/components/BalanceCard';
 import { PromoBanner } from '@/components/PromoBanner';
-import { HomeReferralCard } from '@/components/HomeReferralCard';
 import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
@@ -216,10 +215,16 @@ export default function HomeScreen() {
         ))}
       </View>
 
-      {/* Refer & Earn — the code was previously only reachable via
-          Services → Referrals, so it never appeared on the screen customers
-          actually open. Renders nothing until the server has issued a code. */}
-      <HomeReferralCard />
+      {/*
+        No referral card here.
+        
+        One was added on the reasoning that the code was otherwise buried in Services →
+        Referrals. But the home screen is where somebody goes to check a balance or make
+        a payment, and a promotional card between the quick actions and the recent
+        activity pushes the thing they came for further down the page. The code lives on
+        its own screen, reachable from Services, which is where a customer looks when
+        they are actually trying to refer somebody.
+      */}
 
       {/* Transactions */}
       <View style={styles.section}>

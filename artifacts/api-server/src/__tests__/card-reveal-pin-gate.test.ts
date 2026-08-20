@@ -98,8 +98,18 @@ describe("the reveal endpoint", () => {
      */
     expect(routes).toContain('app.get("/api/cards/:cardId/reveal"');
     const retired = routes.slice(routes.indexOf('app.get("/api/cards/:cardId/reveal"'));
-    expect(retired.slice(0, 400)).toContain("status(410)");
-    expect(retired.slice(0, 400)).toContain("CARD_REVEAL_METHOD_CHANGED");
+    const window = retired.slice(0, 1400);
+    expect(window).toContain("status(410)");
+    expect(window).toContain("CARD_REVEAL_METHOD_CHANGED");
+    /*
+     * And a machine-readable flag, so a client can show its own update prompt rather
+     * than a bare failure. A customer reported this response arriving inside a native
+     * "Error / OK" dialog: that dialog came from a build that predates the POST-with-PIN
+     * change, and no wording here can fix an installed binary — but the next client to
+     * receive it can at least tell a version problem from a card problem.
+     */
+    expect(window).toContain("updateRequired: true");
+    expect(window).toContain("Update PulsePay to view them");
   });
 
   it("keeps credentials out of caches", () => {
