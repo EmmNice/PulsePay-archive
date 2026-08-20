@@ -210,10 +210,18 @@ describe("the pre-React shell is per application", () => {
     expect(built.admin!.html).toContain("Loading console");
   });
 
-  it("the customer shell is unchanged", () => {
+  it("the customer shell paints the customer canvas, and the launch reveal", () => {
     expect(built.customer!.html).toContain("#FFF6F5");
-    expect(built.customer!.html).toContain("Loading PulsePay");
     expect(built.customer!.html).not.toContain("#0a0a12");
+    /*
+     * This used to assert the words "Loading PulsePay". That copy belonged to the old
+     * spinner, which the launch reveal replaced — the reveal is a wordmark and a mark, so
+     * there is no loading sentence left to look for. What matters for THIS file is
+     * unchanged: the customer shell is branded and the admin shell is not, and neither
+     * leaks into the other's build. See launch-reveal.test.ts for the reveal itself.
+     */
+    expect(built.customer!.html).toContain("pp-lockup");
+    expect(built.customer!.html).toContain("pp-word");
   });
 
   it("no placeholder survives into either build", () => {

@@ -38,6 +38,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { checkBiometricAvailability, clearBackgroundedAt, type BiometricAvailability } from '@/lib/appLock';
 import { Logo } from '@/components/Logo';
+import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { Button } from '@/components/Button';
 
 export default function UnlockScreen() {
@@ -155,7 +156,15 @@ export default function UnlockScreen() {
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <Logo size="lg" />
+        {/*
+          The signed-in launch destination, so it receives the reveal too — see
+          components/LaunchEmergence.tsx. A returning customer with biometrics enabled
+          lands here rather than on login, and this is the screen the reveal dissolves
+          into for them.
+        */}
+        <LaunchEmergence>
+          <Logo size="lg" />
+        </LaunchEmergence>
 
         <View style={styles.body}>
           <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}18` }]}>

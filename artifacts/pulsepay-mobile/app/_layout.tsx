@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { View } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -22,6 +23,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { AppLockGate } from '@/components/AppLockGate';
+import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { configureNotifications } from '@/lib/notifications';
@@ -100,11 +102,18 @@ export default function RootLayout() {
     PlusJakartaSans_700Bold,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
+  /*
+   * The splash is NOT hidden here any more.
+   *
+   * It used to be hidden the moment fonts resolved, which is well before anything
+   * meaningful renders — so the native splash gave way to a bare background colour
+   * while `DeviceIntegrityGate` resolved, then a spinner, then another spinner, then
+   * login. Five states, three of them indistinguishable from a stall.
+   *
+   * `LaunchReveal` now calls `hideAsync()` from its own first committed frame, so the
+   * splash is only ever replaced by a frame that already has the brand on it and there
+   * is no gap to flash through. See components/LaunchReveal.tsx.
+   */
 
   /*
    * Install the foreground handler and create the Android channels once, at launch.
@@ -154,9 +163,24 @@ export default function RootLayout() {
                       existed but had never been mounted anywhere, which is why
                       the biometric toggle appeared to do nothing.
                     */}
-                    <AppLockGate>
-                      <RootLayoutNav />
-                    </AppLockGate>
+                    {/*
+                      The launch reveal is a SIBLING of the lock gate, not a screen.
+
+                      `app/index.tsx` is the obvious home for it and it is wrong: that
+                      route `<Redirect>`s, which unmounts it, which would tear the
+                      overlay off half way through its cross-fade. Mounted here it
+                      survives the redirect, so the login screen — or the lock screen,
+                      or the dashboard — emerges from underneath it.
+
+                      It renders above the lock gate's own overlays deliberately; see
+                      the zIndex note in LaunchReveal.
+                    */}
+                    <View style={{ flex: 1 }}>
+                      <AppLockGate>
+                        <RootLayoutNav />
+                      </AppLockGate>
+                      <LaunchReveal />
+                    </View>
                   </AuthProvider>
                 </ThemeProvider>
               </KeyboardProvider>

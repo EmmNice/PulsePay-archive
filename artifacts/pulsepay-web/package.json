@@ -79,6 +79,7 @@
   "dependencies": {
     "@simplewebauthn/browser": "13.3.0",
     "@workspace/date-input": "workspace:*",
+    "@workspace/launch-sequence": "workspace:*",
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/nigeria": "workspace:*",
     "@workspace/onboarding-profile": "workspace:*",

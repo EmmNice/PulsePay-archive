@@ -526,6 +526,9 @@ importers:
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
+      '@workspace/launch-sequence':
+        specifier: workspace:*
+        version: link:../../lib/launch-sequence
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
@@ -680,6 +683,9 @@ importers:
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
+      '@workspace/launch-sequence':
+        specifier: workspace:*
+        version: link:../../lib/launch-sequence
       '@workspace/nigeria':
         specifier: workspace:*
         version: link:../../lib/nigeria
@@ -929,6 +935,8 @@ importers:
         version: 0.31.10
 
   lib/kyc-tier2: {}
+
+  lib/launch-sequence: {}
 
   lib/nigeria: {}
 

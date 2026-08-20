@@ -16,6 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Logo } from '@/components/Logo';
+import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
@@ -228,14 +229,25 @@ export default function LoginScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Logo size="md" />
+        {/*
+          The receiving end of the launch reveal.
 
-        <View style={styles.header}>
+          `LaunchReveal` hands off by easing its lock-up down to exactly this size
+          (`Logo size="md"`, 36px — see LAUNCH_MARK_HANDOFF_SIZE) while fading out, so
+          this logo and that one read as the same object being set down. The rise below
+          overlaps that fade, which is what makes the two feel like one settling motion
+          rather than one layer being deleted to reveal another.
+        */}
+        <LaunchEmergence>
+          <Logo size="md" />
+        </LaunchEmergence>
+
+        <LaunchEmergence delayMs={60} style={styles.header}>
           <Text style={[styles.title, { color: colors.foreground }]}>Welcome back</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             Sign in to your PulsePay account
           </Text>
-        </View>
+        </LaunchEmergence>
 
         {/*
           QUICK SIGN-IN — the primary action when this device is enrolled.
