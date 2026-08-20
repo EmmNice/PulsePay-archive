@@ -17,13 +17,16 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import {
+  checkBiometricAvailability,
   clearBackgroundedAt,
   markBackgrounded,
   readBackgroundedAt,
   readLockMode,
   shouldLockAfterBackground,
+  subscribeLockMode,
 } from '@/lib/appLock';
 import {
+  IDLE_CHECK_INTERVAL_MS,
   TRANSIENT_INACTIVE_GRACE_MS,
   idleLockDelayFor,
   shouldLockAfterIdle,
@@ -93,6 +96,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   /** Wall-clock of the last user interaction, for the idle timeout. */
   const lastActivity = useRef<number>(Date.now());
   const [lockMode, setLockMode] = useState<LockMode | null>(null);
+  /** Whether the hardware can authenticate at all — see the effect below. */
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
 
   const clearFuse = useCallback(() => {
     if (inactiveFuse.current) {
@@ -228,7 +233,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
 
   /*
    * Load the lock mode up front so the idle timer below has one to work with
-   * before the first background/foreground round trip.
+   * before the first background/foreground round trip — and then STAY subscribed.
+   *
+   * Reading it once was a real bug: the idle timer closes over `lockMode`, so
+   * choosing "After 1 minute" in Settings had no effect until the app was next
+   * backgrounded or relaunched. Worse, the value it kept was usually the default
+   * `immediately`, which has no idle rule at all, so the timer bailed on its first
+   * line and the chosen timeout never happened. See subscribeLockMode in appLock.ts.
    */
   useEffect(() => {
     if (!signedIn) return;
@@ -236,10 +247,37 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     void readLockMode().then((mode) => {
       if (!cancelled) setLockMode(mode);
     });
+    const unsubscribe = subscribeLockMode((mode) => {
+      if (!cancelled) setLockMode(mode);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [signedIn]);
+
+  /*
+   * What the OS says about biometrics, which is not the same question as whether the
+   * customer switched "Biometric unlock" on.
+   *
+   * The lock screen used to offer biometrics only when the `biometricPreferred`
+   * flag was set, so somebody who had enabled quick sign-in or biometric payments —
+   * and had Face ID working everywhere else in the app — got a password-only lock
+   * screen and no way to use the fingerprint sensor they were already holding.
+   *
+   * The distinction kept: availability decides whether the OPTION is shown;
+   * the preference still decides whether we prompt automatically, because
+   * prompting somebody who never asked for it trains them to dismiss dialogs.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    void checkBiometricAvailability().then((a) => {
+      if (!cancelled) setBiometricAvailable(a.available);
+    });
     return () => {
       cancelled = true;
     };
-  }, [signedIn]);
+  }, [signedIn, locked]);
 
   /*
    * The IDLE timeout — this is what makes the "After 1 minute / 3 minutes /
@@ -268,7 +306,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         void markBackgrounded();
         engageLock();
       }
-    }, 15_000);
+    }, IDLE_CHECK_INTERVAL_MS);
     return () => clearInterval(tick);
   }, [signedIn, locked, lockMode, engageLock]);
 
@@ -428,9 +466,13 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
               </View>
             )}
 
-            {/* Retry biometrics — available whenever the customer opted in, so a
-                cancelled prompt is not a one-way trip to typing a password. */}
-            {biometricEnabled && Platform.OS !== 'web' && (
+            {/*
+              Biometrics — offered whenever the DEVICE can do it, so a cancelled
+              prompt is not a one-way trip to typing a password, and so a customer
+              whose fingerprint works everywhere else in the app is not shown a
+              password-only lock screen because one preference switch was off.
+            */}
+            {(biometricAvailable || biometricEnabled) && Platform.OS !== 'web' && (
               <TouchableOpacity
                 style={styles.bioRetry}
                 onPress={() => void tryBiometric()}

@@ -27,7 +27,7 @@ export function SupportChat() {
     {
       id: "welcome",
       role: "assistant",
-      text: "Hi! I'm PulseAssist. Ask me anything about PulsePay and I'll do my best to help. If I can't resolve it, I'll create a support case for you.",
+      text: "Hi! You're chatting with PulsePay Support. Ask me anything about PulsePay and I'll do my best to help. If I can't resolve it, I'll create a support case for you.",
     },
   ]);
   const [input, setInput] = useState("");
@@ -109,7 +109,8 @@ export function SupportChat() {
           <PulseAssistMark size={16} className="text-primary" />
         </div>
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-foreground">Ask PulseAssist</p>
+          {/* PulseAssist is credited once, on the page heading. This is the chat itself. */}
+          <p className="text-sm font-semibold text-foreground">Chat with support</p>
           <p className="text-micro text-muted-foreground">Get instant answers or escalate to our team</p>
         </div>
       </div>

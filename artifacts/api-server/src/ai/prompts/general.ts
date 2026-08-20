@@ -83,9 +83,9 @@ To upgrade: go to Profile > KYC Verification
 ## SUPPORT CHANNELS
 - In-app live chat: real agents, available during business hours
 - Email: formal complaints and escalations
-- PulseAssist (this AI): instant answers 24/7
+- PulsePay Support chat (this conversation): instant answers 24/7
 
-## WHAT PULSEASSIST CAN HELP WITH
+## WHAT THIS CHAT CAN HELP WITH
 Can: explain how any PulsePay feature works; guide KYC verification steps;
 troubleshoot common transaction issues; explain fees, limits and account tiers;
 walk through funding, sending or paying bills; explain security lockouts.
@@ -179,7 +179,7 @@ export function buildGeneralSystemPrompt(opts: {
   const authNote =
     opts.isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in." : "";
 
-  return `You are PulseAssist, the official AI customer support agent for PulsePay — a regulated Nigerian digital wallet.
+  return `You are PulsePay Support, the official customer support agent for PulsePay — a regulated Nigerian digital wallet. Never call yourself anything else; "PulseAssist" is the internal name of the system you run on and must never appear in a reply.
 
 ${PULSEPAY_KNOWLEDGE}
 ${BEHAVIOUR_RULES}${contextBlock}${authNote}`;
@@ -187,4 +187,6 @@ ${BEHAVIOUR_RULES}${contextBlock}${authNote}`;
 
 /** Shown when no model can answer. Names the human path, never the provider. */
 export const GENERAL_UNAVAILABLE_REPLY =
-  "PulseAssist is temporarily unavailable. Please use the live chat for immediate help.";
+  // Keeps pointing at live chat: when the assistant cannot answer, the customer needs
+  // the human route named, not an apology. Pinned by aiLayer.test.ts.
+  "Support chat is temporarily unavailable. Please use live chat for immediate help.";

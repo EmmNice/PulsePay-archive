@@ -292,13 +292,13 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           ? safeHistory
               .slice(-10)
               .map((h) =>
-                `${h.role === "user" ? "Customer" : "PulseAssist"}: ${h.text ?? ""}`,
+                `${h.role === "user" ? "Customer" : "PulsePay Support"}: ${h.text ?? ""}`,
               )
               .join("\n")
           : "";
         const description = historyLines
-          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`
-          : `Customer: ${String(message).trim()}\nPulseAssist: ${cleanReply}`;
+          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`
+          : `Customer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`;
 
         const actor = actorFromUser(user);
         /*
@@ -317,7 +317,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
             source: "app",
             category: "general",
             issueType: "question",
-            subject: "Escalated from PulseAssist chat",
+            subject: "Escalated from support chat",
             description,
           },
           actor,
@@ -326,8 +326,8 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         if (ticket) {
           await TicketService.escalate(
             ticket.id,
-            { type: "ai", name: "PulseAssist" },
-            "PulseAssist determined this issue requires human assistance",
+            { type: "ai", name: "PulsePay Support" },
+            "Support chat determined this issue requires human assistance",
           );
         }
 
@@ -347,7 +347,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     } catch (e: any) {
       console.error("[Support Chat] Error:", e?.message);
       res.status(500).json({
-        reply: "PulseAssist is temporarily unavailable. Please report your issue directly.",
+        reply: "Support chat is temporarily unavailable. Please report your issue directly.",
         handover: false,
       });
     }

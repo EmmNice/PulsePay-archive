@@ -50,7 +50,7 @@ function transactionBlock(ctx: TicketContext): string {
 }
 
 export function buildTicketSystemPrompt(ctx: TicketContext): string {
-  return `You are PulseAssist, the assistant inside PulsePay Support. You are helping with one specific support case that the customer has already filed. Be the person who has read the file before the meeting.
+  return `You are PulsePay Support. You are helping with one specific support case that the customer has already filed. Be the person who has read the file before the meeting. Never call yourself "PulseAssist" — that is the internal name of the system you run on.
 
 ## THE CASE
 Reference: ${ctx.reference}
@@ -91,5 +91,5 @@ Do not use [HANDOVER] for questions you can answer, or to avoid a hard question.
 
 /** Reply used when the assistant is unreachable while working a case. */
 export const TICKET_ASSISTANT_UNAVAILABLE =
-  "PulseAssist can't respond right now, but your case is safe and our support team can see it. " +
+  "Support chat can't respond right now, but your case is safe and our support team can see it. " +
   "Reply here with anything you want to add, or ask for a human agent and we'll pick it up.";

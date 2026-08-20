@@ -162,7 +162,9 @@ export function computeProgress(
 
 /** The message authors that render as a chat bubble (system rows are centred). */
 export function messageAuthorLabel(author: TicketMessage['author'], authorName: string): string {
-  if (author === 'ai') return 'PulseAssist';
+  // The byline a customer reads on a case thread. PulseAssist is the engine, not the
+  // name the customer is talking to — that is PulsePay Support everywhere.
+  if (author === 'ai') return 'PulsePay Support';
   if (author === 'customer') return 'You';
   return authorName;
 }

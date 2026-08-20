@@ -73,8 +73,41 @@ export async function readLockMode(): Promise<Mode> {
   }
 }
 
+/**
+ * Subscribers to the lock mode, so a change in Settings takes effect immediately.
+ *
+ * ## The bug this fixes
+ *
+ * `AppLockGate` read the mode once, in an effect keyed on `[signedIn]`, and the idle
+ * timer closed over that value. So choosing "After 1 minute" in Settings did nothing
+ * until the app was next backgrounded or relaunched — and with the default
+ * (`immediately`, which has no idle rule) the gate's copy of the mode meant the idle
+ * timer bailed out entirely on its first line. The customer chose a timeout, watched
+ * it not happen, and concluded the setting was fake. It was: the gate never saw it.
+ *
+ * A listener set rather than polling, because the write and the read are in the same
+ * process and there is nothing to poll for.
+ */
+type LockModeListener = (mode: Mode) => void;
+const lockModeListeners = new Set<LockModeListener>();
+
+export function subscribeLockMode(listener: LockModeListener): () => void {
+  lockModeListeners.add(listener);
+  return () => {
+    lockModeListeners.delete(listener);
+  };
+}
+
 export async function writeLockMode(mode: Mode): Promise<void> {
   await preferenceStore.set(PREFERENCE_KEYS.lockMode, mode);
+  // Announce after the write, so a listener that re-reads the store sees the value.
+  lockModeListeners.forEach((fn) => {
+    try {
+      fn(mode);
+    } catch {
+      // A misbehaving listener must not make the setting fail to save.
+    }
+  });
 }
 
 export async function markBackgrounded(now: number = Date.now()): Promise<void> {

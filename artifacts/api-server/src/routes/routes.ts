@@ -9544,7 +9544,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
       console.error("[PulseAssist] Error:", e.message);
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat for immediate help." });
+      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please use our live chat for immediate help." });
     }
   });
 
@@ -10043,7 +10043,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const result = await AIService.askGeneralAssistant({ message, isAuthenticated: false });
       res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or email support." });
+      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please email support@pulsepay.com.ng and our team will pick it up." });
     }
   });
 

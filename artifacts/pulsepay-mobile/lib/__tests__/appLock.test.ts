@@ -316,3 +316,161 @@ describe("call sites cannot truthy-test the outcome object", () => {
     }
   });
 });
+
+
+/**
+ * The auto-lock timeout, and why "1 minute" did nothing.
+ *
+ * Three separate faults made the chosen duration meaningless, and all three are
+ * pinned here because none of them is visible in a typecheck:
+ *
+ *   1. `AppLockGate` read the mode once and the idle timer closed over that value,
+ *      so a change in Settings took effect only after a relaunch — and the value it
+ *      kept was usually `immediately`, which has no idle rule, so the timer bailed
+ *      out on its first line.
+ *   2. The tick was 15 seconds, so the shortest offered timeout could overrun by a
+ *      quarter of its own length.
+ *   3. The lock screen offered biometrics only when one preference flag was set,
+ *      leaving a password-only screen on a handset whose fingerprint sensor worked
+ *      everywhere else in the app.
+ */
+describe('the idle timeout is actually enforced', () => {
+  it('checks often enough that a one-minute timeout means one minute', async () => {
+    const { IDLE_CHECK_INTERVAL_MS, idleLockDelayFor } = await import('../lockPolicy');
+    const shortest = idleLockDelayFor('1min')!;
+    // Within 10% of the shortest offered timeout, so the setting is believable.
+    expect(IDLE_CHECK_INTERVAL_MS).toBeLessThanOrEqual(shortest * 0.1);
+    // ...but not so often that it is a busy loop.
+    expect(IDLE_CHECK_INTERVAL_MS).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('bounds every mode by its delay plus one tick', async () => {
+    const { IDLE_CHECK_INTERVAL_MS, idleLockDeadline, idleLockDelayFor } = await import('../lockPolicy');
+    for (const mode of ['1min', '3min', '5min', '15min', '30min'] as const) {
+      const delay = idleLockDelayFor(mode)!;
+      expect(idleLockDeadline(mode)).toBe(delay + IDLE_CHECK_INTERVAL_MS);
+    }
+    // No deadline where there is no idle rule.
+    expect(idleLockDeadline('never')).toBeNull();
+    expect(idleLockDeadline('immediately')).toBeNull();
+  });
+
+  it('locks at each of the four durations the customer is offered', async () => {
+    const { shouldLockAfterIdle } = await import('../lockPolicy');
+    const now = 1_800_000_000_000;
+    const cases: Array<[('1min' | '3min' | '5min' | '15min'), number]> = [
+      ['1min', 60_000],
+      ['3min', 180_000],
+      ['5min', 300_000],
+      ['15min', 900_000],
+    ];
+    for (const [mode, delay] of cases) {
+      // One millisecond short: still unlocked.
+      expect(
+        shouldLockAfterIdle({ mode, lastActivityAt: now - delay + 1, now }),
+        `${mode} must not lock early`,
+      ).toBe(false);
+      // Exactly the delay: locked. The boundary is inclusive.
+      expect(shouldLockAfterIdle({ mode, lastActivityAt: now - delay, now }), `${mode} at the boundary`).toBe(true);
+      // And well past it.
+      expect(shouldLockAfterIdle({ mode, lastActivityAt: now - delay * 2, now }), `${mode} well past`).toBe(true);
+    }
+  });
+
+  it('does not confuse the durations with each other', async () => {
+    const { shouldLockAfterIdle } = await import('../lockPolicy');
+    const now = 1_800_000_000_000;
+    // Two minutes idle: locks on "1 minute", not on "3", "5" or "15".
+    const twoMinutesAgo = now - 120_000;
+    expect(shouldLockAfterIdle({ mode: '1min', lastActivityAt: twoMinutesAgo, now })).toBe(true);
+    expect(shouldLockAfterIdle({ mode: '3min', lastActivityAt: twoMinutesAgo, now })).toBe(false);
+    expect(shouldLockAfterIdle({ mode: '5min', lastActivityAt: twoMinutesAgo, now })).toBe(false);
+    expect(shouldLockAfterIdle({ mode: '15min', lastActivityAt: twoMinutesAgo, now })).toBe(false);
+  });
+});
+
+describe('the gate reacts to the setting, and offers biometrics', () => {
+  const gate = () => {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    return fs.readFileSync(path.resolve(__dirname, '../../components/AppLockGate.tsx'), 'utf8');
+  };
+
+  it('subscribes to lock-mode changes instead of reading it once', () => {
+    // Without the subscription, choosing "After 1 minute" in Settings does nothing
+    // until the app is relaunched.
+    const src = gate();
+    expect(src).toContain('subscribeLockMode');
+  });
+
+  it('uses the shared tick constant rather than a hardcoded interval', () => {
+    const src = gate();
+    expect(src).toContain('IDLE_CHECK_INTERVAL_MS');
+    expect(src).not.toContain('}, 15_000);');
+  });
+
+  it('offers biometric unlock when the hardware can do it', () => {
+    // Not solely when the `biometricPreferred` switch is on: that is what produced
+    // the password-only lock screen.
+    const src = gate();
+    expect(src).toContain('checkBiometricAvailability');
+    expect(src).toContain('biometricAvailable || biometricEnabled');
+  });
+
+  it('still offers the password, which is the only path on hardware without biometrics', () => {
+    const src = gate();
+    expect(src).toContain('submitPassword');
+    expect(src).toContain('Use password instead');
+  });
+});
+
+describe('writing the lock mode announces it', () => {
+  it('notifies subscribers so a live screen can react', async () => {
+    // Asserted on the source rather than by calling it: appLock.ts imports
+    // react-native transitively (secureStorage), which a node test cannot parse.
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const src = fs.readFileSync(path.resolve(__dirname, '../appLock.ts'), 'utf8');
+    const write = src.slice(src.indexOf('export async function writeLockMode'));
+    const body = write.slice(0, write.indexOf('\n}'));
+    expect(body).toContain('preferenceStore.set');
+    expect(body).toContain('lockModeListeners');
+    // The write must come first, so a listener that re-reads the store sees the value.
+    expect(body.indexOf('preferenceStore.set')).toBeLessThan(body.indexOf('lockModeListeners.forEach'));
+  });
+});
+
+describe('a credential is only discarded when the server refuses it', () => {
+  const read = (rel: string) => {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    return fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
+  };
+
+  it('cold start does not sign the customer out because the network failed', () => {
+    // `initAuth` used to be `catch { await clearSession() }`, so opening the app
+    // offline deleted a session that was still valid on the server.
+    const src = read('../../context/AuthContext.tsx');
+    const init = src.slice(src.indexOf('const initAuth = async'), src.indexOf('const refreshUser'));
+    expect(init).toContain('shouldClearStoredSession(err)');
+    expect(init).not.toMatch(/catch\s*\{\s*await clearSession\(\);?\s*\}/);
+  });
+
+  it('reads the biometric preference independently of the profile request', () => {
+    // They were one Promise.all, so a failed /api/auth/me also lost the flag that
+    // puts biometrics on the lock screen.
+    const src = read('../../context/AuthContext.tsx');
+    const init = src.slice(src.indexOf('const initAuth = async'), src.indexOf('const refreshUser'));
+    expect(init).not.toContain('Promise.all');
+    expect(init).toContain('PREFERENCE_KEYS.biometricPreferred');
+  });
+
+  it('keeps the biometric token through a rate limit or a server fault', () => {
+    const src = read('../../context/AuthContext.tsx');
+    const fn = src.slice(src.indexOf('const biometricLogin = useCallback'));
+    const body = fn.slice(0, fn.indexOf('const enableBiometricLogin'));
+    expect(body).toContain('shouldForgetBiometricCredentialForStatus(response.status)');
+    // The unconditional delete is gone.
+    expect(body).not.toMatch(/if \(!response\.ok\) \{\s*\/\*[\s\S]*?\*\/\s*await clearBiometricToken/);
+  });
+});

@@ -354,8 +354,63 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 const USER_INACTIVITY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * The idle window for the native apps: 30 days, the absolute session lifetime.
+ *
+ * ## Why the phone gets a different answer from the browser
+ *
+ * 24 hours is right for a browser. The reasoning above — that the app lock it would
+ * otherwise defer to "lives entirely in localStorage" — is specifically a statement
+ * about the WEB client, and it is true: clearing browser storage unlocks that UI
+ * while the cookie stays valid, so the lock is not a boundary and the session length
+ * has to be one.
+ *
+ * On the native app none of that holds:
+ *
+ *   - the session cookie lives in the iOS Keychain / Android Keystore, not in a
+ *     store any app or user can clear into an unlocked state;
+ *   - the lock is enforced by the OPERATING SYSTEM. `AppLockGate` will not release
+ *     without either a biometric the platform verifies or the account password, and
+ *     the value that quick sign-in needs is itself stored with
+ *     `requireAuthentication: true`, so the OS refuses to hand it over unauthenticated;
+ *   - the session is bound to a device id, and a login from another device kills it.
+ *
+ * So on a handset the 24-hour window was not buying security, it was making the
+ * customer retype their password every day for nothing — the complaint that this
+ * change answers. What still protects money is unchanged and is not session length:
+ * the transaction PIN on every debit (pinGate.ts) and the five-minute step-up below.
+ *
+ * 30 days rather than "never", because `ABSOLUTE_SESSION_LIFETIME_MS` caps every
+ * session at 30 days regardless of activity. Matching it means the idle rule never
+ * fires first on a device that is being used, and the absolute cap remains the one
+ * boundary — a lost handset stops working within a month whatever it does.
+ */
+const DEVICE_BOUND_INACTIVITY_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** What kind of client a session belongs to. Decides the idle window, nothing else. */
+export type SessionClientKind = "mobile" | "web";
+
+/**
+ * Read the client kind off a request.
+ *
+ * The native app sends `X-Pulse-Client: mobile-ios` / `mobile-android`. Anything
+ * else — including a missing header, which is every browser and every app build
+ * predating this — is treated as `web` and keeps the short window. Fails to the
+ * stricter answer, which is the direction a default should fail in.
+ */
+export function clientKindFromHeaders(headers: Request["headers"]): SessionClientKind {
+  const raw = headers["x-pulse-client"];
+  const value = (Array.isArray(raw) ? raw[0] : raw) ?? "";
+  return String(value).toLowerCase().startsWith("mobile") ? "mobile" : "web";
+}
+
+/** The idle window a session of this kind gets. */
+export function idleWindowFor(kind: SessionClientKind): number {
+  return kind === "mobile" ? DEVICE_BOUND_INACTIVITY_MS : USER_INACTIVITY_MS;
+}
+
+/**
  * Tracks a last-activity timestamp on every authenticated request and destroys
- * the session once it has been idle past USER_INACTIVITY_MS, answering 401 with
+ * the session once it has been idle past its window, answering 401 with
  * code SESSION_IDLE_EXPIRED.
  *
  * Mount AFTER the session middleware and BEFORE route handlers.
@@ -367,7 +422,27 @@ export function inactivityCheck(req: Request, res: Response, next: NextFunction)
   const now = Date.now();
   const last = sess.lastUserActivity as number | undefined;
 
-  if (last && now - last > USER_INACTIVITY_MS) {
+  /*
+   * The client kind is recorded ONCE, on the session's first authenticated request,
+   * and never re-read afterwards.
+   *
+   * That ordering is the point. A header is client-controlled, so if it were
+   * consulted on every request anyone holding a stolen cookie could send
+   * `X-Pulse-Client: mobile` and award themselves the longer window. Stamped once, it
+   * is set by the real client's first call — `/api/auth/me`, immediately after login —
+   * and is thereafter a property of the session that the holder cannot change.
+   *
+   * Worth being plain about the residual: this affects only how long an ABANDONED
+   * session survives. It grants no capability. Whoever holds a live session already
+   * has everything the session can do, and moving money still needs the transaction
+   * PIN, which is never in the session.
+   */
+  if (sess.clientKind !== "mobile" && sess.clientKind !== "web") {
+    sess.clientKind = clientKindFromHeaders(req.headers);
+  }
+  const idleWindow = idleWindowFor(sess.clientKind as SessionClientKind);
+
+  if (last && now - last > idleWindow) {
     req.session.destroy(() => {
       // Both names: the customer session was renamed from connect.sid.
       res.clearCookie("pulse_user_session");

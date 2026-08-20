@@ -14,6 +14,11 @@ import {
   storeBiometricToken,
 } from '@/lib/biometricLogin';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
+import {
+  shouldClearStoredSession,
+  shouldForgetBiometricCredentialForStatus,
+  transientFailureMessage,
+} from '@/lib/authFailure';
 import { storeSigningSecret } from '@/lib/requestSigning';
 import type { User } from '@/lib/types';
 
@@ -198,7 +203,12 @@ export type BiometricLoginResult =
    * release it (cancelled, failed, or the keystore entry invalidated because the
    * device's biometric enrolment changed).
    */
-  | { type: 'unavailable' }
+  /**
+   * ...or the attempt never reached a verdict: no signal, a rate limit, a 5xx. The
+   * enrolment is deliberately KEPT in that case, so `message` explains a temporary
+   * failure rather than a withdrawn credential.
+   */
+  | { type: 'unavailable'; message?: string }
   /** The server refused the token. It has been discarded locally. */
   | { type: 'password_required'; message: string };
 
@@ -230,16 +240,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void initAuth();
   }, []);
 
+  /**
+   * Restore the session at cold start.
+   *
+   * ## What was wrong
+   *
+   * This was one `Promise.all` in a `try` with a bare `catch { await clearSession() }`,
+   * and both halves of that were bugs:
+   *
+   *   - **Any** failure signed the customer out. Opening the app with no signal, or
+   *     during an API deploy, or on a 502 from the proxy, deleted a session that was
+   *     still perfectly valid on the server. Nothing had rejected them; the request
+   *     simply had not arrived. This is the "it makes me sign in again for no
+   *     reason" report, and it is why the session must only be cleared on a 401 —
+   *     see lib/authFailure.ts.
+   *   - The two reads were a single unit, so when `/api/auth/me` failed the
+   *     biometric preference was never loaded either. That flag is what puts the
+   *     "Use biometrics" option on the lock screen, so a failed refresh also
+   *     silently turned the lock screen into password-only.
+   *
+   * The preference is now read independently and first, because it is local, cannot
+   * fail for network reasons, and is needed whether or not the profile loads.
+   */
   const initAuth = async () => {
+    const bioPref = await preferenceStore
+      .get(PREFERENCE_KEYS.biometricPreferred)
+      .catch(() => null);
+    setBiometricEnabled(bioPref === 'true');
+
     try {
-      const [me, bioPref] = await Promise.all([
-        api.get<User>('/api/auth/me'),
-        preferenceStore.get(PREFERENCE_KEYS.biometricPreferred),
-      ]);
+      const me = await api.get<User>('/api/auth/me');
       setUser(me);
-      setBiometricEnabled(bioPref === 'true');
-    } catch {
-      await clearSession();
+    } catch (err) {
+      if (shouldClearStoredSession(err)) {
+        // A real 401: the server has ended this session. Forget the cookie so the
+        // next start does not present a credential that cannot work.
+        await clearSession();
+      }
+      /*
+       * Otherwise keep the session and leave `user` null for now. The customer sees
+       * the sign-in screen for this launch — there is no profile to render without
+       * the API — but the cookie survives, so the next launch with a working
+       * connection restores them without typing anything.
+       */
     } finally {
       setIsLoading(false);
     }
@@ -374,18 +417,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (!response.ok) {
       /*
-       * The token did not work. Forget it.
+       * Forget the token only when the server actually refused it.
        *
-       * The server rotates on every redemption and revokes on any credential
-       * change, so a refusal means this copy is spent or withdrawn — keeping it
-       * would offer a biometric button that authenticates the customer and then
-       * fails, which is worse than no button. `password_required` tells the screen
-       * to stop offering quick sign-in for this session.
+       * A 401 or 403 means this copy is spent or was revoked — the server rotates on
+       * every redemption and revokes on a credential change, suspension or device
+       * mismatch — so keeping it would offer a button that authenticates the
+       * customer and then fails.
+       *
+       * This used to delete the token on EVERY non-2xx, which is the "biometric
+       * stops working later" bug: the route sits behind the auth rate limiter, so
+       * two quick taps returned 429 and permanently un-enrolled the device. A
+       * transient 500 during a deploy did the same. In both cases the credential was
+       * still valid and the customer was never told a switch had turned itself off.
+       * See lib/authFailure.ts.
        */
-      await clearBiometricToken().catch(() => {});
+      if (shouldForgetBiometricCredentialForStatus(response.status)) {
+        await clearBiometricToken().catch(() => {});
+        return {
+          type: 'password_required',
+          message: (body?.message as string) || 'Please sign in with your password.',
+        };
+      }
+      // Keep the enrolment; this attempt simply did not get through.
       return {
-        type: 'password_required',
-        message: (body?.message as string) || 'Please sign in with your password.',
+        type: 'unavailable',
+        message: (body?.message as string) || transientFailureMessage({ status: response.status }),
       };
     }
 

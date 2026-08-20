@@ -58,7 +58,7 @@ export default function SupportHomeScreen() {
         refreshing={isRefetching}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            {/* Ask PulseAssist */}
+            {/* The support chat. PulseAssist powers it; the customer chats with PulsePay Support. */}
             <TouchableOpacity
               style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
               onPress={() => router.push('/support/chat')}
@@ -70,7 +70,7 @@ export default function SupportHomeScreen() {
                   <Feather name="message-circle" size={18} color={colors.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.cardTitle, { color: colors.foreground }]}>Ask PulseAssist</Text>
+                  <Text style={[styles.cardTitle, { color: colors.foreground }]}>Chat with support</Text>
                   <Text style={[styles.chatSubtitle, { color: colors.mutedForeground }]}>
                     Get instant answers or escalate to our team
                   </Text>

@@ -47,7 +47,7 @@ export default function SupportChatScreen() {
     {
       id: 'welcome',
       role: 'assistant',
-      text: "Hi! I'm PulseAssist. Ask me anything about PulsePay and I'll do my best to help. If I can't resolve it, I'll create a support case for you.",
+      text: "Hi! You're chatting with PulsePay Support. Ask me anything about PulsePay and I'll do my best to help. If I can't resolve it, I'll create a support case for you.",
     },
   ]);
   const [input, setInput] = useState('');
@@ -164,7 +164,11 @@ export default function SupportChatScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader title="Ask PulseAssist" subtitle="Get instant answers" />
+      {/*
+        The customer-facing name is PulsePay Support. PulseAssist is the engine behind
+        it and is credited in the subtitle — it is not a product the customer talks to.
+      */}
+      <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
 
       {aiAvailable === null ? (
         // Loading AI status
@@ -176,10 +180,10 @@ export default function SupportChatScreen() {
         <View style={styles.centered}>
           <Feather name="alert-circle" size={40} color={colors.mutedForeground} />
           <Text style={[styles.unavailableTitle, { color: colors.foreground }]}>
-            PulseAssist is unavailable
+            Support chat is unavailable
           </Text>
           <Text style={[styles.unavailableText, { color: colors.mutedForeground }]}>
-            Our AI assistant is not configured right now. Please report your issue directly from the support page.
+            Chat is not available right now. Please report your issue from the support page and our team will pick it up.
           </Text>
           <TouchableOpacity
             onPress={() => router.back()}

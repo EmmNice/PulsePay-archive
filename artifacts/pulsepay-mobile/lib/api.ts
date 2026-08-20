@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
+import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 
 export const API_BASE =
   process.env.EXPO_PUBLIC_API_URL || 'https://pulsepay.com.ng';
@@ -66,7 +67,10 @@ export async function getOrCreateDeviceId(): Promise<string> {
 }
 
 export async function getStoredSession(): Promise<string | null> {
-  return storage.get(COOKIE_KEY);
+  const stored = await storage.get(COOKIE_KEY);
+  // A value written by a build that used a name the server no longer accepts would
+  // look like a live session and authenticate nobody.
+  return isKnownSessionCookie(stored) ? stored : null;
 }
 
 export async function clearSession(): Promise<void> {
@@ -77,9 +81,21 @@ async function persistCookieFromResponse(headers: Headers): Promise<void> {
   const setCookie =
     headers.get('set-cookie') || headers.get('Set-Cookie') || '';
   if (!setCookie) return;
-  const match = setCookie.match(/connect\.sid=([^;,\s]+)/);
-  if (match) {
-    await storage.set(COOKIE_KEY, `connect.sid=${match[1]}`);
+  /*
+   * The name is not `connect.sid`.
+   *
+   * This looked for the express-session default; the server renamed the customer
+   * session to `pulse_user_session` so that admin capability could move onto a
+   * separate, path-scoped cookie. The regex therefore stopped matching, nothing was
+   * ever written, and `apiFetch` below never sent a `Cookie` header — so the app
+   * depended entirely on the platform cookie jar, which does not reliably survive
+   * process death or an app update. That is the "it signs me out for no reason" bug.
+   *
+   * See lib/sessionCookie.ts, where the extraction is pure and tested.
+   */
+  const cookie = extractSessionCookie(setCookie);
+  if (cookie) {
+    await storage.set(COOKIE_KEY, cookie);
   }
 }
 
@@ -177,6 +193,23 @@ export async function apiFetch(
    * not a credential — it identifies hardware and is not secret — so a missing one
    * must never be the reason a customer cannot see their balance.
    */
+  /*
+   * Say which client this is.
+   *
+   * The server gives a session on a handset a longer idle window than one in a
+   * browser, because on a handset the lock is enforced by the OS and the session
+   * cookie lives in the Keychain/Keystore — see `clientKindFromHeaders` and
+   * `DEVICE_BOUND_INACTIVITY_MS` in the api-server's security.ts. Without this header
+   * the app is indistinguishable from a browser and gets the 24-hour window, which is
+   * what made customers sign in again every day.
+   *
+   * The server records it once, on the session's first authenticated request, and
+   * ignores it afterwards, so it cannot be used to extend a session later.
+   */
+  if (!headers['X-Pulse-Client']) {
+    headers['X-Pulse-Client'] = `mobile-${Platform.OS}`;
+  }
+
   if (!headers['X-Device-Id']) {
     try {
       headers['X-Device-Id'] = await getOrCreateDeviceId();

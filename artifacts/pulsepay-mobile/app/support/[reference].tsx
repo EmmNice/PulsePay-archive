@@ -353,7 +353,7 @@ export default function TicketDetailScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.cardHeading, { color: colors.foreground }]}>Need help with this case?</Text>
                 <Text style={[styles.assistSub, { color: colors.mutedForeground }]}>
-                  PulseAssist has already read your report{ticket.transaction ? ' and the transaction' : ''}.
+                  PulsePay Support has already read your report{ticket.transaction ? ' and the transaction' : ''}.
                 </Text>
               </View>
             </View>
@@ -371,7 +371,7 @@ export default function TicketDetailScreen() {
                 />
                 <View style={styles.resolutionActions}>
                   <Button
-                    title="Ask PulseAssist"
+                    title="Ask PulsePay Support"
                     size="sm"
                     onPress={() => askAssistant.mutate()}
                     loading={askAssistant.isPending}

@@ -214,7 +214,9 @@ describe("AIService.askGeneralAssistant", () => {
 
     expect(result.degraded).toBe(false);
     expect(result.reply).toContain("₦10");
-    expect(stub.lastRequest?.systemPrompt).toContain("PulseAssist");
+    // The assistant identifies as PulsePay Support. PulseAssist is the engine name and
+    // is deliberately forbidden in replies — see the prompt.
+    expect(stub.lastRequest?.systemPrompt).toContain("PulsePay Support");
     expect(stub.lastRequest?.messages).toEqual([
       { role: "user", text: "What are transfer fees?" },
     ]);

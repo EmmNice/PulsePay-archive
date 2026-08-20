@@ -87,7 +87,20 @@ export function resolveSessionSecret(): string {
 }
 
 export function getSession() {
-  const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+  /*
+   * 30 days, matching ABSOLUTE_SESSION_LIFETIME_MS in sessionLifetime.ts.
+   *
+   * It was one week. With `rolling: true` a customer who opens the app most days
+   * never noticed, but anyone who left it alone for eight days was signed out by the
+   * cookie expiring — not by any security rule, just by a number shorter than the one
+   * that actually bounds a session. Two limits for the same thing, and the tighter one
+   * was the accidental one.
+   *
+   * The real boundaries are elsewhere and unchanged: `enforceAbsoluteSessionLifetime`
+   * ends every session at 30 days whatever it does, `inactivityCheck` ends an idle one
+   * sooner (24 hours in a browser), and money needs the transaction PIN regardless.
+   */
+  const sessionTtl = 30 * 24 * 60 * 60 * 1000; // 30 days — the absolute session cap
   const pgStore = connectPg(session);
   // Reuse the single shared pg pool from db.ts instead of creating a second
   // pool. Two pools hitting the same Neon database caused connection exhaustion

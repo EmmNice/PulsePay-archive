@@ -96,7 +96,7 @@ export default function TicketDetail() {
       }
     },
     onError: (e) =>
-      toast({ title: "PulseAssist unavailable", description: toUserMessage(e, "support"), variant: "destructive" }),
+      toast({ title: "Support chat unavailable", description: toUserMessage(e, "support"), variant: "destructive" }),
   });
 
   const requestHuman = useMutation({
@@ -362,7 +362,7 @@ export default function TicketDetail() {
                     <p
                       className={`mt-1 text-micro ${mine ? "text-primary-foreground/70" : "text-muted-foreground"}`}
                     >
-                      {m.author === "ai" ? "PulseAssist" : mine ? "You" : m.authorName} ·{" "}
+                      {m.author === "ai" ? "PulsePay Support" : mine ? "You" : m.authorName} ·{" "}
                       {format(new Date(m.createdAt), "d MMM, h:mm a")}
                     </p>
                   </div>

@@ -340,7 +340,9 @@ function TicketWorkspace({
                 >
                   <div className="mb-1 flex items-center gap-2">
                     <span className="text-xs font-semibold text-foreground">
-                      {m.authorType === "ai" ? "PulseAssist" : m.authorName}
+                      {/* Same byline the customer sees; the "AI assisted" badge above
+                          is what tells an agent the message was machine-written. */}
+                      {m.authorType === "ai" ? "PulsePay Support" : m.authorName}
                     </span>
                     {m.isInternalNote && (
                       <span className="inline-flex items-center gap-1 text-micro font-medium text-warning">

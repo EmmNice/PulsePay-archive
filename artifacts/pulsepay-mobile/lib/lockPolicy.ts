@@ -117,6 +117,31 @@ export function isLockMode(value: unknown): value is LockMode {
   return typeof value === "string" && (LOCK_MODES as readonly string[]).includes(value);
 }
 
+/**
+ * How often the foreground idle check runs.
+ *
+ * It was 15 seconds, which made the shortest offered timeout — "After 1 minute" —
+ * fire anywhere between 60 and 75 seconds. That is a quarter of the chosen duration
+ * of slack on the setting a customer is most likely to be testing, and "I set one
+ * minute and it didn't lock" is exactly how it reads.
+ *
+ * Five seconds bounds the error at 8% of the shortest timeout. It is a wall-clock
+ * comparison, not a countdown, so the interval frequency costs nothing but the
+ * comparison itself — and it only runs while the app is in the foreground.
+ */
+export const IDLE_CHECK_INTERVAL_MS = 5_000;
+
+/**
+ * How long after the chosen delay the lock should have engaged, worst case.
+ *
+ * Exposed so a test can assert the guarantee rather than the implementation detail:
+ * whatever the tick, a mode's lock must land inside its delay plus one interval.
+ */
+export function idleLockDeadline(mode: LockMode): number | null {
+  const delay = idleLockDelayFor(mode);
+  return delay === null ? null : delay + IDLE_CHECK_INTERVAL_MS;
+}
+
 /** How long the app may sit in the background before it locks. `null` = never. */
 export function lockDelayFor(mode: LockMode): number | null {
   return MODE_DELAY_MS[mode];

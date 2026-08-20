@@ -77,8 +77,11 @@ describe('computeProgress', () => {
 });
 
 describe('messageAuthorLabel', () => {
-  it('labels ai as PulseAssist and customer as You', () => {
-    expect(messageAuthorLabel('ai', 'Bot')).toBe('PulseAssist');
+  it('labels ai as PulsePay Support and customer as You', () => {
+    // Renamed deliberately: PulseAssist is the engine credited in "Powered by
+    // PulseAssist", not a second brand for the customer to learn.
+    expect(messageAuthorLabel('ai', 'Bot')).toBe('PulsePay Support');
+    expect(messageAuthorLabel('ai', 'Bot')).not.toContain('PulseAssist');
     expect(messageAuthorLabel('customer', 'Ada')).toBe('You');
   });
   it('uses the author name for agents', () => {
