@@ -31,6 +31,8 @@ import { PinScreen } from "@/features/security/PinScreen";
 import { BiometricScreen, isBiometricEnabled } from "@/features/security/BiometricScreen";
 import { AppLockSettingsScreen, lockModeSummary } from "@/features/security/AppLockScreen";
 import { ChangePasswordForm } from "@/features/security/ChangePasswordForm";
+import { PasskeyScreen } from "@/features/security/PasskeyScreen";
+import { isWebauthnSupported } from "@/lib/webauthn";
 
 /**
  * Security centre.
@@ -55,7 +57,7 @@ import { ChangePasswordForm } from "@/features/security/ChangePasswordForm";
  * app-lock gate, and are labelled honestly about that scope.
  */
 
-type SecurityScreen = "main" | "pin" | "biometric" | "app-lock";
+type SecurityScreen = "main" | "pin" | "biometric" | "app-lock" | "passkey";
 
 type SessionRow = {
   id: number;
@@ -175,6 +177,7 @@ export default function SecurityCenter() {
   if (screen === "pin") return <PinScreen onBack={() => setScreen("main")} user={user} />;
   if (screen === "biometric") return <BiometricScreen onBack={() => setScreen("main")} />;
   if (screen === "app-lock") return <AppLockSettingsScreen onBack={() => setScreen("main")} />;
+  if (screen === "passkey") return <PasskeyScreen onBack={() => setScreen("main")} />;
 
   return (
     <Layout title="Security centre">
@@ -326,6 +329,36 @@ export default function SecurityCenter() {
                 </span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
+
+              {/*
+                Passkey step-up for the transaction PIN — the WEB equivalent
+                of the mobile Face ID/fingerprint row above. Deliberately its
+                own row rather than folded into "Biometric login": that one
+                is a stored PREFERENCE with no effect on web (see
+                BiometricScreen); this one is a real credential the customer
+                registers here, on THIS browser, to skip typing the PIN on
+                transfers, card funding, card reveal and card termination.
+                Hidden entirely when the browser has no WebAuthn support —
+                offering a row that cannot work is worse than not showing it.
+              */}
+              {isWebauthnSupported() && (
+                <button
+                  onClick={() => setScreen("passkey")}
+                  className="flex w-full items-center gap-3.5 px-card py-3.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  data-testid="row-passkey"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground" aria-hidden="true">
+                    <KeyRound className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-body-strong text-foreground">Passkey for payments</span>
+                    <span className="mt-0.5 block text-label text-muted-foreground">
+                      Skip typing your transaction PIN on this browser
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
+              )}
 
               {/*
                 Face verification — status only, deliberately not a control.

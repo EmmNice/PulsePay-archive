@@ -141,6 +141,18 @@ export const SECRET_USER_FIELDS = [
   "txnBiometricTokenHash",
   "txnBiometricTokenDeviceId",
   /*
+   * WebAuthn public key (see webauthn.ts).
+   *
+   * Not a secret in the traditional sense — a public key is meant to be
+   * public — but there is no legitimate reason a client needs it back from
+   * the server: verification happens server-side against the stored copy, and
+   * shipping it to the browser would be the raw material for a spoofed
+   * assertion in a client sophisticated enough to fabricate one. Denied for
+   * the same reason `boundDeviceId` and the device-id columns above are: it
+   * is an input to a security decision, not a display value.
+   */
+  "webauthnPublicKey",
+  /*
    * HMAC request-signing secret (see requestSigning.ts).
    *
    * `reqSigningSecretEncrypted` is the AES-256-GCM ciphertext of the actual
@@ -158,6 +170,22 @@ export const SECRET_USER_FIELDS = [
    */
   "reqSigningSecretEncrypted",
   "reqSigningSecretDeviceId",
+  /*
+   * WebAuthn credential id (see webauthn.ts).
+   *
+   * The lookup key `verifyAuthenticationResponse` uses to find which stored
+   * credential an assertion claims to be from. Disclosing it does not hand
+   * over the private key — that never leaves the authenticator — but it is
+   * half of what identifies the credential, and a client has no legitimate
+   * need to read it back.
+   */
+  "webauthnCredentialId",
+  /*
+   * Signature counter — an input to clone detection, not a display value.
+   * Disclosing it would tell a would-be forger what counter value their
+   * fabricated assertion needs to exceed.
+   */
+  "webauthnCounter",
 ] as const;
 
 /**
@@ -208,6 +236,15 @@ export const NON_SECRET_SENSITIVE_LOOKING = [
    * matching device id (denied above).
    */
   "reqSigningSecretIssuedAt",
+  /*
+   * WebAuthn metadata — safe, for the same reason the biometric timestamp
+   * pair above is. A registration date and a device label ("Windows Hello",
+   * "Chrome profile") are exactly what a security settings screen has to show
+   * about a credential the customer registered; neither helps forge an
+   * assertion, which needs the private key that never left the authenticator.
+   */
+  "webauthnDeviceLabel",
+  "webauthnRegisteredAt",
 ] as const;
 
 export function toSafeUser<T extends Record<string, any>>(user: T): Record<string, any> {

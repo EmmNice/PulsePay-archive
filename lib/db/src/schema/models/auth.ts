@@ -381,6 +381,27 @@ export const users = pgTable("users", {
   reqSigningSecretDeviceId: text("req_signing_secret_device_id"),
   /** When the current secret was issued — rotates every time the device (re)binds. */
   reqSigningSecretIssuedAt: timestamp("req_signing_secret_issued_at"),
+  // ── WebAuthn / Passkey authorisation for the TRANSACTION PIN (web) ───────
+  //
+  // The web equivalent of the mobile txnBiometricToken* columns above and
+  // biometricPin.ts's design: a SEPARATE credential from anything that signs
+  // the customer IN, used only to authorise a money-moving action, on the same
+  // terms as a biometric grant — scoped, single-use, checked after the
+  // lockout, never a bypass of the transaction PIN itself.
+  //
+  // See api-server/src/webauthn.ts. One credential per user for the simple
+  // case; re-registering replaces the previous one — mirroring the
+  // "one bound device" model the CBN rule already applies to mobile, rather
+  // than introducing a second, looser model for web.
+  /** Base64url credential ID from the authenticator. The public key's lookup key. */
+  webauthnCredentialId: text("webauthn_credential_id"),
+  /** COSE public key, base64url — used to verify an assertion. Not a secret; safe at rest. */
+  webauthnPublicKey: text("webauthn_public_key"),
+  /** Signature counter, for clone detection — see webauthn.ts. */
+  webauthnCounter: integer("webauthn_counter").default(0),
+  /** Browser/OS's own name for the authenticator, shown on the security screen ("Windows Hello", "Chrome profile"). */
+  webauthnDeviceLabel: text("webauthn_device_label"),
+  webauthnRegisteredAt: timestamp("webauthn_registered_at"),
   /** Consecutive failed facial checks, for its own brute-force ceiling. */
   facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
   facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),

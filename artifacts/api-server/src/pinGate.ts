@@ -51,6 +51,7 @@ import { db } from "./db.js";
 import { sendEmail, accountLockedEmailHtml } from "./email.js";
 import { checkLockout, verifyTransferPin } from "./pin.js";
 import { consumeTxnBiometricGrant, type TxnBiometricScope } from "./biometricPin.js";
+import { consumeWebauthnGrant, type WebauthnScope } from "./webauthn.js";
 
 export interface PinGateRejection {
   status: number;
@@ -98,6 +99,18 @@ export interface PinGateOptions {
    * biometrics enabled, which is most of them.
    */
   biometricAuthorized?: boolean;
+  /**
+   * The web equivalent: this request proved a WebAuthn/passkey grant, from
+   * `consumeWebauthnAuthorization` (see webauthn.ts). Same rules as
+   * `biometricAuthorized` — MUST come from a consumed grant, never a client
+   * literal, and is checked at the identical point in the sequence below for
+   * the identical reason. Kept as a separate field rather than folding into
+   * `biometricAuthorized` because the two are verified through entirely
+   * different mechanisms (a device secret vs a WebAuthn assertion) and a bug
+   * that conflated them would be harder to reason about than two named,
+   * independently-testable options.
+   */
+  webauthnAuthorized?: boolean;
 }
 
 /**
@@ -180,6 +193,9 @@ export async function checkPinForDebit(
    * did nothing to earn.
    */
   if (opts.biometricAuthorized === true) return { ok: true };
+  // Same point, same reasoning, for a web passkey grant instead of a mobile
+  // biometric one.
+  if (opts.webauthnAuthorized === true) return { ok: true };
 
   // 4. A PIN exists but none was supplied.
   const pin = typeof submittedPin === "string" ? submittedPin.trim() : "";
@@ -273,6 +289,23 @@ export function consumeBiometricAuthorization(req: any, scope: TxnBiometricScope
 }
 
 /**
+ * The web equivalent of `consumeBiometricAuthorization`: turns a WebAuthn
+ * grant nonce on the request into the boolean `checkPinForDebit` takes.
+ *
+ * Reads `req.body.webauthnAuthorization` rather than `biometricAuthorization`
+ * — a deliberately different field name, so a client cannot get the wrong
+ * grant type consumed by accident and so the two mechanisms are visibly
+ * distinct in every request log and every test.
+ */
+export function consumeWebauthnAuthorization(req: any, scope: WebauthnScope): boolean {
+  const nonce = req?.body?.webauthnAuthorization;
+  if (typeof nonce !== "string" || nonce.trim() === "") return false;
+
+  const result = consumeWebauthnGrant(req?.session, nonce, scope);
+  return result.ok;
+}
+
+/**
  * Tell the customer their account was locked.
  *
  * Best-effort and deliberately not awaited by the caller's decision: a mail
@@ -322,8 +355,16 @@ export function requirePinForDebit(
       res.status(401).json({ message: "Unauthorized" });
       return;
     }
+    /*
+     * Both platforms hit this same route, so both grant types are checked
+     * here. `scope`'s string values are identical between
+     * `TxnBiometricScope` (mobile) and `WebauthnScope` (web) by design — see
+     * webauthn.ts's note on why the two unions are declared separately rather
+     * than shared, despite matching today.
+     */
     const outcome = await checkPinForDebit(userId, req.body?.pin, {
       biometricAuthorized: consumeBiometricAuthorization(req, scope),
+      webauthnAuthorized: consumeWebauthnAuthorization(req, scope as unknown as WebauthnScope),
     });
     if (!outcome.ok) {
       res.status(outcome.status).json(outcome.body);

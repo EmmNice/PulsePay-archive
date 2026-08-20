@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Lock, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { AccountLockedModal } from "./AccountLockedModal";
 import { cn } from "@/lib/utils";
+import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
+import type { WebauthnScope } from "@/lib/webauthn";
 
 interface PinVerifyModalProps {
   open: boolean;
@@ -17,6 +19,19 @@ interface PinVerifyModalProps {
   pinError?: string | null;
   lockedUntil?: string | null;
   isLocked?: boolean;
+  /**
+   * Which action this authorises, for passkey step-up. When set, a passkey
+   * assertion is attempted automatically before the PIN grid is usable — see
+   * `useWebauthnStepUp`. Omitted entirely means this modal behaves exactly as
+   * it did before this feature existed: PIN entry only.
+   */
+  webauthnScope?: WebauthnScope;
+  /**
+   * Called with the grant nonce on a successful passkey step-up, INSTEAD of
+   * `onVerified`. The caller sends this nonce as `webauthnAuthorization`
+   * alongside the same request it would otherwise send `pin` on.
+   */
+  onWebauthnAuthorized?: (nonce: string) => void;
 }
 
 function PinInput({
@@ -100,6 +115,8 @@ export function PinVerifyModal({
   pinError,
   lockedUntil,
   isLocked,
+  webauthnScope,
+  onWebauthnAuthorized,
 }: PinVerifyModalProps) {
   const [, navigate] = useLocation();
   const [pin, setPin] = useState("");
@@ -148,6 +165,21 @@ export function PinVerifyModal({
           </div>
 
           <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
+            {/*
+              Passkey step-up. "unavailable" renders nothing (via
+              WebauthnStepUpChrome), so a customer who never registered a
+              passkey sees exactly the PIN grid this modal always had.
+            */}
+            {webauthnScope && (
+              <div className="-mb-1">
+                <WebauthnStepUpChrome
+                  scope={webauthnScope}
+                  enabled={open}
+                  onAuthorized={onWebauthnAuthorized ?? (() => {})}
+                />
+              </div>
+            )}
+
             <p className="text-center text-sm text-muted-foreground">
               Enter your 4-digit Transfer PIN to confirm
             </p>

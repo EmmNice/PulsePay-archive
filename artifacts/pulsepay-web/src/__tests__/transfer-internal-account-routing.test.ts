@@ -87,10 +87,18 @@ describe("the safety net for a request that still reaches the server as external
 
 describe("the internal transfer flow itself is untouched by this change", () => {
   it("still submits toUserId, resolved from the server, never a bank code", () => {
-    const handlePinVerified = SOURCE.slice(
-      SOURCE.indexOf("function handlePinVerified"),
-      SOURCE.indexOf("function handlePinVerified") + 800,
+    /*
+     * Renamed from `handlePinVerified` to `submitTransfer` when passkey
+     * step-up was added: the function now accepts EITHER a typed PIN or a
+     * WebAuthn grant nonce (mirroring mobile's PinStepUp), so a name that
+     * said "PIN verified" no longer described what it does. The property
+     * this test asserts — toUserId comes from the server's own resolution,
+     * never a placeholder bank code — is unchanged.
+     */
+    const submitTransfer = SOURCE.slice(
+      SOURCE.indexOf("function submitTransfer"),
+      SOURCE.indexOf("function submitTransfer") + 800,
     );
-    expect(handlePinVerified).toContain("toUserId: resolvedUser!.userId");
+    expect(submitTransfer).toContain("toUserId: resolvedUser!.userId");
   });
 });

@@ -32,6 +32,7 @@ import { db } from "./db.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 import { revokeBiometricToken } from "./biometricAuth.js";
 import { revokeTxnBiometricToken } from "./biometricPin.js";
+import { revokeWebauthnCredential } from "./webauthn.js";
 
 /**
  * How long outgoing transfers are held.
@@ -230,6 +231,22 @@ export async function applyTransferHold(
     console.error(
       `[TransferHold] Failed to revoke biometric PIN authorisation for ${userId} after ${reason} — ` +
         "Face ID may still authorise payments on a previously enrolled device:",
+      err,
+    );
+  });
+
+  /*
+   * And the web equivalent: the registered passkey, if any.
+   *
+   * Same reasoning as the two biometric revocations above, applied to the web
+   * platform's own shortcut to the transaction PIN. A PIN reset/change must
+   * mean "nothing can spend from this wallet until the NEW PIN is proven" on
+   * every platform, not just mobile.
+   */
+  await revokeWebauthnCredential(userId, now).catch((err) => {
+    console.error(
+      `[TransferHold] Failed to revoke WebAuthn credential for ${userId} after ${reason} — ` +
+        "a registered passkey may still authorise payments on the web:",
       err,
     );
   });

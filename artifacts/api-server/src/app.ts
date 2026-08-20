@@ -35,6 +35,7 @@ import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
 import { runTxnBiometricMigration } from "./migrate_txn_biometric";
 import { runRequestSigningMigration } from "./migrate_request_signing";
+import { runWebauthnMigration } from "./migrate_webauthn";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -612,6 +613,23 @@ app.use("/api/", generalApiLimiter);
       "Request-signing migration FAILED — HMAC request signing will be unavailable; " +
         "money-moving endpoints remain protected by the transaction PIN, session " +
         "authentication and idempotency as before",
+    );
+  }
+  try {
+    /*
+     * WebAuthn/Passkey columns — see webauthn.ts.
+     *
+     * Not fatal: this is the web equivalent of the mobile biometric-PIN
+     * shortcut, not a replacement for the transaction PIN itself. With these
+     * columns missing, no account can register a passkey, every step-up on web
+     * falls back to the PIN pad, and nothing about money movement is affected.
+     */
+    await runWebauthnMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "WebAuthn migration FAILED — passkey step-up will be unavailable on web; " +
+        "the transaction PIN remains the money-out gate as before",
     );
   }
   try {

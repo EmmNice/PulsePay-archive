@@ -211,6 +211,19 @@ export type SecurityEventType =
   /* The customer turned biometric approval off, or a PIN change revoked it. */
   | "txn_biometric_revoked"
   /*
+   * ── WebAuthn/Passkey step-up for the TRANSACTION PIN, on web ────────────────
+   *
+   * The web equivalent of the txn_biometric_* events above — see webauthn.ts.
+   */
+  /* A passkey was registered (or re-registered, replacing the previous one). */
+  | "webauthn_registered"
+  /* A presented assertion or grant nonce was refused. */
+  | "webauthn_refused"
+  /* A WebAuthn grant was minted for a specific action, after a verified assertion. */
+  | "webauthn_authorized"
+  /* The customer turned passkey step-up off, or a PIN change revoked it. */
+  | "webauthn_revoked"
+  /*
    * A money-moving request carried a signature that did not verify against the
    * account's enrolled device secret — wrong device, stale timestamp, or the
    * signature itself did not match. See requestSigning.ts. Never fired for an
@@ -329,6 +342,16 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * legitimate device never presents another device's secret.
    */
   request_signature_rejected: "low",
+  /*
+   * WebAuthn/Passkey step-up (see webauthn.ts) — the web equivalent of the
+   * txn_biometric_* events above. Same severities, same reasoning: enrolling
+   * and revoking change what can move money without the PIN, so "medium";
+   * routine grants and their refusals are "low" by default.
+   */
+  webauthn_registered: "medium",
+  webauthn_refused: "low",
+  webauthn_authorized: "low",
+  webauthn_revoked: "medium",
   device_step_up_required: "medium",
   device_recognised: "low",
   transfer_hold_applied: "medium",

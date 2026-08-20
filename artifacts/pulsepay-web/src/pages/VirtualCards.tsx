@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
 import { PinConfirmSheet } from "@/components/PinConfirmSheet";
+import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
@@ -816,8 +817,19 @@ export default function VirtualCards() {
    * two-stage confirmation in the UI. It is never a one-tap action.
    */
   const terminateMutation = useMutation({
-    mutationFn: ({ cardId, transferPin }: { cardId: string; transferPin?: string }) =>
-      apiRequest("DELETE", `/api/cards/${cardId}`, transferPin ? { transferPin } : {}).then((r) => r.json()),
+    mutationFn: ({
+      cardId,
+      transferPin,
+      webauthnAuthorization,
+    }: {
+      cardId: string;
+      transferPin?: string;
+      webauthnAuthorization?: string;
+    }) =>
+      apiRequest("DELETE", `/api/cards/${cardId}`, {
+        ...(transferPin ? { transferPin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      }).then((r) => r.json()),
     onSuccess: () => {
       invalidate();
       toast({
@@ -848,11 +860,26 @@ export default function VirtualCards() {
   });
 
   const fundMutation = useMutation({
-    mutationFn: ({ cardId, amount, expectedUsd, pin }: { cardId: string; amount: number; expectedUsd?: number; pin: string }) =>
+    mutationFn: ({
+      cardId,
+      amount,
+      expectedUsd,
+      pin,
+      webauthnAuthorization,
+    }: {
+      cardId: string;
+      amount: number;
+      expectedUsd?: number;
+      pin?: string;
+      webauthnAuthorization?: string;
+    }) =>
       apiRequest("POST", `/api/cards/${cardId}/fund`, {
         amountNgn: amount,
         /*
-         * The transaction PIN, sent WITH the debit.
+         * The transaction PIN, sent WITH the debit — or a passkey grant nonce
+         * as an alternative (see PinConfirmSheet's `webauthnScope`). The
+         * server's `requirePinForDebit` accepts either through
+         * `checkPinForDebit`.
          *
          * This was missing entirely, and its absence broke funding for every
          * customer who had a PIN: the route is wrapped in `requirePinForDebit`,
@@ -864,7 +891,8 @@ export default function VirtualCards() {
          * Sending it here means the server verifies it exactly once, as part of
          * the operation it authorises, so one attempt is spent per real attempt.
          */
-        pin,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
         /*
          * What we showed the customer.
          *
@@ -1018,7 +1046,12 @@ export default function VirtualCards() {
    * a client-side check would prove nothing and, as the old flow showed, silently
    * diverge from what the server actually requires.
    */
-  const submitPin = async (pin: string) => {
+  /**
+   * Authorised by EITHER a typed PIN or a passkey grant nonce — mirroring
+   * mobile's `card-detail.tsx` handlers, which accept the identical either/or
+   * from `PinStepUp`.
+   */
+  const submitPin = async (pin?: string, webauthnAuthorization?: string) => {
     if (!pinAction) return;
     setPinError(null);
 
@@ -1027,7 +1060,8 @@ export default function VirtualCards() {
         cardId: pinAction.card.cardId,
         amount: pinAction.amountNgn,
         expectedUsd: pinAction.expectedUsd,
-        pin,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
       });
       return;
     }
@@ -1038,7 +1072,10 @@ export default function VirtualCards() {
       const r = await fetch(`${API_BASE}/api/cards/${pinAction.card.cardId}/reveal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({
+          ...(pin ? { pin } : {}),
+          ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+        }),
         credentials: "include",
       });
       const data = await r.json().catch(() => ({}));
@@ -1087,8 +1124,10 @@ export default function VirtualCards() {
       confirming={pinAction?.kind === "fund" ? fundMutation.isPending : revealLoading}
       error={pinError}
       attemptsLeft={pinAttemptsLeft}
-      onConfirm={submitPin}
+      onConfirm={(pin) => submitPin(pin)}
       onCancel={closePinPrompt}
+      webauthnScope={pinAction?.kind === "fund" ? "card_fund" : "card_reveal"}
+      onWebauthnAuthorized={(nonce) => submitPin(undefined, nonce)}
     />
   );
 
@@ -2105,19 +2144,37 @@ export default function VirtualCards() {
                   </div>
 
                   {hasPin && (
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-foreground">Transaction PIN</label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={terminatePin}
-                        onChange={(e) => setTerminatePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                        placeholder="••••"
-                        className="w-full h-11 rounded-xl border border-border bg-background px-4 text-center tracking-[0.5em] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
-                        data-testid="input-terminate-pin"
+                    <>
+                      {/*
+                        Passkey step-up, attempted automatically once this
+                        confirmation is actually open — `enabled` is gated on
+                        `deleteConfirm` for the identical reason
+                        PinConfirmSheet gates on `open`: this whole card
+                        detail sheet mounts well before the customer taps
+                        "Terminate", and without the gate the OS prompt would
+                        fire on mount, not on intent.
+                      */}
+                      <WebauthnStepUpChrome
+                        scope="card_terminate"
+                        enabled={deleteConfirm}
+                        onAuthorized={(nonce) =>
+                          terminateMutation.mutate({ cardId: card.cardId, webauthnAuthorization: nonce })
+                        }
                       />
-                    </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-foreground">Transaction PIN</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={terminatePin}
+                          onChange={(e) => setTerminatePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                          placeholder="••••"
+                          className="w-full h-11 rounded-xl border border-border bg-background px-4 text-center tracking-[0.5em] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
+                          data-testid="input-terminate-pin"
+                        />
+                      </div>
+                    </>
                   )}
 
                   <div className="flex gap-2">

@@ -30,7 +30,11 @@ function routeBlock(startMarker: string, maxLength = 4000): string {
 }
 
 describe("POST /api/transfers/external", () => {
-  const block = routeBlock('app.post("/api/transfers/external"');
+  // Widened from 4000: middleware added to this route's registration since
+  // this test was written (HMAC request-signing, WebAuthn/biometric grant
+  // consumption) pushed `getOrCreateWallet`'s call site further into the
+  // handler body without changing the property this test asserts.
+  const block = routeBlock('app.post("/api/transfers/external"', 6000);
 
   it("checks our own account mapping before doing anything else with the request body", () => {
     const ownershipCheckIdx = block.indexOf("getVirtualAccountByNumber");

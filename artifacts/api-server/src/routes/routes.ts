@@ -27,7 +27,7 @@ import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization } from "../pinGate";
+import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
@@ -5457,6 +5457,7 @@ export async function registerRoutes(
       // configured PIN moved money with no verification at all.
       const intPinGate = await checkPinForDebit(senderId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
       });
       if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
       // Satisfies the idle step-up check on the retry — see requireRecentActivity.
@@ -5842,6 +5843,7 @@ export async function registerRoutes(
       // wrong-PIN check sat unreachable. See the docblock in pinGate.ts.
       const extPinGate = await checkPinForDebit(userId, req.body?.pin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
       });
       if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
       // Satisfies the idle step-up check on the retry — see requireRecentActivity.
@@ -6911,6 +6913,7 @@ export async function registerRoutes(
       const terminatePin = req.body?.transferPin ?? req.body?.pin;
       const termPinGate = await checkPinForDebit(userId, terminatePin, {
         biometricAuthorized: consumeBiometricAuthorization(req, "card_terminate"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "card_terminate"),
       });
       if (!termPinGate.ok) {
         if (termPinGate.body.code === "WRONG_PIN") {

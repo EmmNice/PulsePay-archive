@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, ShieldCheck, X } from "lucide-react";
+import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
+import type { WebauthnScope } from "@/lib/webauthn";
 
 /**
  * A transaction-PIN prompt that COLLECTS the PIN and hands it back.
@@ -47,6 +49,8 @@ export function PinConfirmSheet({
   attemptsLeft,
   onConfirm,
   onCancel,
+  webauthnScope,
+  onWebauthnAuthorized,
 }: {
   open: boolean;
   title?: string;
@@ -60,6 +64,13 @@ export function PinConfirmSheet({
   attemptsLeft?: number | null;
   onConfirm: (pin: string) => void;
   onCancel: () => void;
+  /**
+   * Which action this authorises, for passkey step-up. Mirrors `PinVerifyModal`
+   * — see its docblock. Omitted means keypad-only, exactly as before.
+   */
+  webauthnScope?: WebauthnScope;
+  /** Called with the grant nonce on a successful passkey step-up, INSTEAD of `onConfirm`. */
+  onWebauthnAuthorized?: (nonce: string) => void;
 }) {
   const [digits, setDigits] = useState<string[]>([]);
 
@@ -115,6 +126,19 @@ export function PinConfirmSheet({
         <h2 className="text-base font-bold text-foreground">{title}</h2>
         <p className="text-sm text-muted-foreground mt-1">{summary}</p>
         {note && <p className="text-xs text-muted-foreground mt-2">{note}</p>}
+
+        {/*
+          Passkey step-up. `enabled: open` — this component is declared once
+          by its caller and rendered unconditionally with only `open`
+          toggling, so gating the automatic attempt on it is what stops the
+          OS-level prompt firing the instant the PARENT PAGE mounts rather
+          than when this sheet actually opens.
+        */}
+        {webauthnScope && (
+          <div className="mt-4">
+            <WebauthnStepUpChrome scope={webauthnScope} enabled={open} onAuthorized={onWebauthnAuthorized ?? (() => {})} />
+          </div>
+        )}
 
         <div className="flex justify-center gap-4 my-6">
           {[0, 1, 2, 3].map((i) => (

@@ -626,7 +626,12 @@ export default function Transfer() {
     }
   }
 
-  function handlePinVerified(pin: string) {
+  /**
+   * Submit the transfer, authorised by EITHER a typed PIN or a passkey grant
+   * nonce — mirroring mobile's `send-internal.tsx` / `send-external.tsx`
+   * handlers, which accept the identical either/or from `PinStepUp`.
+   */
+  function submitTransfer(pin?: string, webauthnAuthorization?: string) {
     setStep("processing");
     if (transferType === "internal") {
       internalTransferMutation.mutate({
@@ -634,7 +639,8 @@ export default function Transfer() {
         amount: parseFloat(internalAmount),
         note: internalNote,
         type: "internal",
-        pin,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
       });
     } else {
       externalTransferMutation.mutate({
@@ -645,7 +651,8 @@ export default function Transfer() {
         amount: parseFloat(externalAmount),
         narration,
         type: "external",
-        pin,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
       });
     }
   }
@@ -1420,7 +1427,9 @@ export default function Transfer() {
           onClose={() => { setStep("review"); setPinError(null); }}
           pinError={pinError}
           attemptsLeft={pinAttemptsLeft}
-          onVerified={handlePinVerified}
+          onVerified={(pin) => submitTransfer(pin)}
+          webauthnScope="transfer"
+          onWebauthnAuthorized={(nonce) => submitTransfer(undefined, nonce)}
           loading={internalTransferMutation.isPending || externalTransferMutation.isPending}
         />
       )}

@@ -32,6 +32,17 @@ import {
   TXN_BIOMETRIC_GRANT_TTL_MS,
 } from "./biometricPin";
 import { checkPinForDebit } from "./pinGate";
+import {
+  beginRegistration,
+  completeRegistration,
+  beginAuthorization,
+  completeAuthorization,
+  revokeWebauthnCredential,
+  webauthnEnrolmentStatus,
+  issueWebauthnGrant,
+  isWebauthnScope,
+  WEBAUTHN_GRANT_TTL_MS,
+} from "./webauthn";
 import { issueAdminChallengeToken } from "./admin-token";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "./integrations/auth/oidcAuth";
@@ -1996,6 +2007,290 @@ export function registerLocalAuthRoutes(app: Express) {
     } catch (err: any) {
       console.error("txn biometric status error:", err);
       res.status(500).json({ message: "Could not read biometric approval status." });
+    }
+  });
+
+  /*
+   * ── WebAuthn / Passkey authorisation of the TRANSACTION PIN (web) ─────────
+   *
+   * See webauthn.ts for the full design. Same relationship a mobile biometric
+   * has to the PIN: a passkey assertion here produces a scoped, single-use
+   * grant a debit accepts as an alternative to the PIN, verified after the
+   * lockout and after the "no PIN configured" refusal — never a bypass.
+   */
+
+  /**
+   * GET /api/auth/webauthn/register/options — step 1 of registering a passkey.
+   *
+   * Requires an authenticated session AND recent activity, for the identical
+   * reason `POST /api/auth/biometric/pin/enroll` requires the PIN itself:
+   * whatever proves knowledge/possession here mints a credential that can
+   * later authorise a payment, so it must not be obtainable from a session
+   * someone walked up to and found open.
+   */
+  app.get(
+    "/api/auth/webauthn/register/options",
+    isLocalAuthenticated,
+    requireRecentActivity,
+    async (req: any, res) => {
+      try {
+        const userId = req.session?.userId as string | undefined;
+        if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user?.email) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+        const options = await beginRegistration(userId, user.email);
+        // The challenge has to survive to step 2, and a session is the only
+        // per-customer storage this request boundary has.
+        req.session.webauthnRegChallenge = options.challenge;
+        const saved = await saveSession(req);
+        if (saved !== "ok") {
+          res.status(503).json({ message: "Please try again in a moment." });
+          return;
+        }
+        res.json(options);
+      } catch (err: any) {
+        console.error("webauthn register-options error:", err);
+        res.status(500).json({ message: "Could not start passkey registration. Please try again." });
+      }
+    },
+  );
+
+  /**
+   * POST /api/auth/webauthn/register/verify — step 2, and the ONLY step that
+   * requires the current transaction PIN.
+   *
+   * A shortcut to the PIN has to be created by somebody who demonstrably knows
+   * it. Verified through the real `checkPinForDebit` gate — lockout and
+   * attempt-counting included — so this is not a second, gentler PIN-checking
+   * path than every other money-out action gets.
+   */
+  app.post(
+    "/api/auth/webauthn/register/verify",
+    isLocalAuthenticated,
+    requireRecentActivity,
+    async (req: any, res) => {
+      try {
+        const userId = req.session?.userId as string | undefined;
+        if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+        const challenge = req.session?.webauthnRegChallenge as string | undefined;
+        if (!challenge) {
+          res.status(400).json({
+            code: "WEBAUTHN_CHALLENGE_MISSING",
+            message: "Your registration attempt expired. Please start again.",
+          });
+          return;
+        }
+
+        const gate = await checkPinForDebit(userId, req.body?.pin);
+        if (!gate.ok) {
+          res.status(gate.status).json(gate.body);
+          return;
+        }
+
+        const deviceLabel =
+          typeof req.body?.deviceLabel === "string" ? req.body.deviceLabel.trim().slice(0, 120) : null;
+
+        const result = await completeRegistration(userId, req.body?.credential, challenge, deviceLabel);
+        delete req.session.webauthnRegChallenge;
+
+        if (!result.ok) {
+          logSecurityEvent("webauthn_refused", {
+            userId,
+            ipAddress: getClientIp(req),
+            endpoint: "/api/auth/webauthn/register/verify",
+            details: `Passkey registration failed (${result.reason})`,
+          }).catch(() => {});
+          res.status(400).json({
+            code: "WEBAUTHN_REGISTRATION_FAILED",
+            message: "Could not register this passkey. Please try again.",
+          });
+          return;
+        }
+
+        logSecurityEvent("webauthn_registered", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/auth/webauthn/register/verify",
+          severity: "medium",
+          details: `Passkey registered${result.deviceLabel ? ` (${result.deviceLabel})` : ""}`,
+        }).catch(() => {});
+
+        res.json({ success: true, deviceLabel: result.deviceLabel });
+      } catch (err: any) {
+        console.error("webauthn register-verify error:", err);
+        res.status(500).json({ message: "Could not register this passkey. Please try again." });
+      }
+    },
+  );
+
+  /**
+   * GET /api/auth/webauthn/authorize/options?scope=... — begin a step-up.
+   *
+   * `scope` is validated against the fixed list: an unrecognised scope is
+   * refused rather than trusted, because a grant with a scope no endpoint
+   * requires would be a grant nothing could spend, and a client bug would
+   * surface as "passkey step-up silently stopped working" instead of an error.
+   */
+  app.get("/api/auth/webauthn/authorize/options", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      const scope = req.query?.scope;
+      if (!isWebauthnScope(scope)) {
+        res.status(400).json({ code: "WEBAUTHN_SCOPE_INVALID", message: "Unsupported authorisation scope." });
+        return;
+      }
+
+      const options = await beginAuthorization(userId);
+      if (!options) {
+        // Nothing enrolled — not an error, just nothing to offer. The client's
+        // reaction is to show the PIN pad without ever having shown a passkey
+        // button in the first place.
+        res.status(404).json({ code: "WEBAUTHN_NOT_ENROLLED", message: "No passkey is registered." });
+        return;
+      }
+
+      req.session.webauthnAuthChallenge = { challenge: options.challenge, scope };
+      const saved = await saveSession(req);
+      if (saved !== "ok") {
+        res.status(503).json({ message: "Please try again in a moment." });
+        return;
+      }
+      res.json(options);
+    } catch (err: any) {
+      console.error("webauthn authorize-options error:", err);
+      res.status(500).json({ message: "Could not start passkey verification. Please try again." });
+    }
+  });
+
+  /**
+   * POST /api/auth/webauthn/authorize/verify — verify the assertion and mint
+   * the single-use grant.
+   *
+   * Mirrors `POST /api/auth/biometric/pin/authorize` on mobile: this endpoint
+   * exchanges proof of possession for a 90-second grant, and it is the ONLY
+   * place that grant is minted. What travels with the actual debit afterwards
+   * is the grant nonce (`webauthnAuthorization` in the request body), never
+   * anything from this exchange directly.
+   */
+  app.post("/api/auth/webauthn/authorize/verify", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+
+      const pending = req.session?.webauthnAuthChallenge as { challenge: string; scope: string } | undefined;
+      if (!pending?.challenge || !isWebauthnScope(pending.scope)) {
+        res.status(400).json({
+          code: "WEBAUTHN_CHALLENGE_MISSING",
+          message: "Please confirm with your transaction PIN.",
+        });
+        return;
+      }
+
+      const refuse = () => {
+        res.status(401).json({
+          code: "WEBAUTHN_AUTH_FAILED",
+          message: "Please confirm with your transaction PIN.",
+        });
+      };
+
+      const result = await completeAuthorization(userId, req.body?.credential, pending.challenge);
+      delete req.session.webauthnAuthChallenge;
+
+      if (!result.ok) {
+        logSecurityEvent("webauthn_refused", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/auth/webauthn/authorize/verify",
+          severity: result.reason === "counter_regressed" ? "critical" : "low",
+          details: `Passkey step-up refused (${result.reason}) for scope ${pending.scope}`,
+        }).catch(() => {});
+        refuse();
+        return;
+      }
+
+      /*
+       * The account-standing checks the mobile biometric endpoint runs on
+       * every use — a passkey minted while an account was in good standing
+       * must not carry a customer past a suspension or facial requirement
+       * imposed since.
+       */
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user || user.isSuspended || user.isLoginBlocked || user.requiresFacialVerification || !user.isVerified) {
+        refuse();
+        return;
+      }
+
+      const grant = issueWebauthnGrant(req.session, pending.scope as any);
+
+      // Same idle step-up stamp a typed PIN or a mobile biometric grant sets —
+      // a live passkey assertion is at least as strong evidence of presence.
+      req.session.stepUpVerifiedAt = Date.now();
+
+      logSecurityEvent("webauthn_authorized", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/webauthn/authorize/verify",
+        severity: "low",
+        details: `Passkey step-up granted for ${pending.scope}`,
+      }).catch(() => {});
+
+      res.json({
+        webauthnAuthorization: grant.nonce,
+        expiresAt: grant.expiresAt.toISOString(),
+        expiresInMs: WEBAUTHN_GRANT_TTL_MS,
+        scope: pending.scope,
+      });
+    } catch (err: any) {
+      console.error("webauthn authorize-verify error:", err);
+      res.status(500).json({ message: "Could not verify your passkey. Please use your transaction PIN." });
+    }
+  });
+
+  /**
+   * POST /api/auth/webauthn/revoke — turn passkey step-up off.
+   *
+   * Deliberately NOT gated on the PIN or on recent activity, for the same
+   * reason `POST /api/auth/biometric/pin/revoke` is not: turning a shortcut
+   * to the money-out gate OFF makes the account strictly safer.
+   */
+  app.post("/api/auth/webauthn/revoke", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      await revokeWebauthnCredential(userId);
+      if (req.session) req.session.webauthnGrant = null;
+      logSecurityEvent("webauthn_revoked", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/auth/webauthn/revoke",
+        severity: "medium",
+        details: "Passkey step-up disabled",
+      }).catch(() => {});
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error("webauthn revoke error:", err);
+      res.status(500).json({ message: "Could not turn off passkey step-up." });
+    }
+  });
+
+  /** GET /api/auth/webauthn/status — whether passkey step-up is enrolled. */
+  app.get("/api/auth/webauthn/status", isLocalAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session?.userId as string | undefined;
+      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const status = await webauthnEnrolmentStatus(userId);
+      res.json({
+        enrolled: status.enrolled,
+        deviceLabel: status.deviceLabel,
+        registeredAt: status.registeredAt?.toISOString() ?? null,
+      });
+    } catch (err: any) {
+      console.error("webauthn status error:", err);
+      res.status(500).json({ message: "Could not read passkey status." });
     }
   });
 
