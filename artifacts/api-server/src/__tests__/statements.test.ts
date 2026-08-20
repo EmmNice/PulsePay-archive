@@ -315,3 +315,140 @@ describe("rendering produces a real PDF", () => {
     expect(pageCount).toBeGreaterThan(1);
   });
 });
+
+
+/**
+ * An arbitrary date range, which is what the period selector now sends.
+ *
+ * The old flow could only ask for a whole calendar month, so "opening balance" was
+ * always the balance at the start of a month — a boundary the ledger happens to have
+ * a row near. A custom range puts the boundary anywhere, including in the middle of a
+ * day with transactions on both sides of it, and the two figures a reader checks first
+ * have to be the balance at exactly those two instants.
+ *
+ * Seeded across five months so a mid-March-to-mid-August range has history before it,
+ * inside it, and after it.
+ */
+const { lagosDayStart, lagosDayEnd } = await import("@workspace/statement-period");
+
+describe("balances are struck at the exact dates asked for", () => {
+  async function seedFiveMonths() {
+    await client.exec(`
+      INSERT INTO transactions
+        (from_wallet_id, to_wallet_id, amount, available_balance_before, available_balance_after,
+         type, direction, status, note, created_at)
+      VALUES
+        -- Before the range: sets what the opening balance must be.
+        (NULL, ${WALLET}, 5000.00, 0.00,     5000.00,  'funding',       'CREDIT', 'completed', 'February inflow',  '2026-02-10T10:00:00Z'),
+        (${WALLET}, NULL, 1000.00, 5000.00,  4000.00,  'bank_transfer', 'DEBIT',  'completed', 'Before the range', '2026-03-14T22:30:00Z'),
+        -- Inside the range.
+        (NULL, ${WALLET}, 2000.00, 4000.00,  6000.00,  'funding',       'CREDIT', 'completed', 'First in range',   '2026-03-15T08:00:00Z'),
+        (${WALLET}, NULL, 500.00,  6000.00,  5500.00,  'airtime',       'DEBIT',  'completed', 'Mid range',        '2026-06-01T09:00:00Z'),
+        (${WALLET}, NULL, 250.00,  5500.00,  5250.00,  'airtime',       'DEBIT',  'completed', 'Last in range',    '2026-08-20T21:00:00Z'),
+        -- After the range: must not touch either figure.
+        (NULL, ${WALLET}, 9999.00, 5250.00,  15249.00, 'funding',       'CREDIT', 'completed', 'After the range',  '2026-08-21T10:00:00Z');
+    `);
+  }
+
+  it("opens at the balance carried into the start date and closes at the end date", async () => {
+    await seedFiveMonths();
+    const s = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 3, 15),
+      to: lagosDayEnd(2026, 8, 20),
+    });
+
+    // 4,000 is the balance the 14 March debit left behind — the money the customer
+    // walked into 15 March with, not a figure recomputed from the rows on the page.
+    expect(s.openingBalance).toBe(4000);
+    // 5,250 is where the last transaction on 20 August left them. The 21 August
+    // funding of 9,999 is outside the range and must not appear.
+    expect(s.closingBalance).toBe(5250);
+    expect(s.balancesUnavailable).toBe(false);
+    expect(s.rows).toHaveLength(3);
+    expect(s.rows.map((r) => r.description)).toEqual([
+      "First in range",
+      "Mid range",
+      "Last in range",
+    ]);
+  });
+
+  it("moving the start date one day earlier moves the opening balance with it", async () => {
+    await seedFiveMonths();
+    const s = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 3, 14),
+      to: lagosDayEnd(2026, 8, 20),
+    });
+    // Now the 14 March debit is inside the period, so the opening balance is what it
+    // started from — 5,000 — and the row count grows by one.
+    expect(s.openingBalance).toBe(5000);
+    expect(s.closingBalance).toBe(5250);
+    expect(s.rows).toHaveLength(4);
+  });
+
+  it("respects Lagos day boundaries at both ends", async () => {
+    /*
+     * The 14 March row is at 22:30 UTC, which is 23:30 on the 14th in Lagos. A range
+     * starting on the 15th must exclude it — and would not have, when the client sent
+     * a UTC instant built from the browser's local midnight.
+     *
+     * The 20 August row is at 21:00 UTC, 22:00 Lagos: late on the last day, and the
+     * kind of row a range that stopped at 00:59 Lagos would have dropped.
+     */
+    await seedFiveMonths();
+    const s = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 3, 15),
+      to: lagosDayEnd(2026, 8, 20),
+    });
+    const notes = s.rows.map((r) => r.description);
+    expect(notes).not.toContain("Before the range");
+    expect(notes).toContain("Last in range");
+  });
+
+  it("adds up: two adjacent ranges reconcile into one", async () => {
+    await seedFiveMonths();
+    const whole = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 3, 15),
+      to: lagosDayEnd(2026, 8, 20),
+    });
+    const first = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 3, 15),
+      to: lagosDayEnd(2026, 5, 31),
+    });
+    const second = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 6, 1),
+      to: lagosDayEnd(2026, 8, 20),
+    });
+
+    // No transaction counted twice and none missing.
+    expect(first.totals.count + second.totals.count).toBe(whole.totals.count);
+    expect(first.totals.debits + second.totals.debits).toBe(whole.totals.debits);
+    expect(first.totals.credits + second.totals.credits).toBe(whole.totals.credits);
+    // And the seam holds: the first statement's closing balance is the second's opening.
+    expect(second.openingBalance).toBe(first.closingBalance);
+    expect(whole.openingBalance).toBe(first.openingBalance);
+    expect(whole.closingBalance).toBe(second.closingBalance);
+  });
+
+  it("reports balances as unavailable rather than inventing them for a range with no snapshots", async () => {
+    await client.exec(`
+      INSERT INTO transactions
+        (from_wallet_id, to_wallet_id, amount, available_balance_before, available_balance_after,
+         type, direction, status, note, created_at)
+      VALUES (${WALLET}, NULL, 100.00, NULL, NULL, 'airtime', 'DEBIT', 'completed', 'No snapshot', '2026-04-10T10:00:00Z');
+    `);
+    const s = await assembleStatement({
+      userId: USER,
+      from: lagosDayStart(2026, 4, 1),
+      to: lagosDayEnd(2026, 4, 30),
+    });
+    expect(s.openingBalance).toBeNull();
+    expect(s.closingBalance).toBeNull();
+    expect(s.balancesUnavailable).toBe(true);
+  });
+});

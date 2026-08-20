@@ -13,15 +13,22 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const {
   ISSUER,
+  MAX_STATEMENT_DAYS,
   NAIRA,
   accountTypeLabel,
   cellMoney,
   channelOf,
   dateTime,
+  lagosDayEnd,
+  lagosDayStart,
+  lagosYmd,
   legalDisclaimer,
   money,
+  resolveStatementPeriod,
   shortDate,
   shortReference,
+  statementFilename,
+  statementPeriodLabel,
   verificationUrl,
 } = await import("../statement-format.js");
 
@@ -246,17 +253,35 @@ describe("month boundaries are Lagos boundaries, not the server's", () => {
 
   it("does not depend on the server's timezone", async () => {
     // Computed from Date.UTC plus a fixed offset, because Nigeria is permanently
-    // UTC+1 and has never observed daylight saving.
+    // UTC+1 and has never observed daylight saving. Read from the shared package,
+    // which is where the period rules live now that both clients need them too.
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(
-      path.resolve(__dirname, "..", "statement-format.ts"),
+      path.resolve(__dirname, "../../../../lib/statement-period/src/index.ts"),
       "utf8",
     );
-    const fn = src.slice(src.indexOf("export function lagosMonthRange"));
+    const fn = src.slice(src.indexOf("export function lagosDayStart"));
     const body = fn.slice(0, fn.indexOf("\n}"));
     expect(body).toContain("Date.UTC(");
     expect(body).not.toMatch(/new Date\(\s*year\s*,/);
+  });
+
+  it("is one implementation, not a server copy and a client copy", async () => {
+    // statement-format.ts re-exports the shared package rather than declaring its own.
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(path.resolve(__dirname, "..", "statement-format.ts"), "utf8");
+    expect(src).toContain('from "@workspace/statement-period"');
+    for (const fn of [
+      "export function lagosMonthRange",
+      "export function lagosDayStart",
+      "export function resolveStatementPeriod",
+      "export function statementPeriodLabel",
+      "export function shortDate",
+    ]) {
+      expect(src, `${fn} should live in the shared package only`).not.toContain(fn);
+    }
   });
 });
 
@@ -334,5 +359,360 @@ describe("the table fits on the page", () => {
     const widest = Math.max(...labels.map((l) => doc.widthOfString(l)));
     const col = COLS.find((c) => c.key === "channel")!;
     expect(col.w - 10, `widest channel label needs ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
+  });
+});
+
+
+/**
+ * The period a customer asks for.
+ *
+ * `resolveStatementPeriod` is the single answer to "what range is this statement
+ * for?", shared by the email route and the download route. It exists because those
+ * two routes used to answer it separately and disagreed: one took a month and
+ * enforced no limit, the other took a free range and capped it at 800 days, and
+ * neither respected Lagos day boundaries.
+ *
+ * A fixed `NOW` throughout, because two of the rules — no future start, and the year
+ * ceiling on the legacy path — depend on the clock.
+ */
+describe("resolving the period a customer asked for", () => {
+  const NOW = new Date("2026-08-20T12:00:00.000Z");
+
+  const ok = (r: ReturnType<typeof resolveStatementPeriod>) => {
+    if (!r.ok) throw new Error(`expected a period, got ${r.code}: ${r.message}`);
+    return r;
+  };
+
+  describe("a custom range", () => {
+    it("runs from the first second of the start day to the last of the end day, in Lagos", () => {
+      const r = ok(resolveStatementPeriod({ startDate: "2026-03-15", endDate: "2026-08-20" }, NOW));
+      // Midnight Lagos is 23:00 UTC the day before; the close is one ms short of
+      // midnight, so consecutive exports cannot double-count a transaction.
+      expect(r.from.toISOString()).toBe("2026-03-14T23:00:00.000Z");
+      expect(r.to.toISOString()).toBe("2026-08-20T22:59:59.999Z");
+      expect(shortDate(r.from)).toBe("15 Mar 2026");
+      expect(shortDate(r.to)).toBe("20 Aug 2026");
+    });
+
+    it("accepts a single day", () => {
+      const r = ok(resolveStatementPeriod({ startDate: "2026-08-20", endDate: "2026-08-20" }, NOW));
+      expect(shortDate(r.from)).toBe("20 Aug 2026");
+      expect(shortDate(r.to)).toBe("20 Aug 2026");
+      expect(r.to.getTime() - r.from.getTime()).toBe(86_400_000 - 1);
+    });
+
+    it("lets two adjacent ranges tile a year with no gap and no overlap", () => {
+      const h1 = ok(resolveStatementPeriod({ startDate: "2026-01-01", endDate: "2026-06-30" }, NOW));
+      const h2 = ok(resolveStatementPeriod({ startDate: "2026-07-01", endDate: "2026-12-31" }, NOW));
+      expect(h2.from.getTime() - h1.to.getTime()).toBe(1);
+    });
+
+    it("refuses one date without the other", () => {
+      for (const input of [{ startDate: "2026-03-15" }, { endDate: "2026-08-20" }]) {
+        const r = resolveStatementPeriod(input, NOW);
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.code).toBe("PERIOD_REQUIRED");
+      }
+    });
+
+    it("refuses anything that is not a real calendar date", () => {
+      for (const bad of [
+        "2026-02-31", // rolls forward to 3 March if handed to Date
+        "2026-13-01",
+        "2026-00-10",
+        "15/03/2026",
+        "March 15 2026",
+        "2026-3-5",
+        "not-a-date",
+      ]) {
+        const r = resolveStatementPeriod({ startDate: bad, endDate: "2026-08-20" }, NOW);
+        expect(r.ok, `${bad} should be rejected`).toBe(false);
+        if (!r.ok) expect(r.code).toBe("INVALID_DATE");
+      }
+    });
+
+    it("refuses a start after the end", () => {
+      const r = resolveStatementPeriod({ startDate: "2026-08-20", endDate: "2026-03-15" }, NOW);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe("RANGE_INVERTED");
+    });
+
+    it("refuses a start in the future, which could only ever be empty", () => {
+      const r = resolveStatementPeriod({ startDate: "2026-09-01", endDate: "2026-09-30" }, NOW);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe("RANGE_IN_FUTURE");
+    });
+
+    it("allows an end in the future, because 'this month so far' is a normal request", () => {
+      // The assembler clamps the printed period at generation time, so the document
+      // still tells the truth about what it covers.
+      const r = ok(resolveStatementPeriod({ startDate: "2026-08-01", endDate: "2026-08-31" }, NOW));
+      expect(shortDate(r.from)).toBe("01 Aug 2026");
+    });
+  });
+
+  describe("the twelve-month cap", () => {
+    it("allows a full twelve months to the day", () => {
+      const r = ok(resolveStatementPeriod({ startDate: "2025-09-01", endDate: "2026-08-31" }, NOW));
+      const days = Math.round((r.to.getTime() - r.from.getTime() + 1) / 86_400_000);
+      expect(days).toBe(365);
+      expect(days).toBeLessThanOrEqual(MAX_STATEMENT_DAYS);
+    });
+
+    it("allows a whole calendar year, including a leap year", () => {
+      const leap = ok(resolveStatementPeriod({ startDate: "2024-01-01", endDate: "2024-12-31" }, new Date("2025-01-05T00:00:00Z")));
+      expect(Math.round((leap.to.getTime() - leap.from.getTime() + 1) / 86_400_000)).toBe(366);
+      // 366 rather than 365 is exactly why the cap is 366: a leap year is expressible.
+      expect(MAX_STATEMENT_DAYS).toBe(366);
+    });
+
+    it("refuses more than that", () => {
+      const r = resolveStatementPeriod({ startDate: "2024-01-01", endDate: "2026-08-20" }, NOW);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.code).toBe("RANGE_TOO_LONG");
+        // The message has to tell the customer what to do about it.
+        expect(r.message).toContain("12 months");
+      }
+    });
+
+    it("refuses by one day, not by a fuzzy margin", () => {
+      // 367 inclusive days.
+      const r = resolveStatementPeriod({ startDate: "2025-08-20", endDate: "2026-08-21" }, NOW);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe("RANGE_TOO_LONG");
+    });
+  });
+
+  describe("the legacy month/year shape a shipped build still sends", () => {
+    it("resolves to the same range as lagosMonthRange", async () => {
+      const { lagosMonthRange } = await import("../statement-format.js");
+      const r = ok(resolveStatementPeriod({ month: 8, year: 2026 }, NOW));
+      const expected = lagosMonthRange(2026, 8);
+      expect(r.from.getTime()).toBe(expected.from.getTime());
+      expect(r.to.getTime()).toBe(expected.to.getTime());
+    });
+
+    it("accepts the strings a JSON body actually carries", () => {
+      const r = ok(resolveStatementPeriod({ month: "8", year: "2026" }, NOW));
+      expect(shortDate(r.from)).toBe("01 Aug 2026");
+    });
+
+    it("keeps the old month and year codes", () => {
+      const bad = resolveStatementPeriod({ month: 13, year: 2026 }, NOW);
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) expect(bad.code).toBe("INVALID_MONTH");
+
+      const future = resolveStatementPeriod({ month: 8, year: 2027 }, NOW);
+      expect(future.ok).toBe(false);
+      if (!future.ok) expect(future.code).toBe("INVALID_YEAR");
+    });
+
+    it("prefers the range when a client sends both", () => {
+      // A client mid-migration might send all four. The explicit range wins.
+      const r = ok(
+        resolveStatementPeriod({ startDate: "2026-03-15", endDate: "2026-03-20", month: 8, year: 2026 }, NOW),
+      );
+      expect(shortDate(r.from)).toBe("15 Mar 2026");
+      expect(shortDate(r.to)).toBe("20 Mar 2026");
+    });
+
+    it("asks for a period when given nothing at all", () => {
+      const r = resolveStatementPeriod({}, NOW);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe("PERIOD_REQUIRED");
+    });
+  });
+});
+
+describe("naming the period", () => {
+  it("calls a whole calendar month by its name", async () => {
+    const { lagosMonthRange } = await import("../statement-format.js");
+    const { from, to } = lagosMonthRange(2026, 8);
+    // What a customer searches their inbox for, and what the old email said.
+    expect(statementPeriodLabel(from, to)).toBe("August 2026");
+    expect(statementFilename(from, to)).toBe("PulsePay-Statement-2026-08.pdf");
+  });
+
+  it("names a custom range by its endpoints", () => {
+    const from = lagosDayStart(2026, 3, 15);
+    const to = lagosDayEnd(2026, 8, 20);
+    expect(statementPeriodLabel(from, to)).toBe("15 Mar 2026 – 20 Aug 2026");
+    expect(statementFilename(from, to)).toBe("PulsePay-Statement-2026-03-15-to-2026-08-20.pdf");
+  });
+
+  it("names a single day once, not twice", () => {
+    const from = lagosDayStart(2026, 8, 20);
+    const to = lagosDayEnd(2026, 8, 20);
+    expect(statementPeriodLabel(from, to)).toBe("20 Aug 2026");
+  });
+
+  it("does not mistake a partial month for the whole month", () => {
+    // 1–15 August starts where August does but does not end where it ends.
+    const label = statementPeriodLabel(lagosDayStart(2026, 8, 1), lagosDayEnd(2026, 8, 15));
+    expect(label).toBe("01 Aug 2026 – 15 Aug 2026");
+    expect(label).not.toContain("August 2026");
+  });
+
+  it("reports the Lagos calendar date, not the UTC one", () => {
+    // 23:30 UTC on the 19th is 00:30 Lagos on the 20th. A statement stamped with the
+    // UTC date would be off by a day for anything late in the evening.
+    expect(lagosYmd(new Date("2026-08-19T23:30:00.000Z"))).toBe("2026-08-20");
+    expect(lagosYmd(lagosDayStart(2026, 8, 20))).toBe("2026-08-20");
+    expect(lagosYmd(lagosDayEnd(2026, 8, 20))).toBe("2026-08-20");
+  });
+});
+
+
+/**
+ * `shortDate` moved from `Intl` to a month table.
+ *
+ * It had to, so the clients could share it: Hermes on React Native ships a partial
+ * `Intl` whose `timeZone` support varies by platform and OS version, and a statement
+ * date formatted one way on the server and another on an old Android is a bug you only
+ * see on a customer's phone.
+ *
+ * The output must not have changed, though — it is printed on every row of every
+ * statement. These pin all twelve months against what `en-NG` produced, including the
+ * one that is not three letters.
+ */
+describe("dates print exactly as they did before Intl was dropped", () => {
+  it("formats all twelve months the way en-NG did", () => {
+    const expected = [
+      "05 Jan 2026", "05 Feb 2026", "05 Mar 2026", "05 Apr 2026",
+      "05 May 2026", "05 Jun 2026", "05 Jul 2026", "05 Aug 2026",
+      "05 Sept 2026", "05 Oct 2026", "05 Nov 2026", "05 Dec 2026",
+    ];
+    for (let m = 1; m <= 12; m++) {
+      expect(shortDate(lagosDayStart(2026, m, 5))).toBe(expected[m - 1]);
+    }
+  });
+
+  it("keeps September abbreviated as Sept, which is what en-NG produced", () => {
+    // "Sep" would silently change the date on every September statement.
+    expect(shortDate(lagosDayStart(2026, 9, 1))).toContain("Sept");
+  });
+
+  it("agrees with Intl for a spread of dates", () => {
+    // The comparison the migration actually rests on.
+    const intl = (d: Date) =>
+      d.toLocaleDateString("en-NG", {
+        timeZone: "Africa/Lagos",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+    const samples = [
+      lagosDayStart(2026, 1, 1),
+      lagosDayEnd(2026, 2, 28),
+      lagosDayEnd(2028, 2, 29),
+      lagosDayStart(2026, 9, 30),
+      lagosDayEnd(2026, 12, 31),
+      new Date("2026-08-19T23:30:00.000Z"), // 00:30 Lagos on the 20th
+    ];
+    for (const s of samples) {
+      expect(shortDate(s)).toBe(intl(s));
+    }
+  });
+
+  it("still returns a dash for a missing date", () => {
+    expect(shortDate(null)).toBe("—");
+    expect(shortDate(undefined)).toBe("—");
+  });
+});
+
+/**
+ * The shortcuts a customer taps instead of typing two dates.
+ *
+ * Shared with both clients, so they are tested here once rather than twice in two
+ * different test frameworks. The important properties are that every shortcut lands
+ * inside the server's own limit — a preset the server would reject is a button that
+ * cannot work — and that the month arithmetic clamps instead of rolling over.
+ */
+describe("quick-select shortcuts", () => {
+  const TODAY = { year: 2026, month: 8, day: 20 };
+
+  it("offers the five the product asked for, in order", async () => {
+    const { STATEMENT_PRESETS } = await import("@workspace/statement-period");
+    expect(STATEMENT_PRESETS.map((p) => p.id)).toEqual([
+      "last_30_days",
+      "last_3_months",
+      "last_6_months",
+      "ytd",
+      "custom",
+    ]);
+    expect(STATEMENT_PRESETS.map((p) => p.label)).toEqual([
+      "Last 30 days",
+      "Last 3 months",
+      "Last 6 months",
+      "Year to date",
+      "Custom range",
+    ]);
+  });
+
+  it("counts today as one of the last 30 days", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    const r = presetRange("last_30_days", TODAY)!;
+    expect(r).toEqual({ startDate: "2026-07-22", endDate: "2026-08-20" });
+    // 30 rows on a calendar, not 31.
+    const period = resolveStatementPeriod(r, new Date("2026-08-20T12:00:00Z"));
+    expect(period.ok && Math.round((period.to.getTime() - period.from.getTime() + 1) / 86_400_000)).toBe(30);
+  });
+
+  it("goes back whole months for the month-based shortcuts", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    expect(presetRange("last_3_months", TODAY)).toEqual({ startDate: "2026-05-20", endDate: "2026-08-20" });
+    expect(presetRange("last_6_months", TODAY)).toEqual({ startDate: "2026-02-20", endDate: "2026-08-20" });
+  });
+
+  it("crosses the year boundary correctly", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    expect(presetRange("last_6_months", { year: 2026, month: 2, day: 10 })).toEqual({
+      startDate: "2025-08-10",
+      endDate: "2026-02-10",
+    });
+    expect(presetRange("last_3_months", { year: 2026, month: 1, day: 5 })).toEqual({
+      startDate: "2025-10-05",
+      endDate: "2026-01-05",
+    });
+  });
+
+  it("clamps to a real day instead of rolling into the next month", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    // 31 May less 3 months is 28 February, not 3 March.
+    expect(presetRange("last_3_months", { year: 2026, month: 5, day: 31 })!.startDate).toBe("2026-02-28");
+    // And 29 February in a leap year.
+    expect(presetRange("last_3_months", { year: 2028, month: 5, day: 31 })!.startDate).toBe("2028-02-29");
+  });
+
+  it("starts the year-to-date range on 1 January", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    expect(presetRange("ytd", TODAY)).toEqual({ startDate: "2026-01-01", endDate: "2026-08-20" });
+  });
+
+  it("returns nothing for a custom range, which is the absence of a shortcut", async () => {
+    const { presetRange } = await import("@workspace/statement-period");
+    expect(presetRange("custom", TODAY)).toBeNull();
+  });
+
+  it("never produces a range the server would reject", async () => {
+    const { STATEMENT_PRESETS, presetRange } = await import("@workspace/statement-period");
+    // Including 31 December of a leap year, which is the widest year-to-date there is.
+    const days = [
+      { year: 2026, month: 8, day: 20 },
+      { year: 2024, month: 12, day: 31 },
+      { year: 2026, month: 1, day: 1 },
+      { year: 2028, month: 2, day: 29 },
+      { year: 2026, month: 3, day: 31 },
+    ];
+    for (const today of days) {
+      const now = new Date(`${today.year}-${String(today.month).padStart(2, "0")}-${String(today.day).padStart(2, "0")}T23:00:00Z`);
+      for (const preset of STATEMENT_PRESETS) {
+        const range = presetRange(preset.id, today);
+        if (!range) continue;
+        const r = resolveStatementPeriod(range, now);
+        expect(r.ok, `${preset.id} on ${JSON.stringify(today)} was rejected: ${r.ok ? "" : r.code}`).toBe(true);
+      }
+    }
   });
 });

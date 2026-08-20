@@ -10,6 +10,38 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { shortDate } from "@workspace/statement-period";
+
+/*
+ * The period rules live in a shared workspace package, not here.
+ *
+ * Both clients need them too — to offer the same shortcuts, to refuse the same ranges
+ * before asking, and to explain a refusal in the same words the server would use. Two
+ * copies of "how long may a statement be?" is how the email route ended up with no
+ * limit at all while the download route capped at 800 days.
+ *
+ * Re-exported so the rest of the server keeps importing its statement vocabulary from
+ * one module.
+ */
+export {
+  MAX_STATEMENT_DAYS,
+  lagosDayEnd,
+  lagosDayStart,
+  lagosMonthRange,
+  lagosToday,
+  lagosYmd,
+  periodDays,
+  resolveStatementPeriod,
+  shortDate,
+  statementFilename,
+  statementPeriodLabel,
+} from "@workspace/statement-period";
+export type {
+  StatementPeriodCode,
+  StatementPeriodInput,
+  StatementPeriodResolution,
+} from "@workspace/statement-period";
+
 /**
  * Who the statement says issued it.
  *
@@ -182,16 +214,18 @@ export function cellMoney(n: number | null | undefined, opts: { naira?: boolean 
 
 const LAGOS = "Africa/Lagos";
 
-/** "13 Aug 2026" */
-export function shortDate(d: Date | null | undefined): string {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-NG", {
-    timeZone: LAGOS,
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-}
+/*
+ * `shortDate` is re-exported from @workspace/statement-period above.
+ *
+ * It used to be `toLocaleDateString("en-NG", { timeZone: LAGOS, … })` here. Moved so
+ * that the clients — one of which runs on Hermes, where `Intl` timezone support varies
+ * by platform and OS version — format a statement date exactly as the document does.
+ * The replacement builds the string from Lagos calendar parts and a month table, and
+ * is pinned against the old output for all twelve months in statement-format.test.ts.
+ *
+ * `dateTime` and `longDateTime` below still use Intl: they are only ever called while
+ * rendering the PDF, which happens on the server.
+ */
 
 /**
  * "13 Aug 2026, 14:32" — the exact time a transaction was recorded.
@@ -319,36 +353,20 @@ export function accountTypeLabel(accountType: string | null | undefined): string
  * are holding a final document or a draft that was never signed off.
  */
 /**
- * Nigeria's UTC offset, in minutes. Fixed: WAT is UTC+1 and Nigeria has never
- * observed daylight saving, so there is no zone arithmetic to get wrong.
+ * REMOVED FROM HERE — see the re-export at the top of this file.
+ *
+ * `lagosMonthRange`, the day helpers, `resolveStatementPeriod`, the 12-month cap and
+ * the period/filename labels now live in @workspace/statement-period so the server and
+ * both clients share one definition. What follows is only the PDF's own presentation.
+ *
+ * The original bug they were written for, kept because it is the reason they are not
+ * plain `new Date(y, m - 1, 1)`: that expression is midnight in whatever timezone the
+ * container runs in, and Railway runs UTC, so a request for August produced a period
+ * running 01 Aug 01:00 → 01 Sept 00:59 Lagos. It was mislabelled "01 Aug 2026 —
+ * 01 Sept 2026", and it genuinely omitted the first hour of 1 August while including
+ * the first hour of 1 September, so two consecutive monthly statements did not
+ * reconcile against each other.
  */
-const LAGOS_OFFSET_MINUTES = 60;
-
-/**
- * The exact instants a calendar month begins and ends **in Lagos**.
- *
- * The route used to build these with `new Date(y, m - 1, 1)` and
- * `new Date(y, m, 0, 23, 59, 59, 999)`, which are midnight-to-midnight in the
- * SERVER's timezone. Railway containers run UTC, so a request for August produced a
- * period running 01 Aug 01:00 → 01 Sept 00:59 Lagos time. Two consequences:
- *
- *   - the statement was mislabelled — it printed "01 Aug 2026 — 01 Sept 2026";
- *   - and it was wrong, not just mislabelled. It omitted the first hour of 1 August
- *     and included the first hour of 1 September, so a transaction at 00:30 on the
- *     1st fell off one statement and onto the next. Two consecutive monthly
- *     statements would not reconcile against each other.
- *
- * Computed from UTC with the fixed offset so the result does not depend on the
- * server's clock configuration at all.
- */
-export function lagosMonthRange(year: number, month: number): { from: Date; to: Date } {
-  const from = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
-  from.setUTCMinutes(from.getUTCMinutes() - LAGOS_OFFSET_MINUTES);
-  // Day 0 of the next month is the last day of this one.
-  const to = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
-  to.setUTCMinutes(to.getUTCMinutes() - LAGOS_OFFSET_MINUTES);
-  return { from, to };
-}
 
 export function legalDisclaimer(generatedAt: Date): string {
   return (

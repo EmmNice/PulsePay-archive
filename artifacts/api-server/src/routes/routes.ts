@@ -147,7 +147,14 @@ import {
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
-import { ISSUER, lagosMonthRange } from "../statement-format";
+import {
+  ISSUER,
+  lagosMonthRange,
+  lagosYmd,
+  resolveStatementPeriod,
+  statementFilename,
+  statementPeriodLabel,
+} from "../statement-format";
 import { financialPosition } from "../adminFinance";
 import {
   cancellationWindowDays,
@@ -12694,25 +12701,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * Still accepted in the body so an older mobile build that sends it does not
        * break; still ignored, for the reason above.
        */
-      const { month, year } = req.body ?? {};
-      if (month === undefined || month === null || month === "" || year === undefined || year === null || year === "") {
-        return res.status(400).json({
-          code: "PERIOD_REQUIRED",
-          message: "Choose the month and year you want a statement for.",
-        });
-      }
-
-      const m = Number(month);
-      const y = Number(year);
-      if (!Number.isInteger(m) || m < 1 || m > 12) {
-        return res.status(400).json({ code: "INVALID_MONTH", message: "Month must be a number from 1 to 12." });
-      }
-      const thisYear = new Date().getFullYear();
-      if (!Number.isInteger(y) || y < 2000 || y > thisYear) {
-        return res.status(400).json({
-          code: "INVALID_YEAR",
-          message: `Year must be between 2000 and ${thisYear}.`,
-        });
+      const { startDate, endDate, month, year } = req.body ?? {};
+      /*
+       * One resolver, shared with GET /api/transactions/statement.pdf.
+       *
+       * This route used to accept only `{ month, year }` and enforce no span limit,
+       * while the download route accepted a free `startDate`/`endDate` and capped it
+       * at 800 days. Same feature, two contracts, two different limits. Everything
+       * about the period — parsing, Lagos boundaries, the inverted-range check, the
+       * future check and the 12-month cap — now lives in resolveStatementPeriod, so
+       * emailing and downloading cannot drift apart again.
+       *
+       * `month`/`year` still resolves, for the Android build already on testers'
+       * phones that has no idea this changed.
+       */
+      const period = resolveStatementPeriod({ startDate, endDate, month, year });
+      if (!period.ok) {
+        return res.status(400).json({ code: period.code, message: period.message });
       }
 
       /*
@@ -12730,21 +12735,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       /*
-       * Month boundaries in LAGOS time, not the server's.
-       *
-       * `new Date(y, m - 1, 1)` is midnight in whatever timezone the container runs
-       * in, and Railway runs UTC — so an August statement covered 01 Aug 01:00 to
-       * 01 Sept 00:59 Lagos. It was labelled "01 Aug — 01 Sept", and it genuinely
-       * omitted the first hour of the 1st while including the first hour of the next
-       * month, so two consecutive statements did not reconcile against each other.
+       * Period boundaries in LAGOS time, not the server's — see lagosDayStart and
+       * lagosMonthRange. `new Date(y, m - 1, 1)` is midnight in whatever timezone the
+       * container runs in, and Railway runs UTC, so an August statement used to cover
+       * 01 Aug 01:00 to 01 Sept 00:59 Lagos: mislabelled, and genuinely missing the
+       * first hour of the 1st while including the first hour of the next month, so
+       * two consecutive statements did not reconcile against each other.
        */
-      const { from: start, to: end } = lagosMonthRange(y, m);
-      const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][m-1];
+      const { from: start, to: end } = period;
+      const periodLabel = statementPeriodLabel(start, end);
 
       const data = await issueStatement({ userId: userId!, from: start, to: end });
 
-      // Buffered rather than streamed: it has to become an email attachment, and
-      // a single month is bounded by the same row cap the PDF route uses.
+      // Buffered rather than streamed: it has to become an email attachment, and the
+      // period is bounded by the same row cap and 12-month limit as the PDF route.
       const chunks: Buffer[] = [];
       const sink = new (await import("node:stream")).Writable({
         write(chunk: any, _enc: any, cb: any) { chunks.push(Buffer.from(chunk)); cb(); },
@@ -12769,8 +12773,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       const html = statementDeliveryEmailHtml({
         customerName: data.customer.name,
-        monthName,
-        year: y,
+        periodLabel,
         accountNumber: data.account.accountNumber,
       });
 
@@ -12791,10 +12794,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
       }
 
-      const filename = `PulsePay-Statement-${y}-${String(m).padStart(2, "0")}.pdf`;
+      const filename = statementFilename(start, end);
       const sent = await sendEmail({
         to: destination,
-        subject: `PulsePay Statement of Account — ${monthName} ${y}`,
+        subject: `PulsePay Statement of Account — ${periodLabel}`,
         html,
         attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
       });
@@ -12823,6 +12826,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         filename,
         bytes: pdf.length,
         verificationReference: data.verificationReference ?? null,
+        // Echo the period actually used, so a client that sent a legacy month/year —
+        // or one whose future end date got clamped — can show what was really issued.
+        period: {
+          startDate: lagosYmd(start),
+          endDate: lagosYmd(data.period.to),
+          label: periodLabel,
+        },
       });
     } catch (e: any) {
       console.error("[POST /api/transactions/statement] Error:", e?.message);
@@ -12889,48 +12899,45 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * years of history cannot hold the process's memory hostage. The JSON sibling
    * above remains the interface for bulk export.
    *
-   * The period defaults to the last full calendar month, which is what a customer
-   * asking for "my statement" almost always means.
+   * `startDate`/`endDate` are `YYYY-MM-DD` and are resolved against Lagos day
+   * boundaries by the same `resolveStatementPeriod` the email route uses; omit both
+   * for the last full calendar month.
    */
   app.get("/api/transactions/statement.pdf", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
 
-      const parseDate = (v: unknown): Date | undefined => {
-        if (!v) return undefined;
-        const d = new Date(String(v));
-        return isNaN(d.getTime()) ? undefined : d;
-      };
-
+      /*
+       * Same resolver as the email route.
+       *
+       * This route had its own parser: `new Date(String(v))`, midnight-to-midnight in
+       * the container's timezone, and an 800-day cap the email route did not share.
+       * So the two buttons on the same screen accepted different periods and allowed
+       * different maximums, and neither agreed with Lagos day boundaries — a range
+       * ending "20 August" stopped at 00:59 Lagos on the 20th and silently dropped
+       * almost the whole day.
+       *
+       * When no range is given the period defaults to the last full calendar month,
+       * which is what a customer asking for "my statement" almost always means.
+       */
       const now = new Date();
-      const defaultFrom = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-      const defaultTo = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+      const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const fallback = lagosMonthRange(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1);
 
-      const from = parseDate(req.query.startDate) ?? defaultFrom;
-      const to = parseDate(req.query.endDate) ?? defaultTo;
-      if (from > to) {
-        res.status(400).json({ message: "startDate must be before endDate" });
+      const hasRange = Boolean(req.query.startDate || req.query.endDate);
+      const period = hasRange
+        ? resolveStatementPeriod({ startDate: req.query.startDate, endDate: req.query.endDate }, now)
+        : ({ ok: true, ...fallback } as const);
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
         return;
       }
-      // A statement covering more than about two years is a data export wearing a
-      // document's clothes; the row cap would truncate it and the result would be
-      // misleading rather than merely large.
-      const spanDays = (to.getTime() - from.getTime()) / 86_400_000;
-      if (spanDays > 800) {
-        res.status(400).json({
-          message: "Statement periods are limited to about two years. Please choose a shorter range.",
-        });
-        return;
-      }
+      const { from, to } = period;
 
       const data = await issueStatement({ userId, from, to });
 
-      const stamp = (d: Date) => d.toISOString().slice(0, 10);
       res.setHeader("Content-Type", "application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="PulsePay-Statement-${stamp(from)}-to-${stamp(to)}.pdf"`,
-      );
+      res.setHeader("Content-Disposition", `attachment; filename="${statementFilename(from, to)}"`);
       // A statement is per-customer and per-period; a shared cache must never
       // hand one customer's statement to another.
       res.setHeader("Cache-Control", "private, no-store");

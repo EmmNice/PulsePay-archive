@@ -1135,8 +1135,12 @@ function escapeHtml(value: string | null | undefined): string {
  */
 export function statementDeliveryEmailHtml(opts: {
   customerName: string;
-  monthName: string;
-  year: number;
+  /**
+   * The period as a customer would say it: "August 2026" for a whole month, or
+   * "15 Mar 2026 – 20 Aug 2026" for a range they picked themselves. Built by
+   * `statementPeriodLabel` so the subject line, the body and the filename all agree.
+   */
+  periodLabel: string;
   accountNumber: string | null;
 }): string {
   return `
@@ -1149,7 +1153,7 @@ export function statementDeliveryEmailHtml(opts: {
     <div style="padding:28px 30px">
       <p style="margin:0 0 6px;color:#111827;font-size:15px">Hi ${escapeHtml(opts.customerName)},</p>
       <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">
-        Your statement of account for <strong>${escapeHtml(opts.monthName)} ${opts.year}</strong> is attached
+        Your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
         as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
       </p>
       <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">

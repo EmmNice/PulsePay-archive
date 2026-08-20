@@ -34,6 +34,7 @@
     "@workspace/api-client-react": "workspace:*",
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/onboarding-profile": "workspace:*",
+    "@workspace/statement-period": "workspace:*",
     "expo": "~54.0.35",
     "expo-blur": "~15.0.8",
     "expo-build-properties": "~1.0.10",

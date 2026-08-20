@@ -7,6 +7,17 @@ import { useToast } from "@/hooks/use-toast";
 import { format, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO } from "date-fns";
 import { toUserMessage } from "@/lib/errors";
 import {
+  MAX_STATEMENT_DAYS,
+  STATEMENT_PRESETS,
+  formatYmd,
+  lagosToday,
+  presetRange,
+  resolveStatementPeriod,
+  statementFilename,
+  statementPeriodLabel,
+  type StatementPresetId,
+} from "@workspace/statement-period";
+import {
   ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight,
   Download, FileText, Search, Filter, Loader2, X, Mail,
   Calendar, CheckCircle2, BarChart3, TrendingDown, TrendingUp,
@@ -71,10 +82,56 @@ export default function Transactions() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [showFilter, setShowFilter] = useState(false);
 
-  // ── Statement request modal ───────────────────────────────────────
+  /*
+   * ── Statement request modal ───────────────────────────────────────
+   *
+   * The period is a real date range, not a month. It used to be two dropdowns — a
+   * month and one of three years — so "15 March to 20 August" was simply not
+   * expressible, and a customer needing a six-month statement for a visa application
+   * had to request six separate documents.
+   *
+   * The shortcuts, the parsing, the Lagos day boundaries and the 12-month limit all
+   * come from @workspace/statement-period, which is the same module the server
+   * validates with. So the error text below is the error text the API would return,
+   * and a range this screen accepts is a range the API accepts.
+   */
   const [showStatement, setShowStatement] = useState(false);
-  const [stmtMonth, setStmtMonth] = useState(viewMonth);
-  const [stmtYear,  setStmtYear]  = useState(viewYear);
+  const [preset, setPreset] = useState<StatementPresetId>("last_30_days");
+  const today = useMemo(() => lagosToday(), []);
+  const initialRange = useMemo(() => presetRange("last_30_days", today)!, [today]);
+  const [startDate, setStartDate] = useState(initialRange.startDate);
+  const [endDate, setEndDate] = useState(initialRange.endDate);
+
+  const todayYmd = formatYmd(today);
+
+  /** Applying a shortcut sets both dates; "Custom range" leaves them for the customer. */
+  function applyPreset(id: StatementPresetId) {
+    setPreset(id);
+    const range = presetRange(id, today);
+    if (range) {
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
+  }
+
+  /*
+   * Editing a date by hand is what "custom" means.
+   *
+   * Without this the chip would keep claiming "Last 30 days" while the inputs said
+   * something else — the screen would be lying about what it is going to send.
+   */
+  function editStart(value: string) {
+    setStartDate(value);
+    setPreset("custom");
+  }
+  function editEnd(value: string) {
+    setEndDate(value);
+    setPreset("custom");
+  }
+
+  const period = useMemo(() => resolveStatementPeriod({ startDate, endDate }), [startDate, endDate]);
+  const periodLabel = period.ok ? statementPeriodLabel(period.from, period.to) : null;
+  const periodProblem = period.ok ? null : period.message;
 
   const [downloading, setDownloading] = useState(false);
 
@@ -87,19 +144,26 @@ export default function Transactions() {
    * blank tab with no explanation.
    */
   async function downloadStatement() {
+    if (!period.ok) return;
     setDownloading(true);
     try {
-      const from = new Date(stmtYear, stmtMonth, 1);
-      const to = new Date(stmtYear, stmtMonth + 1, 0, 23, 59, 59);
+      /*
+       * Plain `YYYY-MM-DD`, not `toISOString()`.
+       *
+       * The old code sent a UTC instant built from the browser's local midnight, so
+       * the server received a moment that could belong to the day before or after the
+       * one the customer picked. Sending the calendar date lets the server apply Lagos
+       * day boundaries, which is what a Nigerian bank statement's days are.
+       */
       const res = await apiRequest(
         "GET",
-        `/api/transactions/statement.pdf?startDate=${from.toISOString()}&endDate=${to.toISOString()}`,
+        `/api/transactions/statement.pdf?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
       );
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `PulsePay-Statement-${stmtYear}-${String(stmtMonth + 1).padStart(2, "0")}.pdf`;
+      a.download = statementFilename(period.from, period.to);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -115,13 +179,19 @@ export default function Transactions() {
   const stmtMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/transactions/statement", {
-        month: stmtMonth + 1,
-        year: stmtYear,
+        startDate,
+        endDate,
       });
       return res.json();
     },
     onSuccess: (data: any) => {
-      toast({ title: "Statement sent", description: `Your PDF statement is on its way to ${data?.sentTo ?? "your email"}.` });
+      // The server echoes the period it actually issued, which is what to confirm —
+      // not what this screen believes it asked for.
+      const label = data?.period?.label ? ` for ${data.period.label}` : "";
+      toast({
+        title: "Statement sent",
+        description: `Your PDF statement${label} is on its way to ${data?.sentTo ?? "your email"}.`,
+      });
       setShowStatement(false);
     },
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "load"), variant: "destructive" }),
@@ -309,25 +379,69 @@ export default function Transactions() {
               </button>
             </div>
             <div className="p-5 space-y-4">
-              {/* Period selection */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Month</label>
-                  <select value={stmtMonth} onChange={e => setStmtMonth(+e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
-                    {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Year</label>
-                  <select value={stmtYear} onChange={e => setStmtYear(+e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
-                    {[now.getFullYear(), now.getFullYear()-1, now.getFullYear()-2].map(y => (
-                      <option key={y} value={y}>{y}</option>
-                    ))}
-                  </select>
+              {/* Shortcuts, then the dates they fill in. */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Period</label>
+                <div className="flex flex-wrap gap-2">
+                  {STATEMENT_PRESETS.map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applyPreset(p.id)}
+                      data-testid={`stmt-preset-${p.id}`}
+                      aria-pressed={preset === p.id}
+                      className={`h-9 px-3 rounded-full border text-xs font-semibold transition-colors ${
+                        preset === p.id
+                          ? "border-primary bg-primary-surface text-primary"
+                          : "border-border bg-background text-muted-foreground hover:bg-muted"
+                      }`}>
+                      {p.label}
+                    </button>
+                  ))}
                 </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="stmt-start" className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                    Start date
+                  </label>
+                  <input
+                    id="stmt-start"
+                    type="date"
+                    value={startDate}
+                    max={todayYmd}
+                    onChange={e => editStart(e.target.value)}
+                    data-testid="stmt-start-date"
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="stmt-end" className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                    End date
+                  </label>
+                  <input
+                    id="stmt-end"
+                    type="date"
+                    value={endDate}
+                    max={todayYmd}
+                    onChange={e => editEnd(e.target.value)}
+                    data-testid="stmt-end-date"
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+              </div>
+
+              {/*
+                The reason a range is refused, in the server's own words — the check is
+                the same function the API validates with, so the customer is not told
+                one thing here and another by the response.
+              */}
+              {periodProblem && (
+                <p data-testid="stmt-period-error" role="alert" className="text-xs font-medium text-destructive">
+                  {periodProblem}
+                </p>
+              )}
               {/*
                 The destination is the account's registered address, shown but not
                 editable. It used to be a free-text field passed straight through to
@@ -342,14 +456,16 @@ export default function Transactions() {
                     {user?.email ?? "No email on your account"}
                   </span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Statement for {MONTHS[stmtMonth]} {stmtYear}, attached as a PDF. To change this
-                  address, update your email in Settings.
+                <p className="text-xs text-muted-foreground" data-testid="stmt-period-summary">
+                  {periodLabel
+                    ? `Statement for ${periodLabel}, attached as a PDF.`
+                    : `A statement can cover up to ${MAX_STATEMENT_DAYS - 1} days.`}{" "}
+                  To change this address, update your email in Settings.
                 </p>
               </div>
               <button
                 onClick={() => downloadStatement()}
-                disabled={downloading}
+                disabled={downloading || !period.ok}
                 data-testid="btn-download-statement"
                 className="w-full h-12 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
                 {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
@@ -357,7 +473,7 @@ export default function Transactions() {
               </button>
               <button
                 onClick={() => stmtMutation.mutate()}
-                disabled={!user?.email || stmtMutation.isPending}
+                disabled={!user?.email || stmtMutation.isPending || !period.ok}
                 data-testid="btn-email-statement"
                 className="w-full h-11 rounded-xl border border-border bg-background font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
                 {stmtMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}

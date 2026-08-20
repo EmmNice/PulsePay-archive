@@ -50,12 +50,6 @@ describe("the request contract matches what the client sends", () => {
     expect(handler).not.toContain('"email, month, year required"');
   });
 
-  it("requires only the period", () => {
-    expect(handler).toContain('code: "PERIOD_REQUIRED"');
-    expect(handler).toContain("month === undefined");
-    expect(handler).toContain("year === undefined");
-  });
-
   it("still ignores a body email, which is why it must not be required", () => {
     // The delivery address comes from the account, never from the request.
     expect(handler).toContain("const destination = user?.email");
@@ -63,40 +57,93 @@ describe("the request contract matches what the client sends", () => {
   });
 
   it("accepts a body email from older clients without failing them", () => {
-    // Destructuring only month and year means a stray `email` is simply unused.
-    expect(handler).toContain("const { month, year } = req.body ?? {}");
+    // Destructuring only the period fields means a stray `email` is simply unused.
+    expect(handler).toContain("const { startDate, endDate, month, year } = req.body ?? {}");
   });
 
-  it("sends what the web client actually sends", () => {
-    const client = fs.readFileSync(path.join(WEB, "pages/Transactions.tsx"), "utf8");
-    const call = client.slice(
-      client.indexOf('apiRequest("POST", "/api/transactions/statement"'),
-      client.indexOf('apiRequest("POST", "/api/transactions/statement"') + 240,
-    );
-    expect(call).toContain("month:");
-    expect(call).toContain("year:");
-    // The field the server used to demand and the client rightly omits.
-    expect(call).not.toMatch(/\bemail:/);
+  it("delegates the whole period question to the shared resolver", () => {
+    // Parsing, Lagos boundaries, the inverted-range check, the future check and the
+    // 12-month cap are one function, shared with the download route — not two
+    // handlers' worth of inline validation that drifted apart once already.
+    expect(handler).toContain("resolveStatementPeriod({ startDate, endDate, month, year })");
+    expect(handler).toContain("if (!period.ok)");
+    expect(handler).toContain("code: period.code");
   });
 
-  it("rejects a month outside 1–12 with a code the client can branch on", () => {
-    expect(handler).toContain('code: "INVALID_MONTH"');
-    expect(handler).toContain("m < 1 || m > 12");
-  });
-
-  it("refuses a year in the future, which can only be a mistake", () => {
-    expect(handler).toContain('code: "INVALID_YEAR"');
-    expect(handler).toContain("new Date().getFullYear()");
-  });
-});
-
-describe("the period is a Lagos month", () => {
-  it("does not build the range in the server's timezone", () => {
+  it("no longer parses the month inline, in any timezone", () => {
     // `new Date(y, m - 1, 1)` is midnight wherever the container runs. Railway runs
     // UTC, so an August statement covered 01 Aug 01:00 → 01 Sept 00:59 Lagos.
     expect(handler).not.toContain("new Date(y, m - 1, 1");
     expect(handler).not.toContain("new Date(y, m, 0, 23, 59, 59");
-    expect(handler).toContain("lagosMonthRange(y, m)");
+    expect(handler).not.toContain("m < 1 || m > 12");
+    expect(handler).not.toContain("lagosMonthRange(y, m)");
+  });
+
+  it("sends what the web client actually sends", () => {
+    const client = fs.readFileSync(path.join(WEB, "pages/Transactions.tsx"), "utf8");
+    const at = client.indexOf('apiRequest("POST", "/api/transactions/statement"');
+    expect(at).toBeGreaterThan(-1);
+    const call = client.slice(at, at + 240);
+    // Shorthand or explicit — what matters is that the body carries the range and
+    // not a month.
+    expect(call).toMatch(/\bstartDate\b/);
+    expect(call).toMatch(/\bendDate\b/);
+    expect(call).not.toMatch(/\bmonth\b/);
+    // The field the server used to demand and the client rightly omits.
+    expect(call).not.toMatch(/\bemail:/);
+  });
+
+  it("and the mobile client sends the same shape", () => {
+    // Same endpoint, same body, per the unified-backend rule: whatever the platform,
+    // the period contract is one contract.
+    const mobile = fs.readFileSync(
+      path.resolve(__dirname, "../../../pulsepay-mobile/app/transactions.tsx"),
+      "utf8",
+    );
+    const at = mobile.indexOf("/api/transactions/statement");
+    expect(at).toBeGreaterThan(-1);
+    const call = mobile.slice(at, at + 240);
+    expect(call).toMatch(/\bstartDate\b/);
+    expect(call).toMatch(/\bendDate\b/);
+    expect(call).not.toMatch(/\bmonth\b/);
+  });
+
+  it("both clients validate with the server's own module, not their own copy", () => {
+    // The messages a customer sees for a bad range are the messages this route would
+    // have returned, because both screens call the same resolver before asking.
+    for (const file of [
+      path.join(WEB, "pages/Transactions.tsx"),
+      path.resolve(__dirname, "../../../pulsepay-mobile/app/transactions.tsx"),
+    ]) {
+      const src = fs.readFileSync(file, "utf8");
+      expect(src).toContain("@workspace/statement-period");
+      expect(src).toContain("resolveStatementPeriod");
+    }
+  });
+});
+
+describe("the download route shares the email route's period rules", () => {
+  const pdfHandler = (() => {
+    const at = routes.indexOf('app.get("/api/transactions/statement.pdf"');
+    expect(at).toBeGreaterThan(-1);
+    return routes.slice(at, routes.indexOf("\n  });", at));
+  })();
+
+  it("uses the same resolver rather than its own parser", () => {
+    expect(pdfHandler).toContain("resolveStatementPeriod({");
+    // The old private parser and its own, different cap.
+    expect(pdfHandler).not.toContain("const parseDate =");
+    expect(pdfHandler).not.toContain("spanDays > 800");
+    expect(pdfHandler).not.toContain("startDate must be before endDate");
+  });
+
+  it("defaults to the last full calendar month in Lagos, not the server's month", () => {
+    expect(pdfHandler).toContain("lagosMonthRange(");
+    expect(pdfHandler).not.toContain("new Date(now.getFullYear(), now.getMonth() - 1, 1");
+  });
+
+  it("names the file with the same helper as the email route", () => {
+    expect(pdfHandler).toContain("statementFilename(from, to)");
   });
 });
 
@@ -218,8 +265,7 @@ describe("the covering email says what is attached, and not what is in it", () =
     const { statementDeliveryEmailHtml } = await import("../email.js");
     return statementDeliveryEmailHtml({
       customerName: "Ada Okafor",
-      monthName: "August",
-      year: 2026,
+      periodLabel: "15 Mar 2026 – 20 Aug 2026",
       accountNumber: "9098115792",
     });
   };
@@ -227,8 +273,9 @@ describe("the covering email says what is attached, and not what is in it", () =
   it("names the customer, the period and the account", async () => {
     const html = await render();
     expect(html).toContain("Hi Ada Okafor,");
-    expect(html).toContain("August");
-    expect(html).toContain("2026");
+    // The period exactly as the label gives it — a custom range, not a month name,
+    // now that a customer can ask for one.
+    expect(html).toContain("15 Mar 2026 – 20 Aug 2026");
     expect(html).toContain("9098115792");
   });
 
@@ -262,7 +309,7 @@ describe("the covering email says what is attached, and not what is in it", () =
     expect(at).toBeGreaterThan(-1);
     const signature = email.slice(at, email.indexOf("}): string {", at));
     expect(signature).toContain("customerName");
-    expect(signature).toContain("monthName");
+    expect(signature).toContain("periodLabel");
     expect(signature).toContain("accountNumber");
     expect(signature).not.toContain("openingBalance");
     expect(signature).not.toContain("closingBalance");

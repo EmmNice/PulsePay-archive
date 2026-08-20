@@ -18,7 +18,16 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { TransactionItem } from '@/components/TransactionItem';
 import { Button } from '@/components/Button';
-import { SelectField } from '@/components/SelectField';
+import { DateField } from '@/components/DateField';
+import {
+  STATEMENT_PRESETS,
+  formatYmd,
+  lagosToday,
+  presetRange,
+  resolveStatementPeriod,
+  statementPeriodLabel,
+  type StatementPresetId,
+} from '@workspace/statement-period';
 import { api, formatNaira } from '@/lib/api';
 import { ApiError } from '@/lib/api';
 import {
@@ -250,12 +259,15 @@ export default function TransactionsScreen() {
         }
       />
 
+      {/*
+        No default month/year props: the statement period is its own thing now, and
+        defaults to the last 30 days rather than to whichever month the list happens
+        to be scrolled to.
+      */}
       <StatementModal
         visible={showStatement}
         onClose={() => setShowStatement(false)}
         email={user?.email}
-        defaultMonth={viewMonth}
-        defaultYear={viewYear}
       />
     </View>
   );
@@ -298,28 +310,62 @@ function StatementModal({
   visible,
   onClose,
   email,
-  defaultMonth,
-  defaultYear,
 }: {
   visible: boolean;
   onClose: () => void;
   email?: string;
-  defaultMonth: number;
-  defaultYear: number;
 }) {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
-  const now = new Date();
-  const [month, setMonth] = useState(defaultMonth);
-  const [year, setYear] = useState(defaultYear);
+
+  /*
+   * A real date range, not a month.
+   *
+   * This was two dropdowns — a month, and one of three years — so "15 March to
+   * 20 August" was not expressible at all, and a customer who needed six months of
+   * history for a visa application had to request six separate documents.
+   *
+   * The shortcuts, the parsing and the 12-month limit come from
+   * @workspace/statement-period, which is the module the server validates with. So the
+   * error shown below is the error the API would return, and a range this screen
+   * accepts is a range the API accepts.
+   */
+  const today = useMemo(() => lagosToday(), []);
+  const [preset, setPreset] = useState<StatementPresetId>('last_30_days');
+  const initial = useMemo(() => presetRange('last_30_days', today)!, [today]);
+  const [startDate, setStartDate] = useState(initial.startDate);
+  const [endDate, setEndDate] = useState(initial.endDate);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const period = useMemo(() => resolveStatementPeriod({ startDate, endDate }), [startDate, endDate]);
+  const periodLabel = period.ok ? statementPeriodLabel(period.from, period.to) : null;
+
+  const applyPreset = (id: StatementPresetId) => {
+    setPreset(id);
+    const range = presetRange(id, today);
+    if (range) {
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
+  };
+
+  // Editing a date by hand is what "custom" means; without this the chip would keep
+  // claiming "Last 30 days" while the fields said something else.
+  const editStart = (v: string) => {
+    setStartDate(v);
+    setPreset('custom');
+  };
+  const editEnd = (v: string) => {
+    setEndDate(v);
+    setPreset('custom');
+  };
+
   const mutation = useMutation({
     mutationFn: () =>
-      api.post<{ sentTo?: string }>('/api/transactions/statement', {
-        month: month + 1,
-        year,
+      api.post<{ sentTo?: string; period?: { label?: string } }>('/api/transactions/statement', {
+        startDate,
+        endDate,
       }),
     onSuccess: () => {
       setError(null);
@@ -329,12 +375,6 @@ function StatementModal({
       setError(e instanceof ApiError ? e.message : 'Could not send statement. Please try again.');
     },
   });
-
-  const monthOptions = MONTHS.map((m, i) => ({ label: m, value: String(i) }));
-  const yearOptions = [now.getFullYear(), now.getFullYear() - 1, now.getFullYear() - 2].map((y) => ({
-    label: String(y),
-    value: String(y),
-  }));
 
   const close = () => {
     setDone(false);
@@ -365,30 +405,80 @@ function StatementModal({
               </View>
               <Text style={[styles.doneTitle, { color: colors.foreground }]}>Statement sent</Text>
               <Text style={[styles.doneText, { color: colors.mutedForeground }]}>
-                Your {MONTHS[month]} {year} statement is on its way to {email ?? 'your email'}.
+                {/* The period the server says it issued, not the one this screen asked for. */}
+                Your {mutation.data?.period?.label ?? periodLabel} statement is on its way to{' '}
+                {mutation.data?.sentTo ?? email ?? 'your email'}.
               </Text>
               <Button title="Done" onPress={close} />
             </View>
           ) : (
             <>
+              <Text style={[styles.periodLabel, { color: colors.mutedForeground }]}>Period</Text>
+              <View style={styles.presetRow}>
+                {STATEMENT_PRESETS.map((p) => {
+                  const active = preset === p.id;
+                  return (
+                    <TouchableOpacity
+                      key={p.id}
+                      onPress={() => applyPreset(p.id)}
+                      activeOpacity={0.8}
+                      testID={`stmt-preset-${p.id}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.presetChip,
+                        {
+                          borderColor: active ? colors.primary : colors.border,
+                          backgroundColor: active ? `${colors.primary}14` : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          { color: active ? colors.primary : colors.mutedForeground },
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
               <View style={styles.periodRow}>
                 <View style={{ flex: 1 }}>
-                  <SelectField
-                    label="Month"
-                    value={String(month)}
-                    options={monthOptions}
-                    onChange={(v) => setMonth(Number(v))}
+                  <DateField
+                    label="Start date"
+                    value={startDate}
+                    max={formatYmd(today)}
+                    onChange={editStart}
+                    testID="stmt-start-date"
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <SelectField
-                    label="Year"
-                    value={String(year)}
-                    options={yearOptions}
-                    onChange={(v) => setYear(Number(v))}
+                  <DateField
+                    label="End date"
+                    value={endDate}
+                    min={startDate}
+                    max={formatYmd(today)}
+                    onChange={editEnd}
+                    testID="stmt-end-date"
                   />
                 </View>
               </View>
+
+              {/* The refusal in the server's own words, before a request is made. */}
+              {!period.ok && (
+                <Text style={[styles.errorText, { color: colors.destructive }]} testID="stmt-period-error">
+                  {period.message}
+                </Text>
+              )}
+              {periodLabel && (
+                <Text style={[styles.destHint, { color: colors.mutedForeground }]} testID="stmt-period-summary">
+                  Statement for {periodLabel}, attached as a PDF.
+                </Text>
+              )}
 
               <View style={[styles.destRow, { backgroundColor: colors.muted }]}>
                 <Feather name="mail" size={16} color={colors.mutedForeground} />
@@ -406,7 +496,7 @@ function StatementModal({
                 title="Email my statement"
                 onPress={() => mutation.mutate()}
                 loading={mutation.isPending}
-                disabled={!email || mutation.isPending}
+                disabled={!email || mutation.isPending || !period.ok}
               />
             </>
           )}
@@ -480,6 +570,17 @@ const styles = StyleSheet.create({
   modalTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
   modalSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
   periodRow: { flexDirection: 'row', gap: 12 },
+  periodLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetChip: {
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   destRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, paddingHorizontal: 12, height: 46 },
   destText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
   destHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: -4 },
