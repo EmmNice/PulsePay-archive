@@ -141,7 +141,22 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       setLockMode(mode);
       if (shouldLockAfterBackground({ mode, backgroundedAt, now: Date.now() })) {
         engageLock();
+        return;
       }
+      /*
+       * The absence was forgiven — inside the transient grace, inside a timed
+       * delay, or the customer chose `never`. Drop the record.
+       *
+       * Leaving it behind fails OPEN on the next cold start: a stored timestamp
+       * from a two-second glance would still be well inside a 5-minute delay an
+       * hour later, so an app killed in the foreground and relaunched would read
+       * that stale value as "recently active" and skip the lock. With no record,
+       * `shouldLockAfterBackground` locks, which is the direction to fail in.
+       */
+      await clearBackgroundedAt();
+      // Coming back IS activity. Without this the idle timer would still hold a
+      // timestamp from before the departure and could lock on its next tick.
+      lastActivity.current = Date.now();
     } finally {
       setChecking(false);
     }
@@ -467,12 +482,22 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             )}
 
             {/*
-              Biometrics — offered whenever the DEVICE can do it, so a cancelled
-              prompt is not a one-way trip to typing a password, and so a customer
-              whose fingerprint works everywhere else in the app is not shown a
-              password-only lock screen because one preference switch was off.
+              Biometrics — offered when the customer has ENABLED biometric unlock
+              AND the device can actually do it.
+
+              This was `biometricAvailable || biometricEnabled`, which is not the
+              condition the comment claimed: `||` means the button appeared, and
+              worked, purely because the handset had a fingerprint enrolled — even
+              for a customer who had deliberately left biometric unlock switched
+              off. On a shared or family phone that is somebody else's fingerprint
+              opening an account whose owner asked for password-only. A setting that
+              is ignored is worse than one that does not exist.
+
+              `&&` keeps the useful half of the original intent: a cancelled prompt
+              is still not a one-way trip to the keyboard, because the button stays
+              on screen for anyone who opted in.
             */}
-            {(biometricAvailable || biometricEnabled) && Platform.OS !== 'web' && (
+            {biometricEnabled && biometricAvailable && Platform.OS !== 'web' && (
               <TouchableOpacity
                 style={styles.bioRetry}
                 onPress={() => void tryBiometric()}
