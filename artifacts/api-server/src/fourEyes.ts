@@ -1,0 +1,426 @@
+/**
+ * Dual control ("four eyes") for the admin actions that cannot be undone.
+ *
+ * ── The problem ─────────────────────────────────────────────────────────────────
+ *
+ * Every other control added so far answers "is this really an administrator?".
+ * Dual control answers a different question: "is one administrator enough?". For
+ * crediting a wallet, lifting a suspension, or raising the system-wide transfer
+ * limits, the answer is no — a single compromised or dishonest admin account is
+ * otherwise a complete loss, and the audit trail only tells you afterwards.
+ *
+ * ── The shape of the enforcement ────────────────────────────────────────────────
+ *
+ * A middleware, not a rewrite of each handler. `requireDualControl(key)` sits on the
+ * route after the role gate:
+ *
+ *   first call   → no approval token, so the request is NOT executed. The body is
+ *                  recorded as a draft and the caller gets 202 with its id.
+ *   second call  → carries `approvalId` for a draft that ANOTHER admin approved and
+ *                  whose fingerprint matches this exact body, so it proceeds.
+ *
+ * Putting it in the handlers instead would mean 4 copies of the state machine today
+ * and a 5th written from memory next month. Putting it in the middleware also means
+ * the handler is reached only when the action is authorised, so no handler has to
+ * remember to check.
+ *
+ * ── Why the payload is fingerprinted ───────────────────────────────────────────
+ *
+ * An approval must license one specific action. If the token were merely "draft 41 was
+ * approved", the drafter could then send draft 41's id with a different amount and the
+ * approval would cover it. The fingerprint is over the canonical body plus the method
+ * and path, so changing anything — the amount, the target user, the route — invalidates
+ * it and produces a fresh draft instead.
+ *
+ * ── Why execution is single-use and claimed before the handler runs ────────────
+ *
+ * The draft is moved APPROVED → EXECUTED by a conditional UPDATE that only matches
+ * while it is still APPROVED, and that happens BEFORE the handler runs. Two concurrent
+ * replays therefore cannot both proceed: exactly one claims the row.
+ *
+ * The cost is that a handler which then fails burns the approval, and the pair must
+ * draft again. That is the right trade for money: the alternative — marking it executed
+ * only on success — leaves a window in which the same approval can be spent twice, and
+ * a duplicate credit is far worse than a repeated approval.
+ *
+ * ── What is deliberately NOT under dual control ────────────────────────────────
+ *
+ * The kill switches in bank_controls. Those exist to stop something that is going
+ * wrong right now, and requiring a second pair of eyes to switch off a leaking feature
+ * would turn a safety control into an outage. They are audited instead.
+ */
+
+import { createHash } from "node:crypto";
+import type { Request, Response, NextFunction, RequestHandler } from "express";
+
+/** How long a draft, approved or not, remains spendable. */
+export const DUAL_CONTROL_TTL_MS = 24 * 60 * 60 * 1000;
+
+export type PendingActionState = "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "EXPIRED";
+
+export interface DualControlAction {
+  /** Stable identifier, e.g. USER_BALANCE_ADJUST. */
+  key: string;
+  /** Shown to the approving admin. Must describe the risk, not the endpoint. */
+  label: string;
+  targetType?: string;
+  /** Which role may approve. Undefined means any admin other than the requester. */
+  approverRole?: "super" | "finance" | "compliance";
+  /**
+   * Restrict dual control to the risky direction of a two-way route. Returning false
+   * lets the request through untouched.
+   */
+  appliesWhen?: (req: Request) => boolean;
+}
+
+/**
+ * Canonical JSON: object keys sorted at every depth.
+ *
+ * `{a:1,b:2}` and `{b:2,a:1}` are the same instruction and must produce the same
+ * fingerprint, or an approval would be invalidated by nothing more than a change in
+ * property order — different browsers, different serialisers, same intent.
+ */
+export function canonicalise(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalise);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      // `undefined` and a missing key are the same instruction; JSON.stringify drops
+      // one and keeps the other, so they are normalised here.
+      if (v !== undefined) out[key] = canonicalise(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * The identity of an action: what is being done, to what, with which values.
+ *
+ * The approval token field is excluded — the second request necessarily contains it and
+ * the first necessarily does not, so including it would guarantee a mismatch.
+ */
+export function fingerprintAction(input: {
+  actionKey: string;
+  method: string;
+  path: string;
+  body: unknown;
+}): string {
+  const body = { ...(input.body as Record<string, unknown> | null ?? {}) };
+  delete body.approvalId;
+  delete body.dualControlReason;
+  const canonical = JSON.stringify({
+    actionKey: input.actionKey,
+    method: input.method.toUpperCase(),
+    path: input.path,
+    body: canonicalise(body),
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+export interface StoredAction {
+  id: number;
+  actionKey: string;
+  fingerprint: string;
+  state: string;
+  requestedBy: string;
+  approvedBy: string | null;
+  expiresAt: Date | string;
+}
+
+export type ApprovalRefusal =
+  | "not_found"
+  | "wrong_action"
+  | "payload_changed"
+  | "not_approved"
+  | "already_used"
+  | "rejected"
+  | "expired"
+  | "self_approved";
+
+/**
+ * Is this stored draft a licence to run THIS request, right now?
+ *
+ * Pure, and separated from the database work so every refusal reason can be tested
+ * directly. Each reason is distinct because "why was this refused?" is the first
+ * question during an incident, and a single boolean cannot answer it.
+ */
+export function evaluateApproval(
+  action: StoredAction | null | undefined,
+  expected: { actionKey: string; fingerprint: string; requesterId: string },
+  now: Date = new Date(),
+): { ok: true } | { ok: false; reason: ApprovalRefusal } {
+  if (!action) return { ok: false, reason: "not_found" };
+  if (action.actionKey !== expected.actionKey) return { ok: false, reason: "wrong_action" };
+  if (action.fingerprint !== expected.fingerprint) return { ok: false, reason: "payload_changed" };
+  if (action.state === "EXECUTED") return { ok: false, reason: "already_used" };
+  if (action.state === "REJECTED") return { ok: false, reason: "rejected" };
+  if (action.state === "EXPIRED") return { ok: false, reason: "expired" };
+  if (action.state !== "APPROVED") return { ok: false, reason: "not_approved" };
+  const expiry = action.expiresAt instanceof Date ? action.expiresAt : new Date(action.expiresAt);
+  if (expiry.getTime() <= now.getTime()) return { ok: false, reason: "expired" };
+  /*
+   * The whole point, checked again at execution rather than trusted from approval
+   * time: two people, not one person twice. A privilege change between approval and
+   * execution cannot turn a self-approval into a valid one.
+   */
+  if (!action.approvedBy || action.approvedBy === action.requestedBy) {
+    return { ok: false, reason: "self_approved" };
+  }
+  return { ok: true };
+}
+
+/** Whether this admin may approve, given the action's required role. */
+export function canApprove(
+  action: { requestedBy: string; approverRole?: string | null },
+  approver: {
+    id: string;
+    isSuperAdmin?: boolean | null;
+    isFinanceAdmin?: boolean | null;
+    isComplianceAdmin?: boolean | null;
+  },
+): { ok: true } | { ok: false; reason: "self_approval" | "insufficient_role" } {
+  // Not even a super-admin may approve their own draft. A control that the most
+  // privileged account can satisfy alone is not dual control.
+  if (approver.id === action.requestedBy) return { ok: false, reason: "self_approval" };
+  const role = action.approverRole ?? null;
+  if (!role || approver.isSuperAdmin) return { ok: true };
+  if (role === "finance" && approver.isFinanceAdmin) return { ok: true };
+  if (role === "compliance" && approver.isComplianceAdmin) return { ok: true };
+  if (role === "super") return { ok: false, reason: "insufficient_role" };
+  return { ok: false, reason: "insufficient_role" };
+}
+
+/** State transitions permitted on a draft. Anything absent here is refused. */
+export function nextState(
+  current: string,
+  event: "approve" | "reject" | "execute",
+): PendingActionState | null {
+  if (current === "PENDING" && event === "approve") return "APPROVED";
+  if (current === "PENDING" && event === "reject") return "REJECTED";
+  // An approved draft can still be withdrawn, right up until it is spent.
+  if (current === "APPROVED" && event === "reject") return "REJECTED";
+  if (current === "APPROVED" && event === "execute") return "EXECUTED";
+  return null;
+}
+
+export interface DualControlStore {
+  /** Insert a draft and return its id. */
+  create(input: {
+    actionKey: string;
+    method: string;
+    path: string;
+    targetType?: string;
+    targetId?: string;
+    payload: string;
+    fingerprint: string;
+    reason?: string;
+    requestedBy: string;
+    requestedByEmail?: string;
+    expiresAt: Date;
+    requestIp?: string;
+  }): Promise<number>;
+  findById(id: number): Promise<StoredAction | null>;
+  /**
+   * Move APPROVED → EXECUTED, returning false if the row was not in that state.
+   * MUST be a single conditional UPDATE: this is what makes an approval single-use
+   * under concurrency.
+   */
+  claimForExecution(id: number, now: Date): Promise<boolean>;
+}
+
+export interface DualControlDeps {
+  store: DualControlStore;
+  actorOf(req: Request): { id: string; email?: string } | null;
+  onDrafted?(info: { id: number; actionKey: string; actorId: string; ip?: string }): void;
+  onRefused?(info: { actionKey: string; actorId: string; reason: ApprovalRefusal; ip?: string }): void;
+  onExecuted?(info: { id: number; actionKey: string; actorId: string; approverId: string }): void;
+  now?(): Date;
+}
+
+/**
+ * Route middleware enforcing dual control for one action.
+ *
+ * Mount AFTER the admin gate and role middleware: a draft should only ever be created
+ * by somebody who could have performed the action alone before this existed.
+ */
+export function requireDualControl(action: DualControlAction, deps: DualControlDeps): RequestHandler {
+  /*
+   * Annotated as RequestHandler rather than left to inference: without it Express
+   * resolves a different overload for every route this is mounted on, and the handlers
+   * downstream see req.params widened to string | string[].
+   */
+  return async function dualControlMiddleware(req: Request, res: Response, next: NextFunction) {
+    /*
+     * Some routes are only risky in one direction. `PATCH /users/:id/suspend` both
+     * suspends and lifts a suspension; suspending protects the customer and must stay
+     * immediate, while LIFTING one is the action an attacker wants. `appliesWhen` lets a
+     * single route be half-controlled rather than forcing it to be split in two.
+     */
+    if (action.appliesWhen && !action.appliesWhen(req)) return next();
+
+    const now = deps.now?.() ?? new Date();
+    const actor = deps.actorOf(req);
+    if (!actor) {
+      // Should be unreachable behind the admin gate; refuse rather than assume.
+      res.status(404).json({ message: "Not found" });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const fingerprint = fingerprintAction({
+      actionKey: action.key,
+      method: req.method,
+      // originalUrl carries the query string, which can change behaviour; the path as
+      // Express matched it is what identifies the target.
+      path: req.baseUrl ? `${req.baseUrl}${req.path}` : req.path,
+      body,
+    });
+
+    const rawApprovalId = body.approvalId;
+    if (rawApprovalId === undefined || rawApprovalId === null || rawApprovalId === "") {
+      const expiresAt = new Date(now.getTime() + DUAL_CONTROL_TTL_MS);
+      const id = await deps.store.create({
+        actionKey: action.key,
+        method: req.method.toUpperCase(),
+        path: req.baseUrl ? `${req.baseUrl}${req.path}` : req.path,
+        targetType: action.targetType,
+        targetId: typeof req.params?.userId === "string" ? req.params.userId : undefined,
+        payload: JSON.stringify(canonicalise(stripControlFields(body))),
+        fingerprint,
+        reason: typeof body.dualControlReason === "string" ? body.dualControlReason : undefined,
+        requestedBy: actor.id,
+        requestedByEmail: actor.email,
+        expiresAt,
+        requestIp: req.ip,
+      });
+      deps.onDrafted?.({ id, actionKey: action.key, actorId: actor.id, ip: req.ip });
+      /*
+       * 202, not 200. The console must not be able to mistake "recorded for approval"
+       * for "done" — that confusion is how an operator ends up believing a customer has
+       * been credited when nothing has happened yet.
+       */
+      res.status(202).json({
+        code: "DUAL_CONTROL_REQUIRED",
+        approvalId: id,
+        action: action.key,
+        label: action.label,
+        message: `${action.label} needs a second administrator's approval before it takes effect.`,
+        expiresAt: expiresAt.toISOString(),
+      });
+      return;
+    }
+
+    const approvalId = Number(rawApprovalId);
+    if (!Number.isInteger(approvalId) || approvalId <= 0) {
+      res.status(400).json({ code: "DUAL_CONTROL_INVALID", message: "Invalid approval reference." });
+      return;
+    }
+
+    const stored = await deps.store.findById(approvalId);
+    const verdict = evaluateApproval(stored, {
+      actionKey: action.key,
+      fingerprint,
+      requesterId: actor.id,
+    }, now);
+
+    if (!verdict.ok) {
+      deps.onRefused?.({ actionKey: action.key, actorId: actor.id, reason: verdict.reason, ip: req.ip });
+      res.status(verdict.reason === "not_found" ? 404 : 409).json({
+        code: "DUAL_CONTROL_NOT_APPROVED",
+        reason: verdict.reason,
+        message: refusalMessage(verdict.reason),
+      });
+      return;
+    }
+
+    // Claim it BEFORE running the handler, so a concurrent replay cannot also proceed.
+    const claimed = await deps.store.claimForExecution(approvalId, now);
+    if (!claimed) {
+      deps.onRefused?.({ actionKey: action.key, actorId: actor.id, reason: "already_used", ip: req.ip });
+      res.status(409).json({
+        code: "DUAL_CONTROL_NOT_APPROVED",
+        reason: "already_used",
+        message: refusalMessage("already_used"),
+      });
+      return;
+    }
+
+    deps.onExecuted?.({
+      id: approvalId,
+      actionKey: action.key,
+      actorId: actor.id,
+      approverId: stored!.approvedBy!,
+    });
+    next();
+  };
+}
+
+/**
+ * The policy: which actions need four eyes, and who may provide the second pair.
+ *
+ * One table rather than arguments spread across route registrations, because the
+ * approval endpoint has to reach the same answer as the middleware did. If the required
+ * role were passed in at the mount and re-derived by hand at approval time, the two
+ * would drift and the weaker of them would win.
+ *
+ * Deliberately narrow. Dual control on everything is dual control on nothing: staff
+ * learn to rubber-stamp, and the review becomes a click. These three are the actions
+ * that create money, restore access, or raise the ceiling on both.
+ */
+export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
+  USER_BALANCE_ADJUST: {
+    key: "USER_BALANCE_ADJUST",
+    label: "Manual balance adjustment",
+    targetType: "user",
+    approverRole: "finance",
+  },
+  USER_UNSUSPEND: {
+    key: "USER_UNSUSPEND",
+    label: "Lifting an account suspension",
+    targetType: "user",
+    // Suspending stays immediate: it protects the customer. Lifting one is the action
+    // an attacker needs, so only that direction is controlled.
+    appliesWhen: (req) => (req.body as any)?.suspend === false || (req.body as any)?.suspend === "false",
+  },
+  VELOCITY_LIMITS_UPDATE: {
+    key: "VELOCITY_LIMITS_UPDATE",
+    label: "System transaction limit change",
+    targetType: "control",
+    approverRole: "super",
+  },
+};
+
+/** The role required to approve a stored draft, resolved from the policy above. */
+export function approverRoleFor(actionKey: string): DualControlAction["approverRole"] {
+  return DUAL_CONTROL_ACTIONS[actionKey]?.approverRole;
+}
+
+/** The approval plumbing is not part of the action being approved. */
+function stripControlFields(body: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...body };
+  delete out.approvalId;
+  return out;
+}
+
+export function refusalMessage(reason: ApprovalRefusal): string {
+  switch (reason) {
+    case "not_found":
+      return "That approval does not exist.";
+    case "wrong_action":
+      return "That approval was raised for a different kind of action.";
+    case "payload_changed":
+      return "The details changed since this was approved. Submit it again for a fresh approval.";
+    case "not_approved":
+      return "This is still waiting for a second administrator's approval.";
+    case "already_used":
+      return "That approval has already been used.";
+    case "rejected":
+      return "That request was rejected.";
+    case "expired":
+      return "That approval has expired. Submit the action again.";
+    case "self_approved":
+      return "An action cannot be approved by the administrator who requested it.";
+  }
+}

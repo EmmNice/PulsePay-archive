@@ -59,6 +59,14 @@ export type SecurityEventType =
    * by construction — if it is noisy, the allowlist is wrong.
    */
   | "admin_ip_refused"
+  /*
+   * A dual-control execution or approval was refused.
+   *
+   * High: every reason this fires is either an attempt to spend an approval that was
+   * not granted for this action, or an admin trying to approve their own request. Both
+   * are somebody testing whether the two-person rule is real.
+   */
+  | "admin_dual_control_refused"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -309,6 +317,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    */
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
+  admin_dual_control_refused: "high",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",

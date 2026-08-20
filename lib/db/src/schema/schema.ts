@@ -1536,3 +1536,53 @@ export const complianceDocuments = pgTable("compliance_documents", {
 });
 export type ComplianceDocument = typeof complianceDocuments.$inferSelect;
 
+
+
+// ── Dual control (four eyes) ─────────────────────────────────────────────────
+//
+// A draft of an administrative action that will not take effect until a SECOND
+// administrator approves it. See artifacts/api-server/src/fourEyes.ts for the
+// enforcement and for why each column exists.
+//
+// Deliberately NOT in APPEND_ONLY_TABLES. This is a workflow record, not a log:
+// its state column has to change — PENDING to APPROVED to EXECUTED — and an
+// append-only trigger would make the feature impossible rather than tamper-proof.
+// The tamper-evident copy lives in admin_audit_logs, which IS append-only and
+// which records every approve and reject call as it happens.
+export const adminPendingActions = pgTable("admin_pending_actions", {
+  id: serial("id").primaryKey(),
+  // Stable identifier for the KIND of action, e.g. USER_BALANCE_ADJUST. Named
+  // separately from the path so a route rename does not orphan history.
+  actionKey: text("action_key").notNull(),
+  method: text("method").notNull(),
+  path: text("path").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  // The exact request body, and a fingerprint of it. The fingerprint is what makes
+  // an approval specific: without it, approving "credit ₦100" would license
+  // executing "credit ₦10,000,000" with the same token.
+  payload: text("payload").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  // Why. A dual-control record with no stated reason cannot be reviewed later, only
+  // counted.
+  reason: text("reason"),
+  requestedBy: text("requested_by").notNull(),
+  requestedByEmail: text("requested_by_email"),
+  requestedAt: timestamp("requested_at").defaultNow().notNull(),
+  // PENDING | APPROVED | REJECTED | EXECUTED | EXPIRED
+  state: text("state").notNull().default("PENDING"),
+  approvedBy: text("approved_by"),
+  approvedByEmail: text("approved_by_email"),
+  approvedAt: timestamp("approved_at"),
+  rejectedBy: text("rejected_by"),
+  rejectionReason: text("rejection_reason"),
+  decidedAt: timestamp("decided_at"),
+  executedAt: timestamp("executed_at"),
+  // A draft is not an open-ended licence; an approval granted last month must not
+  // still be spendable today.
+  expiresAt: timestamp("expires_at").notNull(),
+  requestIp: text("request_ip"),
+});
+
+export type AdminPendingAction = typeof adminPendingActions.$inferSelect;
+export type InsertAdminPendingAction = typeof adminPendingActions.$inferInsert;

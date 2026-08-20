@@ -58,6 +58,41 @@ export async function runMigrations() {
         updated_at timestamp NOT NULL DEFAULT now()
       )`,
       "CREATE INDEX IF NOT EXISTS idx_identity_sessions_expires_at ON identity_verification_sessions(expires_at)",
+      /*
+       * Dual control ("four eyes"). See src/fourEyes.ts.
+       *
+       * Created here rather than left to a Drizzle push because the routes that depend
+       * on it refuse to execute without it: on a database where this table is missing,
+       * every manual balance adjustment would fail at the INSERT rather than fall back
+       * to single-admin behaviour. Failing closed is right, but only if the table
+       * arrives with the deploy that starts requiring it.
+       */
+      `CREATE TABLE IF NOT EXISTS admin_pending_actions (
+        id serial PRIMARY KEY,
+        action_key text NOT NULL,
+        method text NOT NULL,
+        path text NOT NULL,
+        target_type text,
+        target_id text,
+        payload text NOT NULL,
+        fingerprint text NOT NULL,
+        reason text,
+        requested_by text NOT NULL,
+        requested_by_email text,
+        requested_at timestamp NOT NULL DEFAULT now(),
+        state text NOT NULL DEFAULT 'PENDING',
+        approved_by text,
+        approved_by_email text,
+        approved_at timestamp,
+        rejected_by text,
+        rejection_reason text,
+        decided_at timestamp,
+        executed_at timestamp,
+        expires_at timestamp NOT NULL,
+        request_ip text
+      )`,
+      // The queue is read by state constantly and by nothing else.
+      "CREATE INDEX IF NOT EXISTS idx_admin_pending_actions_state ON admin_pending_actions(state, requested_at DESC)",
       "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS provider_transaction_ref text",
       "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS attempt_version integer NOT NULL DEFAULT 1",
       // Safe if a previous deploy created the first draft with NOT NULL. Terminal

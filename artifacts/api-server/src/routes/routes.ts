@@ -94,7 +94,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
+import { adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -139,6 +139,8 @@ import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
+import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
+import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
@@ -685,6 +687,66 @@ export async function registerRoutes(
       : user?.isCardAdmin ? "CARD"
       : user?.isAdmin ? "ADMIN"
       : "UNKNOWN";
+
+  /*
+   * ── Dual control ───────────────────────────────────────────────────────────
+   *
+   * The store is defined here rather than in fourEyes.ts so that module stays free of
+   * database imports and its state machine can be unit-tested without one. See
+   * fourEyes.ts for why execution is claimed with a conditional UPDATE.
+   */
+  const dualControlStore = {
+    async create(input: any): Promise<number> {
+      const [row] = await db.insert(adminPendingActions).values({
+        actionKey: input.actionKey,
+        method: input.method,
+        path: input.path,
+        targetType: input.targetType ?? null,
+        targetId: input.targetId ?? null,
+        payload: input.payload,
+        fingerprint: input.fingerprint,
+        reason: input.reason ?? null,
+        requestedBy: input.requestedBy,
+        requestedByEmail: input.requestedByEmail ?? null,
+        expiresAt: input.expiresAt,
+        requestIp: input.requestIp ?? null,
+      }).returning({ id: adminPendingActions.id });
+      return row.id;
+    },
+    async findById(id: number) {
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      return row ? (row as any) : null;
+    },
+    async claimForExecution(id: number, now: Date): Promise<boolean> {
+      /*
+       * One conditional UPDATE. `WHERE state = 'APPROVED'` is what makes an approval
+       * single-use: two simultaneous replays both reach this statement, and Postgres
+       * lets exactly one of them match.
+       */
+      const claimed = await db.update(adminPendingActions)
+        .set({ state: "EXECUTED", executedAt: now })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, "APPROVED")))
+        .returning({ id: adminPendingActions.id });
+      return claimed.length > 0;
+    },
+  };
+
+  const dualControl = (action: DualControlAction) =>
+    requireDualControl(action, {
+      store: dualControlStore,
+      actorOf: (req: any) => {
+        const id = getUserId(req);
+        return id ? { id, email: req.user?.email ?? undefined } : null;
+      },
+      onRefused: ({ actionKey, actorId, reason, ip }) => {
+        logSecurityEvent("admin_dual_control_refused", {
+          userId: actorId,
+          ipAddress: ip,
+          endpoint: actionKey,
+          details: `Dual-control execution refused (${reason}) for ${actionKey}`,
+        }).catch(() => {});
+      },
+    });
 
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
@@ -2133,7 +2195,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
@@ -2553,7 +2615,7 @@ export async function registerRoutes(
   });
 
   // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
-  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { amount, note } = req.body;
@@ -12217,7 +12279,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.VELOCITY_LIMITS_UPDATE), async (req: any, res) => {
     try {
       const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
@@ -12226,6 +12288,132 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
       await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
       res.json({ success: true, key, value });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * ── The dual-control queue ──────────────────────────────────────────────────
+   *
+   * Without these three routes the control would be unusable: drafts would accumulate
+   * where nobody could see them, and the only visible effect of the feature would be
+   * that balance adjustments stopped working.
+   *
+   * Any admin may LIST the queue — seeing that a colleague has requested something is
+   * not itself a privilege, and hiding the queue from the person who needs to chase it
+   * is how a control gets bypassed by a phone call. Approving is where the role check
+   * lives.
+   */
+  app.get("/api/admin/pending-actions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const state = typeof req.query.state === "string" ? req.query.state.toUpperCase() : "OPEN";
+      const rows = await db.select().from(adminPendingActions)
+        .where(state === "ALL" ? undefined : state === "OPEN"
+          ? inArray(adminPendingActions.state, ["PENDING", "APPROVED"])
+          : eq(adminPendingActions.state, state))
+        .orderBy(desc(adminPendingActions.requestedAt))
+        .limit(200);
+      const now = Date.now();
+      const me = getUserId(req);
+      res.json(rows.map((r: any) => ({
+        ...r,
+        // Computed rather than stored: a row does not update itself at its expiry, and
+        // showing an expired draft as actionable invites a pointless approval.
+        isExpired: new Date(r.expiresAt).getTime() <= now,
+        // The console needs this to grey out its own drafts instead of offering an
+        // Approve button that will always be refused.
+        isOwnRequest: r.requestedBy === me,
+      })));
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/pending-actions/:id/approve", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
+      const approverId = getUserId(req);
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      if (!row) { res.status(404).json({ message: "Not found" }); return; }
+
+      const target = nextState(row.state, "approve");
+      if (!target) { res.status(409).json({ message: `Cannot approve a request that is ${row.state}.` }); return; }
+      if (new Date(row.expiresAt).getTime() <= Date.now()) {
+        res.status(409).json({ message: "This request has expired. Ask for it to be submitted again." });
+        return;
+      }
+
+      const approver = await storage.getUserById(approverId);
+      const verdict = canApprove({ requestedBy: row.requestedBy, approverRole: approverRoleFor(row.actionKey) }, {
+        id: approverId,
+        isSuperAdmin: approver?.isSuperAdmin,
+        isFinanceAdmin: approver?.isFinanceAdmin,
+        isComplianceAdmin: approver?.isComplianceAdmin,
+      });
+      if (!verdict.ok) {
+        logSecurityEvent("admin_dual_control_refused", {
+          userId: approverId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: verdict.reason === "self_approval"
+            ? `Admin attempted to approve their own ${row.actionKey} request`
+            : `Admin lacks the role required to approve ${row.actionKey}`,
+        }).catch(() => {});
+        res.status(verdict.reason === "self_approval" ? 409 : 403).json({
+          message: verdict.reason === "self_approval"
+            ? "You cannot approve your own request. A second administrator must review it."
+            : "You do not hold the role required to approve this request.",
+        });
+        return;
+      }
+
+      /*
+       * Conditional on the state we read, so two approvers racing cannot both write.
+       * The loser gets the 409 below, which is accurate: by then it IS already approved.
+       */
+      const updated = await db.update(adminPendingActions)
+        .set({
+          state: target,
+          approvedBy: approverId,
+          approvedByEmail: approver?.email ?? null,
+          approvedAt: new Date(),
+          decidedAt: new Date(),
+        })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, row.state)))
+        .returning();
+      if (updated.length === 0) { res.status(409).json({ message: "This request was just decided by someone else." }); return; }
+
+      await auditLog(req, "DUAL_CONTROL_APPROVE", row.targetType ?? "admin_action", String(id), {
+        actionKey: row.actionKey,
+        requestedBy: row.requestedBy,
+      });
+      res.json({ success: true, id, state: target });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/pending-actions/:id/reject", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
+      const adminId = getUserId(req);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 500) : null;
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      if (!row) { res.status(404).json({ message: "Not found" }); return; }
+      const target = nextState(row.state, "reject");
+      if (!target) { res.status(409).json({ message: `Cannot reject a request that is ${row.state}.` }); return; }
+      /*
+       * The requester MAY withdraw their own draft. Rejection removes a permission
+       * rather than granting one, so the two-person rule does not apply — and an admin
+       * who cannot cancel their own mistake will simply leave it in the queue.
+       */
+      const updated = await db.update(adminPendingActions)
+        .set({ state: target, rejectedBy: adminId, rejectionReason: reason, decidedAt: new Date() })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, row.state)))
+        .returning();
+      if (updated.length === 0) { res.status(409).json({ message: "This request was just decided by someone else." }); return; }
+      await auditLog(req, "DUAL_CONTROL_REJECT", row.targetType ?? "admin_action", String(id), {
+        actionKey: row.actionKey,
+        reason,
+      });
+      res.json({ success: true, id, state: target });
     } catch (e: any) { internalError(res, e); }
   });
 

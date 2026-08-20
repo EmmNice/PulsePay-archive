@@ -45,7 +45,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "tx-monitor" | "doc-vault" | "str-report";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1996,10 +1996,70 @@ export default function Admin() {
     detailUser?.restrictionReason,
   ]);
 
+  /*
+   * ── Dual-control queue ─────────────────────────────────────────────────────
+   *
+   * Money-moving actions now answer 202 with an approvalId instead of taking effect,
+   * and a second administrator has to approve them. Without this panel the drafts
+   * would be invisible and the only observable effect of the control would be that
+   * balance adjustments appeared to fail.
+   */
+  const { data: pendingActions = [], refetch: refetchPendingActions } = useQuery<any[]>({
+    queryKey: ["/api/admin/pending-actions"],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE}/api/admin/pending-actions`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load approvals");
+      return res.json();
+    },
+    // Polled, because the whole point is that somebody else is waiting on you.
+    refetchInterval: 30_000,
+  });
+
+  const openApprovalCount = pendingActions.filter((a: any) => a.state === "PENDING" && !a.isExpired).length;
+
+  const decideApprovalMutation = useMutation({
+    mutationFn: async ({ id, decision, reason }: { id: number; decision: "approve" | "reject"; reason?: string }) => {
+      const res = await apiRequest("POST", `/api/admin/pending-actions/${id}/${decision}`, reason ? { reason } : undefined);
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.message || "Failed"); }
+      return res.json();
+    },
+    onSuccess: (_d, vars) => {
+      refetchPendingActions();
+      toast({
+        title: vars.decision === "approve" ? "Approved" : "Rejected",
+        description: vars.decision === "approve"
+          ? "The administrator who raised it can now carry it out."
+          : "The request has been withdrawn.",
+      });
+    },
+    onError: (e: any) => toast({ title: "Not done", description: e.message, variant: "destructive" }),
+  });
+
+  /*
+   * A 202 is NOT success. Returning it through onSuccess unexamined is how a console
+   * ends up telling an operator the customer was credited when the request is in fact
+   * sitting in a queue waiting for a colleague.
+   */
+  const describeDualControl = async (res: Response): Promise<boolean> => {
+    if (res.status !== 202) return false;
+    const body = await res.json().catch(() => ({} as any));
+    refetchPendingActions();
+    toast({
+      title: "Sent for approval",
+      description: body?.message || "A second administrator must approve this before it takes effect.",
+    });
+    return true;
+  };
+
   const balanceMutation = useMutation({
-    mutationFn: ({ userId, amount, note }: { userId: string; amount: number; note: string }) =>
-      apiRequest("PATCH", `/api/admin/users/${userId}/balance`, { amount, note }),
-    onSuccess: () => {
+    mutationFn: async ({ userId, amount, note }: { userId: string; amount: number; note: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/balance`, { amount, note });
+      return { res, awaitingApproval: await describeDualControl(res) };
+    },
+    onSuccess: ({ awaitingApproval }) => {
+      // Clear the form either way: the amount is now recorded on the draft, and leaving
+      // it in the box invites a second, duplicate submission.
+      if (awaitingApproval) { setBalanceAmount(""); setBalanceNote(""); return; }
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
@@ -2051,9 +2111,12 @@ export default function Admin() {
   const [suspendReason, setSuspendReason] = useState("");
 
   const suspendMutation = useMutation({
-    mutationFn: ({ userId, suspend, reason }: { userId: string; suspend: boolean; reason?: string }) =>
-      apiRequest("PATCH", `/api/admin/users/${userId}/suspend`, { suspend, reason }),
-    onSuccess: (_, { suspend }) => {
+    mutationFn: async ({ userId, suspend, reason }: { userId: string; suspend: boolean; reason?: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/suspend`, { suspend, reason });
+      return { awaitingApproval: await describeDualControl(res), suspend };
+    },
+    onSuccess: ({ awaitingApproval, suspend }) => {
+      if (awaitingApproval) return;
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       setSuspendReason("");
@@ -2284,6 +2347,12 @@ export default function Admin() {
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
+    /*
+     * Visible to every admin, not only to those who can approve. The person who
+     * raised a draft needs to see that it is still waiting, or they will assume the
+     * console is broken and try again.
+     */
+    { key: "approvals", label: "Approvals", icon: ShieldCheck, count: openApprovalCount || undefined },
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
     // Referral payouts move real money, so the queue is visible to any admin but
     // the Approve/Reject actions are finance-admin-gated on the server.
@@ -2300,7 +2369,7 @@ export default function Admin() {
     { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -3988,6 +4057,113 @@ export default function Admin() {
         {/* ── Admin Audit Log ─────────────────────────────────────────────── */}
         {tab === "audit-log" && (
           <AuditLogPanel apiBase={API_BASE} />
+        )}
+
+        {/* ── Dual-control approvals ── */}
+        {tab === "approvals" && (
+          <TabErrorBoundary label="Approvals">
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-foreground">Pending Approvals</h2>
+                <p className="text-sm text-muted-foreground">
+                  Manual balance adjustments, reinstatements and system limit changes need a
+                  second administrator. You cannot approve a request you raised yourself.
+                </p>
+              </div>
+
+              {pendingActions.length === 0 ? (
+                <div className="bg-card border border-border/60 rounded-2xl p-5">
+                  <p className="text-sm text-muted-foreground">Nothing is waiting for approval.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pendingActions.map((a: any) => {
+                    let values: Record<string, any> = {};
+                    try { values = JSON.parse(a.payload ?? "{}"); } catch { values = {}; }
+                    const decided = a.state !== "PENDING";
+                    return (
+                      <div key={a.id} className="bg-card border border-border/60 rounded-2xl p-4 space-y-3" data-testid={`approval-${a.id}`}>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold truncate">{a.actionKey.replace(/_/g, " ")}</p>
+                            <p className="text-micro text-muted-foreground">
+                              {a.method} {a.path}
+                            </p>
+                          </div>
+                          <span className={`shrink-0 text-micro font-bold px-2 py-1 rounded-full ${
+                            a.state === "PENDING" ? (a.isExpired ? "bg-muted text-muted-foreground" : "bg-amber-500/15 text-amber-600")
+                            : a.state === "APPROVED" ? "bg-green-500/15 text-green-600"
+                            : a.state === "EXECUTED" ? "bg-blue-500/15 text-blue-600"
+                            : "bg-muted text-muted-foreground"
+                          }`}>
+                            {a.isExpired && a.state === "PENDING" ? "EXPIRED" : a.state}
+                          </span>
+                        </div>
+
+                        {/* What is actually being approved. A queue that shows only the
+                            action name turns the second pair of eyes into a click. */}
+                        <div className="rounded-lg bg-muted/50 p-3 space-y-1">
+                          {Object.keys(values).length === 0
+                            ? <p className="text-micro text-muted-foreground">No parameters.</p>
+                            : Object.entries(values).map(([k, v]) => (
+                              <div key={k} className="flex items-center justify-between gap-3 text-xs">
+                                <span className="text-muted-foreground">{k}</span>
+                                <span className="font-semibold tabular-nums truncate">{String(v)}</span>
+                              </div>
+                            ))}
+                          {a.targetId && (
+                            <div className="flex items-center justify-between gap-3 text-xs">
+                              <span className="text-muted-foreground">target</span>
+                              <span className="font-semibold truncate">{a.targetId}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="text-micro text-muted-foreground space-y-0.5">
+                          <p>Requested by {a.requestedByEmail || a.requestedBy}{a.isOwnRequest ? " (you)" : ""}</p>
+                          {a.reason && <p>Reason: {a.reason}</p>}
+                          {a.approvedByEmail && <p>Approved by {a.approvedByEmail}</p>}
+                          {a.rejectionReason && <p>Rejected: {a.rejectionReason}</p>}
+                          <p>Expires {new Date(a.expiresAt).toLocaleString()}</p>
+                        </div>
+
+                        {!decided && !a.isExpired && (
+                          <div className="flex gap-2">
+                            <Button
+                              size="sm"
+                              className="flex-1"
+                              // Disabled rather than hidden: the drafter should see that
+                              // approval exists and that it is not theirs to give.
+                              disabled={a.isOwnRequest || decideApprovalMutation.isPending}
+                              onClick={() => decideApprovalMutation.mutate({ id: a.id, decision: "approve" })}
+                              data-testid={`approval-approve-${a.id}`}
+                            >
+                              {a.isOwnRequest ? "Awaiting a colleague" : "Approve"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              className="flex-1"
+                              disabled={decideApprovalMutation.isPending}
+                              onClick={() => decideApprovalMutation.mutate({ id: a.id, decision: "reject" })}
+                              data-testid={`approval-reject-${a.id}`}
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        )}
+                        {a.state === "APPROVED" && (
+                          <p className="text-micro text-green-600">
+                            Approved. The administrator who raised it must now submit it again to carry it out.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </TabErrorBoundary>
         )}
 
 
