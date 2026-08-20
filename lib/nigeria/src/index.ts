@@ -12,7 +12,24 @@
  * server has to be able to reject a value that is not real. That means the list
  * cannot live in a component.
  */
-import { NIGERIA_LGAS } from "./lga-data.js";
+/*
+ * Extensionless, deliberately — do not "fix" this back to `./lga-data.js`.
+ *
+ * Metro, which bundles the React Native app, does not map a `.js` specifier onto a
+ * `.ts` file. Vite and tsc both do, so a `.js` specifier here typechecks, builds the web
+ * app, passes every test, and then fails only when the MOBILE app imports this package:
+ *
+ *     Unable to resolve module ./lga-data.js from lib/nigeria/src/index.ts
+ *
+ * Which is exactly what happened. This package had been web- and server-only, so the
+ * specifier was harmless until the airtime screen imported it for the network-prefix
+ * table — and the failure surfaced as an EAS build erroring in the "Bundle JavaScript"
+ * phase, a long way from the line that caused it.
+ *
+ * `moduleResolution: "bundler"` in tsconfig.base.json makes extensionless correct for
+ * tsc, and it resolves in all three bundlers.
+ */
+import { NIGERIA_LGAS } from "./lga-data";
 
 export { NIGERIA_LGAS };
 
@@ -94,4 +111,4 @@ export {
   networkLabel,
   normaliseNetworkName,
   type NetworkId,
-} from "./phone.js";
+} from "./phone";
