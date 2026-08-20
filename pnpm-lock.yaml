@@ -523,6 +523,9 @@ importers:
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
+      '@workspace/nigeria':
+        specifier: workspace:*
+        version: link:../../lib/nigeria
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
