@@ -571,7 +571,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     margins: { ...PAGE_MARGIN },
     info: {
       Title: `PulsePay Statement of Account — ${shortDate(data.period.from)} to ${shortDate(data.period.to)}`,
-      Author: ISSUER.legalName,
+      Author: ISSUER.fullName,
       Subject: "Statement of Account",
       Creator: ISSUER.name,
       /*
@@ -630,7 +630,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   const corpW = 230;
   doc.font(fonts.body).fontSize(7.5).fillColor(ON_BRAND).text(
     [
-      ISSUER.legalName,
+      ISSUER.fullName,
       ISSUER.rcNumber,
       ISSUER.headOffice,
       `${ISSUER.supportEmail}  ·  ${ISSUER.website.replace(/^https?:\/\//, "")}`,
@@ -959,7 +959,7 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       left, fy, { width: width - 80, lineGap: 1 },
     );
     doc.font(fonts.body).fontSize(6).fillColor(MUTED).text(
-      `${ISSUER.legalName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}`,
+      `${ISSUER.fullName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}`,
       left, fy + 19, { width: width - 80, lineBreak: false },
     );
     doc.font(fonts.bold).fontSize(7).fillColor(INK)

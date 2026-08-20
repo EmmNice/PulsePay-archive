@@ -147,7 +147,7 @@ import {
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
-import { lagosMonthRange } from "../statement-format";
+import { ISSUER, lagosMonthRange } from "../statement-format";
 import { financialPosition } from "../adminFinance";
 import {
   cancellationWindowDays,
@@ -474,10 +474,18 @@ export async function registerRoutes(
       res.setHeader("Cache-Control", "private, no-store");
       res.json({
         verified: true,
+        /*
+         * Read from ISSUER rather than repeating the strings.
+         *
+         * These were duplicated literals, and the copy here disagreed with the
+         * document the moment the issuer line on the statement changed — a verifier
+         * comparing this response against the PDF in their hand would have seen two
+         * different issuer names for the same statement.
+         */
         issuer: {
-          name: "PulsePay Financial Technology Limited",
-          rcNumber: "RC: 9753253",
-          website: "https://pulsepay.com.ng",
+          name: ISSUER.fullName,
+          rcNumber: ISSUER.rcNumber,
+          website: ISSUER.website,
         },
         statement: result.statement,
         message: "PulsePay issued this statement. Compare the figures above with the document you hold.",
@@ -12763,14 +12771,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         customerName: data.customer.name,
         monthName,
         year: y,
-        currency: data.account.currency,
-        openingBalance: data.openingBalance,
-        closingBalance: data.closingBalance,
-        totalIn: data.totals.credits,
-        totalOut: data.totals.debits,
-        count: data.totals.count,
         accountNumber: data.account.accountNumber,
-        verificationReference: data.verificationReference ?? null,
       });
 
       /*

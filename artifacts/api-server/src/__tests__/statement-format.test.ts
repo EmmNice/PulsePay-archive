@@ -31,7 +31,7 @@ describe("corporate identity on the document", () => {
     expect(ISSUER.headOffice).toBe("ENICEHQ, Abuja, Nigeria");
     expect(ISSUER.supportEmail).toBe("info@pulsepay.com.ng");
     expect(ISSUER.website).toBe("https://pulsepay.com.ng");
-    expect(ISSUER.legalName).toContain("Limited");
+    expect(ISSUER.fullName).toBe("PulsePay NG");
   });
 
   it("builds a verification URL that a QR code can carry", () => {

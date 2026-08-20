@@ -1123,46 +1123,22 @@ function escapeHtml(value: string | null | undefined): string {
  *     of that, and inviting a customer to read the email instead of the attachment
  *     invites them to rely on the copy that is not the statement.
  *
- * So this is a covering note. It says what is attached, summarises it well enough to
- * be recognisable, gives the verification reference, and points at the file. The
- * attachment is the statement.
+ * So this is a short covering note, and deliberately nothing more: who it is for,
+ * what period the attachment covers, and which account. No balances, no totals and
+ * no verification reference. Every one of those is the statement's own content, and
+ * reprinting it in the body recreates the exact problem above — a second, unsigned,
+ * unverifiable copy of the figures that can drift from the document a customer is
+ * actually handing to a landlord or an embassy. The attachment is the statement.
  *
- * Inline styles and a table layout, like the rest of the templates here: email
- * clients strip `<style>` blocks and have no flexbox.
+ * Inline styles, like the rest of the templates here: email clients strip `<style>`
+ * blocks and have no flexbox.
  */
 export function statementDeliveryEmailHtml(opts: {
   customerName: string;
   monthName: string;
   year: number;
-  currency: string;
-  openingBalance: number | null;
-  closingBalance: number | null;
-  totalIn: number;
-  totalOut: number;
-  count: number;
   accountNumber: string | null;
-  verificationReference: string | null;
 }): string {
-  /*
-   * `₦` is safe here and not in the PDF.
-   *
-   * The PDF needs an embedded font carrying U+20A6 (see statement-format.ts); an
-   * email is UTF-8 HTML rendered by the client's own fonts, so the entity renders
-   * everywhere. `&#8358;` rather than the literal character so the template survives
-   * any transport that mangles non-ASCII.
-   */
-  const naira = "&#8358;";
-  const money = (n: number | null): string =>
-    n === null || n === undefined || !Number.isFinite(n)
-      ? "&mdash;"
-      : `${naira}${Math.abs(n).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  const row = (label: string, value: string, strong = false) => `
-    <tr>
-      <td style="padding:9px 0;color:#6B7280;font-size:13px">${label}</td>
-      <td style="padding:9px 0;text-align:right;font-size:${strong ? "15px;font-weight:700" : "14px"};color:#111827">${value}</td>
-    </tr>`;
-
   return `
   <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #E5E7EB">
     <div style="background:#B44430;padding:26px 30px">
@@ -1176,47 +1152,20 @@ export function statementDeliveryEmailHtml(opts: {
         Your statement of account for <strong>${escapeHtml(opts.monthName)} ${opts.year}</strong> is attached
         as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
       </p>
-
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-             style="border-collapse:collapse;background:#FBE8E5;border-radius:10px;padding:4px">
-        <tr><td style="padding:14px 16px 2px">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
-            ${row("Opening balance", money(opts.openingBalance))}
-            ${row("Total money in", money(opts.totalIn))}
-            ${row("Total money out", money(opts.totalOut))}
-            ${row("Transactions", String(opts.count))}
-            <tr><td colspan="2" style="border-top:1px solid #F0C9C1;height:1px;padding:0"></td></tr>
-            ${row("Closing balance", money(opts.closingBalance), true)}
-          </table>
-        </td></tr>
-      </table>
-
-      <p style="margin:20px 0 0;color:#374151;font-size:13px;line-height:1.6">
-        The attached PDF is the statement. This summary is for recognition only &mdash;
-        please rely on the document itself.
+      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">
+        It lists every transaction for the period, your opening and closing balances,
+        and a verification code anyone you give it to can check against our records.
       </p>
 
-      ${opts.verificationReference ? `
-      <div style="margin:18px 0 0;padding:14px 16px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px">
-        <div style="font-size:11px;font-weight:700;color:#6B7280;letter-spacing:0.06em">VERIFICATION REFERENCE</div>
-        <div style="font-size:15px;font-weight:700;color:#111827;margin-top:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${escapeHtml(opts.verificationReference)}</div>
-        <div style="font-size:12px;color:#6B7280;margin-top:6px;line-height:1.5">
-          Anyone you give this statement to can confirm the figures against our records at
-          <a href="https://pulsepay.com.ng/verify-statement/${encodeURIComponent(opts.verificationReference)}"
-             style="color:#B44430">pulsepay.com.ng/verify-statement</a>.
-          The statement also carries this as a QR code.
-        </div>
-      </div>` : ""}
-
-      <p style="margin:20px 0 0;color:#6B7280;font-size:12px;line-height:1.6">
-        You are receiving this because you requested a statement in the PulsePay app.
-        It was sent only to the email address registered on your account. If anything
-        on it looks wrong, contact us through Support in the app.
+      <p style="margin:0;color:#6B7280;font-size:12px;line-height:1.6">
+        You requested this statement in the PulsePay app, and we sent it only to the
+        email address registered on your account. If anything on it looks wrong,
+        contact us through Support in the app.
       </p>
     </div>
 
     <div style="padding:16px 30px;background:#F9FAFB;border-top:1px solid #E5E7EB;color:#6B7280;font-size:11px;line-height:1.6">
-      PulsePay Financial Technology Limited &middot; RC: 9753253<br/>
+      PulsePay NG &middot; RC: 9753253<br/>
       ENICEHQ, Abuja, Nigeria &middot; info@pulsepay.com.ng &middot; pulsepay.com.ng
     </div>
   </div>`;

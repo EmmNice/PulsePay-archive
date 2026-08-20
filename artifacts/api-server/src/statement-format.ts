@@ -15,11 +15,17 @@ import { fileURLToPath } from "node:url";
  *
  * A statement is a document a customer hands to a landlord, an employer or a visa
  * officer, and the first question any of them ask is who produced it. These belong
- * on the page in full — a company name and a colour are not an issuer.
+ * on the page — a company name and a colour are not an issuer.
+ *
+ * `fullName` is the issuer line printed in the document footer, the PDF metadata and
+ * the covering email: the short trading name, not the long RC-registered form. The
+ * registration number directly beside it is what actually identifies the company to
+ * anyone who wants to look it up, so the long form only added length to a line that
+ * already has to fit an address, an email and a website on one row.
  */
 export const ISSUER = {
   name: "PulsePay",
-  legalName: "PulsePay Financial Technology Limited",
+  fullName: "PulsePay NG",
   /** Corporate Affairs Commission registration number. */
   rcNumber: "RC: 9753253",
   headOffice: "ENICEHQ, Abuja, Nigeria",

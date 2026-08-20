@@ -199,3 +199,108 @@ describe("Resend carries the PDF as base64", () => {
     expect(emailAttachmentsSupported()).toBe(true);
   });
 });
+
+
+/**
+ * The covering note itself.
+ *
+ * The template used to reprint the statement's figures — opening balance, money in,
+ * money out, transaction count, closing balance — and the verification reference, in
+ * the email body. That is a second copy of the document's own content in a medium
+ * that carries none of the document's guarantees: not signed, not verifiable, and
+ * free to disagree with the PDF once either side is edited.
+ *
+ * So the body is now a covering note and nothing more. These tests hold that line,
+ * because the figures are the sort of thing that gets helpfully added back.
+ */
+describe("the covering email says what is attached, and not what is in it", () => {
+  const render = async () => {
+    const { statementDeliveryEmailHtml } = await import("../email.js");
+    return statementDeliveryEmailHtml({
+      customerName: "Ada Okafor",
+      monthName: "August",
+      year: 2026,
+      accountNumber: "9098115792",
+    });
+  };
+
+  it("names the customer, the period and the account", async () => {
+    const html = await render();
+    expect(html).toContain("Hi Ada Okafor,");
+    expect(html).toContain("August");
+    expect(html).toContain("2026");
+    expect(html).toContain("9098115792");
+  });
+
+  it("reprints none of the statement's figures", async () => {
+    const html = await render();
+    for (const label of [
+      "Opening balance",
+      "Closing balance",
+      "Total money in",
+      "Total money out",
+      "Transactions",
+    ]) {
+      expect(html).not.toContain(label);
+    }
+    // The naira entity only ever appeared in the summary panel. No sign, no figures.
+    expect(html).not.toContain("&#8358;");
+  });
+
+  it("does not carry the verification reference or the verify link", async () => {
+    const html = await render();
+    expect(html).not.toContain("VERIFICATION REFERENCE");
+    expect(html).not.toContain("verify-statement");
+  });
+
+  it("cannot be handed the figures even by mistake", async () => {
+    // The parameters are gone from the signature, not merely unused by the template,
+    // so a caller that tries to pass them fails to compile rather than passing
+    // silently. Asserted on the source because a type error is not observable here.
+    const email = read("email.ts");
+    const at = email.indexOf("export function statementDeliveryEmailHtml(opts: {");
+    expect(at).toBeGreaterThan(-1);
+    const signature = email.slice(at, email.indexOf("}): string {", at));
+    expect(signature).toContain("customerName");
+    expect(signature).toContain("monthName");
+    expect(signature).toContain("accountNumber");
+    expect(signature).not.toContain("openingBalance");
+    expect(signature).not.toContain("closingBalance");
+    expect(signature).not.toContain("totalIn");
+    expect(signature).not.toContain("totalOut");
+    expect(signature).not.toContain("verificationReference");
+  });
+
+  it("signs off as PulsePay NG, not the long registered form", async () => {
+    const html = await render();
+    expect(html).toContain("PulsePay NG");
+    expect(html).not.toContain("Financial Technology Limited");
+    // The registration number stays: it is what identifies the company.
+    expect(html).toContain("RC: 9753253");
+  });
+
+  it("is prose, with no data panel of any kind", async () => {
+    // Structural rather than a word count: every version of this template that
+    // reprinted the statement did it in a table, and prose cannot accidentally
+    // become a summary panel. A returning table is the thing worth failing on.
+    const html = await render();
+    expect(html).not.toContain("<table");
+    expect(html).not.toContain("<tr");
+    expect(html).not.toContain("<td");
+  });
+});
+
+describe("the document and the verify endpoint name the same issuer", () => {
+  it("the verify response reads the issuer from ISSUER rather than a copy", () => {
+    const at = routes.indexOf('app.get("/api/statements/verify');
+    const verify = at > -1 ? routes.slice(at, routes.indexOf("\n  });", at)) : routes;
+    expect(verify).toContain("ISSUER.fullName");
+    expect(verify).not.toContain('"PulsePay Financial Technology Limited"');
+  });
+
+  it("no source file still hardcodes the old registered name", () => {
+    for (const rel of ["email.ts", "statements.ts", "statement-format.ts", "routes/routes.ts"]) {
+      expect(read(rel)).not.toContain("PulsePay Financial Technology Limited");
+    }
+  });
+});
