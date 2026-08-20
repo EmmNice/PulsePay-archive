@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { useColors } from '@/hooks/useColors';
+import { useSystemColors } from '@/hooks/useSystemColors';
 import { checkCompromisedDevice, initializeAppTransportSecurity } from '@/lib/appHardening';
 
 /**
@@ -37,7 +37,17 @@ import { checkCompromisedDevice, initializeAppTransportSecurity } from '@/lib/ap
  * to run is the only response consistent with the rest of this app's design.
  */
 export function DeviceIntegrityGate({ children }: { children: React.ReactNode }) {
-  const colors = useColors();
+  /*
+   * `useSystemColors`, NOT `useColors`.
+   *
+   * This component renders above ThemeProvider — deliberately, see the note above — and
+   * `useColors` reads that provider's context and throws when it is missing. It did, on
+   * the first render of the app, above the ErrorBoundary and therefore uncatchable: the
+   * app died at launch on every device with "PulsePay keeps stopping". A security gate
+   * that prevents the app from starting at all is not a gate, and this one had no way of
+   * telling anybody why.
+   */
+  const colors = useSystemColors();
   const [checked, setChecked] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
 

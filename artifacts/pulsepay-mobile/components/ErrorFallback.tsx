@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useColors } from '@/hooks/useColors';
+import { useSystemColors } from '@/hooks/useSystemColors';
 import { Feather } from '@expo/vector-icons';
 import { reloadAppAsync } from 'expo';
 
@@ -19,7 +19,13 @@ export type ErrorFallbackProps = {
 };
 
 export function ErrorFallback({ error, resetError }: ErrorFallbackProps) {
-  const colors = useColors();
+  /*
+   * `useSystemColors`, NOT `useColors`: ErrorBoundary mounts OUTSIDE ThemeProvider so it
+   * can catch errors thrown inside it, which means this fallback cannot read that context.
+   * It did, so the screen whose entire job is to display a crash crashed while rendering —
+   * turning every caught error into a silent process death.
+   */
+  const colors = useSystemColors();
   const insets = useSafeAreaInsets();
 
   const [isModalVisible, setIsModalVisible] = useState(false);
