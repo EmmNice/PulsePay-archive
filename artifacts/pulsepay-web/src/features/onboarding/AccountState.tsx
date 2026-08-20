@@ -110,7 +110,7 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
    * that has not come back yet tells the customer nothing and puts a third party's
    * brand in front of them.
    */
-  const bankName = account?.bankName || "Partner Bank";
+  const bankName = account?.bankName || "PulsePay";
 
   // ── Account exists: show it ────────────────────────────────────────────────
   if (status.account?.provisioned && accountNumber) {

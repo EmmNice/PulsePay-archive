@@ -171,7 +171,7 @@ export default function FundWallet() {
             <div>
               <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Generate a dedicated account number with our licensed banking partner. Transfer any amount from any bank to fund your wallet instantly.
+                Generate a dedicated account number for your wallet. Transfer any amount from any bank to fund your wallet instantly.
               </p>
             </div>
             <Button
@@ -196,7 +196,7 @@ export default function FundWallet() {
               <div className="flex-1">
                 {/* Real bank name when we have one — it is where the money lands.
                     The fallback names no vendor. */}
-                <p className="font-bold text-sm text-foreground">{acct.bankName || "Partner Bank"}</p>
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "PulsePay"}</p>
                 <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
               </div>
             </div>

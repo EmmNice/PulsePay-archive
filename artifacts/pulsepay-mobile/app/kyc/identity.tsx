@@ -17,6 +17,16 @@ import { kycApi, type KycIdType } from '@/lib/kyc';
 import { onboardingApi } from '@/lib/onboarding';
 import { ApiError } from '@/lib/api';
 import {
+  DATE_INPUT_MAX_LENGTH,
+  DATE_INPUT_PLACEHOLDER,
+  ID_EXPIRY_DATE_RULE,
+  ID_ISSUE_DATE_RULE,
+  formatDateInput,
+  parseDateInput,
+  toDateInputDisplay,
+  type DateInputRule,
+} from '@/lib/dateInput';
+import {
   buildTier2Documents,
   emptyTier2Draft,
   isTier2Complete,
@@ -134,6 +144,41 @@ export default function IdentityScreen() {
     setSubmitError(null);
   };
 
+  /*
+   * Dates are typed, not picked, so the field shows YYYY/MM/DD while the draft
+   * keeps the ISO form the shared validator and the API both expect.
+   *
+   * Two pieces of state for one field looks redundant until you consider a
+   * half-typed value: `15/01/20` is not a date, so the draft must NOT hold it —
+   * `validateTier2Step` would otherwise let the customer continue with a year of
+   * `20`. The draft is therefore only written when the value parses, and cleared
+   * when it does not, which is what keeps the Continue button honest.
+   */
+  const [dateText, setDateText] = useState<Record<'idIssueDate' | 'idExpiryDate', string>>({
+    idIssueDate: toDateInputDisplay(draft.idIssueDate),
+    idExpiryDate: toDateInputDisplay(draft.idExpiryDate),
+  });
+
+  const onDateChange = (field: 'idIssueDate' | 'idExpiryDate', typed: string) => {
+    const display = formatDateInput(typed);
+    setDateText((prev) => ({ ...prev, [field]: display }));
+    const rule = field === 'idIssueDate' ? ID_ISSUE_DATE_RULE : ID_EXPIRY_DATE_RULE;
+    const parsed = parseDateInput(display, rule);
+    set(field, parsed.ok ? parsed.iso : '');
+  };
+
+  /*
+   * Prefer our own message over the shared validator's. The shared one can only say
+   * the field is missing, because from its point of view an unparsed date and an
+   * untouched field look identical — both are `''`. `parseDateInput` knows WHY:
+   * "That issue date is in the future", "The month you entered has 30 days".
+   */
+  const dateErr = (field: 'idIssueDate' | 'idExpiryDate', rule: DateInputRule) => {
+    if (!showErrors) return undefined;
+    const parsed = parseDateInput(dateText[field], rule);
+    return parsed.ok ? undefined : parsed.error;
+  };
+
   const setImage = (field: (typeof TIER2_IMAGE_FIELDS)[number], image: CapturedImage | undefined) => {
     setDraft((d) => {
       const images = { ...d.images };
@@ -170,7 +215,7 @@ export default function IdentityScreen() {
             pending: '1',
             note:
               data.message ??
-              'We have sent your documents to our banking partner. Verification usually completes within a few minutes.',
+              'Your documents are in review. Verification usually completes within a few minutes.',
           },
         });
         return;
@@ -187,7 +232,7 @@ export default function IdentityScreen() {
         const missing = e.data?.missing;
         if (Array.isArray(missing) && missing.length) {
           setSubmitError(
-            `Our banking partner still needs: ${missing.join(', ')}. Please check the earlier steps.`,
+            `We still need: ${missing.join(', ')}. Please check the earlier steps.`,
           );
           // Stay on `residence`: it holds the submit button and the summary, so the
           // missing list is read next to the thing it is about.
@@ -310,7 +355,7 @@ export default function IdentityScreen() {
           <>
             <StepIntro
               title="Your ID"
-              body="Enter the details, then photograph both sides. Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
+              body="Enter the details, then photograph both sides. We accept a NIN, driver's licence, voter's card or international passport."
             />
             <SelectField
               label="Document type"
@@ -338,24 +383,29 @@ export default function IdentityScreen() {
               maxLength={draft.idType === '1' ? 11 : 20}
               error={err('idNumber')}
             />
+            {/*
+              `number-pad` rather than `numbers-and-punctuation`: the separators are
+              inserted for the customer, so a keyboard offering `/` and `-` only
+              invites the malformed input this field used to accept.
+            */}
             <FormInput
               label="Issue date"
-              placeholder="YYYY-MM-DD"
-              value={draft.idIssueDate}
-              onChangeText={(t) => set('idIssueDate', t)}
-              keyboardType="numbers-and-punctuation"
-              maxLength={10}
-              error={err('idIssueDate')}
+              placeholder={DATE_INPUT_PLACEHOLDER}
+              value={dateText.idIssueDate}
+              onChangeText={(t) => onDateChange('idIssueDate', t)}
+              keyboardType="number-pad"
+              maxLength={DATE_INPUT_MAX_LENGTH}
+              error={dateErr('idIssueDate', ID_ISSUE_DATE_RULE)}
             />
             {requiresExpiry(draft.idType) && (
               <FormInput
                 label="Expiry date"
-                placeholder="YYYY-MM-DD"
-                value={draft.idExpiryDate}
-                onChangeText={(t) => set('idExpiryDate', t)}
-                keyboardType="numbers-and-punctuation"
-                maxLength={10}
-                error={err('idExpiryDate')}
+                placeholder={DATE_INPUT_PLACEHOLDER}
+                value={dateText.idExpiryDate}
+                onChangeText={(t) => onDateChange('idExpiryDate', t)}
+                keyboardType="number-pad"
+                maxLength={DATE_INPUT_MAX_LENGTH}
+                error={dateErr('idExpiryDate', ID_EXPIRY_DATE_RULE)}
               />
             )}
             <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
@@ -540,7 +590,7 @@ export default function IdentityScreen() {
 
             <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
               The name on your ID must match the name on your BVN. Your documents are
-              encrypted in transit and sent only to our licensed banking partner.
+              encrypted in transit and handled only for verifying your identity.
             </Text>
           </>
         )}
@@ -548,7 +598,7 @@ export default function IdentityScreen() {
         {/* Nav — the last step submits; every other step continues. */}
         {step === TIER2_STEPS[TIER2_STEPS.length - 1] ? (
           <Button
-            title="Submit to our banking partner"
+            title="Submit for verification"
             onPress={() => {
               if (!complete) {
                 setShowErrors(true);

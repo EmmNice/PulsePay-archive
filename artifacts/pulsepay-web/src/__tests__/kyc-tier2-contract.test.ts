@@ -81,9 +81,13 @@ describe("web Tier 2 submission", () => {
     expect(wizard).toContain("res.status === 202");
   });
 
-  it("surfaces the provider's missing-field list by name", () => {
+  it("surfaces the missing-field list by name, in our own voice", () => {
     expect(wizard).toContain("missing");
-    expect(wizard).toMatch(/still needs/i);
+    // "We still need: …" — first person. It used to read "Our banking partner
+    // still needs: …", which told the customer their documents were someone
+    // else's problem.
+    expect(wizard).toMatch(/We still need/i);
+    expect(wizard).not.toMatch(/banking partner/i);
   });
 });
 
@@ -268,7 +272,7 @@ describe("web Tier 2 milestone states", () => {
   });
 
   it("tells the customer a review is open, and why a decline happened", () => {
-    expect(kycPage).toContain("Under review by our banking partner");
+    expect(kycPage).toContain("Under review");
     expect(kycPage).toContain("kycRejectionReason");
   });
 

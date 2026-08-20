@@ -122,11 +122,11 @@ export function BalanceCard({ balance, accountNumber, bankName }: BalanceCardPro
           onPress={copyAccount}
           activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel={`Account number ${accountNumber?.split('').join(' ')} at ${bankName || 'partner bank'}. Double tap to copy.`}
+          accessibilityLabel={`Account number ${accountNumber?.split('').join(' ')} at ${bankName || 'PulsePay'}. Double tap to copy.`}
         >
           <View style={{ flex: 1 }}>
             <Text style={styles.acctBank} numberOfLines={1}>
-              {bankName || 'Partner Bank'}
+              {bankName || 'PulsePay'}
             </Text>
             <Text style={styles.acctNumber} selectable>
               {accountNumber}

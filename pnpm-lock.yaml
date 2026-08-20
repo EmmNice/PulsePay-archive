@@ -520,6 +520,9 @@ importers:
       '@workspace/api-client-react':
         specifier: workspace:*
         version: link:../../lib/api-client-react
+      '@workspace/date-input':
+        specifier: workspace:*
+        version: link:../../lib/date-input
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
@@ -671,6 +674,9 @@ importers:
       '@simplewebauthn/browser':
         specifier: 13.3.0
         version: 13.3.0
+      '@workspace/date-input':
+        specifier: workspace:*
+        version: link:../../lib/date-input
       '@workspace/kyc-tier2':
         specifier: workspace:*
         version: link:../../lib/kyc-tier2
@@ -891,6 +897,8 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 3.25.76
+
+  lib/date-input: {}
 
   lib/db:
     dependencies:

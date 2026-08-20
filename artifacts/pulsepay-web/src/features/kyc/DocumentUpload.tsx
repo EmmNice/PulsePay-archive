@@ -101,7 +101,7 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
   throw new Error(
     // Shown to the customer, so the provider is described by its role rather than
     // named. The comments above keep saying 9PSB — that is for us, not them.
-    `This image is too detailed to fit our banking partner's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character limit ` +
+    `This image is too detailed to fit our ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character upload limit ` +
       `(smallest we reached: ${base64CharLength(smallest?.base64 ?? "").toLocaleString()}). ` +
       `Please retake it more closely cropped, against a plainer background.`,
   );

@@ -127,7 +127,7 @@ export function DocumentCapture({
       if (!result.image) {
         Alert.alert(
           'That photo is too detailed',
-          `It could not be compressed under our provider's ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character limit ` +
+          `It could not be compressed under our ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character upload limit ` +
             `(smallest reached: ${result.smallestChars.toLocaleString()}). ` +
             'Please retake it more closely cropped, against a plainer background.',
         );
