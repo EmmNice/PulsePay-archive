@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -23,7 +24,14 @@ import { PinStepUp } from '@/components/PinStepUp';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
-import type { Bank } from '@/lib/types';
+import {
+  filterBanks,
+  matchBeneficiaries,
+  maskAccountForDisplay,
+  validateTransferAmount,
+  type Beneficiary,
+} from '@/lib/transferLogic';
+import type { Bank, Wallet } from '@/lib/types';
 
 type Step = 'form' | 'pin' | 'success' | 'outcome';
 
@@ -67,9 +75,56 @@ export default function SendExternalScreen() {
     queryKey: ['banks'],
     queryFn: () => api.get<Bank[]>('/api/transfers/banks'),
     staleTime: 60 * 60 * 1000,
+    // The provider list is a transient dependency — a 502/503 from 9PSB or a blip on
+    // the customer's connection should not permanently strand the transfer form, so
+    // retry a couple of times before surfacing the error+retry UI below.
+    retry: 2,
   });
 
   const banks = banksQ.data ?? [];
+  /** Free-text filter for the bank picker — the list is hundreds of institutions long. */
+  const [bankQuery, setBankQuery] = useState('');
+  const filteredBanks = filterBanks(banks, bankQuery);
+
+  /*
+   * Prior recipients, so a customer paying someone again does not retype ten digits
+   * or hunt for the bank. `/api/transfers/beneficiaries` returns them most-recent
+   * first; `matchBeneficiaries` prefix-matches what has been typed so far.
+   */
+  const beneficiariesQ = useQuery({
+    queryKey: ['beneficiaries'],
+    queryFn: () => api.get<Beneficiary[]>('/api/transfers/beneficiaries'),
+    staleTime: 5 * 60 * 1000,
+  });
+  // Suggestions are for the "pick a prior recipient" path: shown only while no bank is
+  // chosen and no name confirmed. Once either is true the customer is in the manual
+  // flow and the live lookup owns the name.
+  const beneficiaryMatches =
+    accountName || internalOffer || bankCode ? [] : matchBeneficiaries(beneficiariesQ.data ?? [], accountNumber);
+
+  /*
+   * Available balance, read once, to catch "more than you have" on the form rather
+   * than after the customer has authorised with their PIN. The server remains the
+   * real gate; this is only faster feedback.
+   */
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<Wallet>('/api/wallet'),
+    staleTime: 30 * 1000,
+  });
+  const availableBalance = typeof walletQ.data?.balance === 'number' ? walletQ.data.balance : null;
+
+  /** Fill everything from a saved beneficiary in one tap. */
+  const pickBeneficiary = (b: Beneficiary) => {
+    setAccountNumber(b.recipientAccountNumber);
+    setBankCode(b.recipientBankCode);
+    setBankName(b.recipientBankName);
+    // Show the known name immediately; the effect below still re-confirms it against
+    // the provider, so a renamed or closed account is caught rather than trusted.
+    setAccountName(b.recipientAccountName);
+    setShowBankPicker(false);
+    setBankQuery('');
+  };
 
   /**
    * Resolve the account name from the number and the bank.
@@ -171,6 +226,14 @@ export default function SendExternalScreen() {
     }
     if (!accountName) {
       setError('We could not confirm this account. Check the number and bank.');
+      return;
+    }
+    // Catch bad amounts on the form, not after the PIN. Mirrors the server's floor
+    // and two-decimal rule, and adds a balance check so "more than you have" is said
+    // here rather than surfacing as a failed transfer.
+    const amountCheck = validateTransferAmount(amount, availableBalance);
+    if (!amountCheck.ok) {
+      setError(amountCheck.message);
       return;
     }
     /*
@@ -275,21 +338,68 @@ export default function SendExternalScreen() {
                 <Feather name="chevron-down" size={18} color={colors.mutedForeground} />
               </TouchableOpacity>
               {showBankPicker && (
-                <ScrollView style={[styles.bankList, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]} nestedScrollEnabled>
-                  {banks.map((b) => (
-                    <TouchableOpacity
-                      key={b.code}
-                      style={[styles.bankItem, { borderBottomColor: colors.border }]}
-                      onPress={() => {
-                        setBankCode(b.code);
-                        setBankName(b.name);
-                        setShowBankPicker(false);
-                      }}
-                    >
-                      <Text style={[styles.bankName, { color: colors.foreground }]}>{b.name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
+                <View style={[styles.bankPanel, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+                  {/* Search — the provider returns hundreds of banks; scrolling to find
+                      one is the difference between a 2-second and a 30-second transfer. */}
+                  <View style={[styles.bankSearch, { borderBottomColor: colors.border }]}>
+                    <Feather name="search" size={16} color={colors.mutedForeground} />
+                    <TextInput
+                      value={bankQuery}
+                      onChangeText={setBankQuery}
+                      placeholder="Search bank name"
+                      placeholderTextColor={colors.mutedForeground}
+                      autoFocus
+                      autoCorrect={false}
+                      style={[styles.bankSearchInput, { color: colors.foreground }]}
+                    />
+                    {bankQuery ? (
+                      <TouchableOpacity onPress={() => setBankQuery('')} hitSlop={8}>
+                        <Feather name="x-circle" size={16} color={colors.mutedForeground} />
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+
+                  {banksQ.isLoading ? (
+                    <View style={styles.bankState}>
+                      <ActivityIndicator size="small" color={colors.primary} />
+                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>Loading banks…</Text>
+                    </View>
+                  ) : banksQ.isError ? (
+                    /* A failed provider list is recoverable in place — the old screen
+                       showed an empty picker with no way forward, which is what
+                       "sometimes the banks don't load" was. */
+                    <View style={styles.bankState}>
+                      <Feather name="wifi-off" size={20} color={colors.mutedForeground} />
+                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
+                        Couldn't load the bank list.
+                      </Text>
+                      <Button title="Retry" variant="outline" size="sm" onPress={() => void banksQ.refetch()} />
+                    </View>
+                  ) : filteredBanks.length === 0 ? (
+                    <View style={styles.bankState}>
+                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
+                        {bankQuery ? `No bank matches "${bankQuery}".` : 'No banks available.'}
+                      </Text>
+                    </View>
+                  ) : (
+                    <ScrollView style={styles.bankList} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                      {filteredBanks.map((b) => (
+                        <TouchableOpacity
+                          key={b.code}
+                          style={[styles.bankItem, { borderBottomColor: colors.border }]}
+                          onPress={() => {
+                            setBankCode(b.code);
+                            setBankName(b.name);
+                            setShowBankPicker(false);
+                            setBankQuery('');
+                          }}
+                        >
+                          <Text style={[styles.bankName, { color: colors.foreground }]}>{b.name}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  )}
+                </View>
               )}
             </View>
 
@@ -308,6 +418,38 @@ export default function SendExternalScreen() {
                 ) : null
               }
             />
+
+            {/*
+              Prior recipients, surfaced as the number is typed.
+
+              Shown only while the customer is still typing (no confirmed name yet)
+              and the digits so far match someone they have paid before. Tapping a
+              suggestion fills the number, the bank and the name at once — the whole
+              point of "their account may start with the number without typing
+              everything".
+            */}
+            {beneficiaryMatches.length > 0 && (
+              <View style={[styles.beneList, { borderColor: colors.border, borderRadius: colors.radius, backgroundColor: colors.card }]}>
+                {beneficiaryMatches.map((b) => (
+                  <TouchableOpacity
+                    key={`${b.recipientAccountNumber}:${b.recipientBankCode}`}
+                    style={[styles.beneItem, { borderBottomColor: colors.border }]}
+                    onPress={() => pickBeneficiary(b)}
+                  >
+                    <View style={[styles.beneAvatar, { backgroundColor: `${colors.primary}18` }]}>
+                      <Feather name="user" size={14} color={colors.primary} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={[styles.beneName, { color: colors.foreground }]} numberOfLines={1}>{b.recipientAccountName}</Text>
+                      <Text style={[styles.beneMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                        {maskAccountForDisplay(b.recipientAccountNumber)} · {b.recipientBankName}
+                      </Text>
+                    </View>
+                    <Feather name="corner-up-left" size={14} color={colors.mutedForeground} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
 
             {/*
               Every state of a lookup that now runs by itself.
@@ -371,6 +513,12 @@ export default function SendExternalScreen() {
               keyboardType="decimal-pad"
               leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
             />
+            {/* Show the ceiling before they hit it, rather than only in an error. */}
+            {availableBalance !== null && (
+              <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+                Balance: {formatNaira(availableBalance)}
+              </Text>
+            )}
 
             <FormInput
               label="Narration (optional)"
@@ -467,9 +615,19 @@ const styles = StyleSheet.create({
   section: { gap: 14 },
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   selector: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 50, paddingHorizontal: 14, borderWidth: 1.5 },
-  bankList: { maxHeight: 200, borderWidth: 1 },
+  bankPanel: { borderWidth: 1, overflow: 'hidden' },
+  bankSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 46, borderBottomWidth: StyleSheet.hairlineWidth },
+  bankSearchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
+  bankState: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 24, paddingHorizontal: 16 },
+  bankStateText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
+  bankList: { maxHeight: 220 },
   bankItem: { padding: 14, borderBottomWidth: StyleSheet.hairlineWidth },
   bankName: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  beneList: { borderWidth: 1, overflow: 'hidden' },
+  beneItem: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  beneAvatar: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  beneName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  beneMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
   verifiedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
   resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   verifiedText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },

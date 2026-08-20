@@ -100,12 +100,25 @@ describe('conversationGroup / groupConversations', () => {
 });
 
 describe('trendPresentation', () => {
-  it('treats rising spend as a warning and falling spend as success', () => {
-    expect(trendPresentation({ changePercent: 12, direction: 'up' })).toEqual({ label: '+12%', tone: 'warning' });
-    expect(trendPresentation({ changePercent: -8, direction: 'down' })).toEqual({ label: '-8%', tone: 'success' });
+  it('treats rising spend as a warning and falling spend as success, with a direction arrow', () => {
+    // The arrow makes direction legible without relying on colour alone.
+    expect(trendPresentation({ changePercent: 12, direction: 'up', hasPrevious: true })).toEqual({ label: '↑ 12%', tone: 'warning' });
+    expect(trendPresentation({ changePercent: -8, direction: 'down', hasPrevious: true })).toEqual({ label: '↓ 8%', tone: 'success' });
   });
-  it('shows a dash when there is no comparison or no change', () => {
-    expect(trendPresentation(undefined)).toEqual({ label: '—', tone: 'muted' });
-    expect(trendPresentation({ changePercent: 0, direction: 'same' })).toEqual({ label: '—', tone: 'muted' });
+
+  it('says "New" when there is no prior period to compare — not a cryptic dash', () => {
+    // This is the reported case: a fresh account with one month of data.
+    expect(trendPresentation(undefined)).toEqual({ label: 'New', tone: 'muted' });
+    expect(trendPresentation({ changePercent: 0, direction: 'same', hasPrevious: false })).toEqual({ label: 'New', tone: 'muted' });
+  });
+
+  it('says "Flat" when a prior period existed and spending did not move', () => {
+    // Distinct from "New": there IS history, it just did not change.
+    expect(trendPresentation({ changePercent: 0, direction: 'same', hasPrevious: true })).toEqual({ label: 'Flat', tone: 'muted' });
+  });
+
+  it('treats a missing hasPrevious (older API) as "New" rather than alarming', () => {
+    // Backward compatibility: a zero change with no hasPrevious field falls back safely.
+    expect(trendPresentation({ changePercent: 0, direction: 'same' })).toEqual({ label: 'New', tone: 'muted' });
   });
 });

@@ -40,13 +40,25 @@ export { computeSignatureHeaders, pathIsSigned } from "./requestSigningLogic";
 
 const isWeb = Platform.OS === "web";
 
+/*
+ * In-memory copy of the signing secret, for the same reason the session and
+ * device id are cached in lib/api.ts: `apiFetch` reads it on every money-moving
+ * request, and on native each read is a Keystore hop. `undefined` = not loaded,
+ * `null` = loaded and absent. Kept authoritative by storeSigningSecret and
+ * clearSigningSecret below.
+ */
+let secretCache: string | null | undefined = undefined;
+
 export async function getStoredSigningSecret(): Promise<string | null> {
   if (isWeb) return null; // No Keychain on web; web is a development target only.
+  if (secretCache !== undefined) return secretCache;
   try {
-    return await secureStore.get(SECURE_KEYS.requestSigningSecret);
+    secretCache = await secureStore.get(SECURE_KEYS.requestSigningSecret);
   } catch {
+    // Do not cache a transient failure as a permanent "no secret".
     return null;
   }
+  return secretCache;
 }
 
 /** Store a secret issued by the server. Called once per login/reactivation. */
@@ -54,6 +66,7 @@ export async function storeSigningSecret(secret: string): Promise<void> {
   if (isWeb) return;
   try {
     await secureStore.set(SECURE_KEYS.requestSigningSecret, secret);
+    secretCache = secret;
   } catch {
     // Best-effort: a write failure here means requests simply go out unsigned,
     // which is the fail-open direction — not a reason to fail the login that
@@ -63,5 +76,6 @@ export async function storeSigningSecret(secret: string): Promise<void> {
 
 export async function clearSigningSecret(): Promise<void> {
   if (isWeb) return;
+  secretCache = null;
   await secureStore.remove(SECURE_KEYS.requestSigningSecret).catch(() => {});
 }

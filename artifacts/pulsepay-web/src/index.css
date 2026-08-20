@@ -458,6 +458,26 @@
   --ring: 243 60% 52%;
   --button-outline: hsl(220 18% 84%);
   --badge-outline: hsl(220 18% 86%);
+
+  /* --- Admin chrome (light) -------------------------------------------------
+     These `--admin-*` tokens drive the <main> content surface and the top
+     header bar. They were ONLY ever declared in :root / .dark as DARK values
+     (content bg 8% lightness, foreground 92%), and .admin-theme never
+     redeclared them — so in light mode the content area kept a light inherited
+     text colour while the cards on top of it were near-white. Every card value
+     without an explicit text-* class (the FX rates, pricing figures, etc.)
+     inherited that light colour and rendered light-on-white, i.e. invisible.
+     Redeclaring them here keeps the light console genuinely light: content and
+     header match --background/--foreground, so inherited text is dark. */
+  --admin-header: 220 30% 99%;
+  --admin-header-foreground: 222 30% 12%;
+  --admin-header-border: 220 18% 88%;
+  --admin-content: 220 26% 96%;
+  --admin-content-foreground: 222 30% 12%;
+  --admin-muted: 220 22% 94%;
+  --admin-muted-foreground: 220 12% 42%;
+  --admin-badge: 243 60% 52%;
+  --admin-badge-foreground: 0 0% 100%;
 }
 
 .dark .admin-theme {
@@ -501,6 +521,21 @@
   --border-strong: 224 16% 30%;
   --input: 224 18% 26%;
   --ring: 243 80% 68%;
+
+  /* --- Admin chrome (dark) --------------------------------------------------
+     Aligned to this scope's own dark surfaces so the content area and header
+     match the cards. (The old :root/.dark values were close, but keyed to a
+     different navy than the .dark .admin-theme card palette, so the header sat
+     a shade off the content it framed.) */
+  --admin-header: 224 32% 8%;
+  --admin-header-foreground: 220 14% 96%;
+  --admin-header-border: 224 18% 22%;
+  --admin-content: 224 32% 8%;
+  --admin-content-foreground: 220 14% 96%;
+  --admin-muted: 224 20% 17%;
+  --admin-muted-foreground: 220 12% 70%;
+  --admin-badge: 243 75% 62%;
+  --admin-badge-foreground: 220 50% 8%;
 }
 
 /* ==========================================================================

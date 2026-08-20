@@ -66,14 +66,34 @@ export async function getOrCreateDeviceId(): Promise<string> {
   return deviceIdPromise;
 }
 
+/*
+ * In-memory copy of the session cookie.
+ *
+ * `apiFetch` reads the session on EVERY request. On native `storage.get` is a
+ * Keystore read — a JNI hop — so a screen that fires five queries on mount paid
+ * five serial Keystore reads before any of them left the device. The device id
+ * (below) was cached for exactly this reason; the session, read far more often,
+ * was not. This closes that gap.
+ *
+ * `undefined` = not yet loaded from storage; `null` = loaded and absent. The
+ * cache is kept authoritative by the only two things that change the stored
+ * cookie: `persistCookieFromResponse` (a Set-Cookie on any response) and
+ * `clearSession` (sign-out). Both update it below, so a read never returns a
+ * value the storage layer would contradict.
+ */
+let sessionCache: string | null | undefined = undefined;
+
 export async function getStoredSession(): Promise<string | null> {
+  if (sessionCache !== undefined) return sessionCache;
   const stored = await storage.get(COOKIE_KEY);
   // A value written by a build that used a name the server no longer accepts would
   // look like a live session and authenticate nobody.
-  return isKnownSessionCookie(stored) ? stored : null;
+  sessionCache = isKnownSessionCookie(stored) ? stored : null;
+  return sessionCache;
 }
 
 export async function clearSession(): Promise<void> {
+  sessionCache = null;
   await storage.remove(COOKIE_KEY);
 }
 
@@ -95,6 +115,7 @@ async function persistCookieFromResponse(headers: Headers): Promise<void> {
    */
   const cookie = extractSessionCookie(setCookie);
   if (cookie) {
+    sessionCache = cookie; // keep the in-memory copy authoritative
     await storage.set(COOKIE_KEY, cookie);
   }
 }

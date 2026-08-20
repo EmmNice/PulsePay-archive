@@ -59,6 +59,8 @@ export interface MoneySummaryData {
     previousPeriodOut?: number;
     changePercent: number;
     direction: 'up' | 'down' | 'same' | string;
+    /** True only when a prior period with spending existed to compare against. */
+    hasPrevious?: boolean;
   };
 }
 
@@ -189,12 +191,32 @@ export function trendPresentation(comparison: MoneySummaryData['periodComparison
   label: string;
   tone: TrendTone;
 } {
-  if (!comparison || comparison.direction === 'same' || comparison.changePercent === 0) {
-    return { label: '—', tone: 'muted' };
+  /*
+   * The trend compares this period's spending with the one before it. Three cases were
+   * previously all rendered as an unexplained "—":
+   *
+   *   1. No prior period to compare (a new account) — now "New".
+   *   2. Spent the same as last period — now "Flat".
+   *   3. A real rise or fall — now "↑ 12%" / "↓ 8%", with the arrow making the
+   *      direction legible on its own, not only via colour.
+   *
+   * A bare em-dash told the customer nothing and read as broken, which is exactly what
+   * was reported. `hasPrevious` (added to the API) is what lets us tell case 1 from 2 —
+   * older clients that don't send it fall back to treating a zero change as "New", which
+   * is the safe, non-alarming reading.
+   */
+  if (!comparison || comparison.hasPrevious === false) {
+    return { label: 'New', tone: 'muted' };
   }
-  const sign = comparison.changePercent > 0 ? '+' : '';
-  const label = `${sign}${comparison.changePercent}%`;
-  if (comparison.direction === 'up') return { label, tone: 'warning' };
-  if (comparison.direction === 'down') return { label, tone: 'success' };
-  return { label, tone: 'muted' };
+  if (comparison.direction === 'same' || comparison.changePercent === 0) {
+    // A prior period existed and spending did not move.
+    return { label: comparison.hasPrevious ? 'Flat' : 'New', tone: 'muted' };
+  }
+  if (comparison.direction === 'up') {
+    return { label: `↑ ${Math.abs(comparison.changePercent)}%`, tone: 'warning' };
+  }
+  if (comparison.direction === 'down') {
+    return { label: `↓ ${Math.abs(comparison.changePercent)}%`, tone: 'success' };
+  }
+  return { label: 'New', tone: 'muted' };
 }

@@ -11053,6 +11053,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           previousPeriodOut: Math.round(previousPeriodOut * 100) / 100,
           changePercent,
           direction,
+          // Whether a prior period with spending actually existed. Without this the
+          // client cannot tell "no history to compare yet" (a new account) from
+          // "spent exactly the same as last period" — both otherwise collapse to
+          // changePercent 0 / direction "same", which rendered as a bare "—".
+          hasPrevious: previousPeriodOut > 0,
         },
       });
     } catch (e: any) {

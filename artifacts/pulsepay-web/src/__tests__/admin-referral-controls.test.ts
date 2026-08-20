@@ -196,3 +196,47 @@ describe("the server side of the switch", () => {
     expect(endpoint.slice(0, 3000)).toContain("programmeEnabled");
   });
 });
+
+describe("the Pricing & Referrals tab shows a referral overview bound to real figures", () => {
+  const pricingTabRaw = (() => {
+    const at = admin.indexOf('{tab === "pricing" && isSuperAdmin && (');
+    expect(at, "pricing tab not found").toBeGreaterThan(-1);
+    return admin.slice(at, admin.indexOf("{tab === \"", at + 40));
+  })();
+  // Strip comments: the block explains the OLD bug and names the dead fields in prose,
+  // and a negative assertion must test the code, not the explanation of what was removed.
+  const pricingTab = pricingTabRaw
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+  it("renders the referral overview that was previously removed", () => {
+    // The cards were deleted for reading fields the API never returns. They are back.
+    expect(pricingTab).toContain('data-testid="referral-overview"');
+    expect(pricingTab).toContain("Referral Programme");
+  });
+
+  it("binds every figure to referralData.summary, not to fields that don't exist", () => {
+    // The old bug was reading tokensAwarded / budgetCap. Those must not return.
+    expect(pricingTab).not.toContain("tokensAwarded");
+    expect(pricingTab).not.toContain("budgetCap ");
+    // The real, server-computed fields from getReferralSummary.
+    for (const field of [
+      "referralData?.summary",
+      "budgetSpentNgn",
+      "budgetCapNgn",
+      "rewardPerSideNgn",
+      "outstandingNgn",
+      "totalPaidNgn",
+      "programmeEnabled",
+    ]) {
+      expect(pricingTab, `overview should read ${field}`).toContain(field);
+    }
+  });
+
+  it("computes the budget bar from spent/cap rather than a hardcoded denominator", () => {
+    expect(pricingTab).toContain("(spent / cap)");
+    // No stray hardcoded 10000 cap fallback.
+    expect(pricingTab).not.toMatch(/budgetCap[^N]/);
+  });
+});

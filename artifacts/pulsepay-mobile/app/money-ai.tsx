@@ -197,7 +197,10 @@ export default function MoneyAIScreen() {
           />
           <View style={[styles.summaryDivider, { backgroundColor: colors.border }]} />
           <SummaryCell
-            label="Trend"
+            // "vs last mo." rather than the bare "Trend": the value compares this
+            // month's spending with last month's, and the old label + a lone "—" left
+            // customers asking what it even measured.
+            label="vs last mo."
             value={trend.label}
             valueColor={trendColor(trend.tone, colors)}
             colors={colors}

@@ -525,13 +525,18 @@ export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
  * and had far more room than it needs.
  *
  * The total must stay within the A4 content width, and it does:
- * 74+107+58+38+66+66+44+68 = 521 of 523.
+ * 74+99+58+46+66+66+44+68 = 521 of 523.
  */
 export const COLS = [
   { key: "date", label: "Date & time", w: 74, align: "left" as const },
-  { key: "desc", label: "Description", w: 107, align: "left" as const },
+  { key: "desc", label: "Description", w: 99, align: "left" as const },
   { key: "channel", label: "Channel", w: 58, align: "left" as const },
-  { key: "ref", label: "Reference", w: 38, align: "left" as const },
+  // Widened from 38 → 46 (borrowed from Description): at 38pt the content box was
+  // ~28pt, narrower than an 8-character reference like "9C50970A" at 6.5pt (~29pt),
+  // so the last character clipped / the token wrapped — which reads as broken on an
+  // official document. 46pt gives a ~36pt box that holds a full short reference on
+  // one line, while Description stays comfortably more than double its width.
+  { key: "ref", label: "Reference", w: 46, align: "left" as const },
   // The money columns get the width they need for ₦9,999,999.99 — the widest amount
   // a wallet can hold — rather than whatever was left over. A clipped figure is not
   // a cosmetic problem on a statement.
@@ -604,22 +609,23 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   const bandH = 104;
   doc.rect(0, 0, doc.page.width, bandH).fill(BRAND);
 
-  // The mark. Drawn rather than loaded: a raster logo at this size prints muddy,
-  // and shipping an image asset for two shapes is not worth the deploy coupling.
+  // The mark: the CURRENT PulsePay symbol — the geometric folded "P" — not the old
+  // lightning bolt this used to hand-draw. The three paths are the single source of
+  // truth from components/brand/PulsePayMark.tsx (64×64 viewBox), rendered here via
+  // pdfkit's SVG path support rather than a raster, so it stays crisp at print size
+  // and cannot drift from the app's logo. Scaled 24/64 and centred in the 30×30 chip;
+  // the vector maths puts the symbol's own centre (viewBox x=32) on the chip centre.
   const markX = left;
   const markY = 26;
   doc.roundedRect(markX, markY, 30, 30, 8).fill(ON_BRAND);
   doc.save();
-  doc.fillColor(BRAND);
-  doc.moveTo(markX + 12, markY + 6)
-    .lineTo(markX + 22, markY + 6)
-    .lineTo(markX + 15, markY + 15)
-    .lineTo(markX + 21, markY + 15)
-    .lineTo(markX + 10, markY + 25)
-    .lineTo(markX + 14, markY + 16)
-    .lineTo(markX + 9, markY + 16)
-    .closePath()
-    .fill();
+  doc.translate(markX + 3, markY + 3);
+  doc.scale(24 / 64);
+  // Right face (the deeper plane), then the two brighter left faces — the same
+  // deep/bright split the SVG uses, so the fold still reads on paper.
+  doc.path("M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z").fill(BRAND);
+  doc.path("M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z").fill(BRAND_ACCENT);
+  doc.path("M12 47.2 L32 27.2 V43.8 L12 63.8 Z").fill(BRAND_ACCENT);
   doc.restore();
 
   doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(20).text(ISSUER.name, markX + 40, markY + 1);

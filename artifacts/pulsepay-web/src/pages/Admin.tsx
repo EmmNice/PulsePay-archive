@@ -4547,19 +4547,79 @@ export default function Admin() {
             </div>
 
             {/*
-              The referral stats cards that used to sit here are gone.
+              Referral programme overview.
 
-              They read `referralData.tokensAwarded` and `referralData.budgetCap` from
-              `GET /api/admin/referrals`, which returns neither — so "Tokens Awarded"
-              always displayed 0 and "Budget Cap" always displayed the hardcoded 10000
-              fallback, with a progress bar computed from both. "Completed" counted only
-              rows with the legacy `completed` status, which the cash programme never
-              writes, so it always read 0 as well.
-
-              Four cards, none of which could ever show a true number. The real figures —
-              earned, paid, outstanding, budget remaining, and the reward amount — live on
-              the Referrals tab, from `summary`, which is computed server-side.
+              An earlier version of these cards read `referralData.tokensAwarded` and
+              `referralData.budgetCap`, which `GET /api/admin/referrals` does not return —
+              so they always showed 0 and a hardcoded cap. They are back, now bound to
+              `referralData.summary` (the server-computed `getReferralSummary`), so every
+              figure here is real: earned/paid counts, naira outstanding and credited, the
+              live reward amount, and the true budget spent against its cap. Every value
+              carries an explicit text colour so it cannot inherit its way to invisible.
             */}
+            {(() => {
+              const s = referralData?.summary;
+              const cap = Number(s?.budgetCapNgn ?? 0);
+              const spent = Number(s?.budgetSpentNgn ?? 0);
+              const pct = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
+              const on = s?.programmeEnabled !== false;
+              return (
+                <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1 space-y-4" data-testid="referral-overview">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Gift className="w-4 h-4 text-primary" />
+                      <h3 className="font-bold text-foreground">Referral Programme</h3>
+                    </div>
+                    <span className={`shrink-0 text-micro font-bold px-2.5 py-1 rounded-full ${on ? "bg-emerald-500/15 text-emerald-600" : "bg-muted text-muted-foreground"}`}>
+                      {on ? "ON" : "OFF"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
+                      <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Awaiting payout</p>
+                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">{s?.counts?.earned ?? 0}</p>
+                      <p className="text-micro text-amber-600 mt-1">₦{Number(s?.outstandingNgn ?? 0).toLocaleString()} owed</p>
+                    </div>
+                    <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
+                      <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Paid</p>
+                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">{s?.counts?.paid ?? 0}</p>
+                      <p className="text-micro text-emerald-600 mt-1">₦{Number(s?.totalPaidNgn ?? 0).toLocaleString()} credited</p>
+                    </div>
+                    <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
+                      <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Reward per side</p>
+                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">₦{Number(s?.rewardPerSideNgn ?? 0).toLocaleString()}</p>
+                      <p className="text-micro text-muted-foreground mt-1">Friend funds ₦{Number(s?.fundingThresholdNgn ?? 0).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
+                      <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget left</p>
+                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">₦{Number(s?.budgetRemainingNgn ?? 0).toLocaleString()}</p>
+                      <p className="text-micro text-muted-foreground mt-1">of ₦{cap.toLocaleString()} cap</p>
+                    </div>
+                  </div>
+
+                  {/* Budget consumed — a real bar from spent/cap, not a hardcoded denominator. */}
+                  <div>
+                    <div className="flex items-center justify-between text-micro text-muted-foreground mb-1.5">
+                      <span>Budget used</span>
+                      <span className="tabular-nums">₦{spent.toLocaleString()} / ₦{cap.toLocaleString()} ({pct}%)</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${pct >= 90 ? "bg-destructive" : pct >= 70 ? "bg-amber-500" : "bg-primary"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-micro text-muted-foreground">
+                    Switch the programme on/off and edit the reward, funding threshold and budget on the{" "}
+                    <button onClick={() => navigateToTab("referrals")} className="font-semibold text-primary hover:underline">Referrals</button>{" "}
+                    tab, where payouts are also approved.
+                  </p>
+                </div>
+              );
+            })()}
 
             {/* Pricing Tiers */}
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
