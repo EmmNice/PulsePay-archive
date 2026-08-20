@@ -43,14 +43,31 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     void (async () => {
-      // Pinning first: even the compromised-device check itself makes no
-      // network calls today, but initialising the transport layer before ANY
-      // other work in the app is what guarantees nothing downstream can race it.
-      await initializeAppTransportSecurity();
+      try {
+        // Pinning first: even the compromised-device check itself makes no
+        // network calls today, but initialising the transport layer before ANY
+        // other work in the app is what guarantees nothing downstream can race it.
+        await initializeAppTransportSecurity();
 
-      const result = checkCompromisedDevice();
-      if (result.compromised) setBlocked(result.reason);
-      setChecked(true);
+        const result = checkCompromisedDevice();
+        if (result.compromised) setBlocked(result.reason);
+      } finally {
+        /*
+         * `finally`, so this runs even if something above throws.
+         *
+         * Both helpers catch their own failures today, so this is insurance rather than a
+         * fix for a known throw — but the failure mode it insures against is the worst one
+         * available here: `checked` stays false, this component keeps returning an empty
+         * View, and the app is a permanently blank screen. No error, no message, nothing
+         * for a customer to report beyond "it will not open", and the ErrorBoundary above
+         * cannot help because a rejected promise in an effect is not a render error.
+         *
+         * Failing OPEN is right for the same reason the two helpers do: this is
+         * defence in depth over an already-encrypted channel and an OS sandbox, not the
+         * only thing protecting anybody.
+         */
+        setChecked(true);
+      }
     })();
   }, []);
 

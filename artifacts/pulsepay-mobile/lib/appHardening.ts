@@ -148,20 +148,34 @@ export type CompromisedDeviceCheck =
   | { compromised: true; reason: string };
 
 /**
- * Is this device rooted, jailbroken, or otherwise running with its OS
- * sandboxing disabled?
+ * Is this device rooted or jailbroken?
  *
- * Checked with `jail-monkey`'s `trustFall` — jailbreak/root OR a mockable
- * location provider. A mockable location is included deliberately: PulsePay
- * does not currently use location for anything, so this is not about GPS
- * spoofing today. It is included because the same device-level access that
- * lets an app fake its GPS coordinates to the OS is the access this whole
- * check exists to catch, and `trustFall` is jail-monkey's own composite signal
- * for "this OS's guarantees cannot be trusted" rather than two unrelated flags.
+ * ## Why this is `isJailBroken()` and no longer `trustFall()`
  *
- * Web has no concept of "rooted" and is excluded — it is a development target,
- * never the production install (see `README`/`eas.json`: web has no build
- * profile at all).
+ * `trustFall()` is `isJailBroken() || canMockLocation()`, and on Android 6 and above
+ * jail-monkey implements `canMockLocation()` by walking EVERY installed application and
+ * returning true if any of them has been granted
+ * `android.permission.ACCESS_MOCK_LOCATION` — excluding only this app and the two
+ * calendar packages (see MockLocationCheck.java in the jail-monkey source).
+ *
+ * That is a property of somebody ELSE's app, not of this device's integrity. Several OEM
+ * Android builds ship a system app holding that permission, and any developer tool the
+ * customer has installed can too. On such a phone PulsePay refused to run at all and told
+ * the customer their device was compromised — a bank that will not open, because an
+ * unrelated app can fake its GPS.
+ *
+ * The reasoning for including it was that mock-location capability implies the same
+ * device-level access root does. It does not: `ACCESS_MOCK_LOCATION` is granted per app by
+ * the OS, which is the sandbox working as designed. Root is the case where the sandbox
+ * itself is gone, and root is what every guarantee this app documents actually rests on —
+ * `secureStorage.ts`'s hardware-backed keystore, the transaction PIN, the app lock.
+ *
+ * So the block is now scoped to what it can honestly justify. Mock-location capability is
+ * still REPORTED (`canMockLocation` below) so it can be used as a risk signal if PulsePay
+ * ever makes a decision based on location — it just no longer denies access to the app.
+ *
+ * Web has no concept of "rooted" and is excluded — it is a development target, never the
+ * production install (see `README`/`eas.json`: web has no build profile at all).
  */
 export function checkCompromisedDevice(): CompromisedDeviceCheck {
   if (Platform.OS === "web") return { compromised: false };
@@ -174,14 +188,14 @@ export function checkCompromisedDevice(): CompromisedDeviceCheck {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const JailMonkey = require("jail-monkey").default;
 
-    if (JailMonkey.trustFall()) {
-      const detail = JailMonkey.isJailBroken()
-        ? Platform.OS === "ios"
-          ? "This device appears to be jailbroken."
-          : "This device appears to be rooted."
-        : "This device's location can be spoofed by another app, which indicates " +
-          "developer-mode access inconsistent with a secure device.";
-      return { compromised: true, reason: detail };
+    if (JailMonkey.isJailBroken()) {
+      return {
+        compromised: true,
+        reason:
+          Platform.OS === "ios"
+            ? "This device appears to be jailbroken."
+            : "This device appears to be rooted.",
+      };
     }
     return { compromised: false };
   } catch {

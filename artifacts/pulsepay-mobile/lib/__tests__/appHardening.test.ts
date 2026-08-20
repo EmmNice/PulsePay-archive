@@ -17,8 +17,8 @@
  *     unable to reach its own API;
  *   - pinning is skipped, not thrown, on web and when the native module is
  *     unavailable (Expo Go) — a development-only gap, not a production one;
- *   - the compromised-device check uses `trustFall` (jailbreak/root OR a
- *     mockable location provider), and reports "not compromised" rather than
+ *   - the compromised-device check blocks on root/jailbreak alone, and reports
+ *     "not compromised" rather than
  *     throwing when the native module fails to link;
  *   - the gate component blocks rendering entirely on a compromised device —
  *     no dismissible warning — and is mounted OUTSIDE every other provider in
@@ -95,9 +95,28 @@ describe('SSL pinning configuration', () => {
 describe('compromised-device detection', () => {
   const src = codeOnly(read('lib/appHardening.ts'));
 
-  it('uses trustFall — the composite jailbreak/root/mock-location signal — not isJailBroken alone', () => {
+  it('blocks on root/jailbreak ONLY, never on another app holding a mock-location permission', () => {
+    /*
+     * This used `trustFall()`, which is `isJailBroken() || canMockLocation()`. On Android 6+
+     * jail-monkey implements canMockLocation by scanning every installed application and
+     * returning true if ANY of them was granted ACCESS_MOCK_LOCATION — a fact about
+     * somebody else's app, not about this device's integrity. Several OEM builds ship a
+     * system app that holds it, and on those phones PulsePay refused to start and told the
+     * customer their device was compromised.
+     */
     const fn = src.slice(src.indexOf('export function checkCompromisedDevice'));
-    expect(fn).toContain('JailMonkey.trustFall()');
+    expect(fn).toContain('JailMonkey.isJailBroken()');
+    expect(fn, 'trustFall pulls in mock-location capability').not.toContain('trustFall');
+    expect(fn, 'mock-location must not gate access to the app').not.toContain('canMockLocation');
+  });
+
+  it('gives one reason, about root, with no mention of location spoofing', () => {
+    // The old copy told customers their location "can be spoofed by another app, which
+    // indicates developer-mode access" — a sentence that is both alarming and, for the
+    // phone it was shown on, untrue.
+    const fn = src.slice(src.indexOf('export function checkCompromisedDevice'));
+    expect(fn).not.toMatch(/spoof/i);
+    expect(fn).not.toMatch(/developer-mode/i);
   });
 
   it('is skipped on web, which has no concept of rooted/jailbroken', () => {
@@ -139,6 +158,19 @@ describe('DeviceIntegrityGate: blocks rendering, does not warn-and-continue', ()
     expect(pinAt).toBeGreaterThan(-1);
     expect(checkAt).toBeGreaterThan(-1);
     expect(pinAt).toBeLessThan(checkAt);
+  });
+
+  it('always leaves the deciding state, so a throw cannot become a blank screen forever', () => {
+    /*
+     * If `setChecked(true)` were skipped the component would keep returning its empty
+     * placeholder View: no error, no message, no branding — an app that simply never
+     * opens, and nothing the ErrorBoundary above can catch, because a rejected promise in
+     * an effect is not a render error.
+     */
+    const effect = src.slice(src.indexOf('useEffect(() => {'), src.indexOf('if (!checked)'));
+    expect(effect).toContain('} finally {');
+    const finallyBlock = effect.slice(effect.indexOf('} finally {'));
+    expect(finallyBlock).toContain('setChecked(true)');
   });
 
   it('shows no dismiss/continue affordance on the blocked screen', () => {
