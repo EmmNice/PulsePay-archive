@@ -145,7 +145,7 @@ import { verifyStatement } from "../statement-verification";
 import {
   adminSessionCookieValue,
   clearAdminSessionCookie,
-  readAdminSession,
+  readAdminSessionForRequest,
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
@@ -1328,7 +1328,17 @@ export async function registerRoutes(
   // --- Admin Routes ---
   const SUPER_ADMIN_ID = bootstrapSuperAdminId();
 
-  const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+  /*
+   * The admin idle timeout is NOT here.
+   *
+   * A `const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000` used to sit on this line, left
+   * behind when the timeout moved into the signed cookie. It was referenced by nothing
+   * and stated a number that was no longer true, which is the worst combination: anyone
+   * reading it would have believed the console idles out after thirty minutes.
+   *
+   * The real value is `ADMIN_IDLE_TIMEOUT_MS` in admin-session.ts, enforced inside the
+   * signature so the client cannot extend it.
+   */
 
   // ══ Admin Audit Logger ══════════════════════════════════════════════════════
   // Call this inside every admin route handler to create an immutable log entry.
@@ -1441,17 +1451,40 @@ export async function registerRoutes(
      * three: it is minted only by /api/admin/otp/verify, it carries its own signed
      * expiry and idle stamp, and it cannot be reached from a consumer route.
      */
-    const claim = readAdminSession(adminSessionCookieValue(req));
+    /*
+     * `readAdminSessionForRequest`, not `readAdminSession`: the cookie is bound to the
+     * address and browser that completed two-factor, and that comparison belongs here
+     * rather than in each of the six places this cookie is read.
+     */
+    const sessionResult = readAdminSessionForRequest(req);
+    const claim = sessionResult.ok ? sessionResult.claim : null;
     if (!claim || claim.userId !== userId) {
+      const rejection = sessionResult.ok ? "wrong_user" : sessionResult.reason;
       logSecurityEvent("admin_suspicious", {
         userId,
         ipAddress: getClientIp(req),
         endpoint: req.path,
-        severity: "medium",
+        severity: rejection === "ip_changed" || rejection === "user_agent_changed" ? "high" : "medium",
         details: claim
           ? `Admin session cookie names ${claim.userId} but the session belongs to ${userId}`
-          : "Admin route reached without a valid admin session — two-factor not completed, expired, or idle",
+          : rejection === "ip_changed"
+            ? "Admin session terminated: the client address changed mid-session"
+            : rejection === "user_agent_changed"
+              ? "Admin session terminated: the browser changed mid-session"
+              : "Admin route reached without a valid admin session — two-factor not completed, expired, or idle",
       }).catch(() => {});
+      /*
+       * Clear the cookie on a binding change.
+       *
+       * The credential is now known to be presented from somewhere other than where it
+       * was issued. Leaving it in the browser would let the console keep retrying with a
+       * cookie that can never work again, and if it HAS been exfiltrated the copy in the
+       * legitimate browser is not the one we care about — re-authenticating mints a new
+       * one and the old value stops matching anything.
+       */
+      if (rejection === "ip_changed" || rejection === "user_agent_changed") {
+        clearAdminSessionCookie(res);
+      }
       // A code the console can act on, but no confirmation that this is an admin
       // route: the caller has already proven they hold an admin ACCOUNT to get here.
       return res.status(401).json({
@@ -1478,7 +1511,7 @@ export async function registerRoutes(
      * The env var is still the strongest credential in the system; it should not
      * also be the one that skips two-factor.
      */
-    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    const roleClaim = readAdminSessionForRequest(req).claim;
     if (!roleClaim || roleClaim.userId !== userId) {
       return res.status(401).json({
         code: "ADMIN_2FA_REQUIRED",
@@ -1507,7 +1540,7 @@ export async function registerRoutes(
      * The env var is still the strongest credential in the system; it should not
      * also be the one that skips two-factor.
      */
-    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    const roleClaim = readAdminSessionForRequest(req).claim;
     if (!roleClaim || roleClaim.userId !== userId) {
       return res.status(401).json({
         code: "ADMIN_2FA_REQUIRED",
@@ -1534,7 +1567,7 @@ export async function registerRoutes(
      * The env var is still the strongest credential in the system; it should not
      * also be the one that skips two-factor.
      */
-    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    const roleClaim = readAdminSessionForRequest(req).claim;
     if (!roleClaim || roleClaim.userId !== userId) {
       return res.status(401).json({
         code: "ADMIN_2FA_REQUIRED",
@@ -1561,7 +1594,7 @@ export async function registerRoutes(
      * The env var is still the strongest credential in the system; it should not
      * also be the one that skips two-factor.
      */
-    const roleClaim = readAdminSession(adminSessionCookieValue(req));
+    const roleClaim = readAdminSessionForRequest(req).claim;
     if (!roleClaim || roleClaim.userId !== userId) {
       return res.status(401).json({
         code: "ADMIN_2FA_REQUIRED",
@@ -9457,7 +9490,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .set({ adminOtpVerifiedAt: otpVerifiedAt } as any)
         .where(eq(users.id, userId));
 
-      if (!setAdminSessionCookie(res, userId)) {
+      if (!setAdminSessionCookie(res, req, userId)) {
         // No adequately strong SESSION_SECRET: the cookie cannot be signed, so admin
         // access is unavailable rather than grantable without a second factor.
         console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
@@ -9516,7 +9549,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * reported as two-factor-verified having never completed it, and the console
        * therefore rendered for them straight off a customer login.
        */
-      const adminClaim = readAdminSession(adminSessionCookieValue(req));
+      const adminClaim = readAdminSessionForRequest(req).claim;
       const otpVerified = !!adminClaim && adminClaim.userId === userId;
 
       /*

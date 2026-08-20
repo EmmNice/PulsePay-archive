@@ -75,12 +75,16 @@ export const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 /**
  * Inactivity timeout, enforced against the cookie's own last-activity stamp.
  *
- * Thirty minutes, the same as the session flag it replaces. Held inside the signed
- * payload so it cannot be extended by the client — which is what went wrong with the
- * previous implementation, where `/api/admin/session` refreshed the timestamp on
- * every poll and the timeout could therefore never fire.
+ * Fifteen minutes. It was thirty — inherited from the session flag this replaced —
+ * and fifteen is what a console with access to customer records and money-moving
+ * routes should have: an unattended, unlocked laptop is the threat, and half an hour
+ * is a long time for one to sit in an office or a coffee shop.
+ *
+ * Held inside the signed payload so it cannot be extended by the client — which is
+ * what went wrong with the previous implementation, where `/api/admin/session`
+ * refreshed the timestamp on every poll and the timeout could therefore never fire.
  */
-export const ADMIN_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+export const ADMIN_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
 const MIN_SECRET_LENGTH = 16;
 
@@ -100,6 +104,47 @@ export interface AdminSessionClaim {
   verifiedAt: number;
   /** When the admin last did something. Advanced by real admin activity only. */
   lastActivityAt: number;
+  /**
+   * The client address the cookie was issued to.
+   *
+   * Part of the signed payload, so it is a property of the credential rather than
+   * something compared against a header the caller controls. A cookie replayed from
+   * anywhere else does not verify — which is the point: exfiltrating the cookie is no
+   * longer enough on its own.
+   */
+  ip: string;
+  /**
+   * A hash of the User-Agent, not the string.
+   *
+   * Hashed because the full string is long, is of no use to anything reading the
+   * cookie, and would be one more piece of client detail sitting in a credential.
+   * Comparing hashes answers the only question asked of it — "is this the same
+   * browser?" — exactly as well.
+   */
+  uaHash: string;
+}
+
+/** The client a cookie is bound to. */
+export interface AdminClientBinding {
+  ip: string;
+  uaHash: string;
+}
+
+/**
+ * Derive the binding from a request.
+ *
+ * `req.ip`, deliberately, and NOT the left-most `X-Forwarded-For` entry. The proxy
+ * APPENDS to that header rather than replacing it, so its first element is whatever
+ * the caller sent — reading it is how an allowlist elsewhere in this codebase ended
+ * up spoofable. `req.ip` respects Express's `trust proxy` depth and counts back from
+ * the right, so it is the address the proxy actually observed.
+ */
+export function bindingOf(req: Request): AdminClientBinding {
+  const ua = String(req.headers["user-agent"] ?? "");
+  return {
+    ip: req.ip ?? "",
+    uaHash: crypto.createHash("sha256").update(ua).digest("base64url").slice(0, 16),
+  };
 }
 
 /**
@@ -113,6 +158,9 @@ export function mintAdminSession(claim: AdminSessionClaim): string | null {
     Buffer.from(claim.userId, "utf8").toString("base64url"),
     claim.verifiedAt,
     claim.lastActivityAt,
+    // Base64url so an IPv6 address's colons cannot collide with the field separator.
+    Buffer.from(claim.ip ?? "", "utf8").toString("base64url"),
+    claim.uaHash ?? "",
     "admin-session-cookie",
   ].join(".");
   return `${payload}.${sign(payload, key)}`;
@@ -133,13 +181,16 @@ export function readAdminSession(
   if (!key || !value) return null;
 
   const parts = value.split(".");
-  if (parts.length !== 5) return null;
-  const [encodedId, verifiedStr, activityStr, purpose, providedSig] = parts;
+  if (parts.length !== 7) return null;
+  const [encodedId, verifiedStr, activityStr, encodedIp, uaHash, purpose, providedSig] = parts;
   if (!encodedId || !verifiedStr || !activityStr || !providedSig) return null;
   // The purpose is signed, so a token minted for anything else cannot verify here.
   if (purpose !== "admin-session-cookie") return null;
 
-  const expected = sign([encodedId, verifiedStr, activityStr, purpose].join("."), key);
+  const expected = sign(
+    [encodedId, verifiedStr, activityStr, encodedIp, uaHash, purpose].join("."),
+    key,
+  );
   const a = Buffer.from(providedSig, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -156,14 +207,69 @@ export function readAdminSession(
   if (verifiedAt > now + 60_000 || lastActivityAt > now + 60_000) return null;
 
   let userId: string;
+  let ip: string;
   try {
     userId = Buffer.from(encodedId, "base64url").toString("utf8");
+    ip = Buffer.from(encodedIp ?? "", "base64url").toString("utf8");
   } catch {
     return null;
   }
   if (!userId) return null;
 
-  return { userId, verifiedAt, lastActivityAt };
+  return { userId, verifiedAt, lastActivityAt, ip, uaHash: uaHash ?? "" };
+}
+
+/**
+ * Why a request does not carry a usable admin session.
+ *
+ * Returned rather than collapsed into `null` so the gate can log WHICH of these
+ * happened. "Your session ended because the address changed" is a materially different
+ * event from "somebody presented a forged cookie", and an audit trail that cannot tell
+ * them apart is much less use during an incident.
+ */
+export type AdminSessionRejection = "absent" | "invalid" | "ip_changed" | "user_agent_changed";
+
+/**
+ * `claim` is present on both variants — null on refusal — so a caller that only needs
+ * the claim can read `.claim` without narrowing, while one that needs to log WHY still
+ * has `reason`. Without that, the five middlewares would each have to branch on `ok`
+ * just to get at a value they immediately null-check anyway.
+ */
+export type AdminSessionResult =
+  | { ok: true; claim: AdminSessionClaim; reason?: undefined }
+  | { ok: false; claim: null; reason: AdminSessionRejection };
+
+/**
+ * The check every admin route should use: signature, expiry, AND client binding.
+ *
+ * Binding is enforced here rather than left to each caller because there are five
+ * middlewares and a status route reading this cookie, and a control that has to be
+ * remembered six times is a control with five chances to be forgotten. `readAdminSession`
+ * remains the pure cryptographic half, which is what the unit tests exercise.
+ *
+ * A changed address or a changed browser terminates the session immediately, as asked.
+ * Worth being explicit about the operational consequence: an administrator whose network
+ * hands them a new address mid-session — a mobile hotspot, some corporate VPN pools — will
+ * be signed out and have to complete two-factor again. That is the intended trade, and it
+ * is the reason the console belongs on a static corporate egress or a ZTNA tunnel.
+ */
+export function readAdminSessionForRequest(
+  req: Request,
+  now: number = Date.now(),
+): AdminSessionResult {
+  const value = adminSessionCookieValue(req);
+  if (!value) return { ok: false, claim: null, reason: "absent" };
+
+  const claim = readAdminSession(value, now);
+  if (!claim) return { ok: false, claim: null, reason: "invalid" };
+
+  const binding = bindingOf(req);
+  if (claim.ip !== binding.ip) return { ok: false, claim: null, reason: "ip_changed" };
+  if (claim.uaHash !== binding.uaHash) {
+    return { ok: false, claim: null, reason: "user_agent_changed" };
+  }
+
+  return { ok: true, claim };
 }
 
 /** Cookie attributes. Shared by set and clear so they cannot drift apart. */
@@ -178,9 +284,24 @@ function cookieOptions() {
   };
 }
 
-/** Issue the cookie after a completed admin two-factor step. */
-export function setAdminSessionCookie(res: Response, userId: string, now: number = Date.now()): boolean {
-  const value = mintAdminSession({ userId, verifiedAt: now, lastActivityAt: now });
+/**
+ * Issue the cookie after a completed admin two-factor step.
+ *
+ * Takes the request because the cookie is bound to the client that completed the second
+ * factor — the address and browser are captured at that moment and never re-derived.
+ */
+export function setAdminSessionCookie(
+  res: Response,
+  req: Request,
+  userId: string,
+  now: number = Date.now(),
+): boolean {
+  const value = mintAdminSession({
+    userId,
+    verifiedAt: now,
+    lastActivityAt: now,
+    ...bindingOf(req),
+  });
   if (!value) return false;
   res.cookie(ADMIN_SESSION_COOKIE, value, { ...cookieOptions(), maxAge: ADMIN_SESSION_TTL_MS });
   return true;

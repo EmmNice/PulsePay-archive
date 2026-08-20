@@ -45,6 +45,8 @@ const {
   ADMIN_IDLE_TIMEOUT_MS,
   mintAdminSession,
   readAdminSession,
+  readAdminSessionForRequest,
+  bindingOf,
   adminSessionCookieValue,
 } = await import("../admin-session.js");
 
@@ -158,21 +160,30 @@ describe("logout ends both credentials", () => {
 describe("the admin session cookie", () => {
   const NOW = 1_760_000_000_000;
 
+  /*
+   * The client the cookie is bound to.
+   *
+   * The cookie now carries the address and a hash of the browser it was issued to, both
+   * inside the signature, so every mint needs one. `bindingOf(req)` is what produces
+   * these in the real code.
+   */
+  const CLIENT = { ip: "203.0.113.7", uaHash: "Zm9vYmFyYmF6cXV4" };
+
   it("round-trips a claim", () => {
-    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     const claim = readAdminSession(value, NOW + 1_000);
     expect(claim?.userId).toBe("admin-1");
   });
 
   it("rejects a tampered user id", () => {
-    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     const parts = value.split(".");
     parts[0] = Buffer.from("someone-else", "utf8").toString("base64url");
     expect(readAdminSession(parts.join("."), NOW)).toBeNull();
   });
 
   it("rejects an extended expiry, because the timestamps are signed", () => {
-    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     const parts = value.split(".");
     parts[1] = String(NOW + ADMIN_SESSION_TTL_MS);
     expect(readAdminSession(parts.join("."), NOW)).toBeNull();
@@ -184,13 +195,14 @@ describe("the admin session cookie", () => {
       userId: "admin-1",
       verifiedAt: NOW,
       lastActivityAt: NOW + ADMIN_SESSION_TTL_MS - 1_000,
+      ...CLIENT,
     })!;
     expect(readAdminSession(value, NOW + ADMIN_SESSION_TTL_MS - 500)).not.toBeNull();
     expect(readAdminSession(value, NOW + ADMIN_SESSION_TTL_MS)).toBeNull();
   });
 
-  it("expires after thirty idle minutes even inside that window", () => {
-    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW })!;
+  it("expires after fifteen idle minutes even inside that window", () => {
+    const value = mintAdminSession({ userId: "admin-1", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     expect(readAdminSession(value, NOW + ADMIN_IDLE_TIMEOUT_MS - 1_000)).not.toBeNull();
     expect(readAdminSession(value, NOW + ADMIN_IDLE_TIMEOUT_MS)).toBeNull();
   });
@@ -200,6 +212,7 @@ describe("the admin session cookie", () => {
       userId: "admin-1",
       verifiedAt: NOW + 10 * 60_000,
       lastActivityAt: NOW + 10 * 60_000,
+      ...CLIENT,
     })!;
     expect(readAdminSession(value, NOW)).toBeNull();
   });
@@ -207,16 +220,17 @@ describe("the admin session cookie", () => {
   it("will not accept a token minted for another purpose", () => {
     // The purpose string is inside the signature, so an admin bearer token from
     // admin-token.ts cannot be presented here.
-    const parts = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!.split(".");
-    parts[3] = "admin-session";
+    const parts = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!.split(".");
+    // Index 5: the payload is id.verified.activity.ip.uaHash.purpose.signature.
+    parts[5] = "admin-session";
     expect(readAdminSession(parts.join("."), NOW)).toBeNull();
   });
 
   it("refuses to mint or verify without an adequately strong secret", () => {
     const original = process.env.SESSION_SECRET;
-    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     process.env.SESSION_SECRET = "short";
-    expect(mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })).toBeNull();
+    expect(mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })).toBeNull();
     expect(readAdminSession(value, NOW)).toBeNull();
     process.env.SESSION_SECRET = original;
   });
@@ -229,7 +243,7 @@ describe("the admin session cookie", () => {
   });
 
   it("reads the cookie with or without cookie-parser having run", () => {
-    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW })!;
+    const value = mintAdminSession({ userId: "a", verifiedAt: NOW, lastActivityAt: NOW, ...CLIENT })!;
     expect(adminSessionCookieValue({ cookies: { [ADMIN_SESSION_COOKIE]: value } } as any)).toBe(value);
     expect(
       adminSessionCookieValue({
@@ -251,7 +265,7 @@ describe("the admin gate", () => {
   })();
 
   it("requires the admin cookie, and that it names the session's own user", () => {
-    expect(gate).toContain("readAdminSession(adminSessionCookieValue(req))");
+    expect(gate).toContain("readAdminSessionForRequest(req)");
     expect(gate).toContain("claim.userId !== userId");
   });
 
@@ -276,7 +290,7 @@ describe("the admin gate", () => {
     // The only permitted use: requiring one of the two admin flags to be present.
     expect(gate).toContain("!adminUser.isAdmin && !adminUser.isSuperAdmin");
     // And the sole `next()` in the gate is after the cookie check.
-    const cookieAt = gate.indexOf("readAdminSession(adminSessionCookieValue(req))");
+    const cookieAt = gate.indexOf("readAdminSessionForRequest(req)");
     const nextAt = gate.lastIndexOf("next();");
     expect(cookieAt).toBeGreaterThan(-1);
     expect(nextAt).toBeGreaterThan(cookieAt);
@@ -317,7 +331,7 @@ describe("the role middlewares", () => {
       const at = rolesSrc.indexOf(`const ${name}`);
       expect(at, name).toBeGreaterThan(-1);
       const body = rolesSrc.slice(at, rolesSrc.indexOf("\n  };", at));
-      const cookieAt = body.indexOf("readAdminSession(adminSessionCookieValue(req))");
+      const cookieAt = body.indexOf("readAdminSessionForRequest(req)");
       const bypassAt = body.indexOf("isBootstrapSuperAdmin(userId)");
       expect(cookieAt, `${name} does not check the admin session`).toBeGreaterThan(-1);
       // 24 routes use a role middleware WITHOUT isAdminMiddleware in front, and
@@ -341,7 +355,7 @@ describe("GET /api/admin/session tells the truth without renewing anything", () 
   })();
 
   it("derives its answer from the admin cookie alone", () => {
-    expect(body).toContain("readAdminSession(adminSessionCookieValue(req))");
+    expect(body).toContain("readAdminSessionForRequest(req)");
   });
 
   it("no longer reports a super-admin as verified without a second factor", () => {
@@ -627,5 +641,141 @@ describe("the web client", () => {
     // its own admin guard from production's session.
     expect(adminApp).toContain("`${API_BASE}/api/admin/session`");
     expect(adminApp).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
+  });
+});
+
+
+/**
+ * The admin session is bound to the client that completed two-factor.
+ *
+ * Stealing the cookie is no longer sufficient: the address and the browser it was issued
+ * to are inside the signature, so a replay from anywhere else does not verify. The
+ * operational cost is real and intended — an admin whose address changes mid-session is
+ * signed out and has to complete two-factor again, which is why the console belongs on a
+ * static corporate egress or a ZTNA tunnel.
+ */
+describe("the admin session is bound to one client", () => {
+  const NOW = 1_760_000_000_000;
+
+  const request = (over: { ip?: string; ua?: string; cookie?: string } = {}) =>
+    ({
+      ip: over.ip ?? "203.0.113.7",
+      headers: {
+        "user-agent": over.ua ?? "Mozilla/5.0 (Macintosh) AdminConsole/1",
+        ...(over.cookie ? { cookie: `${ADMIN_SESSION_COOKIE}=${over.cookie}` } : {}),
+      },
+      cookies: {},
+    }) as any;
+
+  /** Mint a cookie the way the OTP route does: bound to the request that verified. */
+  const cookieFor = (req: any, userId = "admin-1") =>
+    mintAdminSession({ userId, verifiedAt: NOW, lastActivityAt: NOW, ...bindingOf(req) })!;
+
+  it("derives the binding from req.ip, never from a caller-supplied header", () => {
+    /*
+     * The proxy APPENDS to X-Forwarded-For rather than replacing it, so its left-most
+     * entry is whatever the client sent. Reading it is how an allowlist elsewhere in this
+     * codebase became spoofable.
+     */
+    const spoofed = request({ ip: "203.0.113.7" });
+    spoofed.headers["x-forwarded-for"] = "10.0.0.1, 203.0.113.7";
+    expect(bindingOf(spoofed).ip).toBe("203.0.113.7");
+  });
+
+  it("hashes the User-Agent rather than storing it", () => {
+    const binding = bindingOf(request({ ua: "Mozilla/5.0 (Macintosh) AdminConsole/1" }));
+    expect(binding.uaHash).not.toContain("Mozilla");
+    expect(binding.uaHash.length).toBeLessThanOrEqual(16);
+    // Same browser, same hash — the comparison has to be stable.
+    expect(bindingOf(request({ ua: "Mozilla/5.0 (Macintosh) AdminConsole/1" })).uaHash).toBe(binding.uaHash);
+  });
+
+  it("accepts the cookie from the client it was issued to", () => {
+    const req = request();
+    const result = readAdminSessionForRequest(request({ cookie: cookieFor(req) }), NOW + 1_000);
+    expect(result.ok).toBe(true);
+    expect(result.claim?.userId).toBe("admin-1");
+  });
+
+  it("terminates the session when the address changes", () => {
+    const cookie = cookieFor(request({ ip: "203.0.113.7" }));
+    const result = readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("ip_changed");
+    expect(result.claim).toBeNull();
+  });
+
+  it("terminates the session when the browser changes", () => {
+    const cookie = cookieFor(request({ ua: "AdminConsole/1" }));
+    const result = readAdminSessionForRequest(request({ ua: "AdminConsole/2", cookie }), NOW + 1_000);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("user_agent_changed");
+  });
+
+  it("distinguishes a missing cookie from a forged one, so the log can say which", () => {
+    expect(readAdminSessionForRequest(request(), NOW).reason).toBe("absent");
+    expect(readAdminSessionForRequest(request({ cookie: "not-a-cookie" }), NOW).reason).toBe("invalid");
+  });
+
+  it("cannot have its binding stripped, because the fields are signed", () => {
+    // Removing the two binding fields to escape the check has to break the signature.
+    const parts = cookieFor(request()).split(".");
+    expect(parts).toHaveLength(7);
+    const stripped = [parts[0], parts[1], parts[2], parts[5], parts[6]].join(".");
+    expect(readAdminSession(stripped, NOW)).toBeNull();
+  });
+
+  it("cannot have its binding rewritten to the attacker's own address", () => {
+    const parts = cookieFor(request({ ip: "203.0.113.7" })).split(".");
+    parts[3] = Buffer.from("198.51.100.4", "utf8").toString("base64url");
+    expect(readAdminSession(parts.join("."), NOW)).toBeNull();
+  });
+
+  it("still expires on time regardless of a matching binding", () => {
+    const req = request();
+    const cookie = cookieFor(req);
+    // Idle window, then the hard two-factor life.
+    expect(readAdminSessionForRequest(request({ cookie }), NOW + ADMIN_IDLE_TIMEOUT_MS).ok).toBe(false);
+    expect(ADMIN_IDLE_TIMEOUT_MS).toBe(15 * 60 * 1000);
+    expect(ADMIN_SESSION_TTL_MS).toBe(8 * 60 * 60 * 1000);
+  });
+
+  it("is enforced at the gate and at every role middleware, not just declared", () => {
+    /*
+     * Six places read this cookie. Enforcing the binding inside the shared reader is what
+     * makes it impossible to add a seventh that forgets — so what is pinned here is that
+     * none of them call the unbound reader any more.
+     */
+    expect(routes).not.toMatch(/readAdminSession\(adminSessionCookieValue\(req\)\)/);
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const isSuperAdminMiddleware"),
+    );
+    expect(gate).toContain("readAdminSessionForRequest(req)");
+    // All four role middlewares.
+    expect(routes.match(/readAdminSessionForRequest\(req\)\.claim/g) ?? []).toHaveLength(5);
+  });
+
+  it("clears the cookie when the binding changed, so the console stops retrying it", () => {
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const isSuperAdminMiddleware"),
+    );
+    expect(gate).toContain("clearAdminSessionCookie(res)");
+    expect(gate).toContain("ip_changed");
+  });
+
+  it("logs a binding failure as high severity, because it is not an ordinary timeout", () => {
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const isSuperAdminMiddleware"),
+    );
+    expect(gate).toContain("the client address changed mid-session");
+    expect(gate).toContain('severity: rejection === "ip_changed"');
+  });
+
+  it("binds at the moment two-factor completes", () => {
+    // The OTP route mints from the request, so the binding is the client that verified.
+    expect(routes).toContain("setAdminSessionCookie(res, req, userId)");
   });
 });
