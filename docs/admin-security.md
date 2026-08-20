@@ -43,14 +43,45 @@ a reward that is switched off.
 
 ## 2. Admin sessions — 15 minutes, and bound to one client
 
-Idle timeout is 15 minutes. The `pulse_admin_session` cookie now carries the IP and a hash
-of the User-Agent **inside the signed payload**, and the comparison happens in the one
-shared reader that all six call sites use. If either changes, the session is terminated,
-the cookie is cleared, and a high-severity event is recorded.
+Idle timeout is 15 minutes. The `pulse_admin_session` cookie carries the IP and a hash of
+the User-Agent **inside the signed payload**, and the comparison happens in the one shared
+reader that all six call sites use. The binding fields cannot be stripped or rewritten —
+they are signed. `req.ip` is used rather than the left-most `X-Forwarded-For`, because the
+proxy *appends* to that header, so its first element is whatever the caller chose to send.
 
-The binding fields cannot be stripped or rewritten — they are signed. `req.ip` is used
-rather than the left-most `X-Forwarded-For`, because the proxy *appends* to that header, so
-its first element is whatever the caller chose to send.
+**A changed browser always ends the session.** No legitimate session changes its
+User-Agent mid-flight, so there is no cost to being absolute about it.
+
+**A changed address depends on a mode**, and this needs explaining because the first
+version of this control locked the operator out of their own console:
+
+```
+ADMIN_SESSION_IP_BINDING=strict   end the session when the address changes
+ADMIN_SESSION_IP_BINDING=off      ignore the address entirely
+(unset)                           default: allow it, record it
+```
+
+Terminating on any address change sounds right and is unusable on a mobile network:
+carrier NAT hands a phone on 4G a new public address every few minutes, so the cycle was
+sign in → work → get silently signed out → sign in again. The cookie was cleared each
+time, so the console could not even explain itself; it just said to sign in through the
+admin console, repeatedly.
+
+The default now honours the session and records every address change as
+`admin_session_ip_drift` at high severity. **What that gives up:** IP is the harder half
+of the binding to forge — a stolen cookie can carry a copied User-Agent but not a copied
+source address — so cookie theft replayed from elsewhere is now *recorded* rather than
+*blocked*, and is caught instead by the 15-minute idle window, the User-Agent binding, and
+the IP allowlist where enabled. That is a real reduction, and it is the price of the
+console working on a phone.
+
+**Set `strict` once your administrators are behind fixed corporate egress or a ZTNA
+tunnel** — the same precondition §8's allowlist has. The two belong to one deployment
+decision and should be switched on together.
+
+`GET /api/admin/session` reports *why* it is refusing (`absent`, `invalid`, `ip_changed`,
+`user_agent_changed`, `wrong_user`) plus `ipDrift`, so a bounced administrator can be
+diagnosed instead of guessed at.
 
 ---
 
@@ -213,7 +244,8 @@ accumulate a count. Fixed to `req.ip`.
    **and a backup key**.
 3. Set `admin_webauthn_required = true`.
 4. Point `ADMIN_AUDIT_SIEM_URL` at a collector and **confirm events arrive**.
-5. Decide the ZTNA/VPN egress, then set `ADMIN_ALLOWED_IPS` and enable the allowlist.
+5. Decide the ZTNA/VPN egress, then set `ADMIN_ALLOWED_IPS` and enable the allowlist —
+   and only then set `ADMIN_SESSION_IP_BINDING=strict` (§2).
 6. Rotate the two Vercel tokens that were exposed in this session's transcript.
 
 ## What is verified, and how

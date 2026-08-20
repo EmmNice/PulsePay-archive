@@ -1724,6 +1724,27 @@ export async function registerRoutes(
       });
     }
 
+    /*
+     * The address changed and the session was honoured anyway.
+     *
+     * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
+     * reassigns a mobile administrator's public address every few minutes, and terminating
+     * on that signed the real operator out mid-task in a loop. It is still recorded at high
+     * severity, because the case the strict mode used to block is now visible rather than
+     * prevented, and "which addresses has this session been used from" is the question an
+     * investigation actually asks.
+     */
+    if (sessionResult.ipDrift) {
+      logSecurityEvent("admin_session_ip_drift", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details:
+          `Admin session presented from ${getClientIp(req)}, which is not the address it was ` +
+          `issued to. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`,
+      }).catch(() => {});
+    }
+
     // Real activity, so the idle window moves. A status poll must not do this — see
     // the comment on GET /api/admin/session.
     touchAdminSessionCookie(res, claim);
@@ -10107,8 +10128,25 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * reported as two-factor-verified having never completed it, and the console
        * therefore rendered for them straight off a customer login.
        */
-      const adminClaim = readAdminSessionForRequest(req).claim;
+      const adminSession = readAdminSessionForRequest(req);
+      const adminClaim = adminSession.claim;
       const otpVerified = !!adminClaim && adminClaim.userId === userId;
+      /*
+       * The reason travels with the answer.
+       *
+       * Without it the console can only say "sign in again", which is what it said —
+       * repeatedly, to an administrator whose address had rotated — with no way for anyone
+       * to tell an expired session from a terminated binding from a cookie the browser
+       * never stored. This endpoint already refuses to answer anybody who has not proven
+       * they hold an admin account, so naming the reason discloses nothing further.
+       */
+      const reason = otpVerified
+        ? undefined
+        : adminSession.ok && adminClaim
+          ? "wrong_user"
+          : adminSession.ok
+            ? "absent"
+            : adminSession.reason;
 
       /*
        * Report the session state. Do not renew it.
@@ -10123,7 +10161,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * Activity is now recorded only by isAdminMiddleware, i.e. only when an
        * admin actually does something. A status poll is not activity.
        */
-      { res.json({ ok: otpVerified, isSuperAdmin, userId }); return; }
+      { res.json({ ok: otpVerified, isSuperAdmin, userId, reason, ipDrift: adminSession.ipDrift === true }); return; }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }

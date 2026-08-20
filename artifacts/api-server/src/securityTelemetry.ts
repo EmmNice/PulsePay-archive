@@ -68,6 +68,16 @@ export type SecurityEventType =
    */
   | "admin_dual_control_refused"
   /*
+   * An admin session was used from a different address than it was issued to, and allowed.
+   *
+   * High, and worth keeping distinct from `admin_suspicious`: under the default binding
+   * mode this is the event that stands in for a control that used to terminate the session.
+   * On a mobile network it fires for entirely legitimate reasons, so it is a pattern to
+   * review — one drift is a carrier reassigning an address, alternating drift between two
+   * countries is a stolen cookie.
+   */
+  | "admin_session_ip_drift"
+  /*
    * The admin passkey lifecycle.
    *
    * `admin_otp_refused_passkey_required` is the one that proves the policy is real: it
@@ -330,6 +340,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
+  admin_session_ip_drift: "high",
   admin_webauthn_register_fail: "medium",
   // A failed assertion is either a wrong key or a forgery attempt; the caller is told
   // nothing either way, so the log is the only place the difference is visible.

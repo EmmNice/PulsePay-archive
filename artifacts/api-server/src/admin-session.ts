@@ -227,6 +227,47 @@ export function readAdminSession(
  * event from "somebody presented a forged cookie", and an audit trail that cannot tell
  * them apart is much less use during an incident.
  */
+/**
+ * How strictly the session is tied to the address it was issued to.
+ *
+ * ## Why this is not simply "strict"
+ *
+ * It was, and it locked the operator out of their own console. An administrator working
+ * over mobile data is handed a new public address by carrier NAT every few minutes, so the
+ * sequence was: complete two-factor, use the console, get silently signed out mid-task,
+ * sign in again, repeat. The cookie was cleared on each rejection, so the console could not
+ * even explain itself — it just said to sign in through the admin console, over and over.
+ *
+ * A control that denies the legitimate operator access to their own product several times
+ * an hour is not a security control, it is an outage with a security rationale. So the
+ * strict behaviour is still available and still recommended — but only where it can hold:
+ * behind the fixed corporate egress or ZTNA tunnel that `adminIpAllowlist.ts` exists to
+ * enforce. Those two settings belong to the same deployment decision and should be turned
+ * on together.
+ *
+ *   ADMIN_SESSION_IP_BINDING=strict   terminate the session when the address changes
+ *   ADMIN_SESSION_IP_BINDING=off      ignore the address entirely
+ *   (unset)                           default: allow, but record every change
+ *
+ * ## What the default gives up, stated plainly
+ *
+ * IP is the harder half of the binding to forge: an attacker who steals the cookie can
+ * copy the User-Agent string trivially, but not the source address. Relaxing it means a
+ * stolen admin cookie replayed from elsewhere is no longer stopped by this check alone —
+ * it is stopped by the 15-minute idle window, the User-Agent binding, and, where enabled,
+ * the IP allowlist. Every change is recorded as `admin_session_ip_drift` at high severity,
+ * so the case this used to block is now visible rather than prevented. That is a real
+ * reduction and it is the price of the console being usable on a mobile network.
+ */
+export type AdminIpBindingMode = "strict" | "observe" | "off";
+
+export function adminIpBindingMode(): AdminIpBindingMode {
+  const raw = (process.env.ADMIN_SESSION_IP_BINDING ?? "").trim().toLowerCase();
+  if (raw === "strict") return "strict";
+  if (raw === "off") return "off";
+  return "observe";
+}
+
 export type AdminSessionRejection = "absent" | "invalid" | "ip_changed" | "user_agent_changed";
 
 /**
@@ -236,8 +277,14 @@ export type AdminSessionRejection = "absent" | "invalid" | "ip_changed" | "user_
  * just to get at a value they immediately null-check anyway.
  */
 export type AdminSessionResult =
-  | { ok: true; claim: AdminSessionClaim; reason?: undefined }
-  | { ok: false; claim: null; reason: AdminSessionRejection };
+  /*
+   * `ipDrift` rides on the SUCCESS variant on purpose. The address changed and the
+   * session is being honoured anyway, which is precisely the case a reviewer needs to
+   * see — so the fact travels with the accepted request rather than being dropped
+   * because it did not amount to a rejection.
+   */
+  | { ok: true; claim: AdminSessionClaim; reason?: undefined; ipDrift?: boolean }
+  | { ok: false; claim: null; reason: AdminSessionRejection; ipDrift?: undefined };
 
 /**
  * The check every admin route should use: signature, expiry, AND client binding.
@@ -247,11 +294,13 @@ export type AdminSessionResult =
  * remembered six times is a control with five chances to be forgotten. `readAdminSession`
  * remains the pure cryptographic half, which is what the unit tests exercise.
  *
- * A changed address or a changed browser terminates the session immediately, as asked.
- * Worth being explicit about the operational consequence: an administrator whose network
- * hands them a new address mid-session — a mobile hotspot, some corporate VPN pools — will
- * be signed out and have to complete two-factor again. That is the intended trade, and it
- * is the reason the console belongs on a static corporate egress or a ZTNA tunnel.
+ * A changed BROWSER always terminates the session: no legitimate session changes its
+ * User-Agent mid-flight, so there is no cost to being absolute about it.
+ *
+ * A changed ADDRESS depends on `ADMIN_SESSION_IP_BINDING` — see `AdminIpBindingMode` above
+ * for why that is a mode rather than a constant. In short: carrier NAT reassigns a mobile
+ * operator's public address every few minutes, and terminating on that signed the real
+ * administrator out mid-task in a loop.
  */
 export function readAdminSessionForRequest(
   req: Request,
@@ -264,9 +313,20 @@ export function readAdminSessionForRequest(
   if (!claim) return { ok: false, claim: null, reason: "invalid" };
 
   const binding = bindingOf(req);
-  if (claim.ip !== binding.ip) return { ok: false, claim: null, reason: "ip_changed" };
+
+  /*
+   * The browser check runs FIRST and unconditionally. If it were second, a request that
+   * both moved address and changed browser would be reported as a mere address drift under
+   * the default mode — the weaker of the two findings, and the one that does not terminate.
+   */
   if (claim.uaHash !== binding.uaHash) {
     return { ok: false, claim: null, reason: "user_agent_changed" };
+  }
+
+  const mode = adminIpBindingMode();
+  if (mode !== "off" && claim.ip !== binding.ip) {
+    if (mode === "strict") return { ok: false, claim: null, reason: "ip_changed" };
+    return { ok: true, claim, ipDrift: true };
   }
 
   return { ok: true, claim };

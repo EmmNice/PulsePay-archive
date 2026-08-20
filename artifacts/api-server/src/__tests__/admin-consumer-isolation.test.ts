@@ -45,6 +45,7 @@ const {
   ADMIN_IDLE_TIMEOUT_MS,
   mintAdminSession,
   readAdminSession,
+  adminIpBindingMode,
   readAdminSessionForRequest,
   bindingOf,
   adminSessionCookieValue,
@@ -397,6 +398,14 @@ describe("GET /api/admin/session tells the truth without renewing anything", () 
     expect(body).toContain("readAdminSessionForRequest(req)");
   });
 
+  it("names the reason it is refusing, so the console can stop saying 'sign in again'", () => {
+    // An administrator being bounced repeatedly could not tell an expired session from a
+    // terminated binding from a cookie the browser never stored. Nor could I.
+    expect(body).toContain("reason");
+    expect(body).toContain("adminSession.reason");
+    expect(body).toContain("ipDrift");
+  });
+
   it("no longer reports a super-admin as verified without a second factor", () => {
     // `const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;`
     expect(body).not.toContain("isSuperAdmin || dbVerified");
@@ -736,12 +745,103 @@ describe("the admin session is bound to one client", () => {
     expect(result.claim?.userId).toBe("admin-1");
   });
 
-  it("terminates the session when the address changes", () => {
+  /*
+   * ── Address changes ────────────────────────────────────────────────────────
+   *
+   * These three cases exist because the first version of this control terminated the
+   * session on any address change, and that locked the operator out of their own console:
+   * carrier NAT hands a phone on mobile data a new public address every few minutes, so
+   * signing in, working, and being silently signed out was the normal cycle.
+   *
+   * The strict behaviour is still here and still correct — but only where the deployment
+   * can hold an address still, which is the same precondition the IP allowlist has.
+   */
+  const withIpBinding = <T>(mode: string | undefined, fn: () => T): T => {
+    const previous = process.env.ADMIN_SESSION_IP_BINDING;
+    if (mode === undefined) delete process.env.ADMIN_SESSION_IP_BINDING;
+    else process.env.ADMIN_SESSION_IP_BINDING = mode;
+    try {
+      return fn();
+    } finally {
+      if (previous === undefined) delete process.env.ADMIN_SESSION_IP_BINDING;
+      else process.env.ADMIN_SESSION_IP_BINDING = previous;
+    }
+  };
+
+  it("by default honours a changed address, and reports the drift", () => {
+    // The default cannot be the mode that signs the real administrator out on 4G.
     const cookie = cookieFor(request({ ip: "203.0.113.7" }));
-    const result = readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000);
+    const result = withIpBinding(undefined, () =>
+      readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.claim?.userId).toBe("admin-1");
+    // Reported, not discarded: the case strict mode used to block is now visible instead.
+    expect(result.ipDrift).toBe(true);
+  });
+
+  it("does not report drift when the address is unchanged", () => {
+    const req = request({ ip: "203.0.113.7" });
+    const result = withIpBinding(undefined, () =>
+      readAdminSessionForRequest(request({ ip: "203.0.113.7", cookie: cookieFor(req) }), NOW + 1_000),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.ipDrift).toBeUndefined();
+  });
+
+  it("terminates the session when the address changes, in strict mode", () => {
+    const cookie = cookieFor(request({ ip: "203.0.113.7" }));
+    const result = withIpBinding("strict", () =>
+      readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000),
+    );
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("ip_changed");
     expect(result.claim).toBeNull();
+  });
+
+  it("ignores the address entirely when binding is off", () => {
+    const cookie = cookieFor(request({ ip: "203.0.113.7" }));
+    const result = withIpBinding("off", () =>
+      readAdminSessionForRequest(request({ ip: "198.51.100.4", cookie }), NOW + 1_000),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.ipDrift).toBeUndefined();
+  });
+
+  it("only recognises the two documented modes, so a typo cannot silently disable it", () => {
+    // `ADMIN_SESSION_IP_BINDING=Strict` must not fall through to "off".
+    expect(withIpBinding("STRICT", () => adminIpBindingMode())).toBe("strict");
+    expect(withIpBinding("nonsense", () => adminIpBindingMode())).toBe("observe");
+    expect(withIpBinding("", () => adminIpBindingMode())).toBe("observe");
+  });
+
+  it("checks the browser BEFORE the address, so the stronger finding wins", () => {
+    /*
+     * A request that changed both must be reported as a browser change, which terminates.
+     * If the address were checked first, the default mode would return the weaker verdict —
+     * drift, allowed — and the browser change would never be seen.
+     */
+    const cookie = cookieFor(request({ ip: "203.0.113.7", ua: "AdminConsole/1" }));
+    const result = withIpBinding(undefined, () =>
+      readAdminSessionForRequest(
+        request({ ip: "198.51.100.4", ua: "AdminConsole/2", cookie }),
+        NOW + 1_000,
+      ),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("user_agent_changed");
+  });
+
+  it("still terminates on a changed browser in every mode", () => {
+    // No legitimate session changes its User-Agent mid-flight, so this is not a mode.
+    for (const mode of [undefined, "strict", "off"] as const) {
+      const cookie = cookieFor(request({ ua: "AdminConsole/1" }));
+      const result = withIpBinding(mode, () =>
+        readAdminSessionForRequest(request({ ua: "AdminConsole/2", cookie }), NOW + 1_000),
+      );
+      expect(result.ok, String(mode)).toBe(false);
+      expect(result.reason, String(mode)).toBe("user_agent_changed");
+    }
   });
 
   it("terminates the session when the browser changes", () => {
@@ -824,6 +924,31 @@ describe("the admin session is bound to one client", () => {
     );
     expect(gate).toContain("the client address changed mid-session");
     expect(gate).toContain('severity: rejection === "ip_changed"');
+  });
+
+  it("records an allowed address change instead of letting it pass unremarked", () => {
+    // Under the default mode nothing is refused, so this event is the only trace. Without
+    // it, relaxing the binding would have removed the control AND its evidence.
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const requireAdminRole"),
+    );
+    expect(gate).toContain("if (sessionResult.ipDrift)");
+    expect(gate).toContain('logSecurityEvent("admin_session_ip_drift"');
+  });
+
+  it("does not clear the cookie for a drift, only for a real termination", () => {
+    /*
+     * Clearing it was half of why this was a lockout loop rather than a hiccup: the
+     * console lost the credential on the first rotated address and could do nothing but
+     * send the administrator back to sign in.
+     */
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const requireAdminRole"),
+    );
+    const driftBlock = gate.slice(gate.indexOf("if (sessionResult.ipDrift)"));
+    expect(driftBlock).not.toContain("clearAdminSessionCookie");
   });
 
   it("binds at the moment two-factor completes", () => {
