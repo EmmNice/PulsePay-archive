@@ -1345,9 +1345,15 @@ export function registerLocalAuthRoutes(app: Express) {
       // Doing this after res.json() (old approach) created a race window where
       // a concurrent login from a second device could succeed before the first
       // device's binding was committed to the database.
+      //
+      // Also issues this device's HMAC request-signing secret (see
+      // requestSigning.ts) — returned in the response below and never stored
+      // raw anywhere past this point.
+      let signingSecret: string | null = null;
       if (deviceId) {
         try {
-          await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+          const bound = await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+          signingSecret = bound.signingSecret;
         } catch (_) {}
       }
 
@@ -1427,7 +1433,14 @@ export function registerLocalAuthRoutes(app: Express) {
       const adminChallengeToken =
         user.isAdmin || user.isSuperAdmin ? issueAdminChallengeToken(user.id) : null;
 
-      res.json(adminChallengeToken ? { ...safeUser, adminChallengeToken } : safeUser);
+      res.json({
+        ...safeUser,
+        ...(adminChallengeToken ? { adminChallengeToken } : {}),
+        // Returned exactly once, at the moment the device is bound. The client
+        // stores it in the Keychain / Android Keystore and uses it to sign
+        // money-moving requests going forward — see requestSigning.ts.
+        ...(signingSecret ? { requestSigningSecret: signingSecret } : {}),
+      });
     } catch (err: any) {
       console.error("Login error:", err);
       res.status(500).json({ message: "Login failed. Please try again." });
@@ -1610,8 +1623,10 @@ export function registerLocalAuthRoutes(app: Express) {
         return;
       }
 
+      let signingSecret: string | null = null;
       try {
-        await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+        const bound = await bindDeviceAndKillOtherSessions(user.id, deviceId, req.session.id);
+        signingSecret = bound.signingSecret;
       } catch (_) {}
 
       try {
@@ -1646,6 +1661,7 @@ export function registerLocalAuthRoutes(app: Express) {
         ...toSafeUser(user as any),
         biometricToken: outcome.rotated.token,
         biometricTokenExpiresAt: outcome.rotated.expiresAt.toISOString(),
+        ...(signingSecret ? { requestSigningSecret: signingSecret } : {}),
       });
     } catch (err: any) {
       console.error("biometric login error:", err);
@@ -2097,11 +2113,13 @@ export function registerLocalAuthRoutes(app: Express) {
       }).where(eq(users.id, record.userId));
       await db.update(passwordResetTokens).set({ used: true }).where(eq(passwordResetTokens.id, record.id));
 
-      // Force-logout ALL sessions for this user — password was reset, so every active device must re-authenticate
-      try {
-        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${record.userId}`);
-        await db.delete(activeSessions).where(eq(activeSessions.userId, record.userId));
-      } catch (_) {}
+      /*
+       * Every session for this user is destroyed below, by `applyTransferHold`
+       * (no `currentSid` is passed for this reason — see its docblock: a
+       * password reset via emailed link is a recovery flow, not an
+       * authenticated action, so nothing is exempted). Previously duplicated
+       * here by hand; removed so there is one place this happens.
+       */
 
       // Fire password changed security alert
       let resetEmail: string | null = null;
@@ -2125,7 +2143,10 @@ export function registerLocalAuthRoutes(app: Express) {
       if (resetEmail) await clearLoginAttempts(resetEmail);
 
       /*
-       * A password reset via emailed link takes the cool-off hold.
+       * A password reset via emailed link takes the cool-off hold AND revokes
+       * every session for the account — including, if this request came from an
+       * attacker who reached the reset link with a stolen session, that very
+       * session.
        *
        * This is the classic takeover route — it needs only the inbox — and unlike
        * the authenticated password change it proves nothing about the person using
@@ -2318,8 +2339,8 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(400).json({ message: "Invalid request" }); return; }
       }
 
-      const success = await completeReactivation(userId, otp.trim(), deviceId);
-      if (!success) {
+      const reactivation = await completeReactivation(userId, otp.trim(), deviceId);
+      if (!reactivation.success) {
         logSecurityEvent("failed_login", {
           userId,
           ipAddress: getClientIp(req),
@@ -2408,7 +2429,13 @@ export function registerLocalAuthRoutes(app: Express) {
 
       const { reactivationOtp: _reactivationOtp, ...rest } = user as any;
       const safeUser = toSafeUser(rest);
-      res.json({ ...safeUser, reactivationLimitActive: true });
+      res.json({
+        ...safeUser,
+        reactivationLimitActive: true,
+        // The new device's HMAC request-signing secret — see requestSigning.ts.
+        // Returned exactly once, at the moment this device is bound.
+        ...(reactivation.signingSecret ? { requestSigningSecret: reactivation.signingSecret } : {}),
+      });
     } catch (err: any) {
       console.error("Reactivation error:", err);
       res.status(500).json({ message: "Verification failed. Please try again." });

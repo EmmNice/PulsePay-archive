@@ -47,6 +47,17 @@ export const SECURE_KEYS = {
    * out of storage a hostile app on a rooted device could read casually.
    */
   deviceId: "pulsepay_device_id",
+  /**
+   * The HMAC request-signing secret — see api-server/src/requestSigning.ts.
+   * Issued once at login (and re-issued, replacing this value, at every
+   * subsequent login/biometric-login/device-reactivation), and used to sign
+   * the body of every transfer/card/vault request. Never sent to the server;
+   * only its HMAC output is. Survives logout deliberately: the secret does
+   * nothing without a valid session to pair it with, and clearing it on every
+   * logout would force a full sign-and-verify-nothing round trip for no
+   * security benefit — the same reasoning `deviceId`'s survival above uses.
+   */
+  requestSigningSecret: "pulsepay_req_signing_secret",
 } as const;
 
 /** Keys held in ordinary storage. Disclosure of these is harmless. */

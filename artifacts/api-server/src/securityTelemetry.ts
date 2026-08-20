@@ -211,6 +211,14 @@ export type SecurityEventType =
   /* The customer turned biometric approval off, or a PIN change revoked it. */
   | "txn_biometric_revoked"
   /*
+   * A money-moving request carried a signature that did not verify against the
+   * account's enrolled device secret — wrong device, stale timestamp, or the
+   * signature itself did not match. See requestSigning.ts. Never fired for an
+   * account with no secret enrolled at all; that is the ordinary unsigned path
+   * this feature phases in around, not a rejection.
+   */
+  | "request_signature_rejected"
+  /*
    * Outgoing transfers were held after a sensitive credential change. The hold is
    * the control that breaks the change-credential-then-drain sequence, so each
    * application is worth a record.
@@ -313,6 +321,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   txn_biometric_refused: "low",
   txn_biometric_authorized: "low",
   txn_biometric_revoked: "medium",
+  /*
+   * Default "low" — the common case is a stale timestamp from clock skew or a
+   * client that has not yet enrolled a secret hitting an edge in the rollout.
+   * The caller escalates to "high" specifically for a device mismatch, which is
+   * the one reason a signature fails that has no innocent explanation: a
+   * legitimate device never presents another device's secret.
+   */
+  request_signature_rejected: "low",
   device_step_up_required: "medium",
   device_recognised: "low",
   transfer_hold_applied: "medium",

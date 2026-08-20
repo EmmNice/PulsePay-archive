@@ -24,9 +24,9 @@
  * pre-flight middleware AND again inside the debit transaction, so a hold cannot be
  * outrun by a request that was already in flight when it was applied.
  */
-import { eq, sql } from "drizzle-orm";
+import { eq, ne, and, sql } from "drizzle-orm";
 
-import { users } from "@workspace/db";
+import { users, activeSessions } from "@workspace/db";
 
 import { db } from "./db.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
@@ -73,7 +73,22 @@ const REASON_COPY: Record<TransferHoldReason, string> = {
 export async function applyTransferHold(
   userId: string,
   reason: TransferHoldReason,
-  opts: { now?: Date; ip?: string | null } = {},
+  opts: {
+    now?: Date;
+    ip?: string | null;
+    /**
+     * The session making this change, kept alive while every other session for
+     * the account is destroyed.
+     *
+     * Omitted for the two reasons that are never themselves an authenticated
+     * request from the account holder — `PIN_RESET` (an emailed/OTP recovery
+     * flow) and, historically, a password reset via emailed link — where EVERY
+     * session, including whichever one is mid-flow, is destroyed: proof of email
+     * access is not proof that the session in front of the browser is the
+     * legitimate owner's.
+     */
+    currentSid?: string | null;
+  } = {},
 ): Promise<Date> {
   const now = opts.now ?? new Date();
   const until = new Date(now.getTime() + TRANSFER_HOLD_DURATION_MS);
@@ -88,6 +103,77 @@ export async function applyTransferHold(
     .returning({ transferHoldUntil: users.transferHoldUntil });
 
   const effective = updated?.transferHoldUntil ? new Date(updated.transferHoldUntil) : until;
+
+  /*
+   * A credential change kills every OTHER session for the account — and, for
+   * the reasons that are not themselves an authenticated action by the account
+   * holder, every session including the current one.
+   *
+   * ## Why this belongs here and not at each call site
+   *
+   * Before this, three of the four call sites hand-wrote the same two DELETEs
+   * (routes.ts's password-change and PIN-set handlers, device-auth.ts's device
+   * rebinding) and a FOURTH — PIN reset via OTP — applied the hold and revoked
+   * the biometric shortcuts but never touched sessions at all. That is the
+   * takeover sequence this whole module exists to break, left half-closed on
+   * exactly the credential an attacker is most likely to reach for: PIN reset
+   * needs only the victim's email, not their password, and it was the one path
+   * that left every other session — including an attacker's — alive afterwards.
+   *
+   * Duplicating the DELETE at each call site is how that kind of gap happens:
+   * four call sites is four chances to remember, and a fifth credential-change
+   * flow added later would silently not be covered. This function is already
+   * the one place the other three credential-adjacent side effects converge
+   * (the hold itself, both biometric revocations), so it is where the fourth
+   * belongs too.
+   *
+   * ## Why the split on `currentSid`
+   *
+   * A password CHANGE and a PIN CHANGE are actions the account holder takes
+   * from an existing, already-authenticated session — the customer is sitting
+   * in the app right now, and logging them out of the device they just used to
+   * make the change would be a worse experience for no security gain, since
+   * that session is exactly as trusted after the change as before it.
+   *
+   * A PIN RESET and a password RESET are recovery flows reachable with nothing
+   * but access to the inbox. Proof of email access is not proof that the
+   * request in front of us came from the account owner, so nothing is
+   * privileged — every session dies, including whichever one is mid-flow, and
+   * the customer signs back in fresh with the new credential. `currentSid`
+   * being omitted is what selects this stricter behaviour; it is not an
+   * oversight at the call site.
+   */
+  try {
+    if (opts.currentSid) {
+      await db.execute(
+        sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${opts.currentSid}`,
+      );
+      await db
+        .delete(activeSessions)
+        .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, opts.currentSid)));
+    } else {
+      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+      await db.delete(activeSessions).where(eq(activeSessions.userId, userId));
+    }
+    await logSecurityEvent("session_revoked", {
+      userId,
+      ipAddress: opts.ip ?? null,
+      details: opts.currentSid
+        ? `Other sessions revoked after ${REASON_COPY[reason]}`
+        : `All sessions revoked after ${REASON_COPY[reason]}`,
+    });
+  } catch (err) {
+    // Best-effort in the sense that a logging or query failure here must not
+    // prevent the HOLD — already applied above — from taking effect. It is NOT
+    // best-effort in the sense of being unimportant: an attacker's session
+    // surviving a PIN reset is exactly the gap this exists to close, so it is
+    // logged loudly rather than swallowed silently.
+    console.error(
+      `[TransferHold] Failed to revoke sessions for ${userId} after ${reason} — ` +
+        "a session opened before this change may still be live:",
+      err,
+    );
+  }
 
   /*
    * A credential change also revokes biometric quick sign-in.

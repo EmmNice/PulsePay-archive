@@ -28,6 +28,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization } from "../pinGate";
+import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
@@ -2642,8 +2643,15 @@ export async function registerRoutes(
        */
       let phoneHoldUntil: Date | null = null;
       if (updateData.phone) {
+        /*
+         * Other sessions revoked, current one kept — an authenticated profile
+         * edit, not a recovery flow, so the same reasoning as the password and
+         * PIN change: this session is exactly as trusted after the edit as
+         * before it. Previously this reason revoked NO sessions at all.
+         */
         phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
           ip: getClientIp(req),
+          currentSid: (req as any).session?.id ?? undefined,
         });
       }
 
@@ -2766,15 +2774,16 @@ export async function registerRoutes(
       const hashed = await bcrypt.hash(newPassword, 10);
       await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, userId));
 
-      // Force-logout all OTHER active sessions — except the current device (user stays logged in here)
-      try {
-        const currentSid = (req as any).session?.id ?? "";
-        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
-        await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
-      } catch (_) {}
-
+      /*
+       * Other sessions revoked, the current one kept — this IS an authenticated
+       * action by the account holder, taken from a session already proven, so
+       * logging the customer out of the device they just used would cost them
+       * nothing in security and something in usability. `applyTransferHold` is
+       * the single place this now happens; see its docblock.
+       */
       const pwHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PASSWORD_CHANGED, {
         ip: getClientIp(req),
+        currentSid: (req as any).session?.id ?? undefined,
       });
 
       res.json({
@@ -5410,7 +5419,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -5771,7 +5780,7 @@ export async function registerRoutes(
   // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -7033,7 +7042,7 @@ export async function registerRoutes(
   // instrument usable anywhere, so it carries the same PIN requirement as a
   // transfer. It previously had none — a stolen session could drain a wallet
   // onto a USD card without ever knowing the customer's PIN.
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -7270,7 +7279,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -8192,7 +8201,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * refusing a customer their own money back while they are locked out would be a
    * restriction working against the person it protects.
    */
-  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -8311,7 +8320,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
+  app.post("/api/vault/:id/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -10600,42 +10609,28 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       await setTransferPin(userId, pin);
 
-      /*
-       * Changing the PIN revokes every OTHER session.
-       *
-       * A password change already does this; a PIN change did not. The PIN is the
-       * credential that authorises money leaving the wallet, so an attacker who
-       * had a session and set their own PIN kept it — and the owner changing their
-       * PIN afterwards did nothing to remove the attacker's access. Revoking the
-       * other sessions makes a PIN change a genuine recovery action.
-       *
-       * The current device is kept, so the customer is not logged out of the app
-       * they just used to set it.
-       */
-      const currentSid = String((req as any).sessionID ?? "");
-      await db
-        .execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid <> ${currentSid}`)
-        .catch((e) => console.error("[PIN] Session revocation failed:", e?.message));
-      await db
-        .delete(activeSessions)
-        .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, currentSid)))
-        .catch(() => {});
-
       logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
-      logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: "Other sessions revoked after a transfer PIN change" });
 
       /*
-       * Hold outgoing transfers for 12 hours — but only when a PIN was REPLACED,
-       * not when one is being set for the first time.
+       * Hold outgoing transfers for 12 hours, and revoke every OTHER session —
+       * but only when a PIN was REPLACED, not when one is being set for the
+       * first time.
        *
        * Setting an initial PIN is part of onboarding: a customer who has just
        * chosen their first PIN in order to make their first transfer must not be
-       * told to come back tomorrow. Changing an existing PIN is the step an
-       * attacker takes before draining an account, and that is what the hold is for.
+       * told to come back tomorrow, and there is no "other session" risk to a
+       * credential that did not previously exist. Changing an existing PIN is
+       * the step an attacker takes before draining an account, and that is what
+       * the hold — and the session revocation now bundled into it via
+       * `applyTransferHold` — is for. The current session is kept: this is an
+       * authenticated action by whoever is holding it right now.
        */
       let holdUntil: Date | null = null;
       if (hasExistingPin) {
-        holdUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED, { ip: getClientIp(req) });
+        holdUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED, {
+          ip: getClientIp(req),
+          currentSid: String((req as any).sessionID ?? "") || undefined,
+        });
       }
 
       res.json({
@@ -10701,6 +10696,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * access to the customer's email, and it clears the four-attempt lockout that
        * would otherwise stand between a stolen session and the money. It always
        * takes the hold.
+       *
+       * `currentSid` is deliberately OMITTED — this used to be the one credential
+       * change in the app that revoked no sessions at all. If the request in
+       * front of us is an attacker who reached this endpoint with a stolen
+       * session and their own access to the OTP mailbox, keeping "the current
+       * session" alive would mean the reset accomplishes nothing: the attacker
+       * both set the new PIN and kept the session that can use it. Proof of an
+       * emailed OTP is not proof that this session belongs to the account
+       * holder, so nothing is exempted — every session, including this one,
+       * dies, and whoever is legitimate signs back in with the PIN they just set.
        */
       const resetHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_RESET, {
         ip: getClientIp(req),

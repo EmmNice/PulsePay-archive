@@ -353,6 +353,34 @@ export const users = pgTable("users", {
   txnBiometricTokenExpiresAt: timestamp("txn_biometric_token_expires_at"),
   /** When the current payment credential was issued — rotated on every use. */
   txnBiometricTokenIssuedAt: timestamp("txn_biometric_token_issued_at"),
+  // ── Request signing (HMAC) for money-moving endpoints ────────────────────
+  //
+  // See api-server/src/requestSigning.ts. A per-device secret, issued at the
+  // same moment the device itself is bound (login, biometric login, device
+  // reactivation), used to HMAC-sign the body of a transfer/card/vault request
+  // so a party that can present a valid session and device id but does NOT hold
+  // this secret cannot forge or silently alter a money-moving request, and a
+  // captured request cannot be replayed outside a short timestamp window.
+  //
+  // One secret per account, not per request or per token, because the CBN
+  // one-account-one-device rule already permits exactly one bound device — the
+  // same reasoning `biometricTokenHash` above uses for storing a single row
+  // rather than a table.
+  /**
+   * The signing secret, AES-256-GCM encrypted at rest with `encryptPii` (see
+   * kyc.ts) — NOT hashed. HMAC verification is recomputing the signature and
+   * comparing it, which requires the actual secret on the server side; a hash,
+   * useful for a bearer credential we only ever need to RECOGNISE (like
+   * `biometricTokenHash` above), is useless here because it cannot be used to
+   * compute anything. Encryption is the correct control for a secret the server
+   * must be able to read, and it is the same encryption already trusted for BVN
+   * and NIN.
+   */
+  reqSigningSecretEncrypted: text("req_signing_secret_encrypted"),
+  /** The device this secret was issued to. A signature computed elsewhere is refused even if it verifies. */
+  reqSigningSecretDeviceId: text("req_signing_secret_device_id"),
+  /** When the current secret was issued — rotates every time the device (re)binds. */
+  reqSigningSecretIssuedAt: timestamp("req_signing_secret_issued_at"),
   /** Consecutive failed facial checks, for its own brute-force ceiling. */
   facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
   facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),

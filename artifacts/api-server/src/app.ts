@@ -34,6 +34,7 @@ import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
 import { runTxnBiometricMigration } from "./migrate_txn_biometric";
+import { runRequestSigningMigration } from "./migrate_request_signing";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -592,6 +593,25 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Biometric transaction-PIN migration FAILED — biometric payment authorisation " +
         "will be unavailable and every money-out action will require the 4-digit PIN",
+    );
+  }
+  try {
+    /*
+     * HMAC request-signing columns — see requestSigning.ts.
+     *
+     * Not fatal, and the failure mode is the safe direction: with these columns
+     * missing, no account can ever have a secret, `verifySignedRequest` finds
+     * none for every account, and `requireSignedRequestIfEnrolled` lets every
+     * request through exactly as it did before this feature existed. Nothing
+     * about money movement depends on it.
+     */
+    await runRequestSigningMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Request-signing migration FAILED — HMAC request signing will be unavailable; " +
+        "money-moving endpoints remain protected by the transaction PIN, session " +
+        "authentication and idempotency as before",
     );
   }
   try {

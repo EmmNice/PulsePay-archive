@@ -1,0 +1,344 @@
+/**
+ * HMAC request signing for money-moving endpoints.
+ *
+ * ## What this defends against, precisely
+ *
+ * A valid session cookie is bearer-equivalent — anything that can attach it to
+ * a request (a compromised browser extension, a proxy the customer was tricked
+ * into trusting, a network intermediary that stripped TLS and is now inside the
+ * app's own connection) can already act as the customer for as long as the
+ * cookie lives. Certificate pinning (`lib/appHardening.ts` on the mobile side)
+ * closes the "network intermediary" half of that. This module closes the other
+ * half for the highest-value requests specifically: it means holding the
+ * session cookie is not, by itself, sufficient to construct a valid transfer
+ * request. The request also has to be signed with a secret that:
+ *
+ *   - was issued to one specific device, at the moment that device was bound
+ *     (login, biometric login, device reactivation) — the same moment the CBN
+ *     one-device rule already anchors trust to;
+ *   - never travels over the wire itself, only its HMAC output does;
+ *   - is bound to a short timestamp window, so a captured signed request cannot
+ *     be replayed five minutes, five hours, or five days later.
+ *
+ * ## What this does NOT defend against, and does not claim to
+ *
+ * It does not replace the transaction-PIN gate (`pinGate.ts`) or biometric
+ * payment authorisation (`biometricPin.ts`) — a correctly signed request still
+ * has to carry a correct PIN or a valid biometric grant, because signing proves
+ * WHICH DEVICE sent a request, not that the account holder intended THIS
+ * request. It does not replace idempotency (`idempotency.ts`) — a signature
+ * says a request is authentic, not that it is the first submission of it. It is
+ * one more layer, applied to the requests where forging or tampering does the
+ * most damage.
+ *
+ * ## Why HMAC-SHA256 over a raw canonical string, not JWT
+ *
+ * A JWT would need its own claims, its own expiry semantics, and its own
+ * verification library — machinery this problem does not need. What is needed
+ * is: prove the sender holds a secret, prove the body was not altered in
+ * transit, and prove the request is recent. `HMAC-SHA256(secret, canonical
+ * string)` compared with `timingSafeEqual` does exactly those three things with
+ * one primitive already used everywhere else in this codebase (see
+ * `biometricAuth.ts`, `pinGate.ts`).
+ *
+ * ## The canonical string
+ *
+ *     METHOD\nPATH\nTIMESTAMP\nBODY_SHA256_HEX
+ *
+ * Hashing the body rather than concatenating it directly keeps the string being
+ * signed a fixed, bounded size regardless of payload size (a card-funding body
+ * is tiny; a future endpoint's body might not be), and hashing is exactly as
+ * strong a commitment to the body's exact bytes as including them verbatim
+ * would be. The method and path are included so a signature computed for one
+ * endpoint cannot be replayed against another that happens to accept the same
+ * body shape — `POST /api/transfers/internal` and `POST /api/cards/x/fund`
+ * could otherwise both accept `{ amount, pin }`.
+ */
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { eq } from "drizzle-orm";
+import { users } from "@workspace/db";
+import { db } from "./db.js";
+import { encryptPii, decryptPii } from "./kyc.js";
+
+/** 32 bytes of CSPRNG output, hex-encoded — the shared secret itself. */
+const SECRET_BYTES = 32;
+
+/**
+ * How far a signed request's timestamp may drift from server time before it is
+ * refused.
+ *
+ * Five minutes is generous enough to absorb real clock skew on a customer's
+ * handset (phones drift; NTP sync is not instantaneous after being offline) and
+ * tight enough that a captured signed request is worthless well within the same
+ * sitting — nobody replays a five-minute-old transfer request usefully.
+ */
+export const SIGNATURE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
+
+export interface IssuedSigningSecret {
+  /** The raw secret. Returned ONCE, at issuance, never logged, never stored raw. */
+  secret: string;
+  issuedAt: Date;
+}
+
+/**
+ * Issue (or replace) the signing secret for a user + device.
+ *
+ * Called from the SAME place device binding happens — login, biometric login,
+ * device reactivation — so the signing secret's lifetime always matches the
+ * device binding's lifetime. Overwriting unconditionally is deliberate, for the
+ * identical reason `issueBiometricToken` does: the CBN rule permits exactly one
+ * bound device, so a second live secret would contradict it, and rebinding a
+ * device is precisely the moment the OLD device's secret must stop working.
+ */
+export async function issueSigningSecret(
+  userId: string,
+  deviceId: string,
+  now: Date = new Date(),
+): Promise<IssuedSigningSecret> {
+  const secret = randomBytes(SECRET_BYTES).toString("hex");
+
+  await db
+    .update(users)
+    .set({
+      reqSigningSecretEncrypted: encryptPii(secret),
+      reqSigningSecretDeviceId: deviceId,
+      reqSigningSecretIssuedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(users.id, userId));
+
+  return { secret, issuedAt: now };
+}
+
+/** Destroy the signing secret. Called wherever a device is unbound or a session-wide credential change happens. */
+export async function revokeSigningSecret(userId: string, now: Date = new Date()): Promise<void> {
+  await db
+    .update(users)
+    .set({
+      reqSigningSecretEncrypted: null,
+      reqSigningSecretDeviceId: null,
+      reqSigningSecretIssuedAt: null,
+      updatedAt: now,
+    })
+    .where(eq(users.id, userId));
+}
+
+/** SHA-256 of the exact request body bytes, hex-encoded. */
+export function hashRequestBody(rawBody: Buffer | string | undefined): string {
+  const buf = rawBody === undefined ? Buffer.alloc(0) : Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody);
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+/** The exact string a signature is computed over. Exported so client and server documentation can point at one definition. */
+export function canonicalSigningString(input: {
+  method: string;
+  path: string;
+  timestamp: string;
+  bodyHash: string;
+}): string {
+  return `${input.method.toUpperCase()}\n${input.path}\n${input.timestamp}\n${input.bodyHash}`;
+}
+
+function computeSignature(secret: string, canonical: string): string {
+  return createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
+}
+
+/** Constant-time comparison of two hex signatures. */
+function signaturesMatch(a: string, b: string): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (a.length !== b.length) return false;
+  try {
+    return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+export type SignatureVerification =
+  | { ok: true }
+  /**
+   * Every failure is reported with a reason for logging/telemetry, but the
+   * caller decides how to answer the CLIENT — see `verifyRequestSignature`'s
+   * doc for why the HTTP response does not distinguish them.
+   */
+  | { ok: false; reason: "not_enrolled" | "device_mismatch" | "stale_timestamp" | "invalid_signature" };
+
+/**
+ * Verify a presented signature against the account's stored secret.
+ *
+ * Pure with respect to time — `now` is a parameter — so the timestamp-window
+ * check is testable without waiting on a real clock.
+ */
+export async function verifySignedRequest(input: {
+  userId: string;
+  deviceId: string | undefined;
+  method: string;
+  path: string;
+  timestamp: string;
+  bodyHash: string;
+  signature: string;
+  now?: Date;
+}): Promise<SignatureVerification> {
+  const now = input.now ?? new Date();
+
+  const [row] = await db
+    .select({
+      secretEncrypted: users.reqSigningSecretEncrypted,
+      deviceId: users.reqSigningSecretDeviceId,
+    })
+    .from(users)
+    .where(eq(users.id, input.userId));
+
+  /*
+   * No secret enrolled for this account.
+   *
+   * This is the ordinary state for every account today — enrolment happens at
+   * the login sites this feature is wired into, and an account signed in before
+   * this shipped has no secret until its next login. Treated as "nothing to
+   * verify" rather than "refuse the request": see `requireSignedRequest` below
+   * for why that is the fail-open direction this layer deliberately takes.
+   */
+  if (!row?.secretEncrypted) return { ok: false, reason: "not_enrolled" };
+
+  if (!input.deviceId || row.deviceId !== input.deviceId) {
+    return { ok: false, reason: "device_mismatch" };
+  }
+
+  const ts = Number(input.timestamp);
+  if (!Number.isFinite(ts) || Math.abs(now.getTime() - ts) > SIGNATURE_TIMESTAMP_WINDOW_MS) {
+    return { ok: false, reason: "stale_timestamp" };
+  }
+
+  const secret = decryptPii(row.secretEncrypted);
+  const canonical = canonicalSigningString({
+    method: input.method,
+    path: input.path,
+    timestamp: input.timestamp,
+    bodyHash: input.bodyHash,
+  });
+  const expected = computeSignature(secret, canonical);
+
+  if (!signaturesMatch(expected, input.signature)) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Express middleware: verify a signed money-moving request, WHEN one was
+ * enrolled — otherwise let the request through unsigned.
+ *
+ * ## Why this fails OPEN rather than closed
+ *
+ * Enforcing this unconditionally would mean every mobile client build that
+ * predates this feature is refused on every transfer the moment it ships,
+ * because those installs have never enrolled a signing secret and never will
+ * until their next login. Breaking money movement for every customer running
+ * an older build is a worse outcome than the gap this middleware closes for
+ * everyone else. So: an account with an enrolled secret gets the full
+ * signature check, on every request, with no exception; an account with none
+ * proceeds exactly as it did before this feature existed — PIN-gated,
+ * session-authenticated, idempotency-protected, all unchanged.
+ *
+ * This is the same "phase in, refuse nothing that already worked" shape the
+ * biometric-authorisation and device-recognition features in this codebase
+ * both use.
+ *
+ * ## Why the response never distinguishes failure reasons
+ *
+ * "Wrong device" vs "signature invalid" vs "stale timestamp" told apart would
+ * hand an attacker exactly the diagnostic information needed to iterate toward
+ * a forged request. A legitimate client cannot usefully act on the distinction
+ * either — its only correct response to any of them is the same: re-derive the
+ * signature with the current secret and timestamp, which happens automatically
+ * on the next request. So every failure answers identically.
+ */
+export function requireSignedRequestIfEnrolled(getUserId: (req: any) => string | undefined) {
+  return async (req: any, res: any, next: any): Promise<void> => {
+    const userId = getUserId(req);
+    if (!userId) {
+      res.status(401).json({ message: "Unauthorized" });
+      return;
+    }
+
+    const signature = req.headers["x-signature"];
+    const timestamp = req.headers["x-signature-timestamp"];
+    const deviceId = req.headers["x-device-id"];
+
+    /*
+     * No signature presented at all.
+     *
+     * Ambiguous between "this client predates the feature" and "this client
+     * enrolled but the request was stripped of its header" — and the ambiguity
+     * is resolved the same way as an unenrolled account: `verifySignedRequest`
+     * itself would answer `not_enrolled` for the first case, so checking the
+     * ACCOUNT'S enrolment state (rather than trusting the absence of a header)
+     * is what a client cannot spoof its way past by simply omitting the header.
+     */
+    if (typeof signature !== "string" || typeof timestamp !== "string") {
+      const enrolled = await accountHasSigningSecret(userId);
+      if (!enrolled) {
+        next();
+        return;
+      }
+      logRequestSigningFailure(req, userId, "invalid_signature");
+      res.status(401).json({
+        code: "SIGNATURE_REQUIRED",
+        message: "This request could not be verified. Please try again.",
+      });
+      return;
+    }
+
+    const bodyHash = hashRequestBody(req.rawBody);
+    const outcome = await verifySignedRequest({
+      userId,
+      deviceId: typeof deviceId === "string" ? deviceId : undefined,
+      method: req.method,
+      path: req.path,
+      timestamp,
+      bodyHash,
+      signature,
+    });
+
+    if (outcome.ok) {
+      next();
+      return;
+    }
+
+    if (outcome.reason === "not_enrolled") {
+      // Nothing to check against — proceed exactly as before this feature.
+      next();
+      return;
+    }
+
+    logRequestSigningFailure(req, userId, outcome.reason);
+    res.status(401).json({
+      code: "SIGNATURE_INVALID",
+      message: "This request could not be verified. Please try again.",
+    });
+  };
+}
+
+async function accountHasSigningSecret(userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ secretEncrypted: users.reqSigningSecretEncrypted })
+    .from(users)
+    .where(eq(users.id, userId));
+  return !!row?.secretEncrypted;
+}
+
+function logRequestSigningFailure(req: any, userId: string, reason: string): void {
+  // Imported lazily to avoid a require cycle: securityTelemetry does not import
+  // this module, but keeping the import local to the one function that needs it
+  // documents that this is the only place this module talks to it.
+  void import("./securityTelemetry.js").then(({ logSecurityEvent, getClientIp }) => {
+    logSecurityEvent("request_signature_rejected", {
+      userId,
+      ipAddress: getClientIp(req),
+      endpoint: req.path,
+      severity: reason === "device_mismatch" ? "high" : "low",
+      details: `Signed request rejected (${reason})`,
+    }).catch(() => {});
+  });
+}

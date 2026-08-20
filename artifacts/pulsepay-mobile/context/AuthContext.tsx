@@ -14,6 +14,7 @@ import {
   storeBiometricToken,
 } from '@/lib/biometricLogin';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
+import { storeSigningSecret } from '@/lib/requestSigning';
 import type { User } from '@/lib/types';
 
 /** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
@@ -325,6 +326,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
+    /*
+     * Store this device's HMAC request-signing secret, returned exactly once by
+     * the server at the moment it bound this device — see
+     * lib/requestSigning.ts and api-server/src/requestSigning.ts. Best-effort:
+     * a missing secret (an older server) or a write failure both leave
+     * requests going out unsigned, which the server accepts.
+     */
+    const signingSecret = body?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
+
     if (body?.user) setUser(body.user as User);
     else await refreshUser();
     return { type: 'success' };
@@ -388,6 +399,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const email = (body?.email as string | undefined) ?? '';
     if (rotated) await persistRotatedToken(rotated, email);
     else await clearBiometricToken().catch(() => {});
+
+    // Same request-signing secret as an ordinary login — biometric sign-in
+    // still binds a device, so it still gets one.
+    const signingSecret = body?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
 
     setUser(body as unknown as User);
     return { type: 'success' };
@@ -551,6 +567,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       otp,
       deviceId,
     });
+    // Same request-signing secret as an ordinary login — device reactivation
+    // is a device (re)bind exactly like login's, so it gets a fresh one too.
+    const signingSecret = result?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
+
     if (result?.user) setUser(result.user as User);
     else await refreshUser();
   }, [refreshUser]);

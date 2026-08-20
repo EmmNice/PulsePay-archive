@@ -124,6 +124,30 @@ describe('PinStepUp names which PIN it wants', () => {
   });
 });
 
+describe('the card reveal lets the customer copy what they were shown', () => {
+  const cardDetail = codeOnly(read('app/card-detail.tsx'));
+
+  /*
+   * Reported as missing/broken. It is not: `RevealRow` already wires
+   * `Clipboard.setStringAsync` behind a `copyable` prop, and both the card number
+   * and the CVV pass it. Asserted here so a future edit cannot silently drop it —
+   * copying a 16-digit PAN or a 3-digit CVV by hand is exactly the kind of typing
+   * that produces a wrong digit and a declined payment.
+   */
+  it('the card number row is copyable, copying the raw digits rather than the grouped display text', () => {
+    const row = cardDetail.slice(
+      cardDetail.indexOf('label="Card Number"'),
+      cardDetail.indexOf('label="Card Number"') + 200,
+    );
+    expect(row).toContain('copyValue={reveal.fullCardNumber}');
+    expect(row).toContain('copyable');
+  });
+
+  it('the CVV row is copyable', () => {
+    expect(cardDetail).toContain('<RevealRow label="CVV" value={reveal.cvv} copyable={!!reveal.cvv} />');
+  });
+});
+
 describe('the destructive and restrictive actions are gated differently', () => {
   const cardDetail = codeOnly(read('app/card-detail.tsx'));
 

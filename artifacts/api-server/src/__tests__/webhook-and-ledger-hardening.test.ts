@@ -324,14 +324,23 @@ describe("external transfer ledger row", () => {
 
 describe("session lifecycle", () => {
   it("revokes other sessions when the transaction PIN changes", () => {
-    // A password change did this; a PIN change did not. The PIN authorises money
-    // leaving the wallet, so an attacker who held a session and set their own PIN
-    // kept it, and the owner changing their PIN afterwards removed nothing.
+    /*
+     * A password change did this; a PIN change did not. The PIN authorises money
+     * leaving the wallet, so an attacker who held a session and set their own PIN
+     * kept it, and the owner changing their PIN afterwards removed nothing.
+     *
+     * The DELETE itself moved into `applyTransferHold` (transferHold.ts) — it is
+     * now the single place every credential change's session revocation happens,
+     * rather than duplicated by hand at each call site. So this route is asserted
+     * to call `applyTransferHold` WITH a `currentSid`, and the actual DELETE
+     * behaviour is asserted directly against transferHold.ts by
+     * `transfer-hold-session-revocation.test.ts`.
+     */
     const routes = read("routes/routes.ts");
     const pinSetIdx = routes.indexOf('app.post("/api/user/pin/set"');
     const window = routes.slice(pinSetIdx, pinSetIdx + 3500);
-    expect(window).toContain("DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid <> ${currentSid}");
-    expect(window).toContain('logSecurityEvent("session_revoked"');
+    expect(window).toContain("applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED");
+    expect(window).toContain("currentSid:");
   });
 
   it("actually mounts the idle-session check", () => {

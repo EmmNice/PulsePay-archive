@@ -140,6 +140,24 @@ export const SECRET_USER_FIELDS = [
    */
   "txnBiometricTokenHash",
   "txnBiometricTokenDeviceId",
+  /*
+   * HMAC request-signing secret (see requestSigning.ts).
+   *
+   * `reqSigningSecretEncrypted` is the AES-256-GCM ciphertext of the actual
+   * shared secret used to verify a signed request — denied for the strongest
+   * possible reason: unlike a hash, this ciphertext DECRYPTS back to the
+   * credential itself. It has to be denied even though it is not the bare
+   * secret, because the encryption key it is decryptable with lives on the
+   * server and the client has no business being handed the ciphertext to hold
+   * onto either.
+   *
+   * `reqSigningSecretDeviceId` is denied alongside `boundDeviceId` and the two
+   * biometric device-id columns above: it is half of what `verifySignedRequest`
+   * checks, and disclosing it would tell a caller which device id a signature
+   * is expected to come from.
+   */
+  "reqSigningSecretEncrypted",
+  "reqSigningSecretDeviceId",
 ] as const;
 
 /**
@@ -182,6 +200,14 @@ export const NON_SECRET_SENSITIVE_LOOKING = [
    */
   "txnBiometricTokenExpiresAt",
   "txnBiometricTokenIssuedAt",
+  /*
+   * When the current request-signing secret was issued. Safe for the same
+   * reason the biometric issuedAt timestamps above are: it says WHEN, not
+   * WHAT — knowing that a secret exists and when it was minted helps redeem
+   * nothing, since redemption needs the secret itself (denied above) and the
+   * matching device id (denied above).
+   */
+  "reqSigningSecretIssuedAt",
 ] as const;
 
 export function toSafeUser<T extends Record<string, any>>(user: T): Record<string, any> {

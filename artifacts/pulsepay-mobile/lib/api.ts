@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { secureStore } from '@/lib/secureStorage';
+import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 
 export const API_BASE =
   process.env.EXPO_PUBLIC_API_URL || 'https://pulsepay.com.ng';
@@ -182,6 +183,32 @@ export async function apiFetch(
     } catch {
       /* not fatal — see above */
     }
+  }
+
+  /*
+   * HMAC-sign the request, for the small set of money-moving endpoints
+   * `computeSignatureHeaders` recognises (transfers, card fund/withdraw, vault
+   * deposit/withdraw). See lib/requestSigning.ts.
+   *
+   * Only a plain-string JSON body is signed — `init.body` is a FormData for the
+   * one multipart upload this client makes (`api.upload`, for KYC documents),
+   * which is never one of the signed paths, so `typeof body === 'string'`
+   * correctly excludes it without needing to check the path twice.
+   *
+   * Best-effort: a missing secret (unenrolled install) or a hashing failure
+   * both mean the request goes out unsigned, which is the server's accepted
+   * fail-open state for an account with no secret — never a reason to block a
+   * customer's own transfer.
+   */
+  try {
+    const secret = await getStoredSigningSecret();
+    if (secret) {
+      const bodyText = typeof init.body === 'string' ? init.body : undefined;
+      const sigHeaders = computeSignatureHeaders(init.method ?? 'GET', path, bodyText, secret);
+      if (sigHeaders) Object.assign(headers, sigHeaders);
+    }
+  } catch {
+    /* not fatal — see above */
   }
 
   const response = await fetch(`${API_BASE}${path}`, { ...init, headers });

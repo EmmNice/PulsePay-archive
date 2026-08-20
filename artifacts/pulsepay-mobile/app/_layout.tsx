@@ -22,6 +22,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { AppLockGate } from '@/components/AppLockGate';
+import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { configureNotifications } from '@/lib/notifications';
 
@@ -120,36 +121,49 @@ export default function RootLayout() {
   if (!fontsLoaded && !fontError) return null;
 
   return (
-    <SafeAreaProvider>
-      <ErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <GestureHandlerRootView style={{ flex: 1 }}>
-            <KeyboardProvider>
-              {/*
-                Above AuthProvider: the appearance preference is not tied to
-                being signed in — the lock screen, the login form and the
-                signed-in app must all honour the same Light/Dark/System
-                choice, not just the parts reached after auth.
-              */}
-              <ThemeProvider>
-                <AuthProvider>
-                  {/*
-                    Inside AuthProvider because the lock only applies to a
-                    signed-in session, and OVER the navigator rather than around
-                    a screen — a lock that lives on one route can be navigated
-                    past. See components/AppLockGate.tsx: the whole lock system
-                    existed but had never been mounted anywhere, which is why
-                    the biometric toggle appeared to do nothing.
-                  */}
-                  <AppLockGate>
-                    <RootLayoutNav />
-                  </AppLockGate>
-                </AuthProvider>
-              </ThemeProvider>
-            </KeyboardProvider>
-          </GestureHandlerRootView>
-        </QueryClientProvider>
-      </ErrorBoundary>
-    </SafeAreaProvider>
+    /*
+     * The OUTERMOST wrapper, before SafeAreaProvider and everything else.
+     *
+     * See components/DeviceIntegrityGate.tsx: it turns on SSL certificate
+     * pinning and refuses to render anything further on a rooted/jailbroken
+     * device. It has to run before ANY network call or storage read happens
+     * anywhere in the tree — including the ones ThemeProvider and AuthProvider
+     * make on mount — or those calls would go out unpinned / under a false
+     * assumption of OS-level sandboxing for exactly as long as this gate took
+     * to resolve.
+     */
+    <DeviceIntegrityGate>
+      <SafeAreaProvider>
+        <ErrorBoundary>
+          <QueryClientProvider client={queryClient}>
+            <GestureHandlerRootView style={{ flex: 1 }}>
+              <KeyboardProvider>
+                {/*
+                  Above AuthProvider: the appearance preference is not tied to
+                  being signed in — the lock screen, the login form and the
+                  signed-in app must all honour the same Light/Dark/System
+                  choice, not just the parts reached after auth.
+                */}
+                <ThemeProvider>
+                  <AuthProvider>
+                    {/*
+                      Inside AuthProvider because the lock only applies to a
+                      signed-in session, and OVER the navigator rather than around
+                      a screen — a lock that lives on one route can be navigated
+                      past. See components/AppLockGate.tsx: the whole lock system
+                      existed but had never been mounted anywhere, which is why
+                      the biometric toggle appeared to do nothing.
+                    */}
+                    <AppLockGate>
+                      <RootLayoutNav />
+                    </AppLockGate>
+                  </AuthProvider>
+                </ThemeProvider>
+              </KeyboardProvider>
+            </GestureHandlerRootView>
+          </QueryClientProvider>
+        </ErrorBoundary>
+      </SafeAreaProvider>
+    </DeviceIntegrityGate>
   );
 }

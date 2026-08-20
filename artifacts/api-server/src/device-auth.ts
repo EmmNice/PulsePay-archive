@@ -85,11 +85,15 @@ export async function initiateReactivation(userId: string, email: string, firstN
   }).catch(() => {});
 }
 
+export type ReactivationResult = { success: false } | { success: true; signingSecret: string | null };
+
 /**
  * Verifies the OTP and, if valid, completes device rebinding + applies CBN 24h limit.
- * Returns true on success, false on invalid/expired OTP.
+ * Returns the outcome, including a fresh request-signing secret for the newly
+ * bound device on success — see requestSigning.ts. This is a device (re)bind
+ * exactly like an ordinary login's, so it gets the same secret issuance.
  */
-export async function completeReactivation(userId: string, otp: string, deviceId: string): Promise<boolean> {
+export async function completeReactivation(userId: string, otp: string, deviceId: string): Promise<ReactivationResult> {
   // Whole verify-and-rebind runs in ONE transaction with the user row locked
   // (FOR UPDATE), so concurrent OTP submissions cannot race the attempt counter.
   return await db.transaction(async (tx) => {
@@ -98,7 +102,7 @@ export async function completeReactivation(userId: string, otp: string, deviceId
       FROM users WHERE id = ${userId} FOR UPDATE
     `);
     const row = result.rows[0] as any;
-    if (!row?.reactivation_otp || !row?.reactivation_otp_expires_at) return false;
+    if (!row?.reactivation_otp || !row?.reactivation_otp_expires_at) return { success: false as const };
 
     // Expired → clear and reject
     if (new Date(row.reactivation_otp_expires_at) < new Date()) {
@@ -106,7 +110,7 @@ export async function completeReactivation(userId: string, otp: string, deviceId
         UPDATE users SET reactivation_otp = NULL, reactivation_otp_expires_at = NULL, reactivation_otp_attempts = 0
         WHERE id = ${userId}
       `);
-      return false;
+      return { success: false as const };
     }
 
     // Too many wrong guesses → burn the OTP so a fresh login is required to re-issue one.
@@ -117,7 +121,7 @@ export async function completeReactivation(userId: string, otp: string, deviceId
         UPDATE users SET reactivation_otp = NULL, reactivation_otp_expires_at = NULL, reactivation_otp_attempts = 0
         WHERE id = ${userId}
       `);
-      return false;
+      return { success: false as const };
     }
 
     const valid = await bcrypt.compare(otp, row.reactivation_otp);
@@ -125,7 +129,7 @@ export async function completeReactivation(userId: string, otp: string, deviceId
       await tx.execute(sql`
         UPDATE users SET reactivation_otp_attempts = ${attempts + 1} WHERE id = ${userId}
       `);
-      return false;
+      return { success: false as const };
     }
 
     const limitUntil = new Date(Date.now() + CBN_REACTIVATION_HOURS * 60 * 60 * 1000);
@@ -146,7 +150,28 @@ export async function completeReactivation(userId: string, otp: string, deviceId
     await tx.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
     await tx.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId}`);
 
-    return true;
+    return { success: true as const, signingSecret: null };
+  }).then(async (result): Promise<ReactivationResult> => {
+    if (!result.success) return result;
+    /*
+     * Issue the new device's signing secret OUTSIDE the transaction above.
+     *
+     * `issueSigningSecret` does its own UPDATE against `users` and is
+     * best-effort by design (see its call site in `bindDeviceAndKillOtherSessions`)
+     * — a failure here must not undo a reactivation that has already committed
+     * and already evicted the old device's sessions. Doing it inside the FOR
+     * UPDATE transaction above would hold that row lock for an extra
+     * encryption call and a second round trip for no benefit: the reactivation
+     * itself does not depend on whether the secret is issued.
+     */
+    try {
+      const { issueSigningSecret } = await import("./requestSigning.js");
+      const issued = await issueSigningSecret(userId, deviceId);
+      return { success: true, signingSecret: issued.secret };
+    } catch (err) {
+      console.error(`[DeviceAuth] Failed to issue signing secret for ${userId} after reactivation:`, err);
+      return { success: true, signingSecret: null };
+    }
   });
 }
 
@@ -154,14 +179,45 @@ export async function completeReactivation(userId: string, otp: string, deviceId
  * After a successful login session is created:
  * - Binds the device ID to the user
  * - Kills all other active sessions for this user
+ * - Issues a fresh HMAC request-signing secret for THIS device
+ *
+ * Returns the raw signing secret so the caller can include it in the login
+ * response — it is generated here, at the one moment a device is (re)bound,
+ * and returned exactly once. See requestSigning.ts for what it is for.
+ *
+ * Bundled into this same function rather than called separately at each of the
+ * (now three) login call sites for the reason `applyTransferHold` bundles the
+ * biometric-token revocations: this is already the one place device binding
+ * happens, so it is where everything that has to happen AT THE SAME MOMENT as
+ * device binding belongs. A signing secret issued anywhere else could drift out
+ * of sync with which device is actually bound.
  */
-export async function bindDeviceAndKillOtherSessions(userId: string, deviceId: string, currentSid: string): Promise<void> {
+export async function bindDeviceAndKillOtherSessions(
+  userId: string,
+  deviceId: string,
+  currentSid: string,
+): Promise<{ signingSecret: string | null }> {
   await db.execute(sql`UPDATE users SET bound_device_id = ${deviceId} WHERE id = ${userId}`);
 
   try {
     await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
     await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
   } catch (_) {}
+
+  try {
+    const { issueSigningSecret } = await import("./requestSigning.js");
+    const issued = await issueSigningSecret(userId, deviceId);
+    return { signingSecret: issued.secret };
+  } catch (err) {
+    /*
+     * Best-effort, deliberately: request signing is a defence-in-depth layer
+     * (see requestSigning.ts's fail-open middleware), not something money
+     * movement depends on. A failure to issue a secret here must not fail the
+     * login that has already succeeded and already bound the device.
+     */
+    console.error(`[DeviceAuth] Failed to issue signing secret for ${userId}:`, err);
+    return { signingSecret: null };
+  }
 }
 
 /**
@@ -182,6 +238,20 @@ export async function adminClearDeviceBinding(targetUserId: string, adminId: str
   try {
     await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${targetUserId}`);
     await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${targetUserId}`);
+  } catch (_) {}
+
+  /*
+   * And the signing secret dies with the binding.
+   *
+   * The secret is only ever meaningful in the context of a specific bound
+   * device; clearing the binding without also clearing the secret would leave
+   * a request-signing credential valid for a device the account no longer
+   * claims to be bound to, satisfying `verifySignedRequest`'s device-match
+   * check against a binding that has already been revoked everywhere else.
+   */
+  try {
+    const { revokeSigningSecret } = await import("./requestSigning.js");
+    await revokeSigningSecret(targetUserId);
   } catch (_) {}
 
   logSecurityEvent("session_revoked", {
