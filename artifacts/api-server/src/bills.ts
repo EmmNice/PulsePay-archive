@@ -30,16 +30,48 @@ import * as psb from "./psb-bills";
 import * as flw from "./flutterwave-bills";
 import * as psbVas from "./psb-vas";
 import { flutterwaveEnabled } from "./flutterwave";
+import type { ProviderName } from "./payment/types/IPaymentProvider";
+import { providersFor } from "./payment/config/ProviderCapabilities";
+import { runProviderChain } from "./payment/ProviderChain";
 
-type Mode = "9psb" | "flutterwave" | "auto";
+/**
+ * The bill-vending implementations, keyed by provider.
+ *
+ * This registry is the ONLY place in the bill pipeline that knows a vendor name —
+ * exactly as `PaymentProviderFactory` is the only place that knows adapter names.
+ * `dispatchBill` below selects from it by CAPABILITY and never compares a name,
+ * so the previous `MODE === "flutterwave"` style comparisons are gone.
+ *
+ * Both modules already expose an identical `deliverBill(opts) => DeliverBillResult`
+ * signature, which is why no wrapping is needed. A new bill provider is added by
+ * writing that one function and adding a line here.
+ */
+interface BillProviderImpl {
+  deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult>;
+  /** Whether credentials are present. An unusable provider is skipped, not tried. */
+  readonly enabled: boolean;
+}
 
-const RAW = (process.env.BILL_PROVIDER || "auto").trim().toLowerCase();
-const MODE: Mode = RAW === "9psb" ? "9psb" : RAW === "flutterwave" || RAW === "flw" ? "flutterwave" : "auto";
+const BILL_PROVIDERS: Partial<Record<ProviderName, BillProviderImpl>> = {
+  psb: {
+    deliverBill: (opts) => psb.deliverBill(opts),
+    get enabled() { return psbVas.psbVasEnabled; },
+  },
+  flutterwave: {
+    deliverBill: (opts) => flw.deliverBill(opts),
+    get enabled() { return flutterwaveEnabled; },
+  },
+};
+
+function billProviderEligible(name: ProviderName): boolean {
+  return BILL_PROVIDERS[name]?.enabled === true;
+}
 
 console.log(
-  `[Bills] Mode: ${MODE}` +
-    (MODE === "auto" ? " (9PSB VAS primary → Flutterwave fallback)" : "") +
-    ` | 9PSB VAS=${psbVas.psbVasEnabled ? "on" : "off"} Flutterwave=${flutterwaveEnabled ? "on" : "off"}`,
+  `[Bills] chain: ${providersFor("bills").join(" → ")}` +
+    ` | configured: ${Object.entries(BILL_PROVIDERS)
+      .map(([name, impl]) => `${name}=${impl!.enabled ? "on" : "off"}`)
+      .join(" ")}`,
 );
 
 /** Shared shape — both providers implement this identically. */
@@ -138,26 +170,66 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   return result;
 }
 
-/** Provider selection. Separated so deliverBill owns the unconfigured/refund policy. */
+/**
+ * Provider selection. Separated so deliverBill owns the unconfigured/refund policy.
+ *
+ * ## The safety rule is UNCHANGED — only the vendor names are gone
+ *
+ * The old version encoded the rule with literal names: try 9PSB, and fall back to
+ * Flutterwave only when 9PSB returned `"unconfigured"`. The rule itself was, and
+ * remains, the important part:
+ *
+ *   unconfigured → the provider was disabled or the product unmapped, so NO
+ *                  request was sent and no vend was attempted. Safe to try the
+ *                  next provider.
+ *   delivered    → done.
+ *   refunded     → the provider confirmed failure and already reversed the wallet.
+ *   pending      → a vend WAS accepted. Retrying elsewhere would double-spend.
+ *
+ * So `canFallBack` is exactly `status === "unconfigured"` and nothing else. Never
+ * widen it. `runProviderChain` additionally refuses to fall back on a THROWN
+ * error, matching the old code, which awaited the primary and let exceptions
+ * propagate — an exception says nothing about whether a vend started.
+ *
+ * A provider without credentials is SKIPPED rather than attempted, which is not a
+ * fallback: nothing was tried, so there is nothing to double.
+ */
 async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
-  if (MODE === "flutterwave") {
-    return flw.deliverBill(opts);
-  }
+  const outcome = await runProviderChain<DeliverBillResult>({
+    capability: "bills",
+    isEligible: billProviderEligible,
+    attempt: (provider) => BILL_PROVIDERS[provider]!.deliverBill(opts),
+    // THE safety rule. See the block comment above before touching this.
+    canFallBack: (result) => result.status === "unconfigured",
+    onFallback: ({ from, to }) => {
+      console.log(
+        `[Bills] ${from} unconfigured for ${opts.kind}/${opts.productKey} ` +
+          `(tx ${opts.transactionId}) — falling back to ${to}`,
+      );
+    },
+    onSkip: (provider) => {
+      console.log(`[Bills] ${provider} skipped for tx ${opts.transactionId} — not configured`);
+    },
+  }).catch((err) => {
+    /*
+     * No eligible provider at all is a configuration fault, not a vend outcome.
+     * Report it as `unconfigured` so the caller's existing policy applies — the
+     * wallet is already debited, and `deliverBill` refunds on this status. That is
+     * the same outcome the old code produced when neither provider was enabled.
+     */
+    if (err instanceof Error && err.name === "NoEligibleProviderError") {
+      console.error(`[Bills] ${err.message} (tx ${opts.transactionId})`);
+      return {
+        result: { status: "unconfigured" as const, message: err.message } as DeliverBillResult,
+        servedBy: null,
+        attempted: [],
+        skipped: [],
+      };
+    }
+    throw err;
+  });
 
-  const primary = await psb.deliverBill(opts);
-
-  if (MODE === "9psb") return primary;
-
-  // auto: fall back ONLY when 9PSB provably never attempted a vend.
-  if (primary.status !== "unconfigured") return primary;
-
-  if (!flutterwaveEnabled) return primary;
-
-  console.log(
-    `[Bills] 9PSB unconfigured for ${opts.kind}/${opts.productKey} (tx ${opts.transactionId}) ` +
-      `— falling back to Flutterwave`,
-  );
-  return flw.deliverBill(opts);
+  return outcome.result;
 }
 
 // ── Admin catalog browsing ───────────────────────────────────────────────────
@@ -185,15 +257,39 @@ export const setFlutterwaveProductMap = (map: flw.ProductMap) => flw.setProductM
 // Each provider's reconciler claims only its own reference namespace
 // (`9P…` vs `FW…`), so running both is safe and non-overlapping.
 
+/**
+ * Reconcile pending vends across every configured bill provider.
+ *
+ * Iterates the registry rather than naming two vendors, so a provider added to
+ * `BILL_PROVIDERS` is reconciled automatically instead of being silently skipped —
+ * an unreconciled pending vend is money in limbo, so "forgot to add it here" is a
+ * failure mode worth designing out.
+ *
+ * Reconciliation passes are independent: one provider's failure must not stop the
+ * others, so each is caught separately (as before).
+ */
+const BILL_RECONCILERS: Partial<Record<ProviderName, () => Promise<void>>> = {
+  psb: () => psb.reconcilePendingBills(),
+  flutterwave: () => flw.reconcilePendingBills(),
+};
+
 export const reconcilePendingBills = async () => {
-  await psb.reconcilePendingBills().catch((e: any) =>
-    console.error("[BillRecon] 9PSB pass failed:", e?.message),
-  );
-  if (flutterwaveEnabled) {
-    await flw.reconcilePendingBills().catch((e: any) =>
-      console.error("[BillRecon] Flutterwave pass failed:", e?.message),
+  for (const [name, reconcile] of Object.entries(BILL_RECONCILERS) as Array<
+    [ProviderName, () => Promise<void>]
+  >) {
+    if (!billProviderEligible(name)) continue;
+    await reconcile().catch((e: any) =>
+      console.error(`[BillRecon] ${name} pass failed:`, e?.message),
     );
   }
 };
 
-export const activeBillProvider = MODE;
+/**
+ * The configured bill chain, for diagnostics.
+ *
+ * Was `MODE` — a three-valued string ("9psb" | "flutterwave" | "auto") that
+ * conflated *which* providers were in play with *whether* fallback was enabled.
+ * The chain expresses both directly: one entry means no fallback, two or more
+ * means fallback in that order.
+ */
+export const activeBillProviders = (): ProviderName[] => providersFor("bills");

@@ -96,6 +96,8 @@ import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "..
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
+import * as cardIssuer from "../cards/issuer";
+import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
@@ -1974,6 +1976,15 @@ export async function registerRoutes(
   // money webhooks so a misconfiguration is visible without hitting an endpoint.
   logEmailProviderStatus();
   logInboundWebhookStatus();
+  /*
+   * Which provider serves which capability, resolved from configuration.
+   *
+   * Logged next to the webhook and email couriers for the same reason: provider
+   * routing is now a deployment decision, so the only way to audit it without
+   * reading environment variables by hand is to have the process state its own
+   * resolved chains at boot.
+   */
+  logCapabilityRouting();
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
@@ -4439,9 +4450,9 @@ export async function registerRoutes(
          * provider would be an unnecessary disclosure of exactly the data KYC is
          * strictest about.
          */
-        if (allawee.allaweeEnabled && !cardAdapter.CARDS_ARE_FABRICATED) {
+        if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED) {
           try {
-            const customer = await allawee.createCustomer({
+            const customer = await cardIssuer.registerCardCustomer({
               firstName: user.firstName || "",
               lastName: user.lastName || "",
               email: user.email || "",
@@ -4450,13 +4461,13 @@ export async function registerRoutes(
               phone,
             });
             await db.update(users).set({
-              allaweeCustomerId: customer.id,
+              allaweeCustomerId: customer.customerId,
               allaweeStatus: "PENDING",
               updatedAt: new Date(),
             }).where(eq(users.id, userId));
-            console.log(`[KYC Tier1] Allawee customer pre-registered: ${customer.id} for user ${userId}`);
+            console.log(`[KYC Tier1] Card-issuer customer pre-registered: ${customer.customerId} for user ${userId}`);
           } catch (err: any) {
-            recordProviderFailure("allawee", err?.operation ?? "POST /customers", err);
+            recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
             // Scrubbed, like the line above it. A rejected KYC call echoes the
             // request back, so the raw message can carry the BVN, date of birth
             // and phone number the customer just submitted. recordProviderFailure
@@ -4509,7 +4520,7 @@ export async function registerRoutes(
       if (allaweeIsLive && user.allaweeCustomerId) {
         // Production with Allawee: also notify Allawee of address submission
         try {
-          await allawee.verifyCustomerAddress({
+          await cardIssuer.verifyCardCustomerAddress({
             customerId: user.allaweeCustomerId,
             address, city, state, documentType, documentUrl,
           });
@@ -4749,13 +4760,13 @@ export async function registerRoutes(
       // This guarantees card creation is instant — no extra wait for the user.
       setImmediate(async () => {
         try {
-          if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+          if (cardIssuer.cardIssuingConfigured() && !user.allaweeCustomerId) {
             // Fetch BVN + DOB from DB (encrypted at Tier 1)
             const [freshUser] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
             const bvnPlain = freshUser?.bvnEncrypted ? decryptPii(freshUser.bvnEncrypted) : "";
             const dob      = freshUser?.dateOfBirth ?? "";
             const phone    = freshUser?.phone ?? "";
-            const customer = await allawee.createCustomer({
+            const customer = await cardIssuer.registerCardCustomer({
               firstName: user.firstName || "",
               lastName:  user.lastName  || "",
               email:     user.email     || "",
@@ -4763,8 +4774,8 @@ export async function registerRoutes(
               dateOfBirth: dob,
               phone,
             });
-            await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Allawee customer confirmed: ${customer.id} for user ${userId}`);
+            await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+            console.log(`[KYC Tier2] Card-issuer customer confirmed: ${customer.customerId} for user ${userId}`);
           } else if (user.allaweeCustomerId) {
             // Customer already exists — just mark as VERIFIED
             await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
@@ -5211,7 +5222,7 @@ export async function registerRoutes(
         let allaweeConfirmedApproved = false;
         let allaweeConfirmationNote = "";
         try {
-          const remote = await allawee.getCustomer(String(customerId));
+          const remote = await cardIssuer.getCardCustomer(String(customerId));
           const remoteStatus = String(
             (remote as any)?.status ?? (remote as any)?.kycStatus ?? (remote as any)?.verificationStatus ?? "",
           ).toUpperCase();
@@ -6979,18 +6990,18 @@ export async function registerRoutes(
        * precondition must reach it too — the two decisions have to agree or
        * creation fails at a step that had no reason to run.
        */
-      if (allawee.allaweeEnabled && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
+      if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
-          const customer = await allawee.createCustomer({
+          const customer = await cardIssuer.registerCardCustomer({
             firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
             bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
           });
-          await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+          await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
           // Refresh user object
-          (user as any).allaweeCustomerId = customer.id;
-          console.log(`[Cards] Allawee customer created on-demand before card: ${customer.id}`);
+          (user as any).allaweeCustomerId = customer.customerId;
+          console.log(`[Cards] Card-issuer customer created on-demand before card: ${customer.customerId}`);
         } catch (err: any) {
           /*
            * The customer keeps the generic sentence — a provider's rejection
@@ -7000,7 +7011,7 @@ export async function registerRoutes(
            * registration and there was previously no way to tell the two apart
            * without server logs.
            */
-          recordProviderFailure("allawee", err?.operation ?? "POST /customers", err);
+          recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
           console.error(
             `[Cards] Allawee customer creation failed — cannot create card:`,
             err?.status ?? "",

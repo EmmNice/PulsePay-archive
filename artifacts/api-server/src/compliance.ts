@@ -16,9 +16,45 @@ import { eq, sql } from "drizzle-orm";
 import { users } from "@workspace/db";
 import { complianceAuditLogs } from "@workspace/db";
 import type { WebhookEventDTO } from "./payment/types/dtos.js";
+import type { ProviderName } from "./payment/types/IPaymentProvider.js";
 
 export type ComplianceSeverity = "INFO" | "WARNING" | "CRITICAL";
 export type ComplianceProvider = "PSB" | "FLUTTERWAVE" | "CARD_PROVIDER" | "SYSTEM";
+
+/**
+ * Provider → the label stored in the compliance audit log.
+ *
+ * ## Why a table and not a conditional chain
+ *
+ * This was `event.provider === "psb" ? "PSB" : event.provider === "flutterwave"
+ * ? "FLUTTERWAVE" : ...` — a chain of vendor-name comparisons in core logic, the
+ * pattern this refactor exists to remove. A lookup table does the same job with no
+ * comparisons, and because it is typed as a total map over `ProviderName`, adding a
+ * provider without giving it a label is a COMPILE error rather than a silent
+ * downgrade to "SYSTEM" in a regulatory record.
+ *
+ * ## Why the labels are NOT simply the provider names
+ *
+ * These strings are already written to `compliance_audit_logs`. Changing them would
+ * split existing history across two vocabularies for the same provider, so the
+ * stored values are preserved exactly — including `CARD_PROVIDER` for the card
+ * issuer, which was deliberately generic so a change of issuer would not require
+ * rewriting audit rows. A new provider should reuse the label for its ROLE
+ * (a replacement card issuer is also `CARD_PROVIDER`) rather than introducing its
+ * own name, for the same reason.
+ */
+const COMPLIANCE_LABELS: Record<ProviderName, ComplianceProvider> = {
+  psb: "PSB",
+  flutterwave: "FLUTTERWAVE",
+  allawee: "CARD_PROVIDER",
+  mock: "SYSTEM",
+};
+
+/** The audit label for a provider; `SYSTEM` when the event names nobody known. */
+export function complianceLabelFor(provider: string | undefined | null): ComplianceProvider {
+  if (!provider) return "SYSTEM";
+  return COMPLIANCE_LABELS[provider as ProviderName] ?? "SYSTEM";
+}
 export type RiskRating = "LOW" | "MEDIUM" | "HIGH" | "BLOCKED";
 
 // ── Audit log writer ──────────────────────────────────────────────────────────
@@ -48,11 +84,7 @@ export async function logWebhookCompliance(
   event: WebhookEventDTO,
   userId?: string,
 ): Promise<void> {
-  const provider: ComplianceProvider =
-    event.provider === "psb" ? "PSB"
-    : event.provider === "flutterwave" ? "FLUTTERWAVE"
-    : event.provider === "allawee" ? "CARD_PROVIDER"
-    : "SYSTEM";
+  const provider: ComplianceProvider = complianceLabelFor(event.provider);
 
   await logComplianceAudit({
     actorId: userId ?? "SYSTEM",

@@ -225,8 +225,19 @@ describe("Allawee state events cannot be replayed", () => {
     expect(body).toContain('`body:${createHash("sha256")');
   });
 
-  it("confirms a KYC approval with Allawee before raising the tier", () => {
-    expect(body).toContain("allawee.getCustomer(String(customerId))");
+  it("confirms a KYC approval with the card issuer before raising the tier", () => {
+    /*
+     * The security invariant is unchanged: a webhook claiming KYC approval is not
+     * trusted on its own — the tier only rises after the ISSUER is asked directly,
+     * and a mismatch is recorded as an attempted bypass.
+     *
+     * What changed is only who is asked and how. This used to pin the literal
+     * `allawee.getCustomer(...)`; the call now goes through the card-issuer
+     * capability (`cards/issuer.ts`), so the confirmation survives a change of
+     * issuer instead of silently disappearing with it. Asserting the abstraction is
+     * a stronger guarantee than asserting one vendor's function name.
+     */
+    expect(body).toContain("cardIssuer.getCardCustomer(String(customerId))");
     expect(body).toContain("if (!allaweeConfirmedApproved)");
     expect(body).toContain('logSecurityEvent("kyc_bypass_attempt"');
   });
