@@ -1586,3 +1586,47 @@ export const adminPendingActions = pgTable("admin_pending_actions", {
 
 export type AdminPendingAction = typeof adminPendingActions.$inferSelect;
 export type InsertAdminPendingAction = typeof adminPendingActions.$inferInsert;
+
+
+// ── Admin WebAuthn / FIDO2 ───────────────────────────────────────────────────
+//
+// Separate from the webauthn_* columns on `users`, which hold exactly one
+// customer credential and are overwritten on re-registration. An administrator
+// needs several — a security key and a laptop, so that losing one is an
+// inconvenience rather than a lockout — and that cannot be expressed in columns
+// on the user row. See artifacts/api-server/src/adminWebauthn.ts.
+export const adminWebauthnCredentials = pgTable("admin_webauthn_credentials", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  // Base64url, as the browser reports it. Unique across the table: the same
+  // authenticator must not appear twice, or the older row's stale counter makes
+  // every later assertion look like a clone.
+  credentialId: text("credential_id").notNull().unique(),
+  publicKey: text("public_key").notNull(),
+  counter: integer("counter").notNull().default(0),
+  deviceLabel: text("device_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  // Soft delete: which key was removed, and when, is part of the security history
+  // of an administrator's account.
+  revokedAt: timestamp("revoked_at"),
+});
+
+export type AdminWebauthnCredential = typeof adminWebauthnCredentials.$inferSelect;
+
+// The WebAuthn challenge, stored rather than kept in the session.
+//
+// At LOGIN there is no admin session to hold it, the API runs more than one
+// replica, and a challenge is the whole replay defence — so it has to survive a
+// different process, survive a restart, and be usable exactly once.
+export const adminWebauthnChallenges = pgTable("admin_webauthn_challenges", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  purpose: text("purpose").notNull(), // register | authenticate
+  challenge: text("challenge").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  consumedAt: timestamp("consumed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export type AdminWebauthnChallenge = typeof adminWebauthnChallenges.$inferSelect;

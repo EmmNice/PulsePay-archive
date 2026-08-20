@@ -1,4 +1,5 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { startRegistration } from "@simplewebauthn/browser";
 import { queryClient } from "@/lib/queryClient";
 import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
@@ -18,7 +19,7 @@ import {
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
-  Link2, Copy, KeyRound, ShieldAlert, AlertOctagon, Database, FileText, Gift,
+  Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -1997,6 +1998,66 @@ export default function Admin() {
   ]);
 
   /*
+   * ── Admin passkeys ─────────────────────────────────────────────────────────
+   *
+   * Enrolment has to live inside the console, behind a session that is already
+   * two-factor complete. That is also the bootstrap: the first key is registered while
+   * OTP still works for this account, and admin_webauthn_required is only switched on
+   * once every administrator holds one.
+   */
+  const { data: passkeyData, refetch: refetchPasskeys } = useQuery<{ credentials: any[]; secondFactor: string; enforcementOn: boolean }>({
+    queryKey: ["/api/admin/webauthn/credentials"],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE}/api/admin/webauthn/credentials`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load passkeys");
+      return res.json();
+    },
+  });
+  const passkeys = passkeyData?.credentials ?? [];
+  const [passkeyLabel, setPasskeyLabel] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  const enrolPasskey = async () => {
+    setPasskeyBusy(true);
+    try {
+      const optRes = await apiRequest("POST", "/api/admin/webauthn/register/options", {});
+      const optData = await optRes.json();
+      if (!optRes.ok) throw new Error(optData.message || "Could not start enrolment.");
+      const response = await startRegistration({ optionsJSON: optData.options });
+      const verifyRes = await apiRequest("POST", "/api/admin/webauthn/register/verify", {
+        response,
+        deviceLabel: passkeyLabel || undefined,
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) throw new Error(verifyData.message || `Enrolment failed (${verifyData.reason ?? "unknown"}).`);
+      setPasskeyLabel("");
+      refetchPasskeys();
+      toast({
+        title: "Passkey registered",
+        description: "Email codes are no longer accepted for your account — use this key to sign in.",
+      });
+    } catch (e: any) {
+      toast({
+        title: "Enrolment failed",
+        description: e?.name === "NotAllowedError" ? "The request was cancelled or timed out." : (e?.message || "Could not register that device."),
+        variant: "destructive",
+      });
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const revokePasskeyMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("DELETE", `/api/admin/webauthn/credentials/${id}`);
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.message || "Failed"); }
+      return res.json();
+    },
+    onSuccess: () => { refetchPasskeys(); toast({ title: "Passkey removed" }); },
+    onError: (e: any) => toast({ title: "Not removed", description: e.message, variant: "destructive" }),
+  });
+
+  /*
    * ── Dual-control queue ─────────────────────────────────────────────────────
    *
    * Money-moving actions now answer 202 with an approvalId instead of taking effect,
@@ -2532,6 +2593,70 @@ export default function Admin() {
         {/* Tab content */}
         {tab === "overview" && (
           <div className="space-y-4">
+            {/* ── Your passkeys ──
+                On Overview, and for every admin rather than only super-admins, because
+                every admin has to enrol before passkey enforcement can be switched on.
+                A screen only super-admins can reach would make that impossible. */}
+            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <Fingerprint className="w-4 h-4" /> Your sign-in keys
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {passkeys.length === 0
+                      ? "You are signing in with an emailed code. Register a security key or this device to stop using codes."
+                      : "Emailed codes are no longer accepted for your account. Keep a second device registered so losing one does not lock you out."}
+                  </p>
+                </div>
+                {passkeyData?.enforcementOn && (
+                  <span className="shrink-0 text-micro font-bold px-2 py-1 rounded-full bg-green-500/15 text-green-600">
+                    REQUIRED
+                  </span>
+                )}
+              </div>
+
+              {passkeys.length > 0 && (
+                <div className="space-y-2">
+                  {passkeys.map((k: any) => (
+                    <div key={k.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-muted/50" data-testid={`passkey-${k.id}`}>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">{k.deviceLabel || "Unnamed device"}</p>
+                        <p className="text-micro text-muted-foreground">
+                          Added {k.createdAt ? new Date(k.createdAt).toLocaleDateString() : "—"}
+                          {k.lastUsedAt ? ` · last used ${new Date(k.lastUsedAt).toLocaleDateString()}` : " · never used"}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="shrink-0 text-destructive"
+                        disabled={revokePasskeyMutation.isPending}
+                        onClick={() => revokePasskeyMutation.mutate(k.id)}
+                        data-testid={`passkey-remove-${k.id}`}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Input
+                  value={passkeyLabel}
+                  onChange={(e) => setPasskeyLabel(e.target.value)}
+                  placeholder="Name this device (e.g. YubiKey 5C)"
+                  className="text-sm"
+                  data-testid="passkey-label-input"
+                />
+                <Button onClick={enrolPasskey} disabled={passkeyBusy} className="shrink-0" data-testid="passkey-enrol-btn">
+                  <KeyRound className="w-4 h-4 mr-1" />
+                  {passkeyBusy ? "Waiting for device…" : "Register a key"}
+                </Button>
+              </div>
+            </div>
+
             {/* Stats grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {statsLoading ? (

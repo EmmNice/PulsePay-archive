@@ -82,6 +82,20 @@ export interface BankControlDefaults {
   // much before either side earns anything. Without a funding requirement a farm
   // of unfunded accounts collects cash.
   referral_funding_threshold_ngn: number;
+  /*
+   * Require a hardware/platform passkey for EVERY administrator's second factor.
+   *
+   * Note what this key does and does not do. An administrator who has enrolled a passkey
+   * is passkey-only regardless of this setting — leaving SMS OTP available to them would
+   * mean the phishable factor is still the way in, chosen by the attacker rather than by
+   * the operator. This flag governs the administrators who have NOT enrolled: with it on,
+   * they cannot complete a second factor at all and must enrol first.
+   *
+   * Default OFF, and it must stay off until every administrator holds a passkey.
+   * Switching it on with someone un-enrolled locks that person out, which is the correct
+   * behaviour for the control and a very unhelpful surprise for a deploy to spring.
+   */
+  admin_webauthn_required: boolean;
 }
 
 /**
@@ -138,6 +152,9 @@ const DEFAULTS: BankControlDefaults = {
   // ON by default — see the note on the interface field. Turning a live promotion off
   // is an operator decision, not something a deploy should do on their behalf.
   referral_enabled: true,
+  // OFF by default. See the note on the interface field: enabling it is an operator
+  // decision that requires every administrator to be enrolled first.
+  admin_webauthn_required: false,
 };
 
 /** Every valid control key, derived from DEFAULTS so the two can never drift. */

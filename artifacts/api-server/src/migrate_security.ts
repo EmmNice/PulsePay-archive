@@ -93,6 +93,35 @@ export async function runMigrations() {
       )`,
       // The queue is read by state constantly and by nothing else.
       "CREATE INDEX IF NOT EXISTS idx_admin_pending_actions_state ON admin_pending_actions(state, requested_at DESC)",
+      /*
+       * Admin WebAuthn. See src/adminWebauthn.ts.
+       *
+       * The UNIQUE on credential_id is load-bearing, not hygiene: a second row for the
+       * same authenticator would carry a stale signature counter, and every subsequent
+       * assertion would be indistinguishable from a cloned key.
+       */
+      `CREATE TABLE IF NOT EXISTS admin_webauthn_credentials (
+        id serial PRIMARY KEY,
+        user_id text NOT NULL,
+        credential_id text NOT NULL UNIQUE,
+        public_key text NOT NULL,
+        counter integer NOT NULL DEFAULT 0,
+        device_label text,
+        created_at timestamp NOT NULL DEFAULT now(),
+        last_used_at timestamp,
+        revoked_at timestamp
+      )`,
+      "CREATE INDEX IF NOT EXISTS idx_admin_webauthn_creds_user ON admin_webauthn_credentials(user_id) WHERE revoked_at IS NULL",
+      `CREATE TABLE IF NOT EXISTS admin_webauthn_challenges (
+        id serial PRIMARY KEY,
+        user_id text NOT NULL,
+        purpose text NOT NULL,
+        challenge text NOT NULL,
+        expires_at timestamp NOT NULL,
+        consumed_at timestamp,
+        created_at timestamp NOT NULL DEFAULT now()
+      )`,
+      "CREATE INDEX IF NOT EXISTS idx_admin_webauthn_challenges_lookup ON admin_webauthn_challenges(user_id, purpose, consumed_at)",
       "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS provider_transaction_ref text",
       "ALTER TABLE identity_verification_sessions ADD COLUMN IF NOT EXISTS attempt_version integer NOT NULL DEFAULT 1",
       // Safe if a previous deploy created the first draft with NOT NULL. Terminal

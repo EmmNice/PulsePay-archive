@@ -67,6 +67,18 @@ export type SecurityEventType =
    * are somebody testing whether the two-person rule is real.
    */
   | "admin_dual_control_refused"
+  /*
+   * The admin passkey lifecycle.
+   *
+   * `admin_otp_refused_passkey_required` is the one that proves the policy is real: it
+   * fires when somebody who holds a passkey tried to take the weaker route instead, which
+   * is either an administrator who needs help or an attacker who has the password and not
+   * the key.
+   */
+  | "admin_webauthn_register_fail"
+  | "admin_webauthn_auth_fail"
+  | "admin_webauthn_auth_ok"
+  | "admin_otp_refused_passkey_required"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -318,6 +330,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
+  admin_webauthn_register_fail: "medium",
+  // A failed assertion is either a wrong key or a forgery attempt; the caller is told
+  // nothing either way, so the log is the only place the difference is visible.
+  admin_webauthn_auth_fail: "high",
+  // Low: this is the successful, expected path. It is recorded because "which key signed
+  // in, from where" is the question asked after a device is lost.
+  admin_webauthn_auth_ok: "low",
+  admin_otp_refused_passkey_required: "high",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",

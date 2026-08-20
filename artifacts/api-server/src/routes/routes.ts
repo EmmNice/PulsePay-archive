@@ -94,7 +94,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -139,6 +139,7 @@ import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
+import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TTL_MS } from "../adminWebauthn";
 import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
@@ -730,6 +731,104 @@ export async function registerRoutes(
       return claimed.length > 0;
     },
   };
+
+  /*
+   * ── Admin WebAuthn ─────────────────────────────────────────────────────────
+   *
+   * The store lives here, next to `db`; the ceremony logic lives in adminWebauthn.ts
+   * where it can be tested without a database. `revokedAt IS NULL` on every read is what
+   * makes revocation effective — a removed key must stop working, and a soft delete that
+   * is only honoured in some queries is not a revocation.
+   */
+  const adminWebauthn = createAdminWebauthnService({
+    store: {
+      async listCredentials(userId: string) {
+        const rows = await db.select().from(adminWebauthnCredentials)
+          .where(and(eq(adminWebauthnCredentials.userId, userId), isNull(adminWebauthnCredentials.revokedAt)))
+          .orderBy(adminWebauthnCredentials.createdAt);
+        return rows as any;
+      },
+      async findCredential(userId: string, credentialId: string) {
+        const [row] = await db.select().from(adminWebauthnCredentials)
+          .where(and(
+            eq(adminWebauthnCredentials.userId, userId),
+            eq(adminWebauthnCredentials.credentialId, credentialId),
+            isNull(adminWebauthnCredentials.revokedAt),
+          ));
+        return (row as any) ?? null;
+      },
+      async insertCredential(input: any) {
+        const [row] = await db.insert(adminWebauthnCredentials).values({
+          userId: input.userId,
+          credentialId: input.credentialId,
+          publicKey: input.publicKey,
+          counter: input.counter,
+          deviceLabel: input.deviceLabel,
+          createdAt: input.createdAt,
+        }).returning({ id: adminWebauthnCredentials.id });
+        return row.id;
+      },
+      async touchCredential(id: number, counter: number, when: Date) {
+        await db.update(adminWebauthnCredentials)
+          .set({ counter, lastUsedAt: when })
+          .where(eq(adminWebauthnCredentials.id, id));
+      },
+      async revokeCredential(userId: string, id: number, when: Date) {
+        const done = await db.update(adminWebauthnCredentials)
+          .set({ revokedAt: when })
+          .where(and(
+            eq(adminWebauthnCredentials.id, id),
+            eq(adminWebauthnCredentials.userId, userId),
+            isNull(adminWebauthnCredentials.revokedAt),
+          ))
+          .returning({ id: adminWebauthnCredentials.id });
+        return done.length > 0;
+      },
+      async saveChallenge(input: any) {
+        /*
+         * Any earlier unconsumed challenge for this purpose is spent first. Two live
+         * challenges would mean a captured one stays valid while the admin retries.
+         */
+        await db.update(adminWebauthnChallenges)
+          .set({ consumedAt: new Date() })
+          .where(and(
+            eq(adminWebauthnChallenges.userId, input.userId),
+            eq(adminWebauthnChallenges.purpose, input.purpose),
+            isNull(adminWebauthnChallenges.consumedAt),
+          ));
+        await db.insert(adminWebauthnChallenges).values({
+          userId: input.userId,
+          purpose: input.purpose,
+          challenge: input.challenge,
+          expiresAt: input.expiresAt,
+        });
+      },
+      async takeChallenge(userId: string, purpose: string, when: Date) {
+        /*
+         * Consumed by a conditional UPDATE rather than read-then-write: a challenge that
+         * can be taken twice is not a replay defence, and two concurrent verifications
+         * must not both succeed.
+         */
+        const claimed = await db.update(adminWebauthnChallenges)
+          .set({ consumedAt: when })
+          .where(and(
+            eq(adminWebauthnChallenges.userId, userId),
+            eq(adminWebauthnChallenges.purpose, purpose),
+            isNull(adminWebauthnChallenges.consumedAt),
+            gt(adminWebauthnChallenges.expiresAt, when),
+          ))
+          .returning({ challenge: adminWebauthnChallenges.challenge });
+        return claimed[0]?.challenge ?? null;
+      },
+    },
+  });
+
+  /** Which second factor this administrator must present. One rule, three callers. */
+  const secondFactorFor = async (userId: string): Promise<"passkey" | "otp" | "enrolment_required"> =>
+    adminSecondFactorPolicy({
+      hasPasskey: await adminWebauthn.hasPasskey(userId),
+      enforcementOn: await getControlBool("admin_webauthn_required"),
+    });
 
   const dualControl = (action: DualControlAction) =>
     requireDualControl(action, {
@@ -9574,6 +9673,34 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+
+      /*
+       * A passkey holder may not fall back to SMS/email OTP.
+       *
+       * This is what makes WebAuthn the PRIMARY factor rather than an additional option.
+       * Leaving both live means an attacker with a stolen password picks the phishable
+       * one, and the hardware factor protects nobody. When enforcement is on, an
+       * administrator with no passkey is refused here too — they must enrol, because a
+       * silent fallback would make the setting decorative.
+       */
+      const factor = await secondFactorFor(userId);
+      if (factor !== "otp") {
+        logSecurityEvent("admin_otp_refused_passkey_required", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: factor === "passkey"
+            ? "OTP refused: this administrator holds a passkey and must use it"
+            : "OTP refused: passkey enforcement is on and this administrator has none enrolled",
+        }).catch(() => {});
+        res.status(403).json({
+          code: factor === "passkey" ? "ADMIN_WEBAUTHN_REQUIRED" : "ADMIN_WEBAUTHN_ENROLMENT_REQUIRED",
+          message: factor === "passkey"
+            ? "Sign in with your security key or device passkey."
+            : "A passkey is required for admin access. Ask a super-admin to enrol you.",
+        });
+        return;
+      }
       if (!user.email) { res.status(400).json({ message: "No email on admin account" }); return; }
 
       // Rate-limit: don't send more than one OTP per 60s
@@ -9657,6 +9784,34 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
 
+      /*
+       * A passkey holder may not fall back to SMS/email OTP.
+       *
+       * This is what makes WebAuthn the PRIMARY factor rather than an additional option.
+       * Leaving both live means an attacker with a stolen password picks the phishable
+       * one, and the hardware factor protects nobody. When enforcement is on, an
+       * administrator with no passkey is refused here too — they must enrol, because a
+       * silent fallback would make the setting decorative.
+       */
+      const factor = await secondFactorFor(userId);
+      if (factor !== "otp") {
+        logSecurityEvent("admin_otp_refused_passkey_required", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: factor === "passkey"
+            ? "OTP refused: this administrator holds a passkey and must use it"
+            : "OTP refused: passkey enforcement is on and this administrator has none enrolled",
+        }).catch(() => {});
+        res.status(403).json({
+          code: factor === "passkey" ? "ADMIN_WEBAUTHN_REQUIRED" : "ADMIN_WEBAUTHN_ENROLMENT_REQUIRED",
+          message: factor === "passkey"
+            ? "Sign in with your security key or device passkey."
+            : "A passkey is required for admin access. Ask a super-admin to enrol you.",
+        });
+        return;
+      }
+
       const { code } = req.body;
       if (!code) { res.status(400).json({ message: "OTP code required" }); return; }
 
@@ -9738,6 +9893,179 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) {
       internalError(res, e);
     }
+  });
+
+  /*
+   * ── Admin WebAuthn: enrolment ───────────────────────────────────────────────
+   *
+   * Behind the full admin gate, so enrolling a second key requires a session that is
+   * already two-factor complete. That leaves a deliberate bootstrap problem: the FIRST
+   * passkey has to be enrolled while OTP is still available to that administrator, which
+   * is why admin_webauthn_required defaults to off and is switched on only once everyone
+   * holds one.
+   */
+  app.post("/api/admin/webauthn/register/options", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [me] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      const options = await adminWebauthn.beginRegistration(userId, me?.email ?? userId);
+      res.json({ options, expiresInMs: ADMIN_CHALLENGE_TTL_MS });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/webauthn/register/verify", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const result = await adminWebauthn.completeRegistration(userId, req.body?.response, req.body?.deviceLabel);
+      if (!result.ok) {
+        logSecurityEvent("admin_webauthn_register_fail", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Admin passkey registration failed: ${result.reason}`,
+        }).catch(() => {});
+        res.status(400).json({ code: "WEBAUTHN_REGISTRATION_FAILED", reason: result.reason });
+        return;
+      }
+      await auditLog(req, "ADMIN_WEBAUTHN_REGISTER", "user", userId, { deviceLabel: result.deviceLabel });
+      res.json({ success: true, deviceLabel: result.deviceLabel });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.get("/api/admin/webauthn/credentials", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [credentials, factor] = await Promise.all([
+        adminWebauthn.listCredentials(userId),
+        secondFactorFor(userId),
+      ]);
+      // The console needs to know which factor it should be offering, and it must come
+      // from the server rather than be inferred from the presence of a list.
+      res.json({ credentials, secondFactor: factor, enforcementOn: await getControlBool("admin_webauthn_required") });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.delete("/api/admin/webauthn/credentials/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid credential id" }); return; }
+      /*
+       * Removing the last passkey while enforcement is on would lock this administrator
+       * out with no way back in through the product. Refused with an explanation rather
+       * than allowed and regretted.
+       */
+      const enforcementOn = await getControlBool("admin_webauthn_required");
+      const existing = await adminWebauthn.listCredentials(userId);
+      if (enforcementOn && existing.length <= 1) {
+        res.status(409).json({
+          code: "WEBAUTHN_LAST_CREDENTIAL",
+          message: "This is your only passkey and a passkey is required for admin access. Enrol another device first.",
+        });
+        return;
+      }
+      const result = await adminWebauthn.revokeCredential(userId, id);
+      if (!result.ok) { res.status(404).json({ message: "Not found" }); return; }
+      await auditLog(req, "ADMIN_WEBAUTHN_REVOKE", "user", userId, { credentialRowId: id, remaining: result.remaining });
+      res.json({ success: true, remaining: result.remaining });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * ── Admin WebAuthn: login ───────────────────────────────────────────────────
+   *
+   * NOT behind isAdminMiddleware — there is no admin session yet; that is what this
+   * ceremony creates. The password factor must already be proven, which is exactly the
+   * requirement the OTP routes have, so the same subject resolver is used: a session, or
+   * the signed challenge token minted at password login. Never a user id from the body.
+   */
+  app.post("/api/admin/webauthn/login/options", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: "Passkey login attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      const options = await adminWebauthn.beginAuthentication(userId);
+      if (!options) {
+        res.status(409).json({ code: "WEBAUTHN_NOT_ENROLLED", message: "No passkey is registered for this account." });
+        return;
+      }
+      res.json({ options, expiresInMs: ADMIN_CHALLENGE_TTL_MS });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/webauthn/login/verify", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) { res.status(401).json({ message: "Sign in with your password first." }); return; }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+
+      const result = await adminWebauthn.completeAuthentication(userId, req.body?.response);
+      if (!result.ok) {
+        recordAdminFailedAttempt(getClientIp(req) || "unknown");
+        logSecurityEvent("admin_webauthn_auth_fail", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          // counter_regressed is the cloned-authenticator signal and deserves to be
+          // distinguishable in the log, even though the caller is told nothing.
+          details: `Admin passkey authentication failed: ${result.reason}`,
+        }).catch(() => {});
+        res.status(401).json({ code: "WEBAUTHN_FAILED", message: "That passkey could not be verified." });
+        return;
+      }
+
+      /*
+       * From here this is the OTP verify success path, deliberately identical: the
+       * second factor is complete, so the same signed admin cookie and the same
+       * cross-origin bearer token are issued. Two different ways of recording "2FA done"
+       * is how the weaker one ends up being the one that counts.
+       */
+      const verifiedAt = new Date();
+      await db.update(users).set({ adminOtpVerifiedAt: verifiedAt } as any).where(eq(users.id, userId));
+      if (!setAdminSessionCookie(res, req, userId)) {
+        console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
+        res.status(503).json({
+          code: "ADMIN_SESSION_UNAVAILABLE",
+          message: "The admin console is unavailable. Contact your administrator.",
+        });
+        return;
+      }
+      const adminToken = issueAdminToken(userId);
+      logSecurityEvent("admin_webauthn_auth_ok", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Admin second factor completed with a passkey${result.deviceLabel ? ` (${result.deviceLabel})` : ""}`,
+      }).catch(() => {});
+      res.json({ verified: true, userId, adminToken, factor: "passkey" });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * Which factor should the login screen ask for?
+   *
+   * Answered after the password step, from the server, so the console never has to guess
+   * — and so an administrator sees "use your security key" instead of an OTP box that
+   * will refuse them.
+   */
+  app.post("/api/admin/second-factor", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) { res.status(401).json({ message: "Sign in with your password first." }); return; }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      res.json({ factor: await secondFactorFor(userId) });
+    } catch (e: any) { internalError(res, e); }
   });
 
   /*

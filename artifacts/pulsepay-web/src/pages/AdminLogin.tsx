@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
+import { startAuthentication } from "@simplewebauthn/browser";
 
 // Always talk directly to Railway — no cross-origin session ambiguity
 const ADMIN_API = typeof window !== "undefined" && window.location.hostname !== "localhost"
@@ -31,7 +32,7 @@ async function adminFetch(method: string, path: string, body?: object) {
 }
 import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldCheck, Clock, Lock, Fingerprint } from "lucide-react";
 
-type Screen = "login" | "otp" | "forgot" | "forgot-sent";
+type Screen = "login" | "otp" | "passkey" | "forgot" | "forgot-sent";
 
 const OTP_SECONDS = 5 * 60; // 5 minutes — standard for 2FA
 
@@ -91,6 +92,10 @@ export default function AdminLogin() {
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState("");
   const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
+  // Passkey state. `passkeyBusy` gates the button while the browser's own modal is up,
+  // because a second startAuthentication() call while one is pending throws.
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(OTP_SECONDS);
   const [otpExpired, setOtpExpired] = useState(false);
@@ -156,12 +161,82 @@ export default function AdminLogin() {
           sessionStorage.setItem("adminChallenge", data.adminChallengeToken);
         } catch (_) {}
       }
+      /*
+       * Ask the server which factor this administrator must use, rather than assuming
+       * OTP. An admin who holds a passkey is refused by the OTP routes, so sending them
+       * to the code screen would show them a box that cannot work.
+       */
+      const factorRes = await adminFetch("POST", "/api/admin/second-factor", {
+        userId: data.id,
+        challengeToken: data.adminChallengeToken,
+      });
+      const factorData = await factorRes.json().catch(() => ({}));
+      if (factorRes.ok && factorData.factor === "passkey") {
+        setScreen("passkey");
+        setPasskeyError("");
+        // Fired without waiting: the browser modal is the next thing the admin sees.
+        void runPasskey(data.id, data.adminChallengeToken);
+        return;
+      }
+      if (factorRes.ok && factorData.factor === "enrolment_required") {
+        throw new Error("A passkey is required for admin access, and none is registered for this account. Ask a super-admin to enrol you.");
+      }
       await sendOtp(data.id, data.adminChallengeToken);
     } catch (err: any) {
       setError(err.message || "Authentication failed");
     } finally {
       setLoading(false);
     }
+  }
+
+  /*
+   * Everything that happens once a second factor has been accepted.
+   *
+   * Extracted because the passkey path has to do exactly the same work as the OTP path —
+   * store the bearer token, wait for the session to be readable, then hard-navigate. Two
+   * copies would drift, and the half that drifts is the half that silently stops storing
+   * the token and leaves Safari unable to call the admin API at all.
+   */
+  async function finishAdminSignIn(data: any) {
+    // Store the signed admin token. Required for cross-origin admin API calls
+    // (Safari/iOS drop the third-party session cookie); the backend no longer
+    // accepts a bare user ID as authentication.
+    if (data.adminToken) {
+      try {
+        // sessionStorage only. This is an 8-hour bearer token for the admin API;
+        // in localStorage it persisted across browser restarts and was readable
+        // by any script on the origin for far longer than the console was in use.
+        sessionStorage.setItem("adminToken", data.adminToken);
+        sessionStorage.removeItem("adminChallenge");
+      } catch (_) { /* storage disabled — same-origin cookie path still works */ }
+    }
+    
+    // Poll /api/admin/session, presenting the signed bearer token so it works
+    // cross-origin where the session cookie is dropped.
+    // Use ADMIN_API (same origin as all other admin calls) not API_BASE.
+    let sessionOk = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        // Identity comes from the session cookie or the signed bearer token.
+        // The `?userId=` form this used is gone: unauthenticated, it let anyone
+        // ask whether an arbitrary id was an admin.
+        const checkUrl = `${ADMIN_API}/api/admin/session`;
+        const check = await fetch(checkUrl, {
+          credentials: "include",
+          headers: data.adminToken ? { "X-Admin-Token": data.adminToken } : {},
+        });
+        const sd = await check.json();
+        if (sd.ok) { sessionOk = true; break; }
+      } catch { /* continue retrying */ }
+    }
+    
+    if (!sessionOk) {
+      console.warn("[AdminLogin] Session poll timed out — navigating anyway");
+    }
+    
+    // Full page reload to /admin — forces fresh React tree and session read
+    window.location.href = "/admin";
   }
 
   async function sendOtp(uid?: string, challenge?: string) {
@@ -178,6 +253,36 @@ export default function AdminLogin() {
     setResendCooldown(60);
     setScreen("otp");
     setTimeout(() => otpRefs.current[0]?.focus(), 100);
+  }
+
+  async function runPasskey(uid?: string, challenge?: string) {
+    const userId = uid || adminUserId || sessionStorage.getItem("adminUserId") || undefined;
+    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
+    setPasskeyBusy(true);
+    setPasskeyError("");
+    try {
+      const optRes = await adminFetch("POST", "/api/admin/webauthn/login/options", { userId, challengeToken });
+      const optData = await optRes.json();
+      if (!optRes.ok) throw new Error(optData.message || "Could not start the passkey check.");
+      // The browser signs the server's challenge with the registered key. Nothing here
+      // is trusted: the assertion is verified server-side against the stored public key.
+      const response = await startAuthentication({ optionsJSON: optData.options });
+      const verifyRes = await adminFetch("POST", "/api/admin/webauthn/login/verify", { response, userId, challengeToken });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) throw new Error(verifyData.message || "That passkey could not be verified.");
+      await finishAdminSignIn(verifyData);
+    } catch (err: any) {
+      /*
+       * A cancelled prompt and a rejected assertion arrive here identically, and that is
+       * fine: the recovery is the same — try again. The challenge is single-use, so the
+       * retry starts a fresh ceremony rather than replaying this one.
+       */
+      setPasskeyError(err?.name === "NotAllowedError"
+        ? "The request was cancelled or timed out. Try again."
+        : (err?.message || "Passkey verification failed."));
+    } finally {
+      setPasskeyBusy(false);
+    }
   }
 
   function handleOtpChange(index: number, value: string) {
@@ -214,45 +319,7 @@ export default function AdminLogin() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
 
-      // Store the signed admin token. Required for cross-origin admin API calls
-      // (Safari/iOS drop the third-party session cookie); the backend no longer
-      // accepts a bare user ID as authentication.
-      if (data.adminToken) {
-        try {
-          // sessionStorage only. This is an 8-hour bearer token for the admin API;
-          // in localStorage it persisted across browser restarts and was readable
-          // by any script on the origin for far longer than the console was in use.
-          sessionStorage.setItem("adminToken", data.adminToken);
-          sessionStorage.removeItem("adminChallenge");
-        } catch (_) { /* storage disabled — same-origin cookie path still works */ }
-      }
-      
-      // Poll /api/admin/session, presenting the signed bearer token so it works
-      // cross-origin where the session cookie is dropped.
-      // Use ADMIN_API (same origin as all other admin calls) not API_BASE.
-      let sessionOk = false;
-      for (let attempt = 0; attempt < 8; attempt++) {
-        await new Promise((r) => setTimeout(r, 500));
-        try {
-          // Identity comes from the session cookie or the signed bearer token.
-          // The `?userId=` form this used is gone: unauthenticated, it let anyone
-          // ask whether an arbitrary id was an admin.
-          const checkUrl = `${ADMIN_API}/api/admin/session`;
-          const check = await fetch(checkUrl, {
-            credentials: "include",
-            headers: data.adminToken ? { "X-Admin-Token": data.adminToken } : {},
-          });
-          const sd = await check.json();
-          if (sd.ok) { sessionOk = true; break; }
-        } catch { /* continue retrying */ }
-      }
-      
-      if (!sessionOk) {
-        console.warn("[AdminLogin] Session poll timed out — navigating anyway");
-      }
-      
-      // Full page reload to /admin — forces fresh React tree and session read
-      window.location.href = "/admin";
+      await finishAdminSignIn(data);
     } catch (err: any) {
       setOtpError(err.message || "Invalid code. Please check and try again.");
     } finally {
@@ -412,6 +479,70 @@ export default function AdminLogin() {
                 <Fingerprint className="w-3.5 h-3.5 text-slate-600" />
                 <span className="text-slate-600 text-xs">Audit Logged</span>
               </div>
+            </div>
+            <p className="text-center text-slate-700 text-xs mt-4">PulsePay Financial Services - Internal Systems</p>
+          </>
+        )}
+
+        {/* ── Passkey Screen ── */}
+        {/*
+          Shown instead of the OTP box for administrators who hold a passkey. There is
+          deliberately no "use a code instead" link: the server refuses OTP for these
+          accounts, so offering it would be a button that returns an error, and if it DID
+          work the hardware key would be optional and therefore pointless.
+        */}
+        {screen === "passkey" && (
+          <>
+            <div className="flex flex-col items-center mb-6">
+              <div className="relative mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg">
+                  <Fingerprint className="w-8 h-8 text-white" />
+                </div>
+              </div>
+              <h1 className="text-white text-xl font-bold tracking-tight">Confirm with your security key</h1>
+              <p className="text-slate-500 text-sm mt-2 text-center leading-relaxed">
+                Touch your security key or use this device's screen lock to finish signing in as<br />
+                <span className="text-slate-300 font-medium">{email}</span>
+              </p>
+            </div>
+
+            <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20 space-y-4">
+              {passkeyBusy && (
+                <div className="flex items-center justify-center gap-2 text-slate-400 text-sm py-2" data-testid="admin-passkey-waiting">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Waiting for your security key…
+                </div>
+              )}
+
+              {passkeyError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3">
+                  <p className="text-red-300 text-xs leading-relaxed" data-testid="admin-passkey-error">{passkeyError}</p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void runPasskey()}
+                disabled={passkeyBusy}
+                className="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                data-testid="admin-passkey-retry"
+              >
+                <KeyRound className="w-4 h-4" />
+                {passkeyBusy ? "Waiting…" : passkeyError ? "Try again" : "Use my passkey"}
+              </button>
+
+              <p className="text-slate-500 text-micro text-center leading-relaxed">
+                Lost your key? A super-admin can enrol a replacement device for you. Codes
+                sent by email are not accepted for accounts with a registered key.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => { setScreen("login"); setPasskeyError(""); }}
+                className="w-full text-slate-500 hover:text-slate-300 text-xs transition-colors flex items-center justify-center gap-1"
+              >
+                <ArrowLeft className="w-3 h-3" /> Back to sign in
+              </button>
             </div>
             <p className="text-center text-slate-700 text-xs mt-4">PulsePay Financial Services - Internal Systems</p>
           </>
