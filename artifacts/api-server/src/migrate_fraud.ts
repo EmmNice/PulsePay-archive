@@ -43,6 +43,20 @@ export const APPEND_ONLY_TABLES = [
   // The whole value of a card-action trail is that it survives someone later
   // deciding it looks bad.
   "card_lifecycle_events",
+  /*
+   * The admin trails.
+   *
+   * `admin_audit_logs` carried the comment "Immutable — no UPDATE/DELETE allowed" in the
+   * schema for as long as it existed, with no trigger behind it: a plain
+   * `DELETE FROM admin_audit_logs WHERE admin_id = '…'` succeeded. The point of this
+   * table is that a compromised administrator cannot erase their own tracks, and that
+   * property was documented rather than enforced.
+   *
+   * `admin_audit_trails` is the older, overlapping trail — 50 call sites still write to
+   * it — and it had the same gap.
+   */
+  "admin_audit_logs",
+  "admin_audit_trails",
 ] as const;
 
 /**
@@ -232,6 +246,44 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
      created_at   timestamp NOT NULL DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS fraud_alert_reviews_alert_idx ON fraud_alert_reviews(alert_id)`,
+
+  /*
+   * The two admin trails.
+   *
+   * Created here, idempotently, for the same reason the compliance tables are: the
+   * trigger below cannot be attached to a table that does not exist, and relying on a
+   * Drizzle push having run first would make the immutability guarantee conditional on
+   * deployment order. The column lists mirror `adminAuditLogs` and `adminAuditTrails` in
+   * lib/db — `IF NOT EXISTS` means the real definition wins wherever it already exists.
+   */
+  `CREATE TABLE IF NOT EXISTS admin_audit_logs (
+     id          serial PRIMARY KEY,
+     admin_id    text NOT NULL,
+     admin_email text NOT NULL,
+     admin_role  text NOT NULL,
+     action      text NOT NULL,
+     category    text NOT NULL,
+     target_id   text,
+     target_type text,
+     details     text,
+     ip_address  text,
+     user_agent  text,
+     created_at  timestamp DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS admin_audit_logs_admin_idx ON admin_audit_logs(admin_id)`,
+  `CREATE INDEX IF NOT EXISTS admin_audit_logs_created_idx ON admin_audit_logs(created_at)`,
+  `CREATE INDEX IF NOT EXISTS admin_audit_logs_target_idx ON admin_audit_logs(target_id)`,
+  `CREATE TABLE IF NOT EXISTS admin_audit_trails (
+     id          serial PRIMARY KEY,
+     admin_id    text NOT NULL,
+     admin_email text,
+     action      text NOT NULL,
+     target_type text,
+     target_id   text,
+     details     text,
+     ip_address  text,
+     created_at  timestamp DEFAULT now()
+   )`,
 
   // ── The immutability that was previously fictional ────────────────────────
   //

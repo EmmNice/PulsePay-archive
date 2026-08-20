@@ -137,6 +137,7 @@ import {
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
+import { adminAuditTrail } from "../adminAudit";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -586,6 +587,36 @@ export async function registerRoutes(
    */
   app.use(inactivityCheck);
 
+  /*
+   * The admin audit trail, mounted once for the whole admin surface.
+   *
+   * `logAdminAction` existed and was called from two of 152 admin routes, so the table
+   * that documents itself as holding "every admin action" held almost none of them.
+   * Mounting the recorder here means a route cannot be added without being audited —
+   * including refused attempts, which are often the interesting ones.
+   *
+   * Placed BEFORE the admin gate deliberately: an attempt that the gate refuses is
+   * exactly the event an investigation wants, and a recorder mounted after the gate
+   * would only ever see the successful half.
+   *
+   * The actor is resolved lazily, per audited request, rather than looked up here — most
+   * requests are reads that are not audited at all, and this middleware runs on every
+   * one of them.
+   */
+  app.use(
+    "/api/admin",
+    adminAuditTrail(async (req: any) => {
+      const userId = getUserId(req);
+      if (!userId) return null;
+      const user = await storage.getUserById(userId).catch(() => null);
+      return {
+        id: userId,
+        email: user?.email ?? "unknown",
+        role: adminRoleOf(user),
+      };
+    }),
+  );
+
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
 
@@ -611,6 +642,22 @@ export async function registerRoutes(
     // Then surface any gaps / below-cost fees in the deploy logs.
     .then(() => logPricingTierAudit())
     .catch(e => console.error("[Pricing] Tier seed error:", e));
+
+  /**
+   * The admin's role as the audit trail names it.
+   *
+   * Extracted because the same ternary chain was written out in `logAdminAction` and is
+   * now needed by the audit middleware too, and two copies of a role-derivation rule is
+   * how a trail ends up recording `SUPPORT` in one table and `ADMIN` in another for the
+   * same person.
+   */
+  const adminRoleOf = (user: { isSuperAdmin?: boolean | null; isFinanceAdmin?: boolean | null; isSupportAdmin?: boolean | null; isCardAdmin?: boolean | null; isAdmin?: boolean | null } | null | undefined): string =>
+    user?.isSuperAdmin ? "SUPER_ADMIN"
+      : user?.isFinanceAdmin ? "FINANCE"
+      : user?.isSupportAdmin ? "SUPPORT"
+      : user?.isCardAdmin ? "CARD"
+      : user?.isAdmin ? "ADMIN"
+      : "UNKNOWN";
 
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
@@ -1352,11 +1399,7 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const user = userId ? await storage.getUserById(userId) : null;
-      const role = user?.isSuperAdmin ? "SUPER_ADMIN"
-        : user?.isFinanceAdmin ? "FINANCE"
-        : user?.isSupportAdmin ? "SUPPORT"
-        : user?.isCardAdmin ? "CARD"
-        : user?.isAdmin ? "ADMIN" : "UNKNOWN";
+      const role = adminRoleOf(user);
       await db.insert(adminAuditLogs).values({
         adminId: userId || "unknown",
         adminEmail: user?.email || "unknown",

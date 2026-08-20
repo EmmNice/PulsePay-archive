@@ -91,6 +91,14 @@ async function seed(): Promise<void> {
        provider_operation, provider_outcome, sync_status)
       VALUES ('card-1', 'u1', 'FREEZE', 'CUSTOMER', 'u1', 'active', 'frozen',
               'POST /cards/card-1/block', 'SUCCESS', 'CONFIRMED');
+    -- The two admin trails. No DELETE first, unlike the rows above: these tables are
+    -- protected now, and a DELETE would be refused the moment they hold anything.
+    INSERT INTO admin_audit_logs
+      (admin_id, admin_email, admin_role, action, category, target_id, target_type, ip_address)
+      VALUES ('admin1', 'ops@pulsepay.com.ng', 'SUPER_ADMIN',
+              'PATCH /users/:userId/balance', 'USERS', 'u1', 'user', '203.0.113.7');
+    INSERT INTO admin_audit_trails (admin_id, admin_email, action, target_type, target_id, ip_address)
+      VALUES ('admin1', 'ops@pulsepay.com.ng', 'TRIGGER_PIN_RESET', 'user', 'u1', '203.0.113.7');
   `);
 }
 
@@ -147,7 +155,22 @@ describe("the migration actually installs the triggers", () => {
 describe("history cannot be rewritten", () => {
   beforeAll(seed);
 
-  for (const table of ["compliance_audit_logs", "fraud_alerts", "fraud_alert_reviews", "card_lifecycle_events"]) {
+  /*
+   * The list is written out rather than derived from APPEND_ONLY_TABLES on purpose: the
+   * assertion above already proves the constant and the installed triggers agree, and
+   * this loop proves the behaviour a name in a constant is supposed to buy. Adding the two
+   * admin trails here is the point of the exercise — `admin_audit_logs` claimed to be
+   * immutable in a schema comment for as long as it existed while a plain DELETE against
+   * it succeeded.
+   */
+  for (const table of [
+    "compliance_audit_logs",
+    "fraud_alerts",
+    "fraud_alert_reviews",
+    "card_lifecycle_events",
+    "admin_audit_logs",
+    "admin_audit_trails",
+  ]) {
     it(`refuses an UPDATE on ${table}`, async () => {
       await expect(
         client.query(`UPDATE ${table} SET id = id WHERE id = 1`),
