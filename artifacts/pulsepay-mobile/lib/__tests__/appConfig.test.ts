@@ -174,3 +174,91 @@ describe('patching the plugin entry', () => {
     expect(() => withNotificationMode(undefined, 'production')).toThrow(/plugins/);
   });
 });
+
+
+/**
+ * The Android build's shape, as far as it is decided by configuration.
+ *
+ * Both facts below were established by downloading the shipped preview APK and inspecting
+ * it: four `lib/<abi>/` folders and a 123 MB artifact, and `versionCode 1` on every build
+ * that had ever been produced. Neither is visible from the source alone, which is why they
+ * are pinned here — a config edit that reverted either would otherwise be invisible until
+ * somebody's phone refused the download.
+ */
+const EXPO = (
+  JSON.parse(readFileSync(join(__dirname, '..', '..', 'app.json'), 'utf8')) as {
+    expo: { android: { versionCode: number }; plugins: unknown[] };
+  }
+).expo;
+
+describe('the Android APK is built for phones only', () => {
+  it('registers the ABI-filter plugin', () => {
+    /*
+     * Without it the template default applies and the APK carries x86 and x86_64 as well —
+     * emulator architectures no customer device can execute. That doubled the download to
+     * 123 MB, and a sideloaded APK that large arrives truncated often enough that "the app
+     * refuses to open" becomes the normal outcome rather than an unlucky one.
+     */
+    expect(EXPO.plugins).toContain('./plugins/withAndroidAbiFilter');
+  });
+
+  it('rewrites the template default rather than appending beside it', async () => {
+    /*
+     * Exercises the mod itself, not just a constant: the template already ships a
+     * `reactNativeArchitectures` line, so a plugin that pushed a second entry would leave
+     * Gradle reading whichever it saw last — which is how this kind of fix silently does
+     * nothing. (Verified end to end as well: `expo prebuild` writes
+     * `reactNativeArchitectures=armeabi-v7a,arm64-v8a` into android/gradle.properties.)
+     */
+    const plugin = ((await import('../../plugins/withAndroidAbiFilter.js')) as unknown as {
+      default: (config: unknown) => { mods: { android: { gradleProperties: Function } } };
+      ANDROID_PHONE_ABIS: string;
+    });
+    const configured = plugin.default({ name: 'PulsePay', slug: 'pulsepay' });
+    const mod = configured.mods.android.gradleProperties;
+
+    const withTemplateDefault = await mod({
+      modResults: [
+        { type: 'property', key: 'newArchEnabled', value: 'true' },
+        { type: 'property', key: 'reactNativeArchitectures', value: 'armeabi-v7a,arm64-v8a,x86,x86_64' },
+      ],
+      modRequest: {},
+    });
+    const abis = withTemplateDefault.modResults.filter(
+      (i: { key?: string }) => i.key === 'reactNativeArchitectures',
+    );
+    expect(abis).toHaveLength(1);
+    expect(abis[0].value).toBe('armeabi-v7a,arm64-v8a');
+    expect(abis[0].value).not.toContain('x86');
+    // Untouched neighbours — this must not be a wholesale rewrite of the file.
+    expect(withTemplateDefault.modResults[0]).toEqual({ type: 'property', key: 'newArchEnabled', value: 'true' });
+
+    // And it still sets the value on a template that has no such line.
+    const withoutIt = await mod({ modResults: [], modRequest: {} });
+    expect(withoutIt.modResults).toEqual([
+      { type: 'property', key: 'reactNativeArchitectures', value: plugin.ANDROID_PHONE_ABIS },
+    ]);
+  });
+
+  it('keeps the release signing plugin, which must run alongside it', () => {
+    // Both are withGradleProperties/withAppBuildGradle mods on the same generated project;
+    // registering one and dropping the other has happened before in Expo projects.
+    expect(EXPO.plugins).toContain('./plugins/withAndroidReleaseSigning');
+  });
+});
+
+describe('the Android version code', () => {
+  it('has moved past 1', () => {
+    /*
+     * Every build so far shipped versionCode 1. Android treats a same-versionCode APK as
+     * the same build, so a phone holding an earlier copy has no reason to regard the new
+     * download as an upgrade — and an install that appears to do nothing is one of the
+     * ways "it will not open" gets reported.
+     */
+    expect(EXPO.android.versionCode).toBeGreaterThan(1);
+  });
+
+  it('is an integer, because Android will not accept anything else', () => {
+    expect(Number.isInteger(EXPO.android.versionCode)).toBe(true);
+  });
+});

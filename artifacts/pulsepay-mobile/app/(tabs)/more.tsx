@@ -12,6 +12,7 @@ import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
 import { TIER_DISPLAY } from '@/lib/kyc';
 import type { Vault } from '@/lib/types';
+import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
   const colors = useColors();
@@ -26,46 +27,25 @@ export default function MoreScreen() {
 
   const vaults = (vaultQ.data ?? []).slice(0, 2);
 
-  interface SettingRow {
-    icon: keyof typeof Feather.glyphMap;
-    label: string;
-    route?: string;
-    action?: () => void;
-    color?: string;
-  }
-
   /*
-   * These are SERVICES-owned rows only (mirrors web's SERVICE_GROUPS): things
-   * PulsePay offers, not things about the customer themselves.
+   * The rows come from `lib/homeActions.ts`, which also owns the Home grid.
    *
-   * Identity verification, Personal details, Notifications, Security and
-   * Settings/App preferences previously lived in this same list — but those
-   * are ME-owned (web's ACCOUNT_GROUPS), reached from the header avatar, not
-   * from a services drawer. That merge is exactly the "services drawer AND a
-   * second account menu in one place" pattern web's navigation.ts documents
-   * removing. They now live in the account hub (app/account.tsx), reached
-   * from the profile chip below and from the home header avatar — never from
-   * two places at once.
+   * Both lists live in one module because they are now defined against each other: this
+   * tab is "what Home does not already offer". Airtime, Data, Electricity, Cable TV and
+   * Subscriptions were all here as well — five of nine rows repeating the Home tiles one
+   * tap away — which made Services read as a second dashboard rather than somewhere to
+   * find something else.
+   *
+   * The comment that used to sit here defended that duplication as matching web. Web can
+   * afford it: its Services hub is a page you navigate to, not a tab you land on beside
+   * the dashboard. Here the two screens are siblings in the same bar.
+   *
+   * `action` and `color` are gone from the row type: every remaining row is a plain
+   * navigation to a route, and Sign out — the only `action` there ever was — is rendered
+   * separately below. Colour was `colors.primary` on all nine, which is what the icon
+   * would have been anyway.
    */
-  const settings: SettingRow[] = [
-    /*
-     * Bills and top-ups lead the list, mirroring web's SERVICE_GROUPS ordering
-     * ("Payments and bills" first). These are also the first four Quick Actions
-     * on Home — that duplication is deliberate and matches web, which surfaces
-     * them both on the dashboard and in the Services hub. What was NOT
-     * acceptable was spending a whole bottom-tab slot on them as well, which is
-     * why the Bills tab is gone (see the note in (tabs)/_layout.tsx).
-     */
-    { icon: 'smartphone', label: 'Airtime', route: '/airtime', color: colors.primary },
-    { icon: 'wifi', label: 'Data', route: '/data-plans', color: colors.primary },
-    { icon: 'zap', label: 'Electricity', route: '/electricity', color: colors.primary },
-    { icon: 'tv', label: 'Cable TV', route: '/cable', color: colors.primary },
-    { icon: 'list', label: 'Transactions', route: '/transactions', color: colors.primary },
-    { icon: 'repeat', label: 'Subscriptions', route: '/subscriptions', color: colors.primary },
-    { icon: 'cpu', label: 'Ask Fin (Money AI)', route: '/money-ai', color: colors.primary },
-    { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
-    { icon: 'help-circle', label: 'Help & support', route: '/support', color: colors.primary },
-  ];
+  const settings = SERVICE_ROWS;
 
   const handleLogout = async () => {
     await logout();
@@ -156,10 +136,12 @@ export default function MoreScreen() {
                 styles.settingRow,
                 i < settings.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
               ]}
-              onPress={s.route ? () => router.push(s.route as any) : s.action}
+              onPress={() => router.push(s.route as any)}
             >
-              <View style={[styles.settingIcon, { backgroundColor: `${s.color}15`, borderRadius: 10 }]}>
-                <Feather name={s.icon} size={18} color={s.color} />
+              {/* Brand tint for every row. It already was on all of them; carrying a
+                  per-row `color` that never varied only invited one to diverge. */}
+              <View style={[styles.settingIcon, { backgroundColor: `${colors.primary}15`, borderRadius: 10 }]}>
+                <Feather name={s.icon as keyof typeof Feather.glyphMap} size={18} color={colors.primary} />
               </View>
               <Text style={[styles.settingLabel, { color: colors.foreground }]}>{s.label}</Text>
               <Feather name="chevron-right" size={16} color={colors.mutedForeground} />

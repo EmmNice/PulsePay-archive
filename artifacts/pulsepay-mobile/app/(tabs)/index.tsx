@@ -21,65 +21,46 @@ import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
 import { initials } from '@/lib/profileLogic';
+import {
+  HOME_RECENT_TX_COUNT,
+  hasHiddenQuickActions,
+  hiddenQuickActionCount,
+  visibleQuickActions,
+} from '@/lib/homeActions';
 import type { Transaction, Wallet } from '@/lib/types';
 
-interface QuickAction {
-  icon: keyof typeof Feather.glyphMap;
-  label: string;
-  route: string;
-}
-
 /*
- * Quick actions all wear the brand — mirrors web's Dashboard.tsx exactly.
+ * The quick-action list, the collapsed count and the recent-activity limit all live in
+ * `lib/homeActions.ts`.
  *
- * This previously had only 3 actions (Send/Bills/Cards), each a different hue
- * (coral/amber/purple), while web's Home has 7 (Airtime/Data/Transfer/
- * Electricity/Cable TV/Vault/Cards) all sharing one coral surface colour. Two
- * separate mismatches from web's design: fewer shortcuts, AND a colour-per-tile
- * scheme web deliberately removed (see the comment on the identical constant in
- * web's Dashboard.tsx) because colour here carries no meaning — a shortcut is
- * not a state, so tinting it doesn't communicate anything and just makes the
- * row look like unrelated chips instead of one product.
+ * They moved out of this file for two reasons. Services is now defined as "what Home does
+ * not already offer", and a rule spanning two screens cannot live inside one of them. And
+ * nothing in this file is testable — every test in this app imports pure modules, because
+ * React Native's Flow-typed source defeats the test transform — so the behaviour of "first
+ * four, then View more" would have had no coverage at all while it sat here.
  *
- * All 8 are shown directly rather than behind a "see more" toggle: the mobile
- * screen is a single column with the tab bar for primary navigation, so an
- * 8-item wrap grid still fits without web's argument for progressive disclosure
- * (web is optimising a wider one-page dashboard with more competing content
- * above the fold).
+ * ## Why four, and why an expander at all
  *
- * ## The order
- *
- * Eight items across a four-column grid means two full rows, so the order is not
- * cosmetic — it decides which four a customer sees first and whether the second
- * row reads as a group or as leftovers. It was previously an arbitrary sequence
- * that split the bills (Airtime, Data, then Transfer, then Electricity and Cable
- * TV) and left Cards stranded on its own row.
- *
- * Now:
- *   Row 1 — moving and spending money: Transfer, Airtime, Data, Cards.
- *   Row 2 — bills and money set aside: Electricity, Cable TV, Subscriptions, Vault.
- *
- * Transfer leads because it is the single most-used action in the app, and
- * Subscriptions joins the row it belongs to: it is a recurring bill, and the
- * screen (`app/subscriptions.tsx`) already existed with no route to it from the
- * dashboard at all.
+ * The previous eight-tile grid was justified in a comment here on the grounds that a
+ * mobile screen has less competing content than web's dashboard, so progressive disclosure
+ * was unnecessary. That was wrong in the direction that matters: eight tiles is two full
+ * rows above the fold, which pushed the balance and the recent payments down far enough
+ * that the screen answered nobody's first question. Four is one row.
  */
-const QUICK_ACTIONS: QuickAction[] = [
-  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
-  { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
-  { icon: 'wifi', label: 'Data', route: '/data-plans' },
-  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
-  { icon: 'zap', label: 'Electricity', route: '/electricity' },
-  { icon: 'tv', label: 'Cable TV', route: '/cable' },
-  { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
-  { icon: 'target', label: 'Vault', route: '/vault-create' },
-];
 
 export default function HomeScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
   const { user } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
+  /*
+   * Collapsed on every visit, deliberately not remembered.
+   *
+   * Persisting it would mean the screen a customer opens tomorrow depends on a tap they
+   * made last week and have forgotten, and the four-tile layout is the one the rest of
+   * the screen is designed around.
+   */
+  const [actionsExpanded, setActionsExpanded] = useState(false);
 
   const walletQ = useQuery({
     queryKey: ['wallet'],
@@ -189,10 +170,9 @@ export default function HomeScreen() {
           this adds no empty space on a dashboard with no active campaign. */}
       <PromoBanner />
 
-      {/* Quick actions — wraps to a second row rather than a single scrolling
-          line. Eight items over four columns, so both rows are full. */}
+      {/* Quick actions — one row of four, expanding to all eight on request. */}
       <View style={styles.actions}>
-        {QUICK_ACTIONS.map((a) => (
+        {visibleQuickActions(actionsExpanded).map((a) => (
           <TouchableOpacity
             key={a.label}
             style={styles.actionItem}
@@ -200,7 +180,7 @@ export default function HomeScreen() {
             activeOpacity={0.75}
           >
             <View style={[styles.actionIcon, { backgroundColor: `${colors.primary}18`, borderRadius: 14 }]}>
-              <Feather name={a.icon} size={22} color={colors.primary} />
+              <Feather name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
             </View>
             {/*
               Two lines allowed, with the space for both always reserved.
@@ -214,6 +194,36 @@ export default function HomeScreen() {
           </TouchableOpacity>
         ))}
       </View>
+
+      {/*
+        View more / View less.
+        
+        A full-width row under the grid rather than a ninth tile in it: a tile that is not
+        an action, sitting in a grid of actions, is read as one — and it would have taken
+        the slot of something a customer was looking for.
+
+        The count is in the label because "View more" alone does not say whether it is
+        worth the tap.
+      */}
+      {hasHiddenQuickActions() && (
+        <TouchableOpacity
+          style={styles.actionsToggle}
+          onPress={() => setActionsExpanded((v) => !v)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: actionsExpanded }}
+          accessibilityLabel={actionsExpanded ? 'Show fewer quick actions' : 'Show all quick actions'}
+        >
+          <Text style={[styles.actionsToggleText, { color: colors.primary }]}>
+            {actionsExpanded ? 'View less' : `View more (${hiddenQuickActionCount()})`}
+          </Text>
+          <Feather
+            name={actionsExpanded ? 'chevron-up' : 'chevron-down'}
+            size={16}
+            color={colors.primary}
+          />
+        </TouchableOpacity>
+      )}
 
       {/*
         No referral card here.
@@ -236,7 +246,7 @@ export default function HomeScreen() {
         </View>
 
         {txQ.isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => (
+          Array.from({ length: HOME_RECENT_TX_COUNT }).map((_, i) => (
             <View key={i} style={[styles.txSkeleton, { backgroundColor: colors.muted, borderRadius: 8 }]} />
           ))
         ) : txQ.data?.length === 0 ? (
@@ -247,7 +257,7 @@ export default function HomeScreen() {
             </Text>
           </View>
         ) : (
-          (txQ.data ?? []).slice(0, 10).map((tx) => (
+          (txQ.data ?? []).slice(0, HOME_RECENT_TX_COUNT).map((tx) => (
             <TransactionItem
               key={tx.id}
               tx={tx}
@@ -297,6 +307,18 @@ const styles = StyleSheet.create({
   badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
+  actionsToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 10,
+    marginTop: 4,
+  },
+  actionsToggleText: {
+    fontSize: 13,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+  },
   actionItem: { alignItems: 'center', gap: 8, width: '25%', paddingHorizontal: 2 },
   actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
   actionLabel: {
