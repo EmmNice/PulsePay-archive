@@ -71,6 +71,7 @@ import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } 
 import { internalError } from "../http-errors";
 import {
   checkAndProcessMilestone,
+  recheckReferralsForReferrer,
   ensureReferralCode,
   payReferral,
   rejectReferral,
@@ -80,6 +81,7 @@ import {
   getUserReferralStats,
   getReferralRewardNgn,
   getFundingThresholdNgn,
+  isReferralProgrammeEnabled,
   isReferralStatus,
   REFERRAL_STATUSES,
   STATUS_PENDING,
@@ -3630,7 +3632,17 @@ export async function registerRoutes(
           : null;
       }
 
+      /*
+       * Settle referrals in BOTH directions on identity verification.
+       *
+       * As the referee: this user was referred and has now met the BVN condition.
+       * As the referrer: somebody they referred may already have met every condition
+       * and been waiting only on this verification — and nothing else would ever
+       * re-examine that row, because every other trigger fires on the referee's
+       * activity. Both are fire-and-forget: a referral must never fail a KYC response.
+       */
       checkAndProcessMilestone(userId).catch(() => {});
+      recheckReferralsForReferrer(userId).catch(() => {});
 
       { res.json({
         success: true,
@@ -11305,14 +11317,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       const referralCode = userRow.referralCode ?? (await ensureReferralCode(userId));
 
-      const [stats, rewardPerSideNgn, fundingThresholdNgn] = await Promise.all([
+      const [stats, rewardPerSideNgn, fundingThresholdNgn, programmeEnabled] = await Promise.all([
         getUserReferralStats(userId),
         getReferralRewardNgn(),
         getFundingThresholdNgn(),
+        isReferralProgrammeEnabled(),
       ]);
 
       res.json({
         referralCode,
+        /*
+         * Whether the promotion is running.
+         *
+         * Sent so the apps can stop advertising a reward the operator has switched off.
+         * The code itself is still returned and still works: the relationship is
+         * recorded while the programme is paused, and settles if it is switched back on.
+         */
+        programmeEnabled,
         // Retained for the transfer flow, which still shows a token balance. The
         // referral reward no longer mints tokens.
         freeTransferTokens: userRow.freeTransferTokens,

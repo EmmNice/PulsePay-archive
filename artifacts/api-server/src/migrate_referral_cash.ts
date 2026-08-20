@@ -80,6 +80,15 @@ const CONTROLS: [string, string, string][] = [
   ["referral_cash_paid_ngn", "0", "Running total of referral cash paid, in naira"],
   ["referral_auto_payout", "false", "Pay earned referrals immediately instead of queueing for approval"],
   ["referral_funding_threshold_ngn", "1000", "Minimum wallet credit that qualifies a referral"],
+  /*
+   * The master switch, seeded ON.
+   *
+   * Unlike `referral_auto_payout` — which is seeded OFF so money never moves unattended
+   * — this one is seeded ON because the promotion is already running. Seeding it OFF
+   * would pause a live programme as a side effect of a deploy, which is the operator's
+   * decision to make and not this migration's.
+   */
+  ["referral_enabled", "true", "Master switch for the referral programme: OFF stops earning and paying"],
 ];
 
 export async function runReferralCashMigration(): Promise<void> {

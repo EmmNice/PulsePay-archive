@@ -1746,6 +1746,18 @@ export default function Admin() {
   const [referralCodeQuery, setReferralCodeQuery] = useState("");
   const [referralCodeSubmitted, setReferralCodeSubmitted] = useState("");
   const [referralRejectId, setReferralRejectId] = useState<number | null>(null);
+  /*
+   * Drafts for the three editable referral amounts.
+   *
+   * `null` means "not being edited", so the input shows the live server value and the
+   * Save button is not offered. Holding a draft string rather than seeding state from the
+   * query avoids the usual trap of a field that stops tracking the server once loaded —
+   * and it means a value changed by another admin appears immediately unless this admin
+   * is mid-edit.
+   */
+  const [referralRewardDraft, setReferralRewardDraft] = useState<string | null>(null);
+  const [referralThresholdDraft, setReferralThresholdDraft] = useState<string | null>(null);
+  const [referralBudgetDraft, setReferralBudgetDraft] = useState<string | null>(null);
   const [referralRejectReason, setReferralRejectReason] = useState("");
 
   const { data: referralQueue, isLoading: referralQueueLoading, refetch: refetchReferralQueue } = useQuery<any>({
@@ -1924,6 +1936,48 @@ export default function Admin() {
     },
     enabled: !!selectedUserId,
   });
+
+  /*
+   * Load the customer's REAL service permissions into the Access Control boxes.
+   *
+   * ## The bug this fixes
+   *
+   * `permissions` was initialised to all-`true` and never hydrated from the loaded
+   * customer. So the six Access Control checkboxes showed every service ticked for every
+   * customer, including ones who had been restricted — and because the Save button posts
+   * that same object to `PATCH /api/admin/users/:id/permissions`, an admin who opened a
+   * restricted account and pressed Save silently **re-enabled every service** for them.
+   * Nothing warned them, and the restriction reason went along for the ride.
+   *
+   * It was the only genuinely fabricated data in the admin panel, and it wrote to a live
+   * endpoint, which is the combination that makes it worth fixing first.
+   *
+   * `!== false` rather than a plain read, because the columns default to true in the
+   * schema and an older row may have nulls: absent means allowed, which is what the
+   * server itself assumes.
+   */
+  const detailUser = userDetail?.user;
+  useEffect(() => {
+    if (!detailUser) return;
+    setPermissions({
+      canBuyAirtime: detailUser.canBuyAirtime !== false,
+      canBuyData: detailUser.canBuyData !== false,
+      canPayElectricity: detailUser.canPayElectricity !== false,
+      canPayCableTV: detailUser.canPayCableTV !== false,
+      canFundWallet: detailUser.canFundWallet !== false,
+      canUseWallet: detailUser.canUseWallet !== false,
+    });
+    setRestrictionReason(detailUser.restrictionReason ?? "");
+  }, [
+    detailUser?.id,
+    detailUser?.canBuyAirtime,
+    detailUser?.canBuyData,
+    detailUser?.canPayElectricity,
+    detailUser?.canPayCableTV,
+    detailUser?.canFundWallet,
+    detailUser?.canUseWallet,
+    detailUser?.restrictionReason,
+  ]);
 
   const balanceMutation = useMutation({
     mutationFn: ({ userId, amount, note }: { userId: string; amount: number; note: string }) =>
@@ -4060,30 +4114,20 @@ export default function Admin() {
               <p className="text-sm text-muted-foreground">Manage dynamic transfer fee tiers and the referral reward program.</p>
             </div>
 
-            {/* Referral stats summary */}
-            {referralData && (
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Total Referrals</p>
-                  <p className="text-2xl font-bold">{(referralData.referrals ?? []).length}</p>
-                </div>
-                <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Completed</p>
-                  <p className="text-2xl font-bold text-emerald-600">{(referralData.referrals ?? []).filter((r: any) => r.status === "completed").length}</p>
-                </div>
-                <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Tokens Awarded</p>
-                  <p className="text-2xl font-bold">{referralData.tokensAwarded ?? 0}</p>
-                </div>
-                <div className="bg-card border border-border/60 rounded-2xl p-4">
-                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget Cap</p>
-                  <p className="text-2xl font-bold">{referralData.budgetCap ?? 10000}</p>
-                  <div className="w-full bg-muted rounded-full h-1.5 mt-2">
-                    <div className="bg-primary h-1.5 rounded-full transition-all" style={{ width: `${Math.min(100, ((referralData.tokensAwarded ?? 0) / (referralData.budgetCap || 1)) * 100)}%` }} />
-                  </div>
-                </div>
-              </div>
-            )}
+            {/*
+              The referral stats cards that used to sit here are gone.
+
+              They read `referralData.tokensAwarded` and `referralData.budgetCap` from
+              `GET /api/admin/referrals`, which returns neither — so "Tokens Awarded"
+              always displayed 0 and "Budget Cap" always displayed the hardcoded 10000
+              fallback, with a progress bar computed from both. "Completed" counted only
+              rows with the legacy `completed` status, which the cash programme never
+              writes, so it always read 0 as well.
+
+              Four cards, none of which could ever show a true number. The real figures —
+              earned, paid, outstanding, budget remaining, and the reward amount — live on
+              the Referrals tab, from `summary`, which is computed server-side.
+            */}
 
             {/* Pricing Tiers */}
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
@@ -4268,6 +4312,158 @@ export default function Admin() {
                     <p className="text-micro text-muted-foreground mt-0.5">{card.sub}</p>
                   </div>
                 ))}
+              </div>
+
+              {/*
+                ── The programme's master switch ──
+
+                Distinct from auto-payout below, and the distinction matters: this decides
+                whether there is a promotion at all, while auto-payout only decides whether
+                an earned reward waits for approval. OFF stops both halves — nothing new is
+                earned and nothing already earned can be paid, by anyone, including the
+                batch route and auto-payout.
+              */}
+              <div
+                className={`rounded-2xl p-4 flex items-start justify-between gap-4 border ${
+                  referralSummary?.programmeEnabled === false
+                    ? "border-destructive/50 bg-destructive/5"
+                    : "border-border/60 bg-card"
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold">
+                    Referral programme
+                    <span
+                      className={`ml-2 text-micro font-bold px-2 py-0.5 rounded-full ${
+                        referralSummary?.programmeEnabled === false
+                          ? "bg-destructive/15 text-destructive"
+                          : "bg-emerald-500/15 text-emerald-400"
+                      }`}
+                      data-testid="text-referral-programme-state"
+                    >
+                      {referralSummary?.programmeEnabled === false ? "OFF" : "ON"}
+                    </span>
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {referralSummary?.programmeEnabled === false
+                      ? "OFF — no new referral earns a reward, and nothing already earned can be paid. Codes still work and who referred whom is still recorded, so switching back on settles anything that qualified in the meantime."
+                      : "ON — a referral is credited to both sides once both have verified their BVN and the friend has funded. Nothing is credited until it passes both."}
+                  </p>
+                  {!isSuperAdmin && (
+                    <p className="text-micro text-muted-foreground mt-1">Only a super-admin can change this.</p>
+                  )}
+                </div>
+                <button
+                  onClick={() => referralControlMutation.mutate({
+                    key: "referral_enabled",
+                    value: referralSummary?.programmeEnabled === false ? "true" : "false",
+                  })}
+                  disabled={!isSuperAdmin || referralControlMutation.isPending}
+                  className="shrink-0 disabled:opacity-40"
+                  aria-label="Toggle the referral programme"
+                  data-testid="toggle-referral-enabled"
+                >
+                  {referralSummary?.programmeEnabled === false
+                    ? <ToggleLeft className="w-10 h-10 text-destructive" />
+                    : <ToggleRight className="w-10 h-10 text-emerald-400" />}
+                </button>
+              </div>
+
+              {/*
+                ── Editable amounts ──
+
+                Both are `bank_controls`, so they go through the same super-admin-guarded,
+                validated, audit-logged PATCH the toggles use. The reward is frozen onto a
+                referral row at the moment it is earned, so changing it here re-prices
+                future referrals only — an already-promised reward is never rewritten.
+              */}
+              <div className="bg-card border border-border/60 rounded-2xl p-4 space-y-3">
+                <div>
+                  <p className="text-sm font-bold">Amounts</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    A change applies to referrals earned from now on. Rewards already earned keep
+                    the amount they were promised.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {([
+                    {
+                      key: "referral_cash_reward_ngn",
+                      label: "Reward per side (₦)",
+                      hint: "Paid to the referrer AND the friend",
+                      current: referralSummary?.rewardPerSideNgn,
+                      draft: referralRewardDraft,
+                      setDraft: setReferralRewardDraft,
+                      testid: "input-referral-reward",
+                    },
+                    {
+                      key: "referral_funding_threshold_ngn",
+                      label: "Friend must fund (₦)",
+                      hint: "Anti-abuse: below this, nobody earns",
+                      current: referralSummary?.fundingThresholdNgn,
+                      draft: referralThresholdDraft,
+                      setDraft: setReferralThresholdDraft,
+                      testid: "input-referral-threshold",
+                    },
+                    {
+                      key: "referral_cash_budget_cap_ngn",
+                      label: "Total budget (₦)",
+                      hint: "The programme stops paying at this total",
+                      current: referralSummary?.budgetCapNgn,
+                      draft: referralBudgetDraft,
+                      setDraft: setReferralBudgetDraft,
+                      testid: "input-referral-budget",
+                    },
+                  ] as const).map((field) => {
+                    const currentText = String(field.current ?? "");
+                    const value = field.draft ?? currentText;
+                    const dirty = field.draft !== null && field.draft !== currentText;
+                    return (
+                      <form
+                        key={field.key}
+                        className="space-y-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!dirty) return;
+                          referralControlMutation.mutate(
+                            { key: field.key, value: value.trim() },
+                            { onSuccess: () => field.setDraft(null) },
+                          );
+                        }}
+                      >
+                        <label className="text-micro text-muted-foreground" htmlFor={field.key}>
+                          {field.label}
+                        </label>
+                        <Input
+                          id={field.key}
+                          value={value}
+                          inputMode="numeric"
+                          onChange={(e) => field.setDraft(e.target.value.replace(/[^\d.]/g, ""))}
+                          disabled={!isSuperAdmin}
+                          data-testid={field.testid}
+                        />
+                        <p className="text-micro text-muted-foreground">{field.hint}</p>
+                        {/* Only offered once the value actually differs, so there is no
+                            button that silently re-saves the same number. */}
+                        {dirty && (
+                          <div className="flex gap-2">
+                            <Button
+                              type="submit"
+                              size="sm"
+                              disabled={referralControlMutation.isPending}
+                              data-testid={`${field.testid}-save`}
+                            >
+                              Save
+                            </Button>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => field.setDraft(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        )}
+                      </form>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* ── Auto-payout toggle ── */}

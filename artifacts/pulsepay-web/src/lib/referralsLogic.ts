@@ -49,6 +49,14 @@ export interface ReferralInfo {
   stats?: ReferralStats | null;
   /** Server-supplied deep link; a fallback is derived when absent. */
   shareLink?: string | null;
+  /**
+   * Whether the referral programme is running at all.
+   *
+   * Absent on a server that predates the operator switch, which is why the display
+   * helper treats undefined as ON: an older API must not make the app claim the
+   * promotion is paused.
+   */
+  programmeEnabled?: boolean | null;
 }
 
 export interface ReferralDisplay {
@@ -64,6 +72,8 @@ export interface ReferralDisplay {
   paidNgn: number;
   /** Everything qualified so far, credited or not. */
   totalRewardNgn: number;
+  /** False only when the server has explicitly said the programme is switched off. */
+  programmeEnabled: boolean;
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
@@ -89,6 +99,8 @@ export function referralDisplay(info: ReferralInfo | undefined | null): Referral
     earnedNgn,
     paidNgn,
     totalRewardNgn: earnedNgn + paidNgn,
+    // Undefined means "an older server that does not report this", not "off".
+    programmeEnabled: info?.programmeEnabled !== false,
   };
 }
 

@@ -87,6 +87,9 @@ beforeAll(async () => {
       referral_code varchar,
       referred_by varchar,
       bvn_verified boolean DEFAULT false NOT NULL,
+      -- Both sides must qualify, and a suspended referrer is refused, so the gate
+      -- reads this column.
+      is_suspended boolean DEFAULT false NOT NULL,
       free_transfer_tokens integer DEFAULT 0 NOT NULL,
       created_at timestamp DEFAULT now(),
       updated_at timestamp DEFAULT now()
@@ -154,13 +157,23 @@ afterAll(async () => {
 
 let seq = 0;
 
-async function makeUser(opts: { code?: string; bvn?: boolean; wallet?: boolean; balance?: string } = {}) {
+/**
+ * A fixture customer.
+ *
+ * `bvn` defaults to TRUE — i.e. an ordinary verified customer — because both sides of a
+ * referral must now be verified before either is credited, and the referrer in most of
+ * these tests is incidental scaffolding rather than the thing under test. Every test
+ * that cares about an unverified party says so explicitly with `bvn: false`.
+ */
+async function makeUser(
+  opts: { code?: string; bvn?: boolean; wallet?: boolean; balance?: string; suspended?: boolean } = {},
+) {
   const id = `u${++seq}`;
   const code = opts.code ?? `PPTEST${String(seq).padStart(2, "0")}`;
   await client.query(
-    `INSERT INTO users (id, email, first_name, last_name, referral_code, bvn_verified)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [id, `${id}@test.local`, `First${id}`, `Last${id}`, code, opts.bvn ?? false],
+    `INSERT INTO users (id, email, first_name, last_name, referral_code, bvn_verified, is_suspended)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, `${id}@test.local`, `First${id}`, `Last${id}`, code, opts.bvn ?? true, opts.suspended ?? false],
   );
   let walletId: number | null = null;
   if (opts.wallet !== false) {
@@ -1050,5 +1063,253 @@ describe("storage.creditWallet transaction participation", () => {
     const { wallet } = await storage.creditWallet(user.walletId!, 100, "Standalone credit");
     expect(wallet.balance).toBe("100.00");
     expect(await balanceOf(user.walletId!)).toBe("100.00");
+  });
+});
+
+
+/**
+ * The programme's master switch.
+ *
+ * The operator asked for a single control that stops the promotion and starts it again.
+ * "Stops" has to mean both halves — nothing new accrues, and nothing already accrued can
+ * be paid — because a switch that only stopped one of them would either keep promising
+ * rewards it will not pay, or keep paying for a promotion that is supposedly closed.
+ *
+ * It is checked at two choke points, and these tests cover both, plus every route into
+ * the paying one: a single approval, the batch route, and auto-payout.
+ */
+describe("the referral programme can be switched off and on", () => {
+  it("is ON by default, so introducing the switch did not pause a live promotion", async () => {
+    // Nothing seeded: the control row is absent and the default has to be ON.
+    expect(await getControlValue("referral_enabled")).toBeNull();
+    expect(await referral.isReferralProgrammeEnabled()).toBe(true);
+  });
+
+  it("earns nothing while it is off", async () => {
+    await setControl("referral_enabled", "false");
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    // Still pending — NOT rejected. A pause must not destroy a reward somebody has
+    // legitimately qualified for; it just does not settle it yet.
+    expect(row.rows[0].status).toBe("pending");
+  });
+
+  it("still records the relationship while off, so nothing is lost", async () => {
+    // The code was shared before the pause; who referred whom is history worth keeping.
+    await setControl("referral_enabled", "false");
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+
+    const row = await client.query<any>(
+      `SELECT referrer_id, status FROM referrals WHERE referee_id = $1`,
+      [referee.id],
+    );
+    expect(row.rows[0].referrer_id).toBe(referrer.id);
+    expect(row.rows[0].status).toBe("pending");
+  });
+
+  it("settles a referral that qualified during the pause once it is switched back on", async () => {
+    await setControl("referral_enabled", "false");
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+    await referral.checkAndProcessMilestone(referee.id);
+
+    await setControl("referral_enabled", "true");
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    expect(row.rows[0].status).toBe("earned");
+  });
+
+  it("refuses to pay an already-earned referral while off, and moves no money", async () => {
+    const { referrer, referee, referralId } = await makeQualifiedPair();
+    await referral.checkAndProcessMilestone(referee.id);
+    const before = { referrer: await balanceOf(referrer.walletId!), referee: await balanceOf(referee.walletId!) };
+
+    await setControl("referral_enabled", "false");
+    const result = await referral.payReferral(referralId, { approvedBy: "admin-1" });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("PROGRAMME_DISABLED");
+      // The message has to tell the operator what to do about it.
+      expect(result.message).toContain("switched off");
+    }
+    expect(await balanceOf(referrer.walletId!)).toBe(before.referrer);
+    expect(await balanceOf(referee.walletId!)).toBe(before.referee);
+    expect((await getReferralRow(referralId)).status).toBe("earned");
+  });
+
+  it("does not advance the budget counter on a refused payout", async () => {
+    const { referee, referralId } = await makeQualifiedPair();
+    await referral.checkAndProcessMilestone(referee.id);
+    await setControl("referral_cash_paid_ngn", "0");
+
+    await setControl("referral_enabled", "false");
+    await referral.payReferral(referralId, { approvedBy: "admin-1" });
+
+    expect(await getControlNgn("referral_cash_paid_ngn")).toBe(0);
+  });
+
+  it("blocks auto-payout too, not just an operator's click", async () => {
+    await setControl("referral_auto_payout", "true");
+    await setControl("referral_enabled", "false");
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.checkAndProcessMilestone(referee.id);
+
+    expect(await balanceOf(referrer.walletId!)).toBe("0.00");
+    expect(await balanceOf(referee.walletId!)).toBe("0.00");
+  });
+
+  it("pays normally once it is switched back on", async () => {
+    const { referrer, referee, referralId } = await makeQualifiedPair();
+    await referral.checkAndProcessMilestone(referee.id);
+    await setControl("referral_enabled", "false");
+    expect((await referral.payReferral(referralId, { approvedBy: "admin-1" })).ok).toBe(false);
+
+    await setControl("referral_enabled", "true");
+    const result = await referral.payReferral(referralId, { approvedBy: "admin-1" });
+
+    expect(result.ok).toBe(true);
+    expect(await balanceOf(referrer.walletId!)).toBe("500.00");
+    expect(await balanceOf(referee.walletId!)).toBe("500.00");
+  });
+
+  it("treats the switch as a boolean the admin control route can set", async () => {
+    // The value arrives as text from PATCH /api/admin/controls/:key.
+    for (const [raw, expected] of [["true", true], ["1", true], ["false", false], ["0", false]] as const) {
+      await setControl("referral_enabled", raw);
+      expect(await referral.isReferralProgrammeEnabled(), raw).toBe(expected);
+    }
+  });
+});
+
+/**
+ * Both sides must qualify before either is credited.
+ *
+ * Only the referee used to be checked. Since both sides are paid, that let an
+ * unverified account collect ₦500 for every friend it recruited without ever completing
+ * identity verification itself — and the referrer side needs no funding, so it was the
+ * cheap half of a referral farm.
+ */
+describe("both parties must qualify", () => {
+  it("credits nobody while the REFERRER is unverified", async () => {
+    const referrer = await makeUser({ bvn: false });
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    expect(row.rows[0].status).toBe("pending");
+    expect(await balanceOf(referrer.walletId!)).toBe("0.00");
+    expect(await balanceOf(referee.walletId!)).toBe("0.00");
+  });
+
+  it("credits nobody while the REFEREE is unverified, as before", async () => {
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: false });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    expect(row.rows[0].status).toBe("pending");
+  });
+
+  it("refuses to pay a reward into a suspended referrer's wallet", async () => {
+    const referrer = await makeUser({ suspended: true });
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    expect(row.rows[0].status).toBe("pending");
+  });
+
+  it("earns as soon as both sides are verified", async () => {
+    const referrer = await makeUser({ bvn: false });
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+    await referral.checkAndProcessMilestone(referee.id);
+
+    await client.query(`UPDATE users SET bvn_verified = true WHERE id = $1`, [referrer.id]);
+    await referral.checkAndProcessMilestone(referee.id);
+
+    const row = await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id]);
+    expect(row.rows[0].status).toBe("earned");
+  });
+
+  it("settles from the REFERRER's side when they are the one who verifies last", async () => {
+    /*
+     * The reason `recheckReferralsForReferrer` exists. Every other trigger fires on the
+     * referee's activity — their BVN, their funding — so a referral waiting only on the
+     * referrer's verification would never be looked at again and would sit pending
+     * forever.
+     */
+    const referrer = await makeUser({ bvn: false });
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+    await referral.checkAndProcessMilestone(referee.id);
+    expect((await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id])).rows[0].status)
+      .toBe("pending");
+
+    // The referrer verifies. Nothing about the referee changes.
+    await client.query(`UPDATE users SET bvn_verified = true WHERE id = $1`, [referrer.id]);
+    await referral.recheckReferralsForReferrer(referrer.id);
+
+    expect((await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id])).rows[0].status)
+      .toBe("earned");
+  });
+
+  it("settles several of one referrer's pending referrals at once", async () => {
+    const referrer = await makeUser({ bvn: false });
+    const first = await makeUser({ bvn: true });
+    const second = await makeUser({ bvn: true });
+    for (const referee of [first, second]) {
+      await referral.registerReferral(referee.id, referrer.code);
+      await fund(referee.walletId!, "1000.00");
+      await referral.checkAndProcessMilestone(referee.id);
+    }
+
+    await client.query(`UPDATE users SET bvn_verified = true WHERE id = $1`, [referrer.id]);
+    await referral.recheckReferralsForReferrer(referrer.id);
+
+    const rows = await client.query<any>(
+      `SELECT status FROM referrals WHERE referrer_id = $1`, [referrer.id],
+    );
+    expect(rows.rows.map((r: any) => r.status)).toEqual(["earned", "earned"]);
+  });
+
+  it("does nothing on the referrer re-check while the programme is off", async () => {
+    await setControl("referral_enabled", "false");
+    const referrer = await makeUser();
+    const referee = await makeUser({ bvn: true });
+    await referral.registerReferral(referee.id, referrer.code);
+    await fund(referee.walletId!, "1000.00");
+
+    await referral.recheckReferralsForReferrer(referrer.id);
+
+    expect((await client.query<any>(`SELECT status FROM referrals WHERE referee_id = $1`, [referee.id])).rows[0].status)
+      .toBe("pending");
   });
 });

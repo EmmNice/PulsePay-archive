@@ -92,7 +92,14 @@ export function ReferralCard() {
             <div>
               <p className="text-sm font-bold text-foreground">Refer &amp; Earn</p>
               <p className="text-micro text-muted-foreground" data-testid="text-referral-headline">
-                {rewardHeadline(info.rewardPerSideNgn)}
+                {/*
+                  Stop promising a reward the operator has switched off.
+                  The code still works and the relationship is still recorded, so the
+                  wording says "paused" rather than implying the feature is gone.
+                */}
+                {info.programmeEnabled
+                  ? rewardHeadline(info.rewardPerSideNgn)
+                  : "Referral rewards are paused right now"}
               </p>
             </div>
           </div>

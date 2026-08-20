@@ -305,6 +305,26 @@ export async function isAutoPayoutEnabled(exec?: Executor): Promise<boolean> {
 }
 
 /**
+ * Is the promotion running at all?
+ *
+ * Checked in two places, and both are deliberate:
+ *
+ *   - `checkAndProcessMilestone`, so nothing new accrues while the programme is off.
+ *     A referral that would have qualified stays `pending`, and qualifies later if the
+ *     programme is switched back on — no reward is silently forfeited, and none is
+ *     silently promised either.
+ *   - `payReferral`, which is the single place money moves. Guarding there catches all
+ *     three ways a payout can be triggered — an operator approving one, the batch
+ *     route, and auto-payout — instead of relying on each caller to remember.
+ *
+ * Defaults to ON when the control row is absent (see DEFAULTS in controls.ts), so a
+ * database that predates the switch keeps behaving as it did.
+ */
+export async function isReferralProgrammeEnabled(exec?: Executor): Promise<boolean> {
+  return await getControlBool("referral_enabled", exec);
+}
+
+/**
  * Ensure a bank_controls row exists, then read it back under a row lock.
  *
  * The lock is what makes the budget accounting safe: two concurrent payouts both
@@ -361,6 +381,15 @@ async function setControlKobo(tx: DbTransaction, key: string, kobo: number): Pro
  */
 export async function checkAndProcessMilestone(refereeId: string): Promise<void> {
   try {
+    /*
+     * Is there a promotion at all?
+     *
+     * Checked first so that nothing accrues while the programme is off. The referral
+     * stays `pending` rather than being rejected, so switching the programme back on
+     * lets it qualify normally — a pause forfeits nothing and promises nothing.
+     */
+    if (!(await isReferralProgrammeEnabled())) return;
+
     // Fast exit: find a pending referral
     const [referral] = await db
       .select()
@@ -369,7 +398,35 @@ export async function checkAndProcessMilestone(refereeId: string): Promise<void>
 
     if (!referral) return; // Not referred, or already earned/paid/rejected/settled
 
-    // Check condition 1: BVN verified
+    /*
+     * ── Condition 1: the REFERRER is a verified customer ──────────────────────
+     *
+     * Both sides are paid, so both sides have to qualify. Only the referee used to be
+     * checked, which meant an unverified account could collect ₦500 for every friend
+     * it recruited while never completing identity verification itself — the cheap half
+     * of a referral farm, since the referrer side needs no funding at all.
+     *
+     * BVN, specifically, because it is the one check that ties an account to a real
+     * person a bank can trace. A suspended or login-blocked referrer is also refused:
+     * paying a reward into an account we have frozen is not something to do quietly.
+     *
+     * If the referrer is not verified YET the referral stays `pending`, and
+     * `recheckReferralsForReferrer` re-evaluates it when they do verify — otherwise a
+     * referral could sit unqualified forever, because every other trigger here fires on
+     * the REFEREE's activity and would never run again.
+     */
+    const [referrer] = await db
+      .select({
+        bvnVerified: users.bvnVerified,
+        isSuspended: users.isSuspended,
+      })
+      .from(users)
+      .where(eq(users.id, referral.referrerId));
+
+    if (!referrer?.bvnVerified) return; // Referrer has not verified their own identity
+    if (referrer.isSuspended) return; // Never pay into an account we have frozen
+
+    // Check condition 2: the referee's BVN is verified
     const [referee] = await db
       .select({ bvnVerified: users.bvnVerified })
       .from(users)
@@ -377,7 +434,7 @@ export async function checkAndProcessMilestone(refereeId: string): Promise<void>
 
     if (!referee?.bvnVerified) return; // BVN not yet done
 
-    // Check condition 2: qualifying wallet funding exists.
+    // Check condition 3: qualifying wallet funding exists.
     // Use raw SQL to join through wallets (transactions table has no userId column).
     // The threshold is operator-configurable; `referral_bonus` rows are excluded by
     // the type filter so a payout can never satisfy this bar for anyone.
@@ -489,9 +546,50 @@ export async function checkAndProcessMilestone(refereeId: string): Promise<void>
   }
 }
 
+/**
+ * Re-evaluate the referrals where this user is the REFERRER.
+ *
+ * ## Why this has to exist
+ *
+ * Both parties must qualify before either is credited, and the referrer's own BVN is
+ * one of the conditions. But every other trigger for a milestone check fires on the
+ * REFEREE's activity — their BVN verification, their first qualifying funding. So a
+ * referral whose only missing condition is the referrer's verification would sit
+ * `pending` forever: the referee has already done everything they can do, and nothing
+ * would ever look at the row again.
+ *
+ * Called from the same place the referee-side check is called, so verifying identity
+ * settles referrals in both directions.
+ *
+ * Bounded at 50 rows per call. A referrer with more pending referrals than that is
+ * either a genuine top recruiter, in which case the rest resolve on their next
+ * verification event or an operator's review, or a farm — and either way this is not
+ * the place to iterate over an unbounded set inside a request.
+ */
+export async function recheckReferralsForReferrer(referrerId: string): Promise<void> {
+  try {
+    if (!(await isReferralProgrammeEnabled())) return;
+
+    const pending = await db
+      .select({ refereeId: referrals.refereeId })
+      .from(referrals)
+      .where(and(eq(referrals.referrerId, referrerId), eq(referrals.status, STATUS_PENDING)))
+      .limit(50);
+
+    for (const row of pending) {
+      // Re-uses the whole gate rather than duplicating it, so the two paths cannot
+      // disagree about what qualifies.
+      await checkAndProcessMilestone(row.refereeId);
+    }
+  } catch (err: any) {
+    console.error("[Referral] Referrer re-check error:", err.message);
+  }
+}
+
 // ─── Payout ───────────────────────────────────────────────────────────────────
 
 export type PayoutFailureReason =
+  | "PROGRAMME_DISABLED"
   | "NOT_FOUND"
   | "ALREADY_PAID"
   | "REJECTED"
@@ -515,6 +613,8 @@ export type PayoutResult =
   | { ok: false; reason: PayoutFailureReason; referralId: number; message: string };
 
 const FAILURE_MESSAGES: Record<PayoutFailureReason, string> = {
+  PROGRAMME_DISABLED:
+    "The referral programme is switched off. Switch it back on to pay this reward.",
   NOT_FOUND: "Referral not found.",
   ALREADY_PAID: "This referral has already been paid. No money was moved.",
   REJECTED: "This referral was rejected. Nothing is owed.",
@@ -552,6 +652,22 @@ export async function payReferral(
   referralId: number,
   opts: { approvedBy: string },
 ): Promise<PayoutResult> {
+  /*
+   * The master switch, checked before the transaction opens.
+   *
+   * This is the ONE place naira leaves for a referral, so guarding here covers every
+   * route into it — an operator approving a single referral, the batch route, and
+   * auto-payout — rather than trusting three call sites to each remember.
+   *
+   * Outside the transaction on purpose: reading a control off the pool from inside a
+   * transaction can exhaust it (see the note on getControl's executor parameter), and
+   * there is nothing to gain from atomicity here. A switch flipped in the same
+   * millisecond as an approval resolves one way or the other, and both are correct.
+   */
+  if (!(await isReferralProgrammeEnabled())) {
+    return fail(referralId, "PROGRAMME_DISABLED");
+  }
+
   return await db.transaction(async (tx) => {
     // ── Lock the referral row; this is what makes double-approval impossible ──
     const [locked] = rowsOf(await tx.execute(sql`
@@ -737,6 +853,8 @@ export async function rejectReferral(
 // ─── Reporting ────────────────────────────────────────────────────────────────
 
 export interface ReferralSummary {
+  /** Whether the promotion is running at all. The master switch. */
+  programmeEnabled: boolean;
   rewardPerSideNgn: number;
   fundingThresholdNgn: number;
   autoPayoutEnabled: boolean;
@@ -752,14 +870,21 @@ export interface ReferralSummary {
 
 /** Totals for the admin dashboard: earned, paid, outstanding and remaining budget. */
 export async function getReferralSummary(): Promise<ReferralSummary> {
-  const [rewardPerSideNgn, fundingThresholdNgn, autoPayoutEnabled, budgetCapNgn, budgetSpentNgn] =
-    await Promise.all([
-      getReferralRewardNgn(),
-      getFundingThresholdNgn(),
-      isAutoPayoutEnabled(),
-      getControlNumber("referral_cash_budget_cap_ngn"),
-      getControlNumber("referral_cash_paid_ngn"),
-    ]);
+  const [
+    programmeEnabled,
+    rewardPerSideNgn,
+    fundingThresholdNgn,
+    autoPayoutEnabled,
+    budgetCapNgn,
+    budgetSpentNgn,
+  ] = await Promise.all([
+    isReferralProgrammeEnabled(),
+    getReferralRewardNgn(),
+    getFundingThresholdNgn(),
+    isAutoPayoutEnabled(),
+    getControlNumber("referral_cash_budget_cap_ngn"),
+    getControlNumber("referral_cash_paid_ngn"),
+  ]);
 
   const rows = rowsOf(await db.execute(sql`
     SELECT
@@ -795,6 +920,7 @@ export async function getReferralSummary(): Promise<ReferralSummary> {
   const capKobo = toKobo(budgetCapNgn);
   const spentKobo = toKobo(budgetSpentNgn);
   return {
+    programmeEnabled,
     rewardPerSideNgn,
     fundingThresholdNgn,
     autoPayoutEnabled,

@@ -60,6 +60,24 @@ export interface BankControlDefaults {
   // When FALSE (the default) an earned referral waits for an operator to approve
   // it and no money moves unattended. When TRUE it is paid as soon as it is earned.
   referral_auto_payout: boolean;
+  /*
+   * The programme's master switch.
+   *
+   * OFF stops the promotion dead: nothing new becomes `earned`, and nothing already
+   * earned can be paid — not by an operator clicking approve, not by the batch route,
+   * not by auto-payout. It does NOT stop referral RELATIONSHIPS being recorded at
+   * signup, deliberately: a code shared before the programme was paused should still
+   * be attributable when it is switched back on, and dropping the relationship would
+   * destroy that history irrecoverably.
+   *
+   * Defaults to TRUE because the programme is live. A default of `false` would switch
+   * off a running promotion on the deploy that introduced the switch, which is a
+   * business decision and not a deployment side effect.
+   *
+   * Separate from `referral_auto_payout`, which is only about whether an earned
+   * reward waits for approval. This is about whether there is a promotion at all.
+   */
+  referral_enabled: boolean;
   // Anti-abuse: the referee must have a completed wallet credit of at least this
   // much before either side earns anything. Without a funding requirement a farm
   // of unfunded accounts collects cash.
@@ -117,6 +135,9 @@ const DEFAULTS: BankControlDefaults = {
   // OFF by default: money must never move without an operator opting in.
   referral_auto_payout: false,
   referral_funding_threshold_ngn: REFERRAL_FUNDING_THRESHOLD_NGN_DEFAULT,
+  // ON by default — see the note on the interface field. Turning a live promotion off
+  // is an operator decision, not something a deploy should do on their behalf.
+  referral_enabled: true,
 };
 
 /** Every valid control key, derived from DEFAULTS so the two can never drift. */
