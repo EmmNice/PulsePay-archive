@@ -13,6 +13,7 @@ import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
 import { NetworkLogo } from "@/components/brand/NetworkLogo";
+import { detectNetwork } from "@workspace/nigeria";
 
 const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
@@ -25,20 +26,7 @@ const NETWORKS = [
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
-// Nigerian network prefix detection
-function detectNetwork(phone: string): string | null {
-  const clean = phone.replace(/\D/g, "");
-  const p = clean.startsWith("0") ? clean.slice(0, 4) : "0" + clean.slice(0, 3);
-  const MTN = ["0803", "0806", "0813", "0816", "0703", "0706", "0903", "0906", "0913", "0916"];
-  const GLO = ["0805", "0807", "0815", "0905", "0915", "0705"];
-  const AIRTEL = ["0802", "0808", "0812", "0902", "0907", "0912", "0708"];
-  const T2 = ["0809", "0817", "0818", "0908", "0909"];
-  if (MTN.includes(p)) return "MTN";
-  if (GLO.includes(p)) return "Glo";
-  if (AIRTEL.includes(p)) return "Airtel";
-  if (T2.includes(p)) return "9mobile";
-  return null;
-}
+// detectNetwork: see @workspace/nigeria, imported below.
 
 type AirtimeStep = "network" | "details" | "review" | "processing" | "result";
 

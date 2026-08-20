@@ -48,19 +48,66 @@ import { recordProviderFailure } from "./providerDiag.js";
 export interface NormalisedDataPlan {
   /** The PROVIDER's product id. The only id that can complete a purchase. */
   planId: string;
-  /** e.g. "1GB", "500MB" — as the provider names it. */
+  /** e.g. "1GB", "500MB" — as the provider names it, in full. */
   size: string;
+  /**
+   * The size alone, for the big text on a tile: "135MB" out of
+   * "135MB (WhatsApp, Twitter, Facebook,TikTok, snapchat, Telegram,Instagram, Threads
+   * and GloTV)".
+   *
+   * The provider packs the whole marketing description into one field, and rendering
+   * it raw as a tile title produced eight-line cards a customer could not scan. The
+   * headline and the detail are split here rather than in each client so both show the
+   * same thing and neither has to parse provider prose.
+   */
+  headline: string;
+  /** Whatever the provider said beyond the size, or null. Rendered small, or on tap. */
+  detail: string | null;
   /** e.g. "30 Days", "1 Day". */
   validity: string;
+  /** Validity as a number of days, or null when the provider's wording is unparseable. */
+  days: number | null;
   /** Naira, as a number, derived from the provider's amount. */
   price: number;
-  /** Grouping for the UI: what kind of plan this is by duration. */
+  /** Coarse grouping, kept for compatibility. Prefer `bucket`. */
   cadence: DataPlanCadence;
+  /** The duration group a customer picks from. */
+  bucket: DataPlanBucketId;
   /** Provider's own label, kept for display when it says more than size alone. */
   label: string;
 }
 
 export type DataPlanCadence = "daily" | "weekly" | "monthly" | "extended";
+
+/**
+ * The duration groups a customer chooses between.
+ *
+ * Finer than `cadence` deliberately. `cadence` put every 1-, 2- and 3-day plan into a
+ * single "daily" bucket, so a screen built on it could not offer "1 day" and "2 days"
+ * as separate choices — and every plan for every duration was rendered at once, which
+ * is the long unreadable dump this replaces. A bank asks for the duration first and
+ * then shows what is available for it.
+ */
+export type DataPlanBucketId = "day1" | "day2_3" | "weekly" | "monthly" | "extended";
+
+export interface DataPlanBucket {
+  id: DataPlanBucketId;
+  /** The tab label. */
+  label: string;
+  /** Secondary text, so a customer knows what falls inside the group. */
+  hint: string;
+  /** How many plans are in it. Clients drop empty groups rather than showing dead tabs. */
+  count: number;
+}
+
+/** Display order and copy for the groups. Defined once, server-side, so clients agree. */
+const BUCKET_DEFS: readonly { id: DataPlanBucketId; label: string; hint: string }[] = [
+  { id: "day1", label: "1 day", hint: "24 hours" },
+  { id: "day2_3", label: "2–3 days", hint: "A couple of days" },
+  { id: "weekly", label: "Weekly", hint: "4 to 10 days" },
+  { id: "monthly", label: "Monthly", hint: "About a month" },
+  { id: "extended", label: "Longer", hint: "Over two months" },
+];
 
 export interface DataPlanCatalogue {
   /** False when the provider could not be asked; `plans` is then empty. */
@@ -69,9 +116,96 @@ export interface DataPlanCatalogue {
   reason?: string;
   network: string | null;
   plans: NormalisedDataPlan[];
+  /** Non-empty duration groups, in display order. */
+  buckets: DataPlanBucket[];
   /** Where these came from. Never anything but "provider" when available. */
   source: "provider";
   fetchedAt: string;
+}
+
+/**
+ * Validity prose → a number of days.
+ *
+ * The provider supplies no numeric duration, only strings, and in several shapes:
+ * "1 Day", "30 Days", "30days", "1 Month", "2 Weeks", "1 Year". A number is what a UI
+ * needs to group and sort, and re-parsing the prose in each client is how two clients
+ * end up disagreeing about what "weekly" means.
+ *
+ * Months are 30 days and years 365 — approximations, and safe ones: the value is used
+ * for grouping and ordering, never to tell a customer when their bundle expires. The
+ * provider's own `validity` string is what gets displayed.
+ */
+export function parseValidityDays(validity: string): number | null {
+  const v = String(validity ?? "").toLowerCase();
+
+  const years = v.match(/(\d+)\s*(?:year|yr|annual)/);
+  if (years) return Number(years[1]) * 365;
+
+  const months = v.match(/(\d+)\s*month/);
+  if (months) return Number(months[1]) * 30;
+  if (/\bmonthly\b/.test(v)) return 30;
+
+  const weeks = v.match(/(\d+)\s*week/);
+  if (weeks) return Number(weeks[1]) * 7;
+  if (/\bweek(ly)?\b/.test(v)) return 7;
+
+  const days = v.match(/(\d+)\s*day/);
+  if (days) return Number(days[1]);
+  if (/\b(24\s*h(ou)?rs?|daily)\b/.test(v)) return 1;
+
+  return null;
+}
+
+/**
+ * Which group a plan belongs in.
+ *
+ * A plan whose duration cannot be parsed goes to `monthly`, matching what
+ * `classifyCadence` already did with the same case: monthly is the commonest shape, so
+ * an unknown plan lands where a customer is most likely to be looking rather than in a
+ * group of oddities they will never open.
+ */
+export function bucketForDays(days: number | null): DataPlanBucketId {
+  if (days === null || !Number.isFinite(days)) return "monthly";
+  if (days <= 1) return "day1";
+  if (days <= 3) return "day2_3";
+  if (days <= 10) return "weekly";
+  if (days <= 62) return "monthly";
+  return "extended";
+}
+
+/**
+ * Split the provider's bundle name into a headline and the rest.
+ *
+ * "135MB (WhatsApp, Twitter, …)" → `{ headline: "135MB", detail: "WhatsApp, Twitter, …" }`.
+ * "1.5GB + 1GB YouTube Night" → `{ headline: "1.5GB", detail: "+ 1GB YouTube Night" }`.
+ * "6GB Weekly Plan" → `{ headline: "6GB", detail: "Weekly Plan" }`.
+ *
+ * Anything with no recognisable size is returned whole as the headline, because a
+ * guess that drops half of an unrecognised name is worse than a long title.
+ */
+export function splitBundleName(size: string): { headline: string; detail: string | null } {
+  const raw = String(size ?? "").trim();
+  if (!raw) return { headline: "Data", detail: null };
+
+  // The leading quantity: 500MB, 1GB, 1.5GB, 750 MB.
+  const match = raw.match(/^(\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb))\b/i);
+  if (!match) return { headline: raw, detail: null };
+
+  const headline = match[1]!.replace(/\s+/g, "").toUpperCase();
+  const rest = raw
+    .slice(match[0].length)
+    .replace(/^[\s(]+/, "")
+    .replace(/[\s)]+$/, "")
+    .trim();
+  return { headline, detail: rest || null };
+}
+
+/** Group the plans, dropping empty groups so no dead tab is offered. */
+export function bucketsFor(plans: NormalisedDataPlan[]): DataPlanBucket[] {
+  return BUCKET_DEFS.map((def) => ({
+    ...def,
+    count: plans.filter((p) => p.bucket === def.id).length,
+  })).filter((b) => b.count > 0);
 }
 
 /**
@@ -118,13 +252,19 @@ function normalise(raw: psbVas.DataPlan): NormalisedDataPlan | null {
 
   const size = String(raw.dataBundle ?? "").trim() || "Data";
   const validity = String(raw.validity ?? "").trim() || "—";
+  const days = parseValidityDays(validity);
+  const { headline, detail } = splitBundleName(size);
 
   return {
     planId,
     size,
+    headline,
+    detail,
     validity,
+    days,
     price,
     cadence: classifyCadence(validity),
+    bucket: bucketForDays(days),
     label: size,
   };
 }
@@ -152,16 +292,23 @@ export function resetDataPlanCache(): void {
   cache.clear();
 }
 
-/** Sort so the cheapest plan in each cadence comes first. */
+/**
+ * Sort by duration group, then cheapest first inside it.
+ *
+ * Ordered on `bucket` rather than `cadence` so the sequence matches the tabs the
+ * customer is choosing between — otherwise a 1-day and a 3-day plan interleave inside
+ * what the UI presents as two separate groups.
+ */
 function sortPlans(plans: NormalisedDataPlan[]): NormalisedDataPlan[] {
-  const order: Record<DataPlanCadence, number> = {
-    daily: 0,
-    weekly: 1,
-    monthly: 2,
-    extended: 3,
+  const order: Record<DataPlanBucketId, number> = {
+    day1: 0,
+    day2_3: 1,
+    weekly: 2,
+    monthly: 3,
+    extended: 4,
   };
   return [...plans].sort(
-    (a, b) => order[a.cadence] - order[b.cadence] || a.price - b.price,
+    (a, b) => order[a.bucket] - order[b.bucket] || a.price - b.price,
   );
 }
 
@@ -183,6 +330,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
         "The data bundle catalogue is provided by our telecoms partner, which is not configured on this deployment.",
       network: null,
       plans: [],
+      buckets: [],
     };
   }
 
@@ -198,7 +346,14 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   const cacheKey = network ?? `phone:${phone.slice(-4)}`;
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return { ...base, available: true, network, plans: cached.plans, fetchedAt: new Date(cached.fetchedAt).toISOString() };
+    return {
+      ...base,
+      available: true,
+      network,
+      plans: cached.plans,
+      buckets: bucketsFor(cached.plans),
+      fetchedAt: new Date(cached.fetchedAt).toISOString(),
+    };
   }
 
   try {
@@ -212,11 +367,12 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
         reason: "Our telecoms partner returned no data bundles for this number.",
         network,
         plans: [],
+        buckets: [],
       };
     }
 
     cache.set(cacheKey, { plans, fetchedAt: Date.now() });
-    return { ...base, available: true, network, plans };
+    return { ...base, available: true, network, plans, buckets: bucketsFor(plans) };
   } catch (err: any) {
     recordProviderFailure("psb-vas", "getDataPlans", err);
     return {
@@ -225,6 +381,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       reason: "We could not load data bundles just now. Please try again shortly.",
       network,
       plans: [],
+      buckets: [],
     };
   }
 }

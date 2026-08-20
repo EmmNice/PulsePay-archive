@@ -188,8 +188,16 @@ vi.mock("../psb-vas.js", () => ({
   },
 }));
 
-const { getDataPlanCatalogue, resolveDataPlan, classifyCadence, resetDataPlanCache } =
-  await import("../dataPlans.js");
+const {
+  bucketForDays,
+  bucketsFor,
+  classifyCadence,
+  getDataPlanCatalogue,
+  parseValidityDays,
+  resetDataPlanCache,
+  resolveDataPlan,
+  splitBundleName,
+} = await import("../dataPlans.js");
 
 beforeEach(() => {
   vasEnabled = true;
@@ -282,5 +290,142 @@ describe("purchase pricing is server-derived", () => {
     vasEnabled = false;
     const r = await resolveDataPlan("08031234567", "MTN-30D-10GB");
     expect("error" in r).toBe(true);
+  });
+});
+
+
+/**
+ * Duration groups and readable titles.
+ *
+ * The Buy Data screen rendered every plan for every duration at once, titled with the
+ * provider's raw bundle field — so a Glo tile read "135MB (WhatsApp, Twitter,
+ * Facebook,TikTok, snapchat, Telegram,Instagram, Threads and GloTV)" wrapped over eight
+ * lines in a card a third of the screen wide. And `cadence` could not fix the grouping:
+ * it puts 1-, 2- and 3-day plans in one "daily" bucket, so "1 day" and "2 days" could
+ * not be offered as separate choices.
+ *
+ * Both are decided here rather than in each client, so the phone and the browser show
+ * the same groups with the same names and neither has to parse provider prose.
+ */
+describe("validity as a number of days", () => {
+  it("reads the shapes the provider actually sends", () => {
+    expect(parseValidityDays("1 Day")).toBe(1);
+    expect(parseValidityDays("2 days")).toBe(2);
+    expect(parseValidityDays("7 Days")).toBe(7);
+    expect(parseValidityDays("30days")).toBe(30);
+    expect(parseValidityDays("1 Month")).toBe(30);
+    expect(parseValidityDays("2 Months")).toBe(60);
+    expect(parseValidityDays("1 Week")).toBe(7);
+    expect(parseValidityDays("2 Weeks")).toBe(14);
+    expect(parseValidityDays("1 Year")).toBe(365);
+  });
+
+  it("reads bare adjectives", () => {
+    expect(parseValidityDays("Weekly")).toBe(7);
+    expect(parseValidityDays("Monthly")).toBe(30);
+    expect(parseValidityDays("Daily")).toBe(1);
+    expect(parseValidityDays("24 hours")).toBe(1);
+  });
+
+  it("returns null rather than a made-up number", () => {
+    // A wrong duration would sort a plan into the wrong group and mislabel it.
+    expect(parseValidityDays("")).toBeNull();
+    expect(parseValidityDays("unlimited")).toBeNull();
+    expect(parseValidityDays("—")).toBeNull();
+  });
+});
+
+describe("the duration group a plan belongs to", () => {
+  it("separates one day from two or three, which cadence could not", () => {
+    expect(bucketForDays(1)).toBe("day1");
+    expect(bucketForDays(2)).toBe("day2_3");
+    expect(bucketForDays(3)).toBe("day2_3");
+    // All three of those are a single "daily" under the old classification.
+    expect(classifyCadence("1 Day")).toBe(classifyCadence("3 Days"));
+  });
+
+  it("groups the rest the way a customer thinks about them", () => {
+    expect(bucketForDays(7)).toBe("weekly");
+    expect(bucketForDays(10)).toBe("weekly");
+    expect(bucketForDays(30)).toBe("monthly");
+    expect(bucketForDays(60)).toBe("monthly");
+    expect(bucketForDays(90)).toBe("extended");
+    expect(bucketForDays(365)).toBe("extended");
+  });
+
+  it("puts an unparseable duration where customers are looking anyway", () => {
+    expect(bucketForDays(null)).toBe("monthly");
+    expect(bucketForDays(Number.NaN)).toBe("monthly");
+  });
+});
+
+describe("splitting the provider's bundle name", () => {
+  it("pulls the size out of a marketing description", () => {
+    const long = "135MB (WhatsApp, Twitter, Facebook,TikTok, snapchat, Telegram,Instagram, Threads and GloTV)";
+    expect(splitBundleName(long)).toEqual({
+      headline: "135MB",
+      detail: "WhatsApp, Twitter, Facebook,TikTok, snapchat, Telegram,Instagram, Threads and GloTV",
+    });
+  });
+
+  it("handles the bundled-extras shape", () => {
+    expect(splitBundleName("1.5GB + 1GB YouTube Night + 100MB YouTube Music")).toEqual({
+      headline: "1.5GB",
+      detail: "+ 1GB YouTube Night + 100MB YouTube Music",
+    });
+    expect(splitBundleName("6GB Weekly Plan")).toEqual({ headline: "6GB", detail: "Weekly Plan" });
+  });
+
+  it("leaves a plain size alone", () => {
+    expect(splitBundleName("1GB")).toEqual({ headline: "1GB", detail: null });
+    expect(splitBundleName("750 MB")).toEqual({ headline: "750MB", detail: null });
+  });
+
+  it("returns an unrecognised name whole rather than truncating it", () => {
+    // Dropping half of a name we do not understand is worse than a long title.
+    expect(splitBundleName("Unlimited Weekend")).toEqual({ headline: "Unlimited Weekend", detail: null });
+    expect(splitBundleName("")).toEqual({ headline: "Data", detail: null });
+  });
+});
+
+describe("the catalogue carries its own groups", () => {
+  it("labels each plan with a group and a headline", async () => {
+    const catalogue = await getDataPlanCatalogue("08031234567");
+    const oneDay = catalogue.plans.find((p) => p.planId === "MTN-1D-1GB")!;
+    expect(oneDay.days).toBe(1);
+    expect(oneDay.bucket).toBe("day1");
+    expect(oneDay.headline).toBe("1GB");
+  });
+
+  it("returns only the groups that have plans, in display order", async () => {
+    const catalogue = await getDataPlanCatalogue("08031234567");
+    // The fixture is 1 day, 7 days, 30 days, 90 days — so no "2–3 days" group.
+    expect(catalogue.buckets.map((b) => b.id)).toEqual(["day1", "weekly", "monthly", "extended"]);
+    expect(catalogue.buckets.map((b) => b.label)).toEqual(["1 day", "Weekly", "Monthly", "Longer"]);
+    for (const bucket of catalogue.buckets) expect(bucket.count).toBeGreaterThan(0);
+  });
+
+  it("offers no empty group, so there is no dead tab", () => {
+    expect(bucketsFor([])).toEqual([]);
+  });
+
+  it("orders plans by group and then by price", async () => {
+    plansResponse = [
+      { productId: "b", amount: "1000", dataBundle: "2GB", validity: "30 Days" },
+      { productId: "a", amount: "200", dataBundle: "200MB", validity: "1 Day" },
+      { productId: "c", amount: "500", dataBundle: "500MB", validity: "30 Days" },
+    ];
+    resetDataPlanCache();
+    const catalogue = await getDataPlanCatalogue("08031234567");
+    expect(catalogue.plans.map((p) => p.planId)).toEqual(["a", "c", "b"]);
+  });
+
+  it("still reports groups when the catalogue is unavailable", async () => {
+    vasEnabled = false;
+    resetDataPlanCache();
+    const catalogue = await getDataPlanCatalogue("08031234567");
+    expect(catalogue.available).toBe(false);
+    // Present and empty rather than undefined: a client must not have to guard for it.
+    expect(catalogue.buckets).toEqual([]);
   });
 });

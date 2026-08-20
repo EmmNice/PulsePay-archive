@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
 import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
@@ -13,6 +13,7 @@ import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
 import { NetworkLogo } from "@/components/brand/NetworkLogo";
+import { detectNetwork } from "@workspace/nigeria";
 
 const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
@@ -23,19 +24,15 @@ const NETWORKS = [
   { id: "9mobile", label: "T2", color: "#FF6B00", bg: "#FFF0E6" },
 ];
 
-function detectNetwork(phone: string): string | null {
-  const clean = phone.replace(/\D/g, "");
-  const p = clean.startsWith("0") ? clean.slice(0, 4) : "0" + clean.slice(0, 3);
-  const MTN = ["0803", "0806", "0813", "0816", "0703", "0706", "0903", "0906", "0913", "0916"];
-  const GLO = ["0805", "0807", "0815", "0905", "0915", "0705"];
-  const AIRTEL = ["0802", "0808", "0812", "0902", "0907", "0912", "0708"];
-  const T2 = ["0809", "0817", "0818", "0908", "0909"];
-  if (MTN.includes(p)) return "MTN";
-  if (GLO.includes(p)) return "Glo";
-  if (AIRTEL.includes(p)) return "Airtel";
-  if (T2.includes(p)) return "9mobile";
-  return null;
-}
+/*
+ * `detectNetwork` now comes from @workspace/nigeria.
+ *
+ * This file and Airtime.tsx each carried a byte-identical copy of the table, and both
+ * were missing MTN's 0810 and 0814, Glo's 0811 and several Airtel ranges — so customers
+ * on those prefixes got no detection at all. The mobile app had no copy whatsoever,
+ * which is what produced the chip/plan mismatch reported there. One table, one set of
+ * tests, three consumers.
+ */
 
 /**
  * The catalogue comes from the provider, per phone number.
@@ -52,10 +49,23 @@ function detectNetwork(phone: string): string | null {
 interface LivePlan {
   planId: string;
   size: string;
+  /** The size alone — "135MB" — for the tile title. */
+  headline: string;
+  /** The provider's extra wording, if any. */
+  detail: string | null;
   validity: string;
+  days: number | null;
   price: number;
   cadence: "daily" | "weekly" | "monthly" | "extended";
+  bucket: string;
   label: string;
+}
+
+interface PlanBucket {
+  id: string;
+  label: string;
+  hint: string;
+  count: number;
 }
 
 interface PlanCatalogue {
@@ -63,15 +73,19 @@ interface PlanCatalogue {
   reason?: string;
   network: string | null;
   plans: LivePlan[];
+  /** Duration groups, ordered, empties already removed. Server-supplied. */
+  buckets?: PlanBucket[];
 }
 
-/** Order and labels for the daily / weekly / monthly grouping. */
-const CADENCE_SECTIONS: { key: LivePlan["cadence"]; label: string; hint: string }[] = [
-  { key: "daily", label: "Daily", hint: "Up to 3 days" },
-  { key: "weekly", label: "Weekly", hint: "Up to 10 days" },
-  { key: "monthly", label: "Monthly", hint: "About a month" },
-  { key: "extended", label: "Extended", hint: "Longer plans" },
-];
+/*
+ * The groups are no longer defined here.
+ *
+ * They were a client-side `CADENCE_SECTIONS` constant, duplicated in the mobile app, and
+ * built on `cadence` — which lumps 1-, 2- and 3-day plans into one "daily" bucket, so
+ * "1 day" and "2 days" could not be offered separately. They also rendered all at once,
+ * which on a Glo catalogue is several screens of tiles. The server now supplies the
+ * groups (`catalogue.buckets`), so both clients show the same names in the same order.
+ */
 
 type DataStep = "network" | "details" | "review" | "processing" | "result";
 
@@ -88,6 +102,8 @@ export default function DataTopup() {
   const [selectedNetwork, setSelectedNetwork] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedPlan, setSelectedPlan] = useState("");
+  /** Which duration group is open. Set from the catalogue's own groups. */
+  const [bucketId, setBucketId] = useState<string | null>(null);
 
   // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
@@ -115,9 +131,16 @@ export default function DataTopup() {
   const chosenPlan = plans.find((p: LivePlan) => p.planId === selectedPlan);
   const insufficient = chosenPlan ? chosenPlan.price > balance : false;
 
-  const sections = CADENCE_SECTIONS
-    .map(section => ({ ...section, items: plans.filter((p: LivePlan) => p.cadence === section.key) }))
-    .filter(section => section.items.length > 0);
+  const buckets = catalogue?.buckets ?? [];
+  /** Default to the first group, and follow the catalogue when the number changes. */
+  useEffect(() => {
+    if (!buckets.length) {
+      if (bucketId !== null) setBucketId(null);
+      return;
+    }
+    if (!bucketId || !buckets.some(b => b.id === bucketId)) setBucketId(buckets[0]!.id);
+  }, [buckets, bucketId]);
+  const visiblePlans = plans.filter((p: LivePlan) => p.bucket === bucketId);
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -368,40 +391,63 @@ export default function DataTopup() {
                 </div>
               )}
 
+              {/* Duration first, then the plans for it — the same order as the app. */}
               {phoneReady && !plansLoading && catalogue?.available && (
-                <div className="space-y-4">
-                  {sections.map(section => (
-                    <div key={section.key}>
-                      <div className="flex items-baseline gap-2 mb-2">
-                        <p className="text-sm font-bold text-foreground">{section.label}</p>
-                        <span className="text-micro text-muted-foreground">{section.hint}</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2.5">
-                        {section.items.map((plan: LivePlan) => (
-                          <button
-                            key={plan.planId}
-                            type="button"
-                            onClick={() => setSelectedPlan(plan.planId)}
-                            className={`min-h-[44px] p-3.5 rounded-2xl border-2 text-left transition-all active:scale-95 ${
-                              selectedPlan === plan.planId
-                                ? "border-primary bg-primary/5 shadow-md"
-                                : "border-border/50 bg-card hover:border-primary/30"
-                            }`}
-                          >
-                            <p className="text-base font-black text-foreground">{plan.size}</p>
-                            <p className="text-micro text-muted-foreground mt-0.5">{plan.validity}</p>
-                            <p
-                              className={`text-sm font-bold mt-2 ${
-                                selectedPlan === plan.planId ? "text-primary" : "text-foreground"
-                              }`}
-                            >
-                              ₦{plan.price.toLocaleString()}
-                            </p>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-2" role="tablist" aria-label="Plan duration">
+                    {buckets.map(b => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={b.id === bucketId}
+                        onClick={() => {
+                          setBucketId(b.id);
+                          setSelectedPlan("");
+                        }}
+                        className={`h-9 px-3 rounded-full border text-xs font-semibold transition-colors ${
+                          b.id === bucketId
+                            ? "border-primary bg-primary/5 text-primary"
+                            : "border-border bg-card text-muted-foreground hover:bg-muted"
+                        }`}
+                      >
+                        {b.label}
+                        <span className="ml-1.5 font-normal opacity-70">{b.count}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    {visiblePlans.map((plan: LivePlan) => (
+                      <button
+                        key={plan.planId}
+                        type="button"
+                        onClick={() => setSelectedPlan(plan.planId)}
+                        className={`w-full min-h-[44px] p-3.5 rounded-2xl border-2 text-left transition-all active:scale-[0.99] flex items-center gap-3 ${
+                          selectedPlan === plan.planId
+                            ? "border-primary bg-primary/5 shadow-md"
+                            : "border-border/50 bg-card hover:border-primary/30"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-base font-black text-foreground">{plan.headline}</span>
+                          {plan.detail && (
+                            <span className="block text-micro text-muted-foreground mt-0.5 line-clamp-2">
+                              {plan.detail}
+                            </span>
+                          )}
+                          <span className="block text-micro text-muted-foreground mt-0.5">{plan.validity}</span>
+                        </span>
+                        <span
+                          className={`shrink-0 text-sm font-bold ${
+                            selectedPlan === plan.planId ? "text-primary" : "text-foreground"
+                          }`}
+                        >
+                          ₦{plan.price.toLocaleString()}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

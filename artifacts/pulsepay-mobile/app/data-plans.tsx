@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -18,6 +18,7 @@ import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -54,10 +55,23 @@ const NETWORKS = [
 interface LivePlan {
   planId: string;
   size: string;
+  /** The size on its own — "135MB" — for the tile title. */
+  headline: string;
+  /** Whatever the provider said beyond the size, shown small. */
+  detail: string | null;
   validity: string;
+  days: number | null;
   price: number;
   cadence: 'daily' | 'weekly' | 'monthly' | 'extended';
+  bucket: string;
   label: string;
+}
+
+interface PlanBucket {
+  id: string;
+  label: string;
+  hint: string;
+  count: number;
 }
 
 interface PlanCatalogue {
@@ -65,21 +79,29 @@ interface PlanCatalogue {
   reason?: string;
   network: string | null;
   plans: LivePlan[];
+  /** Duration groups, in display order, empty ones already removed by the server. */
+  buckets?: PlanBucket[];
 }
-
-const CADENCE_SECTIONS: { key: LivePlan['cadence']; label: string; hint: string }[] = [
-  { key: 'daily', label: 'Daily', hint: 'Up to 3 days' },
-  { key: 'weekly', label: 'Weekly', hint: 'Up to 10 days' },
-  { key: 'monthly', label: 'Monthly', hint: 'About a month' },
-  { key: 'extended', label: 'Extended', hint: 'Longer plans' },
-];
 
 export default function DataPlansScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [network, setNetwork] = useState('MTN');
+  /*
+   * No default network.
+   *
+   * It used to be `'MTN'`, and that default was the bug: the chip said MTN while the
+   * plan list header said "GLO · live prices" for the same number, because the plans
+   * came from the provider's lookup on the typed line and the chip came from nowhere.
+   * The chip is what gets posted and forwarded to the telecoms partner, so it is not a
+   * cosmetic mismatch — it buys on the wrong network's product key.
+   *
+   * `null` until we know: detected from the number as it is typed, then corrected by
+   * the provider's own answer, which is the only source that knows about ported lines.
+   */
+  const [network, setNetwork] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [planId, setPlanId] = useState('');
+  const [bucketId, setBucketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -99,18 +121,52 @@ export default function DataPlansScreen() {
 
   const plans = catalogueQ.data?.available ? catalogueQ.data.plans : [];
   const chosenPlan = plans.find((p) => p.planId === planId);
+  const buckets = catalogueQ.data?.buckets ?? [];
 
-  const sections = useMemo(
-    () =>
-      CADENCE_SECTIONS.map((section) => ({
-        ...section,
-        items: plans.filter((p) => p.cadence === section.key),
-      })).filter((section) => section.items.length > 0),
-    [plans],
+  /*
+   * The provider's answer wins.
+   *
+   * `getPhoneNetwork` on the server asks the telco, so it is right about a ported
+   * number and a prefix table never can be. When it disagrees with what we guessed
+   * while the customer was typing, the chip moves — silently, because the customer did
+   * not choose the guess and does not need to be told it was replaced.
+   */
+  const providerNetwork = normaliseNetworkName(catalogueQ.data?.network);
+  useEffect(() => {
+    if (providerNetwork && providerNetwork !== network) {
+      setNetwork(providerNetwork);
+      setPlanId('');
+    }
+  }, [providerNetwork, network]);
+
+  /** Default to the first group with plans, and follow the catalogue when it changes. */
+  useEffect(() => {
+    if (!buckets.length) {
+      if (bucketId !== null) setBucketId(null);
+      return;
+    }
+    if (!bucketId || !buckets.some((b) => b.id === bucketId)) {
+      setBucketId(buckets[0]!.id);
+    }
+  }, [buckets, bucketId]);
+
+  const visiblePlans = useMemo(
+    () => plans.filter((p) => p.bucket === bucketId),
+    [plans, bucketId],
   );
+
+  /** Detect from the prefix as the customer types, so the chip is right immediately. */
+  const handlePhoneChange = (text: string) => {
+    const cleaned = text.replace(/\D/g, '').slice(0, 11);
+    setPhoneNumber(cleaned);
+    setPlanId('');
+    const detected = detectNetwork(cleaned);
+    if (detected) setNetwork(detected);
+  };
 
   const handleBuy = async () => {
     if (!phoneNumber || digits.length < 11) { setError('Enter a valid phone number'); return; }
+    if (!network) { setError('Choose the network for this number'); return; }
     if (!planId) { setError('Select a data plan'); return; }
     setError('');
     setLoading(true);
@@ -166,6 +222,8 @@ export default function DataPlansScreen() {
                 key={n.id}
                 style={[styles.networkBtn, { borderColor: network === n.id ? n.color : colors.border, backgroundColor: network === n.id ? `${n.color}18` : colors.card, borderRadius: colors.radius }]}
                 onPress={() => { setNetwork(n.id); setPlanId(''); }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: network === n.id }}
               >
                 <View style={[styles.networkDot, { backgroundColor: n.color }]} />
                 <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
@@ -178,17 +236,22 @@ export default function DataPlansScreen() {
           label="Phone number"
           placeholder="08012345678"
           value={phoneNumber}
-          onChangeText={(t) => { setPhoneNumber(t.replace(/\D/g, '').slice(0, 11)); setPlanId(''); }}
+          onChangeText={handlePhoneChange}
           keyboardType="phone-pad"
           leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
         />
 
         <View style={{ gap: 8 }}>
           <View style={styles.plansHeader}>
-            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Select Plan</Text>
-            {catalogueQ.data?.network && (
+            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>How long do you need?</Text>
+            {/*
+              The network as the PROVIDER reports it, labelled as confirmation rather
+              than as a second opinion. Previously this read "GLO · live prices" beside a
+              chip that said MTN, with nothing reconciling the two.
+            */}
+            {providerNetwork && (
               <Text style={[styles.plansHint, { color: colors.mutedForeground }]}>
-                {catalogueQ.data.network} · live prices
+                {networkLabel(providerNetwork as any)} · live prices
               </Text>
             )}
           </View>
@@ -223,29 +286,97 @@ export default function DataPlansScreen() {
             </View>
           )}
 
+          {/*
+            Duration first, then the plans for it.
+            
+            Every plan for every duration used to be rendered at once, in three-across
+            tiles titled with the provider's raw bundle field — so a Glo tile read
+            "135MB (WhatsApp, Twitter, Facebook,TikTok, snapchat, …)" over eight lines
+            and the page went on for screens. A customer knows how long they want
+            before they know how many gigabytes, which is how every bank does it.
+            
+            The groups come from the server (`catalogue.buckets`), already ordered and
+            with empty ones removed, so the phone and the browser cannot disagree about
+            what "Weekly" means.
+          */}
           {phoneReady && !catalogueQ.isLoading && catalogueQ.data?.available && (
-            <View style={{ gap: 16 }}>
-              {sections.map((section) => (
-                <View key={section.key} style={{ gap: 8 }}>
-                  <View style={styles.sectionRow}>
-                    <Text style={[styles.cadenceLabel, { color: colors.foreground }]}>{section.label}</Text>
-                    <Text style={[styles.plansHint, { color: colors.mutedForeground }]}>{section.hint}</Text>
-                  </View>
-                  <View style={styles.plansGrid}>
-                    {section.items.map((p) => (
-                      <TouchableOpacity
-                        key={p.planId}
-                        style={[styles.planCard, { borderColor: planId === p.planId ? colors.primary : colors.border, backgroundColor: planId === p.planId ? `${colors.primary}10` : colors.card, borderRadius: colors.radius }]}
-                        onPress={() => setPlanId(p.planId)}
+            <View style={{ gap: 14 }}>
+              <View style={styles.durationRow}>
+                {buckets.map((b) => {
+                  const active = b.id === bucketId;
+                  return (
+                    <TouchableOpacity
+                      key={b.id}
+                      onPress={() => { setBucketId(b.id); setPlanId(''); }}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.durationChip,
+                        {
+                          borderColor: active ? colors.primary : colors.border,
+                          backgroundColor: active ? `${colors.primary}14` : colors.card,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.durationChipText,
+                          { color: active ? colors.primary : colors.foreground },
+                        ]}
                       >
-                        <Text style={[styles.planLabel, { color: planId === p.planId ? colors.primary : colors.foreground }]}>{p.size}</Text>
-                        <Text style={[styles.planDesc, { color: colors.mutedForeground }]}>{p.validity}</Text>
-                        <Text style={[styles.planAmount, { color: planId === p.planId ? colors.primary : colors.foreground }]}>₦{p.price.toLocaleString()}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </View>
-              ))}
+                        {b.label}
+                      </Text>
+                      <Text style={[styles.durationChipCount, { color: colors.mutedForeground }]}>
+                        {b.count}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ gap: 10 }}>
+                {visiblePlans.map((p) => {
+                  const selected = planId === p.planId;
+                  return (
+                    <TouchableOpacity
+                      key={p.planId}
+                      style={[
+                        styles.planRow,
+                        {
+                          borderColor: selected ? colors.primary : colors.border,
+                          backgroundColor: selected ? `${colors.primary}10` : colors.card,
+                          borderRadius: colors.radius,
+                        },
+                      ]}
+                      onPress={() => setPlanId(p.planId)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={[styles.planLabel, { color: selected ? colors.primary : colors.foreground }]}>
+                          {p.headline}
+                        </Text>
+                        {/*
+                          The provider's extra wording, capped at two lines. Kept
+                          because for some bundles it is the whole product ("+ 1GB
+                          YouTube Night"), truncated because for others it is a list of
+                          nine apps.
+                        */}
+                        {p.detail ? (
+                          <Text style={[styles.planDesc, { color: colors.mutedForeground }]} numberOfLines={2}>
+                            {p.detail}
+                          </Text>
+                        ) : null}
+                        <Text style={[styles.planValidity, { color: colors.mutedForeground }]}>{p.validity}</Text>
+                      </View>
+                      <Text style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}>
+                        ₦{p.price.toLocaleString()}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
           )}
         </View>
@@ -280,12 +411,36 @@ const styles = StyleSheet.create({
   plansHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
   plansHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
   sectionRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  cadenceLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
-  plansGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  planCard: { width: '30%', padding: 12, borderWidth: 1.5, alignItems: 'center', gap: 4 },
-  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 16 },
-  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
-  planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  durationRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  durationChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    height: 36,
+    borderWidth: 1.5,
+    borderRadius: 999,
+  },
+  durationChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  durationChipCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  /*
+   * A full-width row per plan, not a third-width tile.
+   *
+   * The tiles were 30% wide with the provider's whole bundle description as the title,
+   * which is what produced the eight-line cards. A row gives the name somewhere to go
+   * and puts the price where a customer compares it — on the right, aligned down the list.
+   */
+  planRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderWidth: 1.5,
+  },
+  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 16 },
+  planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
+  planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   notice: { padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, borderRadius: 14 },
   noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },

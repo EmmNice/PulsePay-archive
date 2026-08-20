@@ -75,3 +75,23 @@ export function formatNigerianAddress(parts: {
     .filter(Boolean)
     .join(", ");
 }
+
+
+/*
+ * Mobile numbers.
+ *
+ * Same reason the state/LGA data lives here: it is Nigeria-specific reference data
+ * that the web app, the mobile app and the server all need, and the alternative is
+ * the copy-per-page arrangement this replaced (two duplicated prefix tables on web,
+ * none at all on mobile).
+ */
+export {
+  KNOWN_PREFIXES,
+  NETWORK_IDS,
+  detectNetwork,
+  isCompleteNigerianMsisdn,
+  localPrefix,
+  networkLabel,
+  normaliseNetworkName,
+  type NetworkId,
+} from "./phone.js";

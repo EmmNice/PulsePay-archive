@@ -16,6 +16,7 @@ import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { detectNetwork } from '@workspace/nigeria';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -38,15 +39,32 @@ const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 export default function AirtimeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [network, setNetwork] = useState('MTN');
+  /*
+   * No default network — it used to be `'MTN'`.
+   *
+   * Airtime is worse than data for this: the chip is the ONLY network signal the server
+   * gets (it becomes the provider product key directly), and there is no catalogue
+   * lookup to contradict it. A customer who typed a Glo number and did not notice the
+   * chip bought MTN airtime. Detected from the prefix as they type instead, and left
+   * null when the prefix is unknown so the choice is visibly theirs to make.
+   */
+  const [network, setNetwork] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
+  const handlePhoneChange = (text: string) => {
+    const cleaned = text.replace(/\D/g, '').slice(0, 11);
+    setPhoneNumber(cleaned);
+    const detected = detectNetwork(cleaned);
+    if (detected) setNetwork(detected);
+  };
+
   const handleBuy = async () => {
     if (!phoneNumber.trim() || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
+    if (!network) { setError('Choose the network for this number'); return; }
     const amt = parseFloat(amount);
     if (!amt || amt < 50) { setError('Minimum amount is ₦50'); return; }
     setError('');
@@ -124,10 +142,20 @@ export default function AirtimeScreen() {
           label="Phone number"
           placeholder="08012345678"
           value={phoneNumber}
-          onChangeText={(t) => setPhoneNumber(t.replace(/\D/g, '').slice(0, 11))}
+          onChangeText={handlePhoneChange}
           keyboardType="phone-pad"
           leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
         />
+        {/*
+          Say when we could not tell, rather than leaving a silently unselected row.
+          An unrecognised prefix is a real case — a new allocation, or a landline typed
+          by mistake — and the customer can still choose.
+        */}
+        {phoneNumber.length >= 4 && !network && (
+          <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+            We could not tell which network this number is on. Please choose it above.
+          </Text>
+        )}
 
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Amount</Text>
@@ -182,6 +210,7 @@ const styles = StyleSheet.create({
   quickBtn: { paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1 },
   quickText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, color: 'red' },
+  hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: -8 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
