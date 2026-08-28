@@ -816,15 +816,21 @@ app.use("/api/", generalApiLimiter);
    * intentionally non-interactive while pending), capped at Tier 1, no virtual card,
    * and invisible to staff. This is that missing exit.
    *
-   * 15 minutes, and `runOnBoot: false`.
+   * HOURLY, and `runOnBoot: false`.
    *
-   * The interval is long because the webhook is the fast path and this only cleans
-   * up after it; each candidate costs a billable provider call against the same rate
-   * limit live transfers use. Not on boot because a deploy should not open with a
-   * burst of provider traffic before the process is serving requests — and a KYC
-   * review that has been open for ten minutes is not urgent to the quarter-hour.
+   * The interval is set from 9PSB's stated production approval window of 24 to 48
+   * hours. It was 15 minutes, chosen before that was known, which meant every pending
+   * customer was asked about roughly 100 to 200 times before their review could
+   * plausibly have concluded — each one a billable provider call sharing the rate limit
+   * with live transfers and name enquiries. Hourly cuts that fourfold and loses
+   * nothing: this job exists to catch a LOST webhook, and detecting one within the hour
+   * is far inside a two-day SLA.
+   *
+   * Not on boot, because a deploy should not open with a burst of provider traffic
+   * before the process is serving requests — and a review measured in days is not
+   * urgent to the hour.
    */
-  scheduleCronJob("kyc-upgrade-reconcile", 15 * 60_000, async () => {
+  scheduleCronJob("kyc-upgrade-reconcile", 60 * 60_000, async () => {
     await reconcilePendingUpgrades();
   }, false);
 

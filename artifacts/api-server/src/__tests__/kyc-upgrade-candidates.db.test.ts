@@ -143,9 +143,11 @@ describe("the shipped query selects exactly who it should", () => {
         VALUES ('stuck', 1, 'PENDING', now() - interval '20 days');
       INSERT INTO virtual_accounts VALUES ('1000000001', 'stuck');
 
-      -- Submitted a minute ago: the webhook has not had its chance yet.
+      -- Submitted 5 minutes ago. 9PSB retry a webhook 5 times, so the delivery
+      -- sequence may still be in progress; polling now would spend a billable call to
+      -- learn something already on its way.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
-        VALUES ('fresh', 1, 'PENDING', now() - interval '1 minute');
+        VALUES ('fresh', 1, 'PENDING', now() - interval '5 minutes');
       INSERT INTO virtual_accounts VALUES ('1000000002', 'fresh');
 
       -- Already resolved by the webhook.
@@ -210,8 +212,10 @@ describe("the ordering and the cap are real, not intended", () => {
     // `sql`… ASC NULLS FIRST`` is a raw fragment — this is the only way to know it
     // orders rather than throws.
     await client.exec(`
+      -- Just past the 30-minute grace period, which is set to outlast 9PSB's five
+      -- webhook retry attempts rather than race them.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
-        VALUES ('recent', 1, 'PENDING', now() - interval '11 minutes');
+        VALUES ('recent', 1, 'PENDING', now() - interval '40 minutes');
       INSERT INTO virtual_accounts VALUES ('2000000001', 'recent');
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
         VALUES ('ancient', 1, 'PENDING', now() - interval '90 days');
@@ -294,10 +298,15 @@ describe("a real pass writes the telemetry it claims to", () => {
     });
   });
 
-  it("does not alert on a review that is only days old", async () => {
+  it("does not alert inside 9PSB's stated 24-48 hour approval window", async () => {
+    /*
+     * 2 days, deliberately not 3. The threshold is 72 hours, so a 3-day fixture sits
+     * exactly on the boundary and would pass or fail on scheduling jitter — a flaky
+     * test that looks like a threshold bug.
+     */
     await client.exec(`
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
-        VALUES ('recent', 1, 'PENDING', now() - interval '3 days');
+        VALUES ('recent', 1, 'PENDING', now() - interval '2 days');
       INSERT INTO virtual_accounts VALUES ('5000000002', 'recent');
     `);
     await pass("Pending");
