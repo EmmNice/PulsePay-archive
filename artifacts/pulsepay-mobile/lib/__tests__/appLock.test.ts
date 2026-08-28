@@ -28,6 +28,8 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LOCK_MODE,
   LOCK_MODES,
+  TRANSIENT_ABSENCE_GRACE_MS,
+  effectiveBackgroundDelayFor,
   isLockMode,
   lockDelayFor,
   shouldLockAfterBackground,
@@ -36,17 +38,78 @@ import {
 describe("lock timing", () => {
   const NOW = 1_700_000_000_000;
 
-  it("locks immediately by default", () => {
-    // A banking app returning from the background is exactly when a shoulder-surfer
-    // or whoever picked up the handset gets a free look.
-    expect(DEFAULT_LOCK_MODE).toBe("immediately");
-    expect(lockDelayFor("immediately")).toBe(0);
+  it("defaults to one minute, not to locking the moment the screen blanks", () => {
+    /*
+     * This was `immediately`, and `immediately` is what generated "the app logs me
+     * out if the screen goes blank or I enter another place". A screen timeout, an
+     * incoming call and glancing at a text message are all background transitions,
+     * and every one of them was met with a password prompt.
+     *
+     * One minute still locks an abandoned handset long before anyone reads
+     * anything. `immediately` is still offered to customers who want it.
+     */
+    expect(DEFAULT_LOCK_MODE).toBe("1min");
+    expect(LOCK_MODES).toContain("immediately");
   });
 
-  it("locks as soon as the app has been backgrounded at all in immediate mode", () => {
+  it("does not lock on an absence too short to be a departure", () => {
+    /*
+     * The Android hole. `TRANSIENT_INACTIVE_GRACE_MS` guards the `inactive` state,
+     * but React Native documents `inactive` as iOS-only — Android goes straight
+     * from `active` to `background`. So on Android every screenshot, notification
+     * shade, permission dialog and screen blink was recorded as a departure and
+     * locked the app on return, and Android is what we ship as the APK.
+     *
+     * The floor is applied on RETURN rather than by delaying the write, because the
+     * write has to happen at once or a kill-and-relaunch could shed the lock.
+     */
+    expect(lockDelayFor("immediately")).toBe(0); // the raw setting is unchanged
+    expect(effectiveBackgroundDelayFor("immediately")).toBe(TRANSIENT_ABSENCE_GRACE_MS);
+
+    // A screenshot, or the screen blinking off and back on.
     expect(
       shouldLockAfterBackground({ mode: "immediately", backgroundedAt: NOW - 1, now: NOW }),
+    ).toBe(false);
+    expect(
+      shouldLockAfterBackground({
+        mode: "immediately",
+        backgroundedAt: NOW - (TRANSIENT_ABSENCE_GRACE_MS - 1),
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  it("still locks in immediate mode once the absence is real", () => {
+    // The mode has to keep meaning something: past the grace, it locks at once.
+    expect(
+      shouldLockAfterBackground({
+        mode: "immediately",
+        backgroundedAt: NOW - TRANSIENT_ABSENCE_GRACE_MS,
+        now: NOW,
+      }),
     ).toBe(true);
+    expect(
+      shouldLockAfterBackground({ mode: "immediately", backgroundedAt: NOW - 30_000, now: NOW }),
+    ).toBe(true);
+  });
+
+  it("leaves every timed mode exactly as it was — the floor only touches `immediately`", () => {
+    for (const mode of LOCK_MODES) {
+      if (mode === "never" || mode === "immediately") continue;
+      expect(effectiveBackgroundDelayFor(mode), mode).toBe(lockDelayFor(mode));
+    }
+  });
+
+  it("keeps `never` meaning never, floor or no floor", () => {
+    expect(effectiveBackgroundDelayFor("never")).toBeNull();
+  });
+
+  it("the grace is too short to read a balance in", () => {
+    // The argument for forgiving an absence at all: the app has to be foregrounded,
+    // interrupted and re-foregrounded inside the window, with the customer's own
+    // session on screen throughout.
+    expect(TRANSIENT_ABSENCE_GRACE_MS).toBeLessThanOrEqual(3_000);
+    expect(TRANSIENT_ABSENCE_GRACE_MS).toBeGreaterThan(0);
   });
 
   it("waits for the configured delay in a timed mode", () => {
@@ -409,12 +472,46 @@ describe('the gate reacts to the setting, and offers biometrics', () => {
     expect(src).not.toContain('}, 15_000);');
   });
 
-  it('offers biometric unlock when the hardware can do it', () => {
-    // Not solely when the `biometricPreferred` switch is on: that is what produced
-    // the password-only lock screen.
+  it('offers biometric unlock only when the customer enabled it AND the device can', () => {
+    /*
+     * This assertion used to require `biometricAvailable || biometricEnabled`, and
+     * that `||` was a bug the test was holding in place: it made the button appear,
+     * and work, purely because the handset had a fingerprint enrolled — including
+     * for a customer who had deliberately left biometric unlock switched off. On a
+     * shared or family phone that is somebody else's finger opening an account whose
+     * owner asked for password-only.
+     *
+     * Availability is still consulted, so we do not offer a button that cannot work
+     * on hardware with nothing enrolled. Both conditions, not either.
+     */
     const src = gate();
     expect(src).toContain('checkBiometricAvailability');
-    expect(src).toContain('biometricAvailable || biometricEnabled');
+    expect(src).toContain('biometricEnabled && biometricAvailable');
+    /*
+     * Stripped of comments before the negative assertion, because the comment above
+     * the JSX quotes the old condition in order to explain it — and an assertion
+     * about what the code DOES must not be broken by what a comment SAYS.
+     */
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    expect(code).not.toContain('biometricAvailable || biometricEnabled');
+  });
+
+  it('drops the backgrounded record when it decides NOT to lock', () => {
+    /*
+     * Otherwise the gate fails OPEN on the next cold start: a timestamp left over
+     * from a two-second glance is still inside a 5-minute delay an hour later, so an
+     * app killed in the foreground and relaunched would read it as "recently active"
+     * and skip the lock entirely.
+     */
+    const src = gate();
+    const evaluate = src.slice(
+      src.indexOf('const evaluateLock'),
+      src.indexOf('* Evaluate once auth has resolved'),
+    );
+    expect(evaluate).toContain('clearBackgroundedAt');
+    // And returning counts as activity, or the idle timer could fire on its next
+    // tick using a timestamp from before the departure.
+    expect(evaluate).toContain('lastActivity.current = Date.now()');
   });
 
   it('still offers the password, which is the only path on hardware without biometrics', () => {

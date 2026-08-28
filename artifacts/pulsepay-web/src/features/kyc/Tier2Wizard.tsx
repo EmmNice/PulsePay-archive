@@ -5,6 +5,8 @@ import { Check, Loader2, ShieldCheck, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DateInput } from "@/components/DateInput";
+import { ID_EXPIRY_DATE_RULE, ID_ISSUE_DATE_RULE } from "@workspace/date-input";
 import {
   Select,
   SelectContent,
@@ -166,7 +168,7 @@ export function Tier2Wizard({
       const missing = (e as { data?: { missing?: unknown } })?.data?.missing;
       if (Array.isArray(missing) && missing.length) {
         setSubmitError(
-          `Our banking partner still needs: ${missing.join(", ")}. Please check the earlier steps.`,
+          `We still need: ${missing.join(", ")}. Please check the earlier steps.`,
         );
         // Stay on `residence` — it carries the submit button and the summary, so the
         // customer reads the missing list next to the thing it is about.
@@ -260,7 +262,7 @@ export function Tier2Wizard({
         <div className="space-y-4">
           <StepIntro
             title="Your ID"
-            body="Enter the details, then photograph both sides. Our banking partner accepts a NIN, driver's licence, voter's card or international passport."
+            body="Enter the details, then photograph both sides. We accept a NIN, driver's licence, voter's card or international passport."
           />
           <Field label="Document type" error={err("idType")}>
             <Select
@@ -300,22 +302,22 @@ export function Tier2Wizard({
           </Field>
 
           <Field label="Issue date" error={err("idIssueDate")}>
-            <Input
-              type="date"
+            <DateInput
               className="h-11"
+              rule={ID_ISSUE_DATE_RULE}
               value={draft.idIssueDate}
-              onChange={(e) => set("idIssueDate", e.target.value)}
+              onChange={(iso) => set("idIssueDate", iso)}
               data-testid="input-id-issue-date"
             />
           </Field>
 
           {requiresExpiry(draft.idType) && (
             <Field label="Expiry date" error={err("idExpiryDate")}>
-              <Input
-                type="date"
+              <DateInput
                 className="h-11"
+                rule={ID_EXPIRY_DATE_RULE}
                 value={draft.idExpiryDate}
-                onChange={(e) => set("idExpiryDate", e.target.value)}
+                onChange={(iso) => set("idExpiryDate", iso)}
                 data-testid="input-id-expiry-date"
               />
             </Field>
@@ -544,7 +546,7 @@ export function Tier2Wizard({
             <ShieldCheck className="h-4 w-4 shrink-0 text-primary/70" />
             <span>
               The name on your ID must match the name on your BVN. Your documents are encrypted in
-              transit and sent only to our licensed banking partner.
+              transit and handled only for verifying your identity.
             </span>
           </div>
         </div>
@@ -571,7 +573,7 @@ export function Tier2Wizard({
               </>
             ) : (
               <>
-                <ShieldCheck className="mr-2 h-4 w-4" /> Submit to our banking partner
+                <ShieldCheck className="mr-2 h-4 w-4" /> Submit for verification
               </>
             )}
           </Button>

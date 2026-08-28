@@ -20,6 +20,7 @@ import { useThemePreference, type ThemePreference } from '@/context/ThemeContext
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
 import {
+  DEFAULT_LOCK_MODE,
   LOCK_MODES,
   LOCK_MODE_LABELS,
   checkBiometricAvailability,
@@ -54,7 +55,13 @@ export default function SettingsScreen() {
   const [biometricToggling, setBiometricToggling] = useState(false);
   const [push, setPush] = useState<PushState | null>(null);
   const [pushToggling, setPushToggling] = useState(false);
-  const [lockMode, setLockMode] = useState<LockMode>('immediately');
+  /*
+   * Seeded from the shared default rather than a hardcoded 'immediately', which was
+   * a second place the default lived: change it in lockPolicy.ts and this screen
+   * would still tick "Immediately" for the moment before `readLockMode` resolves,
+   * showing the customer a setting the gate was not using.
+   */
+  const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
   /*
    * Quick sign-in enrolment, read from the SERVER.
    *

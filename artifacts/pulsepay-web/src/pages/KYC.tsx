@@ -10,6 +10,8 @@ import { apiRequest, API_BASE, ApiError } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { toUserMessage } from "@/lib/errors";
 import { Tier2Wizard } from "@/features/kyc/Tier2Wizard";
+import { DateInput } from "@/components/DateInput";
+import { DATE_OF_BIRTH_RULE } from "@workspace/date-input";
 import { tier2MilestoneState } from "@workspace/kyc-tier2";
 import {
   ShieldCheck, CheckCircle2, Loader2, Clock,
@@ -329,7 +331,7 @@ export default function KYC() {
             <>
               <h2 className="text-xl font-bold mb-1">Verification in progress</h2>
               <p className="text-sm text-muted-foreground mb-6">
-                Our banking partner is finishing your BVN check. Your details are securely saved, so you can leave this page and return without starting over.
+                We're finishing your BVN check. Your details are securely saved, so you can leave this page and return without starting over.
               </p>
 
               <div className="space-y-4" data-testid="kyc-recovery-panel">
@@ -422,7 +424,7 @@ export default function KYC() {
                   <div className="flex items-center gap-2 py-2.5 px-3 rounded-xl bg-warning-surface border border-warning/30 text-xs text-muted-foreground">
                     <ShieldCheck className="w-4 h-4 shrink-0 text-warning" />
                     <span>
-                      Sandbox: our banking partner sends the code to the test record's own phone
+                      Test mode: the code is sent to the number on the test record
                       {maskedPhone ? <> ({maskedPhone})</> : null}, so use the fixed test code{" "}
                       <strong className="text-foreground">{sandboxOtp}</strong>. The session expires after 15 minutes.
                     </span>
@@ -485,7 +487,7 @@ export default function KYC() {
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Date of Birth</Label>
-                  <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} className="h-11" data-testid="input-dob" />
+                  <DateInput value={dob} onChange={setDob} rule={DATE_OF_BIRTH_RULE} className="h-11" data-testid="input-dob" />
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Phone Number</Label>
@@ -570,7 +572,7 @@ export default function KYC() {
               description:
                 message ??
                 (pending
-                  ? "Our banking partner is reviewing your documents. We'll update your tier as soon as it completes."
+                  ? "We're reviewing your documents. We'll update your tier as soon as it completes."
                   : "Tier 2 is now active."),
             });
             setView("checklist");
@@ -725,7 +727,7 @@ export default function KYC() {
             label="NIN Verification"
             sub={
               tier2State === "pending"
-                ? "Under review by our banking partner"
+                ? "Under review"
                 : tier2State === "rejected"
                   ? kycStatus?.kycRejectionReason || "Not approved — please resubmit"
                   : "National Identification Number"

@@ -255,7 +255,7 @@ export default function Dashboard() {
   const accountNumber = virtualAccount?.accountNumber;
   // The provider's own bank name is the customer's actual bank and is shown as
   // given; only the placeholder for a record we do not have yet is generic.
-  const bankName = virtualAccount?.bankName || "Partner Bank";
+  const bankName = virtualAccount?.bankName || "PulsePay";
 
   function copyAccount() {
     if (!accountNumber) return;

@@ -15,6 +15,13 @@ import { SelfieCapture } from '@/components/SelfieCapture';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { toUserMessage } from '@/lib/errors';
 import {
+  DATE_INPUT_MAX_LENGTH,
+  DATE_INPUT_PLACEHOLDER,
+  DATE_OF_BIRTH_RULE,
+  formatDateInput,
+  parseDateInput,
+} from '@/lib/dateInput';
+import {
   hasExpired,
   isExpiredOtpSession,
   isRetryableOtpError,
@@ -206,8 +213,15 @@ export default function BvnScreen() {
       setFormError('Your BVN is 11 digits.');
       return;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
-      setFormError('Enter your date of birth as YYYY-MM-DD.');
+    /*
+     * The date is typed as YYYY/MM/DD and converted here, so the guard checks the
+     * PARSE rather than a shape. The old regex only proved the string looked like a
+     * date — `9999-99-99` passed it — and it also asked the customer for a format
+     * nobody in Nigeria writes.
+     */
+    const parsedDob = parseDateInput(dob, DATE_OF_BIRTH_RULE);
+    if (!parsedDob.ok) {
+      setFormError(parsedDob.error);
       return;
     }
     if (phone.replace(/\D/g, '').length < 11) {
@@ -226,12 +240,14 @@ export default function BvnScreen() {
       number.
     */
     if (!gender) {
-      setFormError('Select your gender — our banking partner needs it to open your account.');
+      // First person. The customer is opening an account with PulsePay; whose API
+      // requires the field is our problem, not theirs. See no-vendor-names-in-ui.test.ts.
+      setFormError('Select your gender — we need it to open your account.');
       return;
     }
     tier1.mutate({
       bvn: cleanBvn,
-      dateOfBirth: dob,
+      dateOfBirth: parsedDob.iso,
       phone: phone.trim(),
       ...(gender ? { gender } : {}),
       ...(selfie ? { image: selfie } : {}),
@@ -283,13 +299,18 @@ export default function BvnScreen() {
               maxLength={11}
             />
 
+            {/*
+              Typed, with the slashes inserted as the digits arrive — see
+              `@workspace/date-input`. `number-pad` because the separators are not
+              the customer's job.
+            */}
             <FormInput
               label="Date of birth"
-              placeholder="YYYY-MM-DD"
+              placeholder={DATE_INPUT_PLACEHOLDER}
               value={dob}
-              onChangeText={setDob}
-              keyboardType="numbers-and-punctuation"
-              maxLength={10}
+              onChangeText={(t) => setDob(formatDateInput(t))}
+              keyboardType="number-pad"
+              maxLength={DATE_INPUT_MAX_LENGTH}
             />
 
             <FormInput

@@ -414,15 +414,22 @@ export function validateTier2Step(
       errors.idNumber = 'Enter the number exactly as printed on the document';
     }
 
+    /*
+     * These messages must NOT name a format. The draft stores ISO, but that is an
+     * internal wire detail — both clients now ask the customer for YYYY/MM/DD via
+     * `@workspace/date-input`, so telling them to "enter it as YYYY-MM-DD" would
+     * describe a field that does not exist. The date fields render the precise
+     * reason from `parseDateInput` anyway; this is the fallback for an empty field.
+     */
     if (!isIsoDate(draft.idIssueDate)) {
-      errors.idIssueDate = 'Enter the issue date as YYYY-MM-DD';
+      errors.idIssueDate = 'Enter the issue date on your document';
     } else if (draft.idIssueDate > today) {
       errors.idIssueDate = 'The issue date cannot be in the future';
     }
 
     if (requiresExpiry(draft.idType)) {
       if (!isIsoDate(draft.idExpiryDate)) {
-        errors.idExpiryDate = 'Enter the expiry date as YYYY-MM-DD';
+        errors.idExpiryDate = 'Enter the expiry date on your document';
       } else if (draft.idExpiryDate <= today) {
         errors.idExpiryDate = 'This document has expired — use a valid one';
       }

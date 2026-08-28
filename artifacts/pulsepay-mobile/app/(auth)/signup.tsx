@@ -15,6 +15,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Logo } from '@/components/Logo';
+import { LaunchEmergence } from '@/components/LaunchEmergence';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { toUserMessage } from '@/lib/errors';
@@ -138,13 +139,14 @@ export default function SignupScreen() {
           <Feather name="arrow-left" size={22} color={colors.foreground} />
         </TouchableOpacity>
 
-        <View style={styles.header}>
+        {/* Settles in as the launch reveal lifts — see components/LaunchEmergence.tsx. */}
+        <LaunchEmergence style={styles.header}>
           <Logo size="sm" />
           <Text style={[styles.title, { color: colors.foreground }]}>Create account</Text>
           <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
             Join Nigeria's modern digital wallet
           </Text>
-        </View>
+        </LaunchEmergence>
 
         <View style={styles.form}>
           <View style={styles.row}>

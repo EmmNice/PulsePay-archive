@@ -237,7 +237,7 @@ describe('the mobile screen renders the three steps', () => {
 
   it('shows the summary above the submit button rather than on its own screen', () => {
     const summaryAt = screen.indexOf('<SubmitSummary');
-    const submitAt = screen.indexOf("title=\"Submit to our banking partner\"");
+    const submitAt = screen.indexOf("title=\"Submit for verification\"");
     expect(summaryAt).toBeGreaterThan(-1);
     expect(summaryAt).toBeLessThan(submitAt);
   });

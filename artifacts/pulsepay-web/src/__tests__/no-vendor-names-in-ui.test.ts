@@ -45,6 +45,43 @@ const TREES = [
 const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave"];
 
 /**
+ * Round two: not naming the vendor is not enough.
+ *
+ * The first pass replaced "9PSB" with "our licensed banking partner", which is
+ * still a third party standing between us and the customer — and it read that way
+ * on screen: "Submit to our banking partner", "Our banking partner is reviewing
+ * your documents", "Our banking partner still needs: …". A customer filling in a
+ * KYC form is dealing with PulsePay, and every one of those sentences told them
+ * their documents and their wait belong to somebody else.
+ *
+ * So the euphemisms are banned too. Copy speaks in the first person: "We're
+ * reviewing your documents", "Submit for verification", "We still need: …".
+ *
+ * Also banned: internal build-state jargon ("Sandbox:") in customer prose. A
+ * customer should never read our deployment vocabulary.
+ *
+ * Comments are exempt for the same reason they are exempt from VENDORS — the
+ * engineering fact that a specific partner imposes a specific limit is why the
+ * code exists, and `renderedText` strips comments before matching.
+ *
+ * The one intentional exception is the Terms page, which is where a disclosure
+ * about licensed partner institutions belongs, and Services.tsx's one-line
+ * regulatory footer. Both are excluded by path below.
+ */
+const THIRD_PARTY_EUPHEMISMS = [
+  "banking partner",
+  "partner bank",
+  "our provider",
+  "our partner",
+  "third party",
+  "third-party",
+  "Sandbox:",
+];
+
+/** Disclosure belongs here, so these files are exempt from the phrase sweep. */
+const DISCLOSURE_FILES = ["Terms.tsx", "Privacy.tsx", "Services.tsx"];
+
+/**
  * Screens only an administrator can reach, where naming the provider is REQUIRED.
  *
  * This rule protects customers from being shown vendors they have no relationship with
@@ -114,6 +151,42 @@ describe.each(TREES)("$app: $root", ({ root }) => {
       .filter((f) => pattern.test(renderedText(f)));
     expect(offenders.map((f) => f.slice(f.indexOf("artifacts")))).toEqual([]);
   });
+
+  it.each(THIRD_PARTY_EUPHEMISMS)(
+    "does not hand the customer off to a %s in rendered copy",
+    (phrase) => {
+      const pattern = new RegExp(phrase.replace(/\s+/g, "\\s+"), "i");
+      const offenders = files
+        .filter((f) => !DISCLOSURE_FILES.some((d) => f.endsWith(d)))
+        .filter((f) => pattern.test(renderedText(f)));
+      expect(offenders.map((f) => f.slice(f.indexOf("artifacts")))).toEqual([]);
+    },
+  );
+});
+
+describe("customer-facing KYC copy speaks as PulsePay", () => {
+  /*
+   * The positive half of the phrase sweep. Deleting a sentence satisfies "no
+   * euphemism" just as well as rewriting it, and these sentences carry the
+   * meaning the customer needs: who is holding their documents (us), that the
+   * documents are protected, and what to press.
+   */
+  const cases: Array<[string, string[]]> = [
+    [
+      join(WEB_SRC, "features", "kyc", "Tier2Wizard.tsx"),
+      ["We still need:", "We accept a NIN", "Submit for verification", "encrypted in"],
+    ],
+    [
+      join(MOBILE, "app", "kyc", "identity.tsx"),
+      ["We still need:", "We accept a NIN", "Submit for verification", "encrypted in"],
+    ],
+    [join(WEB_SRC, "pages", "KYC.tsx"), ["We're finishing your BVN check", "We're reviewing your documents"]],
+  ];
+
+  it.each(cases)("%s", (file, phrases) => {
+    const source = readFileSync(file, "utf8");
+    for (const phrase of phrases) expect(source).toContain(phrase);
+  });
 });
 
 describe("the admin-only exemption cannot leak to customers", () => {
@@ -164,14 +237,14 @@ describe("the replacements are actually in place", () => {
     expect(addFunds).toContain("Instant funding — all Nigerian cards accepted");
   });
 
-  it("a missing bank name falls back to a generic label, not a vendor", () => {
+  it("a missing bank name falls back to our own brand, not a vendor or a 'partner'", () => {
     for (const [dir, file] of [
       ["features/onboarding", "AccountState.tsx"],
       ["pages", "Dashboard.tsx"],
       ["pages", "FundWallet.tsx"],
     ] as const) {
       const source = readFileSync(join(WEB_SRC, dir, file), "utf8");
-      expect(source).toContain('|| "Partner Bank"');
+      expect(source).toContain('|| "PulsePay"');
     }
   });
 

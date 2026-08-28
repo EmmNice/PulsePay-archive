@@ -14,13 +14,33 @@ export const LOCK_MODES = ["immediately", "1min", "3min", "5min", "15min", "30mi
 export type LockMode = (typeof LOCK_MODES)[number];
 
 /**
- * Locking immediately is the default.
+ * One minute is the default.
  *
- * A banking app returning from the background is the moment a shoulder-surfer, or
- * whoever picked the handset up, gets a free look at somebody's balance. The web
- * app defaults the same way.
+ * ## Why this is no longer `immediately`
+ *
+ * It was `immediately`, on the reasoning that returning from the background is when
+ * a shoulder-surfer gets a free look at a balance. That reasoning is sound for a
+ * handset somebody else picked up, and wrong for what actually happens all day:
+ * the screen blanks on its timeout, a call comes in, the customer checks the amount
+ * in a text message and comes straight back. Every one of those is a background
+ * transition, and `immediately` met each with a password prompt.
+ *
+ * Reported as the app "logging me out if the screen goes blank or I enter another
+ * place". Not a logout — the session was intact and this gate is only a privacy
+ * overlay — but from the customer's side an app that demands a password every time
+ * the screen times out is indistinguishable from one that signed them out, and it
+ * is the kind of friction that stops somebody using an app to pay for things.
+ *
+ * One minute still locks an abandoned handset well before anybody has read
+ * anything, and `immediately` remains available for customers who want it. The
+ * grace window below covers the sub-second case for that mode too.
+ *
+ * The web app deliberately still defaults to `immediately`, and that divergence is
+ * intentional rather than an oversight: a browser tab has no screen-blank problem to
+ * speak of, and a desktop left logged in in a shared office is a worse exposure than
+ * a phone in somebody's pocket. Do not "align" these without that argument changing.
  */
-export const DEFAULT_LOCK_MODE: LockMode = "immediately";
+export const DEFAULT_LOCK_MODE: LockMode = "1min";
 
 const MODE_DELAY_MS: Record<LockMode, number | null> = {
   immediately: 0,
@@ -148,6 +168,51 @@ export function lockDelayFor(mode: LockMode): number | null {
 }
 
 /**
+ * The floor under every background delay — a real absence this short is not leaving.
+ *
+ * ## Why the `inactive` fuse was not enough
+ *
+ * `TRANSIENT_INACTIVE_GRACE_MS` above guards the `inactive` state, and it works —
+ * on iOS. React Native documents `inactive` as **iOS only**; Android transitions
+ * straight from `active` to `background` and never reports `inactive` at all.
+ *
+ * So on Android none of that machinery ever ran. Every screenshot, notification
+ * shade, permission dialog, camera hand-off and screen blank went directly to
+ * `background`, was recorded as a departure, and locked the app on return. The
+ * comment above describing screenshots as harmless was true only on one of the two
+ * platforms we ship, and the reports came from the Android build.
+ *
+ * ## Why a floor rather than a second fuse
+ *
+ * A fuse on `background` cannot work: `background` on Android really can mean the
+ * process is about to be frozen, and deferring the write risks never making it. The
+ * timestamp must be written at once so a kill-and-relaunch still locks.
+ *
+ * So the record is always written, and the decision on RETURN forgives an absence
+ * shorter than this. That keeps the fail-closed property — a missing timestamp still
+ * locks, and so does a relaunch — while making a blink of a departure a non-event on
+ * both platforms.
+ *
+ * Two seconds cannot be used to read anything: the app has to be foregrounded,
+ * screenshotted or shade-peeked, and re-foregrounded inside it, and the screen is
+ * showing the customer's own session the whole time. It is the same argument the
+ * `inactive` fuse already makes, applied where Android can actually see it.
+ */
+export const TRANSIENT_ABSENCE_GRACE_MS = 2_000;
+
+/**
+ * The background delay actually enforced, with the transient-absence floor applied.
+ *
+ * `never` stays null. Every timed mode is already far above the floor, so this only
+ * changes `immediately`, which is exactly the mode that was locking on a screenshot.
+ */
+export function effectiveBackgroundDelayFor(mode: LockMode): number | null {
+  const delay = lockDelayFor(mode);
+  if (delay === null) return null;
+  return Math.max(delay, TRANSIENT_ABSENCE_GRACE_MS);
+}
+
+/**
  * Should the app be locked, given when it went into the background?
  *
  * `backgroundedAt` comes from persisted storage, not from an in-memory timer — a
@@ -159,7 +224,9 @@ export function shouldLockAfterBackground(input: {
   backgroundedAt: number | null;
   now: number;
 }): boolean {
-  const delay = lockDelayFor(input.mode);
+  // The FLOORED delay — see effectiveBackgroundDelayFor. A sub-two-second absence
+  // is a screenshot or a screen blink, not the customer leaving.
+  const delay = effectiveBackgroundDelayFor(input.mode);
   if (delay === null) return false;
   /*
    * No record of being backgrounded. That is a fresh launch, or a store that was
