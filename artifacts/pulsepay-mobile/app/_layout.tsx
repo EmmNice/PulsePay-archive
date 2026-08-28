@@ -81,7 +81,11 @@ function RootLayoutNav() {
       <Stack.Screen name="support" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="subscriptions" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="subscription-detail" options={{ headerShown: false, presentation: 'modal' }} />
-      <Stack.Screen name="money-ai" options={{ headerShown: false, presentation: 'modal' }} />
+      {/*
+        Fin is no longer registered here. It moved from a modal at `/money-ai` to a tab at
+        `(tabs)/fin`, so the tab navigator owns it now. Leaving a Stack.Screen behind would
+        register a second, competing route of the same name.
+      */}
       <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="account" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />

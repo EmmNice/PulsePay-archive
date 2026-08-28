@@ -72,31 +72,142 @@ export function PulseAssistMark({
   );
 }
 
-export function FinMark({ size = 24, className, title, strokeWidth = 1.75 }: MarkProps) {
+/**
+ * Below this pixel size the ascending bars are dropped — see FIN_MARK_GEOMETRY.
+ *
+ * Not a second logo. At tab size the bars are 2 units wide on a 24 grid, so they land on
+ * under two device pixels and read as a smudge in the corner rather than as data. A mark
+ * that sheds detail as it shrinks is ordinary practice; one that keeps illegible detail is
+ * just blurry.
+ */
+export const DETAIL_MIN_SIZE = 28;
+
+/**
+ * The Fin mark's geometry, as data.
+ *
+ * Mirrored in artifacts/pulsepay-mobile/components/brand/FinMark.tsx, which React Native
+ * cannot import from here. `finMarkGeometry.test.ts` on the mobile side compares the two
+ * by value, so a divergence fails a test rather than shipping two different Fins.
+ */
+export const FIN_MARK_GEOMETRY = {
+  containerFill: { x: 1.6, y: 1.6, size: 20.8, rx: 6.2 },
+  containerLine: { x: 2.7, y: 2.7, size: 18.6, rx: 5.6, strokeWidth: 1.9 },
+  stem: "M6.9 6.0h2.7v12.0H6.9z",
+  armTop: "M9.6 6.0h6.8l-2.5 2.8H9.6z",
+  armMid: "M9.6 10.8h4.6l-2.4 2.7H9.6z",
+  bars: [
+    { x: 15.0, y: 14.4, width: 2.1, height: 3.7, rx: 0.6 },
+    { x: 17.9, y: 11.9, width: 2.1, height: 6.2, rx: 0.6 },
+  ],
+} as const;
+
+/**
+ * Fin's mark: a rounded container holding an F and a rising chart.
+ *
+ * ## Why this replaced the previous stroke drawing
+ *
+ * It used to be an outlined rounded square with three tick columns and a pulse line. That
+ * was fine at 28px in a page header, which was the only place it appeared. Fin now owns a
+ * tab, so the mark has to hold together at 22px — and rasterised at 22px, the three
+ * columns merged into one grey smudge.
+ *
+ * Three candidates were drawn, rasterised at true size and magnified to see what a phone
+ * actually draws. The container won on legibility, and it also reads as a *logo* rather
+ * than as another utility icon, which is the point: Fin is a product, not a menu entry.
+ *
+ * `line` and `fill` are the outline/solid pair platform tab bars already use. Both draw
+ * the same F from the same numbers, so the two states cannot drift into two logos.
+ */
+export function FinMark({
+  /**
+   * The rendered pixel size.
+   *
+   * This governs the `width`/`height` attributes AND whether the ascending bars are drawn,
+   * so a caller that sizes the mark with a Tailwind class must pass a matching `size` — an
+   * `h-5 w-5` with the default `size` of 24 would draw bars at 20px, which is precisely the
+   * illegible case DETAIL_MIN_SIZE exists to avoid. `finMarkSizing.test.ts` checks the call
+   * sites agree.
+   */
+  size = 24,
+  className,
+  title,
+  variant = "line",
+  /**
+   * The colour the knocked-out F takes in the `fill` state — whatever the mark sits on.
+   * Defaults to the page background token rather than white, because "white" is wrong on
+   * every dark surface and this is the one prop that can render the mark illegible.
+   */
+  knockout = "hsl(var(--background))",
+}: MarkProps & { variant?: "line" | "fill"; knockout?: string }) {
+  const g = FIN_MARK_GEOMETRY;
+  const solid = variant === "fill";
+  const withBars = size >= DETAIL_MIN_SIZE;
+
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      stroke="currentColor"
-      strokeWidth={strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
       className={className}
       role={title ? "img" : undefined}
       aria-hidden={title ? undefined : true}
       aria-label={title}
     >
       {title ? <title>{title}</title> : null}
-      {/* Rounded container, shared with the PulsePay mark's silhouette. */}
-      <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5" />
-      {/* Three ascending columns: money measured over time. */}
-      <path d="M8 15.5v-2.25" />
-      <path d="M12 15.5v-4.5" />
-      <path d="M16 15.5V8.5" />
-      {/* The pulse line rising through the columns, tying it to the brand. */}
-      <path d="M7 11.25 10.5 8.75l3 2.25L17.25 6.5" opacity="0.9" />
+      {solid ? (
+        <rect
+          x={g.containerFill.x}
+          y={g.containerFill.y}
+          width={g.containerFill.size}
+          height={g.containerFill.size}
+          rx={g.containerFill.rx}
+          fill="currentColor"
+        />
+      ) : (
+        <rect
+          x={g.containerLine.x}
+          y={g.containerLine.y}
+          width={g.containerLine.size}
+          height={g.containerLine.size}
+          rx={g.containerLine.rx}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={g.containerLine.strokeWidth}
+        />
+      )}
+      <g fill={solid ? knockout : "currentColor"}>
+        <path d={g.stem} />
+        <path d={g.armTop} />
+        <path d={g.armMid} />
+        {withBars
+          ? g.bars.map((b, i) => (
+              <rect key={i} x={b.x} y={b.y} width={b.width} height={b.height} rx={b.rx} />
+            ))
+          : null}
+      </g>
     </svg>
   );
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Tab-bar wrappers                                                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Fin's tab icon.
+ *
+ * The bottom bar renders `<tab.icon className="h-5 w-5" />` and can pass nothing else, so
+ * the two states are two components rather than a prop. Both hard-code `size={20}` to match
+ * the `h-5 w-5` the bar applies, which is what keeps the bars from being drawn at a size
+ * they cannot survive.
+ */
+export function FinTabMark({ className }: { className?: string }) {
+  return <FinMark className={className} size={20} variant="line" />;
+}
+
+/** The selected state — the solid pair of FinTabMark. See NavItem.activeIcon. */
+export function FinTabMarkActive({ className }: { className?: string }) {
+  return <FinMark className={className} size={20} variant="fill" />;
 }

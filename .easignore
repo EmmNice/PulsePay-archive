@@ -120,3 +120,10 @@ docs/
 
 # The static mockup sandbox — a separate artifact, not a dependency of the app.
 artifacts/mockup-sandbox/
+
+
+# Local statement previews. Mirrors .gitignore — this file REPLACES it for the build
+# archive, so a rule that is not here does not apply, and `easignore.test.ts` fails when
+# the two drift. Both are rendered artefacts of `preview:statement`, regenerated on demand.
+artifacts/api-server/statement-preview.pdf
+.preview/

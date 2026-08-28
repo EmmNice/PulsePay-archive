@@ -34,6 +34,7 @@ import {
   type TrendTone,
 } from '@/lib/aiLogic';
 import type { Wallet } from '@/lib/types';
+import { FinMark } from '@/components/brand/FinMark';
 
 const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
 const CONVERSATIONS_KEY = ['ai', 'fin', 'conversations'] as const;
@@ -50,7 +51,7 @@ function timeLabel(ts: number): string {
 
 export default function MoneyAIScreen() {
   const colors = useColors();
-  const { headerTopPad, bottomPad } = useScreenLayout();
+  const { headerTopPad, tabBarHeight } = useScreenLayout();
   const { user } = useAuth();
   const qc = useQueryClient();
 
@@ -162,15 +163,17 @@ export default function MoneyAIScreen() {
       {/* Header */}
       <View style={[styles.header, { paddingTop: headerTopPad, borderBottomColor: colors.border }]}>
         <View style={styles.headerRow}>
-          <TouchableOpacity
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
-            hitSlop={10}
-            accessibilityLabel="Go back"
-          >
-            <Feather name="chevron-left" size={24} color={colors.foreground} />
-          </TouchableOpacity>
+          {/*
+            No back chevron. Fin was a modal pushed on top of another screen, so a way out
+            was essential; it is a tab now, and a back arrow on a tab either does nothing or
+            throws the customer onto whichever screen happens to be underneath. The tab bar
+            is the way out.
+
+            The mark replaces a generic `zap` glyph — Fin has its own logo now, and the
+            lightning bolt was the placeholder that stood in for one.
+          */}
           <View style={[styles.finMark, { backgroundColor: `${colors.primary}18` }]}>
-            <Feather name="zap" size={16} color={colors.primary} />
+            <FinMark size={18} color={colors.primary} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.finTitle, { color: colors.foreground }]}>Fin</Text>
@@ -270,8 +273,16 @@ export default function MoneyAIScreen() {
           }
         />
 
-        {/* Composer */}
-        <View style={[styles.composer, { borderTopColor: colors.border, paddingBottom: bottomPad + 8 }]}>
+        {/*
+          Composer.
+
+          `tabBarHeight`, not `bottomPad`. As a modal there was no tab bar below this and
+          clearing the home indicator was enough. As a tab there is one, it is absolutely
+          positioned so it overlays content, and `bottomPad` would have left the text input
+          underneath it — the single most important control on the screen, permanently
+          covered. `tabBarHeight` already includes the bottom inset.
+        */}
+        <View style={[styles.composer, { borderTopColor: colors.border, paddingBottom: tabBarHeight + 8 }]}>
           <TextInput
             value={input}
             onChangeText={setInput}

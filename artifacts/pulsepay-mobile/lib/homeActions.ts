@@ -104,7 +104,13 @@ export interface ServiceRow {
  */
 export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'list', label: 'Transactions', route: '/transactions' },
-  { icon: 'cpu', label: 'Ask Fin (Money AI)', route: '/money-ai' },
+  /*
+   * `Ask Fin (Money AI)` used to be here. Fin now has its own tab in the bottom bar, so
+   * a row here would be the exact duplication this list was trimmed to remove — and by
+   * the rule already applied to Airtime, Data, Electricity and Cable TV above, a
+   * destination that is one tap away from every screen does not also belong in a menu.
+   * The parenthetical "(Money AI)" is gone with it: the product is called Fin.
+   */
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   { icon: 'help-circle', label: 'Help & support', route: '/support' },
 ];

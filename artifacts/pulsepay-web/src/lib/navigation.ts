@@ -21,7 +21,7 @@ import {
   Wifi,
   Zap,
 } from "lucide-react";
-import { PulseAssistMark } from "@/components/brand/AssistMark";
+import { FinTabMark, FinTabMarkActive, PulseAssistMark } from "@/components/brand/AssistMark";
 
 /**
  * PulsePay information architecture — single source of truth.
@@ -38,7 +38,7 @@ import { PulseAssistMark } from "@/components/brand/AssistMark";
  *
  *   Home      balance, primary actions, recent activity, alerts
  *   Money     where the money went — cash flow, spending, full history
- *   Pay       moving money: send and add
+ *   Fin       the financial assistant: ask, plan, decide
  *   Cards     virtual card management
  *   Services  bills and top-ups, saving, scheduled, support, legal
  *
@@ -47,6 +47,16 @@ import { PulseAssistMark } from "@/components/brand/AssistMark";
  * the same destination, and account settings existed twice. "More" is gone.
  * Every destination below appears exactly once. If you are about to add a row
  * to two groups, the answer is that it belongs to one of them.
+ *
+ * ## Why Fin took Pay's slot
+ *
+ * Pay was a hub with exactly two rows, "Send money" and "Add money", and both are
+ * already buttons on the balance card on Home. So a fifth of the tab bar was being
+ * spent on a menu to reach two things that were never more than one tap away.
+ *
+ * Fin is the reverse: the only part of the product that can answer "where is my money
+ * going", and it was reachable only from a link on the Money page. The Pay hub is still
+ * at /payments, linked from Money, and its two destinations remain on Home.
  */
 
 export type NavItem = {
@@ -55,6 +65,16 @@ export type NavItem = {
   /** Short supporting line shown on hub pages. Omitted in the tab bar. */
   description?: string;
   icon: LucideIcon | ComponentType<{ className?: string }>;
+  /**
+   * Drawn instead of `icon` while this tab is the active one.
+   *
+   * Only Fin uses it. The other four are lucide strokes, which convey selection through
+   * colour alone; Fin is a brand mark, and a logo's selected state is the solid version of
+   * itself — the outline/solid pair the platform tab bars have always used. Passing a
+   * `variant` prop through `tab.icon` was the alternative and was rejected: lucide forwards
+   * unknown props onto the `<svg>`, so every other tab would emit an invalid DOM attribute.
+   */
+  activeIcon?: ComponentType<{ className?: string }>;
 };
 
 export type NavGroup = {
@@ -70,7 +90,7 @@ export type NavGroup = {
 export const PRIMARY_TABS: NavItem[] = [
   { href: "/dashboard", label: "Home", icon: Home },
   { href: "/money", label: "Money", icon: Banknote },
-  { href: "/payments", label: "Pay", icon: ArrowLeftRight },
+  { href: "/fin", label: "Fin", icon: FinTabMark, activeIcon: FinTabMarkActive },
   { href: "/cards", label: "Cards", icon: CreditCard },
   { href: "/services", label: "Services", icon: LayoutGrid },
 ];
@@ -286,20 +306,32 @@ export function pageTitleFor(path: string): string {
  * highlighting a tab there would imply a second, competing home for them.
  */
 const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
-  { tab: "/dashboard", matches: (p) => p === "/dashboard" || p === "/" },
   {
-    // Fin belongs to Money: that is the only screen that links to it, and with no
-    // owner the bottom bar showed no active tab at all while Fin was open.
-    tab: "/money",
+    /*
+     * Home also owns the Pay hub and the two screens under it.
+     *
+     * Pay stopped being a tab when Fin took the slot, and an owner that is not itself a
+     * tab lights nothing — which is the bug this table exists to prevent. Home is the
+     * right owner rather than an arbitrary one: "Send money" and "Add money" are buttons
+     * on Home's balance card, so Home is where a customer starts both journeys.
+     */
+    tab: "/dashboard",
     matches: (p) =>
-      p === "/money" ||
-      p === "/fin" ||
-      p === "/transactions" ||
-      p.startsWith("/transactions/"),
+      p === "/dashboard" ||
+      p === "/" ||
+      p === "/payments" ||
+      p === "/transfer" ||
+      p === "/add-funds",
   },
   {
-    tab: "/payments",
-    matches: (p) => ["/payments", "/transfer", "/add-funds"].includes(p),
+    tab: "/money",
+    matches: (p) => p === "/money" || p === "/transactions" || p.startsWith("/transactions/"),
+  },
+  {
+    // Fin owns itself now that it is a tab. It used to be owned by Money, which was the
+    // only screen linking to it.
+    tab: "/fin",
+    matches: (p) => p === "/fin" || p === "/money-ai",
   },
   { tab: "/cards", matches: (p) => p === "/cards" },
   {
