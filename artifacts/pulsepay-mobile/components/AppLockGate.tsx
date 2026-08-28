@@ -16,6 +16,8 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
+import { Avatar } from '@/components/Avatar';
+import { initials } from '@/lib/profileLogic';
 import {
   checkBiometricAvailability,
   clearBackgroundedAt,
@@ -79,6 +81,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showPasswordEntry, setShowPasswordEntry] = useState(false);
+  /** Reveal toggle for the password field, matching web's eye button. */
+  const [showPassword, setShowPassword] = useState(false);
   const [biometricAttempted, setBiometricAttempted] = useState(false);
 
   const appState = useRef<AppStateStatus>(AppState.currentState);
@@ -403,6 +407,19 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [password, unlockWithPassword, finishUnlock, logout]);
 
+  /*
+   * Identity shown on the lock screen — derived exactly as web's version derives it,
+   * so the two screens cannot disagree about what they call the customer.
+   */
+  const firstName = user?.firstName || 'there';
+  /**
+   * Masked email, so the customer can confirm WHICH account they are unlocking
+   * without the address being readable over someone's shoulder. Same regex as web,
+   * and the same format used on the signup screen.
+   */
+  const maskedEmail =
+    typeof user?.email === 'string' ? user.email.replace(/(.{2}).+(@.+)/, '$1***$2') : null;
+
   return (
     /*
       `onTouchStart` rather than a responder claim: it observes the touch as it
@@ -427,13 +444,42 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
           accessibilityViewIsModal
         >
           <View style={styles.lockBody}>
-            <View style={[styles.lockIcon, { backgroundColor: `${colors.primary}18` }]}>
-              <Feather name="lock" size={30} color={colors.primary} />
-            </View>
-            <Text style={[styles.lockTitle, { color: colors.foreground }]}>PulsePay is locked</Text>
-            <Text style={[styles.lockSub, { color: colors.mutedForeground }]}>
-              Unlock to see your balance and activity.
-            </Text>
+            {/*
+              Identity first, matching web's lock screen exactly.
+
+              This used to be a generic padlock above "PulsePay is locked". The padlock
+              said "this is a security screen", which the customer can already see;
+              their own face and name say "this is YOUR account", which is the thing
+              actually worth confirming before typing a password into a full-screen
+              overlay that appeared unprompted. Web made that change; mobile did not,
+              so the two lock screens told the customer different amounts about what
+              they were unlocking.
+            */}
+            <Avatar url={user?.profileImageUrl} size={72} fallback={initials(user ?? {})} radius={36} />
+
+            <Text style={[styles.lockWelcome, { color: colors.mutedForeground }]}>Welcome Back</Text>
+            <Text style={[styles.lockTitle, { color: colors.foreground }]}>{firstName}</Text>
+
+            {/*
+              Which account this is, with a way to change it.
+
+              The pencil signs out rather than editing anything — on a re-auth screen
+              "use a different account" IS signing out, and pretending the field is
+              editable would misrepresent what the button does. Same reasoning, and
+              same masking format, as web.
+            */}
+            {maskedEmail ? (
+              <TouchableOpacity
+                style={[styles.emailChip, { backgroundColor: colors.muted }]}
+                onPress={() => void logout()}
+                accessibilityRole="button"
+                accessibilityLabel={`Signed in as ${maskedEmail}. Sign out and use a different account.`}
+              >
+                <Text style={[styles.emailChipText, { color: colors.foreground }]}>{maskedEmail}</Text>
+                <View style={[styles.emailChipDivider, { backgroundColor: colors.border }]} />
+                <Feather name="edit-2" size={12.5} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            ) : null}
 
             {busy && !showPasswordEntry ? (
               <ActivityIndicator style={{ marginTop: 24 }} color={colors.primary} />
@@ -443,26 +489,74 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
 
             {showPasswordEntry && (
               <View style={styles.form}>
-                <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>Password</Text>
-                <TextInput
-                  value={password}
-                  onChangeText={(t) => {
-                    setPassword(t);
-                    setError(null);
+                <Text style={[styles.inputLabel, { color: colors.foreground }]}>Password</Text>
+                <View style={styles.inputWrap}>
+                  <TextInput
+                    value={password}
+                    onChangeText={(t) => {
+                      setPassword(t);
+                      setError(null);
+                    }}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="current-password"
+                    placeholder="Enter your password"
+                    placeholderTextColor={colors.mutedForeground}
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground },
+                    ]}
+                    onSubmitEditing={() => void submitPassword()}
+                    returnKeyType="go"
+                  />
+                  {/*
+                    Reveal toggle, which web has and mobile did not.
+
+                    It matters more on a phone than on a desktop: the keyboard is
+                    small, autocorrect is off for password fields, and a customer who
+                    cannot see what they typed spends their remaining attempts finding
+                    out. The server locks re-auth after enough wrong ones.
+                  */}
+                  <TouchableOpacity
+                    style={styles.eyeBtn}
+                    onPress={() => setShowPassword((v) => !v)}
+                    accessibilityRole="button"
+                    accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                    hitSlop={10}
+                  >
+                    <Feather
+                      name={showPassword ? 'eye-off' : 'eye'}
+                      size={17}
+                      color={colors.mutedForeground}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                {/*
+                  A locked-out customer needs this, and mobile had no route to it.
+
+                  After enough wrong attempts the server refuses re-auth entirely, and
+                  the only thing on screen was "Sign out" — which drops the session
+                  without telling them that resetting the password is the way back in.
+                  Web added this link for exactly that reason.
+                */}
+                <TouchableOpacity
+                  style={styles.resetRow}
+                  onPress={() => {
+                    void logout().then(() => router.replace('/(auth)/forgot-password'));
                   }}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="Your account password"
-                  placeholderTextColor={colors.mutedForeground}
-                  style={[
-                    styles.input,
-                    { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground },
-                  ]}
-                  onSubmitEditing={() => void submitPassword()}
-                  returnKeyType="go"
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.resetText, { color: colors.primary }]}>Reset password</Text>
+                </TouchableOpacity>
+
+                <Button
+                  title="Unlock"
+                  onPress={() => void submitPassword()}
+                  loading={busy}
+                  disabled={!password.trim()}
                 />
-                <Button title="Unlock" onPress={() => void submitPassword()} loading={busy} />
               </View>
             )}
 
@@ -491,7 +585,9 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             )}
           </View>
 
+          {/* Sign out — with the icon web has, so the two read as the same product. */}
           <TouchableOpacity
+            style={styles.signOutRow}
             onPress={async () => {
               await clearBackgroundedAt();
               setLocked(false);
@@ -500,8 +596,11 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
             }}
             accessibilityRole="button"
           >
+            <Feather name="log-out" size={15} color={colors.mutedForeground} />
             <Text style={[styles.signOut, { color: colors.mutedForeground }]}>Sign out</Text>
           </TouchableOpacity>
+
+          <Text style={[styles.securedFooter, { color: colors.mutedForeground }]}>PulsePay · Secured</Text>
         </View>
       )}
 
@@ -526,10 +625,33 @@ const styles = StyleSheet.create({
     zIndex: 1000,
   },
   checking: { justifyContent: 'center' },
-  lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10, width: '100%' },
-  lockIcon: { width: 68, height: 68, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  lockTitle: { fontFamily: 'Outfit_700Bold', fontSize: 21, marginTop: 6 },
-  lockSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center' },
+  /*
+    Sized and spaced to match web's lock screen: a 72px round avatar, "Welcome Back"
+    at 14, the first name at 24 bold, then the email chip. Web caps its column at
+    `max-w-sm` (384px), which is wider than most phones, so full width is the
+    equivalent — no fixed pixel widths, per the cross-platform layout rules.
+  */
+  lockBody: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 6, width: '100%' },
+  lockWelcome: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 14 },
+  lockTitle: { fontFamily: 'Outfit_700Bold', fontSize: 24 },
+  emailChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 14,
+    paddingRight: 10,
+    height: 32,
+    borderRadius: 16,
+    marginTop: 10,
+  },
+  emailChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  emailChipDivider: { width: 1, height: 14 },
+  inputWrap: { position: 'relative', justifyContent: 'center' },
+  eyeBtn: { position: 'absolute', right: 12, padding: 4 },
+  resetRow: { alignSelf: 'flex-end' },
+  resetText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  signOutRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  securedFooter: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 20, opacity: 0.6 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center', marginTop: 10 },
   form: { width: '100%', gap: 10, marginTop: 18 },
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
