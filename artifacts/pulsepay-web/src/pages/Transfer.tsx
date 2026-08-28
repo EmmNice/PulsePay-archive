@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -194,6 +194,69 @@ export default function Transfer() {
   const { data: beneficiaries = [] } = useQuery<Beneficiary[]>({
     queryKey: ["/api/transfers/beneficiaries"],
   });
+
+  /*
+   * ── Derived lists, computed once per change instead of once per render ──────────
+   *
+   * This screen holds 27 pieces of state and had no memoisation at all, so every
+   * keystroke anywhere — the amount field, the narration, the PIN — re-derived every
+   * list below from scratch. These are not speculative caches; each one removes work
+   * that was genuinely being repeated.
+   */
+
+  /**
+   * The bank list, filtered by the search box.
+   *
+   * This was computed TWICE per render from identical expressions: once to build the
+   * dropdown, and again immediately afterwards purely to ask whether it was empty
+   * (`banks.filter(...).length === 0`). So the whole list was walked a second time to
+   * answer a question the first walk already knew the answer to.
+   *
+   * The Nigerian bank list from 9PSB is several hundred institutions including
+   * microfinance banks, and the old predicate called `bankSearch.toLowerCase()` inside
+   * the loop — once per bank, per pass, for a value that cannot change during it. The
+   * needle is lowercased once here instead.
+   */
+  const filteredBanks = useMemo(() => {
+    const needle = bankSearch.trim().toLowerCase();
+    if (!needle) return banks;
+    return banks.filter((b) => b.name.toLowerCase().includes(needle));
+  }, [banks, bankSearch]);
+
+  /**
+   * Saved recipients split by route.
+   *
+   * `beneficiaries.filter(b => b.transferType !== "internal")` appeared four separate
+   * times in the render tree and in two event handlers. Splitting once means the list is
+   * walked once per data change rather than four times per render — and, more usefully,
+   * there is now one definition of "external recipient" rather than four copies of the
+   * predicate that could drift apart.
+   */
+  const internalBeneficiaries = useMemo(
+    () => beneficiaries.filter((b) => b.transferType === "internal"),
+    [beneficiaries],
+  );
+  const externalBeneficiaries = useMemo(
+    () => beneficiaries.filter((b) => b.transferType !== "internal"),
+    [beneficiaries],
+  );
+
+  /**
+   * External recipients whose account number starts with what has been typed.
+   *
+   * Computed twice from the same expression — once inside the `onFocus` handler to decide
+   * whether to show the dropdown, and again in the render body to populate it. Both now
+   * read this.
+   *
+   * Gated on three digits, matching the previous behaviour: a one- or two-digit prefix
+   * matches almost every saved recipient, so the suggestion list is noise until then.
+   */
+  const accountNumberMatches = useMemo(() => {
+    if (accountNumber.length < 3) return [];
+    return externalBeneficiaries.filter((b) =>
+      b.recipientAccountNumber.startsWith(accountNumber),
+    );
+  }, [externalBeneficiaries, accountNumber]);
 
   // Quick-select a saved beneficiary
   const selectBeneficiary = (b: Beneficiary) => {
@@ -874,7 +937,7 @@ export default function Transfer() {
 
             {/* Recent PulsePay Contacts */}
             {(() => {
-              const internalBens = beneficiaries.filter(b => b.transferType === "internal");
+              const internalBens = internalBeneficiaries;
               if (internalBens.length === 0) return null;
               return (
                 <div className="space-y-3">
@@ -994,7 +1057,11 @@ export default function Transfer() {
 
             {/* Recent Recipients */}
             {(() => {
-              const externalBeneficiaries = beneficiaries.filter(b => b.transferType !== "internal");
+              /*
+               * Reads the memo. This previously declared a local const of the SAME NAME,
+               * which shadowed it — so the memo would have been silently bypassed here
+               * while appearing to be in use, and the list walked again on every render.
+               */
               if (externalBeneficiaries.length === 0) return null;
               return (
                 <div className="space-y-2.5">
@@ -1099,9 +1166,16 @@ export default function Transfer() {
                     const val = e.target.value.replace(/\D/g, "");
                     setAccountNumber(val);
                     setVerifiedAccount(null);
-                    const externalBens = beneficiaries.filter(b => b.transferType !== "internal");
+                    /*
+                     * `externalBeneficiaries` is memoised, but the match has to be
+                     * computed here against `val` rather than read from
+                     * `accountNumberMatches`: that memo depends on `accountNumber`, and
+                     * this handler runs BEFORE the state update it just queued has been
+                     * applied. Reading the memo would decide the dropdown from the
+                     * previous keystroke — off by one character, every character.
+                     */
                     if (val.length >= 3) {
-                      const matches = externalBens.filter(b => b.recipientAccountNumber.startsWith(val));
+                      const matches = externalBeneficiaries.filter(b => b.recipientAccountNumber.startsWith(val));
                       setShowAccountSuggestions(matches.length > 0);
                       if (val.length === 10) {
                         const exact = matches.find(b => b.recipientAccountNumber === val);
@@ -1112,10 +1186,9 @@ export default function Transfer() {
                     }
                   }}
                   onFocus={() => {
-                    if (accountNumber.length >= 3) {
-                      const matches = beneficiaries.filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber));
-                      setShowAccountSuggestions(matches.length > 0);
-                    }
+                    // Safe to read the memo here: focus does not change accountNumber, so
+                    // it already reflects what is in the field.
+                    setShowAccountSuggestions(accountNumberMatches.length > 0);
                   }}
                   onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
                   data-testid="input-external-account-number"
@@ -1134,8 +1207,7 @@ export default function Transfer() {
                 {/* Autocomplete dropdown */}
                 {showAccountSuggestions && (
                   <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-lg overflow-hidden">
-                    {beneficiaries
-                      .filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber))
+                    {accountNumberMatches
                       .slice(0, 5)
                       .map(b => {
                         const colors = getAvatarColor(b.recipientAccountName);
@@ -1258,8 +1330,7 @@ export default function Transfer() {
                   </div>
                   {showBankDropdown && (
                     <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
-                      {banks
-                        .filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase()))
+                      {filteredBanks
                         .map((b) => (
                           <button
                             key={b.code}
@@ -1278,7 +1349,7 @@ export default function Transfer() {
                             {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
                           </button>
                         ))}
-                      {banks.filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase())).length === 0 && (
+                      {filteredBanks.length === 0 && (
                         <p className="text-sm text-muted-foreground text-center py-4">No banks match &quot;{bankSearch}&quot;</p>
                       )}
                     </div>
