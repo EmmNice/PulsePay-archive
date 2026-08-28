@@ -2,7 +2,7 @@ import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varc
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 export * from "./models/auth";
 export * from "./models/chat";
@@ -163,6 +163,21 @@ export const identityVerificationSessions = pgTable("identity_verification_sessi
 });
 
 // ── Virtual Accounts (dedicated NUBAN per user — provisioned via 9PSB) ──────
+//
+// WHICH PROVIDER OPENED THIS ACCOUNT IS AN EXPLICIT COLUMN. It used not to be, and
+// that omission was the root cause of a financial-data isolation defect: customers
+// who had migrated to 9PSB were still shown a Wema Bank NUBAN left behind by the
+// retired Monnify integration, and two different customers were shown the SAME
+// number. Monnify issued *collection* accounts — shared across customers by design,
+// with the payer identified by a transaction reference rather than by the account
+// number — so a leftover row is not merely stale, it is not addressable to one
+// person at all.
+//
+// With no provider column the only way to tell a 9PSB row from a Monnify row was to
+// regex the `bank_name` string. That is a display field: it is provider-supplied,
+// environment-decorated ("Wema Bank (Dev)"), and several code paths defaulted it to
+// `?? "9PSB"` when the provider omitted it — which would stamp the approved
+// provider's name onto a record the approved provider never opened.
 export const virtualAccounts = pgTable("virtual_accounts", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
@@ -172,13 +187,64 @@ export const virtualAccounts = pgTable("virtual_accounts", {
   accountNumber: text("account_number").notNull(),
   bankName: text("bank_name").notNull(),
   bankCode: text("bank_code"),
+  /**
+   * The integration that opened this account. Authoritative.
+   *
+   * Values: "psb" (the only provisioner today) or "legacy" (a retired integration —
+   * Monnify/Wema). Compare against `VIRTUAL_ACCOUNT_PROVIDER_PSB` below rather than
+   * writing the literal, and never infer the provider from `bank_name`.
+   *
+   * The default is deliberately `"legacy"`, not `"psb"`. An insert that forgets to
+   * state its provider produces a row that will NOT be served to a customer, which
+   * is the safe direction: a missing account is recoverable (they are offered one),
+   * a wrongly-attributed account number is money sent somewhere it cannot arrive.
+   * `migrate_virtual_account_provider.ts` backfills existing rows.
+   */
+  provider: text("provider").notNull().default("legacy"),
   // All accounts JSON (for showing all bank options)
+  //
+  // Monnify-era semantics: it held the several collection banks that one reference
+  // could be funded through. 9PSB returns exactly one wallet, so provisioning now
+  // writes a single-element array. Treat any multi-element value as legacy data.
   allAccounts: text("all_accounts"), // JSON string
+  // Monnify-only concept; 9PSB has no contract code and provisioning writes null.
+  // A non-null value is therefore evidence of a legacy row.
   contractCode: text("contract_code"),
   currencyCode: text("currency_code").default("NGN"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * No two ACTIVE accounts may share a NUBAN.
+   *
+   * `account_number` had no constraint of any kind — only `account_reference` was
+   * unique — so nothing at the database level objected to two live customers holding
+   * one number, which is exactly what the Monnify collection accounts produced.
+   *
+   * Partial (active rows only) on purpose: retired rows are kept as financial
+   * evidence and must be allowed to duplicate a number that has since been reissued.
+   */
+  uniqueActiveAccountNumber: uniqueIndex("virtual_accounts_active_account_number_idx")
+    .on(t.accountNumber)
+    .where(sql`${t.isActive}`),
+}));
+
+/**
+ * The provider identifier for accounts opened by 9PSB — the only approved
+ * virtual-account provisioner.
+ *
+ * Exported so the schema is the single place this string is written. Every read path
+ * that decides "is this the customer's real funding account?" compares against this.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_PSB = "psb" as const;
+
+/**
+ * Marks an account opened by an integration that has been retired (Monnify/Wema).
+ *
+ * Rows carrying this are kept for reconciliation, audit and regulatory history, and
+ * must never be presented to a customer or used to attribute money.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_LEGACY = "legacy" as const;
 
 // ── Bank Transfers (external disbursements via 9PSB) ───────────────────────
 export const bankTransfers = pgTable("bank_transfers", {

@@ -86,6 +86,9 @@ beforeAll(async () => {
       all_accounts text,
       contract_code text,
       currency_code text DEFAULT 'NGN',
+      -- Which integration opened the account. Mirrors the model, including the
+      -- fail-closed 'legacy' default.
+      provider text NOT NULL DEFAULT 'legacy',
       is_active boolean DEFAULT true,
       created_at timestamp DEFAULT now()
     );
@@ -106,6 +109,10 @@ beforeEach(async () => {
     accountNumber: OWNED_ACCOUNT_NUMBER,
     bankName: "9 Payment Service Bank",
     bankCode: "120001",
+    // A real, current-provider account. Stated explicitly because the column now
+    // defaults to 'legacy' — a seed that omitted it would be excluded from the reads
+    // under test and the failure would look like a lookup bug.
+    provider: "psb",
   });
 });
 

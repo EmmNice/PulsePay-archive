@@ -22,7 +22,7 @@
  */
 import type { Express } from "express";
 import { and, eq } from "drizzle-orm";
-import { users, virtualAccounts } from "@workspace/db";
+import { users, virtualAccounts, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { isNigerianState, isLgaOfState, lgasForState, formatNigerianAddress } from "@workspace/nigeria";
 import { validateStreet } from "@workspace/onboarding-profile";
 import { db } from "./db.js";
@@ -148,25 +148,37 @@ export interface OnboardingStatus {
 /**
  * Was this account opened by the provider we use today?
  *
- * The previous provider issued accounts through Wema, and used *collection* accounts —
- * shared across customers by design, with the payer identified by a transaction
- * reference rather than by the account number. Those rows outlived the provider's
- * removal on 2026-08-12, so customers were still being shown a Wema number as their
- * own funding account, and two live customers were observed holding the SAME number.
+ * Decided by the stored `provider` column and nothing else.
  *
- * Money sent to one now reaches an account this platform no longer collects from and
- * cannot attribute. So such a row is treated as no account at all, which puts the
- * customer in the recoverable state of being offered a real 9PSB wallet.
+ * ## Why this is not a bank-name check any more
  *
- * Matched on the bank name because this table has no provider column; `PsbAdapter`
- * stamps "9PSB" on everything it opens, so anything else predates it. Exported so the
- * route and this resolver cannot drift apart on what "current" means.
+ * It used to be `/9\s*psb|9\s*payment\s*service/i.test(account.bankName)`, because the
+ * table had no provider column. That was a display field standing in for an identity
+ * field, and it was wrong in three separate ways:
+ *
+ *  - it is provider-supplied and environment-decorated ("Wema Bank (Dev)"), so its
+ *    format is outside our control;
+ *  - several provisioning paths defaulted it to `?? "9PSB"` when the provider omitted
+ *    it, which would stamp the approved provider's name onto a record the approved
+ *    provider never opened — and the row would then pass this check forever;
+ *  - it fails OPEN for any provider name nobody thought to list.
+ *
+ * The retired provider (Monnify) issued accounts through Wema and used *collection*
+ * accounts — shared across customers by design, with the payer identified by a
+ * transaction reference rather than by the account number. Those rows outlived the
+ * integration's removal on 2026-08-12, so customers were still shown a Wema number as
+ * their own funding account and two live customers held the SAME number. Money sent to
+ * one reaches an account this platform no longer collects from and cannot attribute.
+ *
+ * Such a row is therefore treated as no account at all, which leaves the customer in
+ * the recoverable state of being offered a real 9PSB wallet. Exported so every read
+ * path agrees on what "current" means.
  */
 export function isCurrentProviderAccount(
-  account: { bankName?: string | null } | null | undefined,
+  account: { provider?: string | null } | null | undefined,
 ): boolean {
   if (!account) return false;
-  return /9\s*psb|9\s*payment\s*service/i.test(account.bankName ?? "");
+  return account.provider === VIRTUAL_ACCOUNT_PROVIDER_PSB;
 }
 
 export function buildOnboardingStatus(
@@ -177,7 +189,7 @@ export function buildOnboardingStatus(
    * `undefined` means "not looked up" and falls back to the legacy reference check;
    * `null` means "looked up, and there is none".
    */
-  virtualAccount?: { bankName?: string | null } | null,
+  virtualAccount?: { provider?: string | null } | null,
 ): OnboardingStatus {
   const step = (user.onboardingStep ?? "ACCOUNT") as OnboardingStep;
   const phoneRequired = phoneVerificationEnforced();
@@ -300,7 +312,7 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
        * dead one, and hid the button that would give them a real one.
        */
       const [account] = await db
-        .select({ bankName: virtualAccounts.bankName })
+        .select({ provider: virtualAccounts.provider })
         .from(virtualAccounts)
         .where(and(eq(virtualAccounts.userId, userId), eq(virtualAccounts.isActive, true)));
 

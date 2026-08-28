@@ -35,7 +35,7 @@ import {
   type InsertSupportMessage,
 } from "@workspace/db";
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
-import { users } from "@workspace/db";
+import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 
 /**
  * The handle Drizzle hands to a `db.transaction()` callback.
@@ -463,19 +463,38 @@ export class DatabaseStorage implements IStorage {
   // ── Virtual Accounts ───────────────────────────────────────────────────────
 
   /**
-   * The customer's own funding account.
+   * The customer's own funding account: ACTIVE, and opened by the CURRENT provider.
    *
-   * Only ACTIVE rows. `is_active` has existed on this table since it was created and
-   * nothing ever filtered on it, so a row retired by an operator kept being served as
-   * the customer's account number. That matters now: retiring a bad row is the remedy
-   * for the shared-account defect described on `getVirtualAccountByNumber`, and a
-   * remedy that has no effect is not a remedy.
+   * Both filters are load-bearing, and both were missing.
+   *
+   * `is_active` has existed on this table since it was created and nothing ever
+   * filtered on it, so a row retired by an operator kept being served as the customer's
+   * account number — the remedy for a bad row had no effect.
+   *
+   * `provider` is the fix for the isolation defect. Around a dozen call sites read this
+   * method — provisioning, the admin repair tool, transfer source resolution, the
+   * pending-transfer reconciliation cron, statements — and only one of them applied a
+   * provider check of its own. Scoping it HERE means a legacy Monnify/Wema account
+   * cannot reach any of them, including call sites added later that would not think to
+   * ask. A caller that genuinely needs to see legacy rows (the audit script, the
+   * migration) queries the table directly and says so.
+   *
+   * Returning undefined for a customer who holds only a legacy row is deliberate and is
+   * the safe direction: they are treated as having no account and are offered a real
+   * one, which is recoverable. Showing them an account number that cannot receive money
+   * is not.
    */
   async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
     const [va] = await db
       .select()
       .from(virtualAccounts)
-      .where(and(eq(virtualAccounts.userId, userId), eq(virtualAccounts.isActive, true)));
+      .where(
+        and(
+          eq(virtualAccounts.userId, userId),
+          eq(virtualAccounts.isActive, true),
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      );
     return va;
   }
 
@@ -541,7 +560,21 @@ export class DatabaseStorage implements IStorage {
     const rows = await db
       .select({ userId: virtualAccounts.userId })
       .from(virtualAccounts)
-      .where(and(eq(virtualAccounts.accountNumber, accountNumber), eq(virtualAccounts.isActive, true)))
+      .where(
+        and(
+          eq(virtualAccounts.accountNumber, accountNumber),
+          eq(virtualAccounts.isActive, true),
+          /*
+           * Attribution is scoped to the current provider too.
+           *
+           * A legacy Monnify collection account was shared across customers by design,
+           * so it can never identify one person. Money arriving against such a number
+           * must go to manual reconciliation, not to whichever customer happens to
+           * still carry the row.
+           */
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      )
       // Two is all it takes to know the answer is unsafe.
       .limit(2);
 
@@ -564,6 +597,16 @@ export class DatabaseStorage implements IStorage {
     bankCode?: string;
     allAccounts?: string;
     contractCode?: string;
+    /**
+     * The integration that opened this account. REQUIRED — there is no default here.
+     *
+     * The column defaults to `"legacy"` so that a row inserted by some other path
+     * cannot masquerade as approved, but at this seam the caller must say. An account
+     * whose provider is unknown is not servable, and silently creating one would
+     * present the customer with an account number that this platform then refuses to
+     * show them.
+     */
+    provider: typeof VIRTUAL_ACCOUNT_PROVIDER_PSB;
   }): Promise<VirtualAccount> {
     const [va] = await db.insert(virtualAccounts).values({
       userId: params.userId,
@@ -572,6 +615,7 @@ export class DatabaseStorage implements IStorage {
       accountNumber: params.accountNumber,
       bankName: params.bankName,
       bankCode: params.bankCode,
+      provider: params.provider,
       allAccounts: params.allAccounts,
       contractCode: params.contractCode,
       currencyCode: "NGN",

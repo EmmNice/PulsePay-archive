@@ -28,11 +28,14 @@
  *
  *   - **Report-only by default.** Nothing is written without `--deactivate`.
  *   - Rows are **deactivated, never deleted** (`is_active = false`). The row is the
- *     evidence of what a customer was shown and where any money went; support and any
- *     reconciliation need it. `getVirtualAccount` now filters on `is_active`, so
- *     deactivating is sufficient to stop it being served.
- *   - It never deactivates a 9PSB account. The only rows it will touch are ones whose
- *     bank name is not 9PSB, or duplicates of a number where a 9PSB row also exists.
+ *     evidence of what a customer was shown and where any money went; support,
+ *     reconciliation, dispute handling and any regulatory enquiry need it.
+ *     `getVirtualAccount` filters on both `is_active` and `provider`, so a legacy row is
+ *     already unreachable by the application — deactivating it is belt-and-braces and
+ *     makes the intent explicit in the data.
+ *   - It never deactivates a 9PSB account. Provider is read from the explicit
+ *     `virtual_accounts.provider` column — not inferred from the bank name — so the
+ *     decision cannot be fooled by a display string.
  *   - A number shared between customers where NONE of the rows is 9PSB is reported and
  *     left alone, because choosing a winner is a decision for a human with the ledger
  *     in front of them.
@@ -54,6 +57,8 @@ interface Row {
   accountNumber: string;
   bankName: string;
   bankCode: string | null;
+  provider: string;
+  contractCode: string | null;
   isActive: boolean;
   email: string | null;
 }
@@ -69,6 +74,10 @@ async function main() {
       accountNumber: virtualAccounts.accountNumber,
       bankName: virtualAccounts.bankName,
       bankCode: virtualAccounts.bankCode,
+      // The authoritative discriminator. Selected explicitly because this script is
+      // deliberately one of the few readers that must SEE legacy rows.
+      provider: virtualAccounts.provider,
+      contractCode: virtualAccounts.contractCode,
       isActive: virtualAccounts.isActive,
       email: users.email,
     })

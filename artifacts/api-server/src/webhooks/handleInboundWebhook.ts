@@ -619,14 +619,39 @@ async function resolveUserId(
   const owner = await storage.resolveAccountOwner(evt.accountNumber);
   if (owner) return owner;
 
-  // Fall back to the reference stored on the user record.
-  const [u] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.walletAccountReference, evt.accountNumber));
-  if (u?.id) return u.id;
-
-  console.warn(`${tag} No virtual account matches ${evt.accountNumber}`);
+  /*
+   * REMOVED: a fallback that matched the inbound account number against
+   * `users.wallet_account_reference`:
+   *
+   *     const [u] = await db.select({ id: users.id }).from(users)
+   *       .where(eq(users.walletAccountReference, evt.accountNumber));
+   *     if (u?.id) return u.id;
+   *
+   * This was the most dangerous legacy path left in the codebase, and it undid the
+   * guard immediately above it.
+   *
+   * `wallet_account_reference` is the retired provider's column renamed — it was
+   * `monnify_account_reference` until 2026-08-12 (see migrate_provider_rename.ts). It
+   * holds a PROVIDER REFERENCE, not a NUBAN. The two are different kinds of
+   * identifier, so matching one against the other is a category error that only ever
+   * "succeeded" by coincidence — and it has no unique constraint, so the read was an
+   * ordering-dependent `const [u]` over however many rows matched.
+   *
+   * The effect: `resolveAccountOwner` deliberately refuses to name an owner when a
+   * number is ambiguous, precisely so an inbound credit is held rather than paid to
+   * the wrong customer. This fallback then guessed anyway, using a legacy identifier
+   * from a retired integration. Real money could be credited to the wrong wallet on
+   * the strength of it.
+   *
+   * There is no replacement. An account number this platform cannot attribute to
+   * exactly one active 9PSB account goes to manual reconciliation. Money waiting is
+   * recoverable; money delivered to the wrong customer has to be clawed back from
+   * somebody who did nothing wrong.
+   */
+  console.warn(
+    `${tag} No active 9PSB virtual account matches ${evt.accountNumber} — ` +
+      "manual reconciliation required. No legacy-provider fallback is attempted.",
+  );
   return null;
 }
 

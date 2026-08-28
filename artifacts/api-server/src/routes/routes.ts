@@ -241,6 +241,7 @@ import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
+import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -3591,13 +3592,35 @@ export async function registerRoutes(
     try {
       await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
       walletLockAcquired = true;
+    /*
+     * Idempotency, but ONLY against an account this provider actually opened.
+     *
+     * This was `if (existing?.accountNumber)` with `bankName: existing.bankName ?? "9PSB"`,
+     * and the combination was the single most misleading thing in the provisioning path.
+     * A leftover Monnify/Wema row satisfied the guard, so provisioning short-circuited
+     * and returned it — and if that legacy row happened to have a null bank name, the
+     * `?? "9PSB"` relabelled it as the approved provider on the way out. A record the
+     * approved provider had never opened would then be indistinguishable from one it had,
+     * for the rest of its life, including to the bank-name check that used to gate
+     * display.
+     *
+     * Now: only a `provider === "psb"` row counts as already-provisioned, and its own
+     * stored bank name is returned rather than a default. A legacy row falls through to a
+     * real `open_wallet` call.
+     */
     const existing = await storage.getVirtualAccount(opts.userId);
-    if (existing?.accountNumber) {
+    if (existing?.accountNumber && isCurrentProviderAccount(existing)) {
       return {
         accountNumber: existing.accountNumber,
-        bankName: existing.bankName ?? "9PSB",
+        bankName: existing.bankName,
         bankCode: existing.bankCode ?? "120001",
       };
+    }
+    if (existing?.accountNumber) {
+      console.warn(
+        `[ProvisionPsbWallet] User ${opts.userId} holds an account from a retired provider ` +
+        `(provider="${existing.provider}") — not treating it as provisioned. Opening a 9PSB wallet.`,
+      );
     }
 
     // Stable provider idempotency key: every retry for this user uses the same
@@ -3723,6 +3746,17 @@ export async function registerRoutes(
         accountName: created.accountName,
       }]),
       contractCode: undefined,
+      /*
+       * Stated explicitly, and this is the ONLY place in the codebase that writes it.
+       *
+       * `provisionPsbWallet` opens the wallet through `PaymentService`'s 9PSB provider,
+       * so this row is 9PSB's by construction. Recording it here — rather than leaving
+       * later readers to infer it from `bank_name` — is the fix for the isolation
+       * defect: the bank name is a provider-supplied display string that has been
+       * defaulted to "9PSB" elsewhere, whereas this value is set only when we actually
+       * called 9PSB and it actually returned an account.
+       */
+      provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
     });
     await db.update(users)
       .set({
@@ -5610,8 +5644,31 @@ export async function registerRoutes(
   app.post("/api/virtual-account/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      /*
+       * Only an account from the CURRENT provider short-circuits provisioning.
+       *
+       * This read `if (existing) { res.json(existing); return; }`, and that single line
+       * reproduced the reported incident on its own: a customer holding a leftover
+       * Monnify/Wema row was handed it verbatim — unlabelled, unfiltered, with its
+       * "Wema Bank (Dev)" name — and was permanently prevented from ever opening a real
+       * 9PSB wallet, because the endpoint that exists to open one returned early every
+       * time. The account they were shown could not receive money, and the only route
+       * out of that state was the route that refused to run.
+       *
+       * A legacy row now falls through to provisioning. It is not deleted (it is a
+       * financial record) and it is not deactivated here either — that is a reviewable
+       * operator step, `scripts/audit-virtual-accounts.ts --deactivate`. The partial
+       * unique index on active account numbers is what keeps the two from colliding.
+       */
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) { res.json(existing); return; }
+      if (existing && isCurrentProviderAccount(existing)) { res.json(existing); return; }
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${userId} holds an account from a retired provider ` +
+          `(provider="${existing.provider}"). Provisioning a real 9PSB wallet instead of ` +
+          "returning it.",
+        );
+      }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
@@ -5750,10 +5807,26 @@ export async function registerRoutes(
     async (req: any, res) => {
       const { userId } = req.params;
       try {
+        /*
+         * A legacy row is exactly what this endpoint exists to repair, so it must not
+         * be treated as "already provisioned".
+         *
+         * The unguarded `if (existing)` made the repair tool refuse precisely the cases
+         * it was built for: support would look at a customer stuck on a Wema account,
+         * call the repair endpoint, and be told `alreadyProvisioned: true` — with the
+         * legacy account echoed back as proof. The one deliberate remedy in the system
+         * was unreachable for the one condition it addressed.
+         */
         const existing = await storage.getVirtualAccount(userId);
-        if (existing) {
+        if (existing && isCurrentProviderAccount(existing)) {
           res.json({ repaired: false, alreadyProvisioned: true, account: existing });
           return;
+        }
+        if (existing) {
+          console.warn(
+            `[AdminVirtualAccountRepair] User ${userId} holds a retired-provider account ` +
+            `(provider="${existing.provider}") — repairing rather than reporting it as provisioned.`,
+          );
         }
 
         const [user] = await db.select().from(users).where(eq(users.id, userId));

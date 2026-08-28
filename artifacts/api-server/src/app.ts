@@ -17,6 +17,7 @@ import {
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
+import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -362,6 +363,25 @@ app.use("/api/", generalApiLimiter);
     await runProviderRenameMigrations();
   } catch (e) {
     logger.error({ err: e }, "Provider rename migration FAILED — ledger columns may be inconsistent");
+  }
+  /*
+   * Immediately after the renames, and before anything reads an account: label every
+   * virtual account with the integration that opened it.
+   *
+   * Ordering matters twice over. It must run before `drizzle-kit push` would add the
+   * column itself (push would fill every row with the 'legacy' default, including real
+   * 9PSB accounts, and every customer's account number would appear to vanish). And it
+   * must run before the first request, because the read paths now refuse to serve a row
+   * that is not labelled 'psb' — an unlabelled database would look like nobody has an
+   * account.
+   */
+  try {
+    await runVirtualAccountProviderMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Virtual-account provider migration FAILED — accounts may be unlabelled and will NOT be served",
+    );
   }
   // Revenue margin columns + fee-engine tables. Deploys do not run
   // `drizzle-kit push`, so these must be ensured here or the transfer path

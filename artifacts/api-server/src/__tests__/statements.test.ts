@@ -67,7 +67,14 @@ beforeAll(async () => {
     CREATE TABLE virtual_accounts (
       id serial PRIMARY KEY, user_id text NOT NULL, account_reference text,
       account_name text, account_number text, bank_name text, bank_code text,
-      all_accounts text, contract_code text, created_at timestamp DEFAULT now()
+      all_accounts text, contract_code text,
+      -- Mirrors the model: which integration opened the account, and whether the row is
+      -- live. The statement query filters on both, so a legacy or retired account cannot
+      -- be printed on an official document. Default 'legacy' matches production and
+      -- fails closed.
+      provider text NOT NULL DEFAULT 'legacy',
+      is_active boolean NOT NULL DEFAULT true,
+      created_at timestamp DEFAULT now()
     );
     CREATE TABLE transactions (
       id serial PRIMARY KEY,
@@ -98,8 +105,8 @@ beforeEach(async () => {
       VALUES ('${USER}', 'ada@example.com', 'Ada', 'Obi', '08010000000', '12 Marina Road, Lagos Island, Lagos, Nigeria');
     INSERT INTO wallets (id, user_id, balance) VALUES (${WALLET}, '${USER}', 7500.00);
     SELECT setval('wallets_id_seq', ${WALLET});
-    INSERT INTO virtual_accounts (user_id, account_number, bank_name, account_name)
-      VALUES ('${USER}', '1234567890', '9 Payment Service Bank', 'Ada Obi');
+    INSERT INTO virtual_accounts (user_id, account_number, bank_name, account_name, provider, is_active)
+      VALUES ('${USER}', '1234567890', '9 Payment Service Bank', 'Ada Obi', 'psb', true);
   `);
 });
 
