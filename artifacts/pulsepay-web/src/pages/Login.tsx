@@ -264,14 +264,22 @@ export default function Login() {
        * their own two accounts; on a shared device it would be one customer reading
        * another's finances.
        *
-       * Two things combined to cause it, and neither is fixed by clearing the cache:
+       * TWO INDEPENDENT mechanisms cause it, and clearing the cache addresses only the
+       * first. Both are demonstrated against the real library in
+       * `src/__tests__/query-cache-leak.test.ts`:
        *
-       *  1. `queryClient` defaults set `staleTime: 5min` and `gcTime: 30min`, so an entry
-       *     from the previous session was served with no refetch at all.
-       *  2. `placeholderData: (previousData) => previousData` is a GLOBAL default. That
-       *     value is held by the query OBSERVER, not the cache entry — so even
-       *     `queryClient.clear()` does not remove it, and a still-mounted component
-       *     re-renders the old values instead of showing a loading state.
+       *  1. `queryClient` defaults set `staleTime: 5min` and `gcTime: 30min`, so a
+       *     freshly mounted component in the NEW session reads the previous session's
+       *     entry as `status: "success"`, `isStale: false` — and issues no refetch at
+       *     all. Not a flash: the wrong customer's balance simply stays there. This one
+       *     IS fixed by `queryClient.clear()`.
+       *  2. `placeholderData: (previousData) => previousData` is a GLOBAL default, and
+       *     that value is held by the query OBSERVER, not the cache entry. A component
+       *     that stays MOUNTED across the transition keeps reporting its last result
+       *     after `clear()` — measurably, with `isPlaceholderData: false` and
+       *     `status: "success"`, i.e. presented as current data for an account that has
+       *     just been logged out — and `placeholderData` then extends that through the
+       *     whole of the next fetch. `clear()` does NOT fix this one.
        *
        * `clear()` alone therefore cannot fix this while any component is mounted, and
        * `placeholderData` is load-bearing elsewhere (it is what stops metric cards
