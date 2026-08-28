@@ -24,6 +24,20 @@ async function buildAll() {
        * that file for why it must not run at boot.
        */
       path.resolve(artifactDir, "src/migrate_kyc_docs_to_s3.ts"),
+      /*
+       * The statement PDF renderer, bundled as its own entry so it can be run in a
+       * worker thread. `renderStatementPdf` is synchronous and blocks the event loop for
+       * up to 2.4 seconds at the 2,000-row cap (measured), during which this process
+       * serves nobody — including inbound 9PSB credit webhooks, which they retry only
+       * five times.
+       *
+       * Deliberately NOT imported by index.ts. A worker entry that is also reachable
+       * in-process is one careless import away from doing the work back on the main
+       * thread, which is the thing this fixes. `statementPdfOffThread.ts` locates the
+       * built file by URL at runtime and falls back to inline rendering if it is absent,
+       * so a missing bundle degrades rather than breaks.
+       */
+      path.resolve(artifactDir, "src/statementPdfWorker.ts"),
     ],
     platform: "node",
     bundle: true,

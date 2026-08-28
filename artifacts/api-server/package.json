@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "verify:bundle": "node ./build.mjs && node ./verify-bundle.mjs",
+ "verify:statement-worker": "node ./build.mjs && tsx ./verify-worker.mjs",
     "verify:migrations": "node ./build.mjs && node ./verify-migrations.mjs",
     "db:doctor": "node ./db-doctor.mjs",
     "db:transfer": "node ./db-transfer.mjs",

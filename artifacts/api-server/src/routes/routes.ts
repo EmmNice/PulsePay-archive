@@ -171,7 +171,8 @@ import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import { issueStatement, renderStatementPdf, presentableBankName } from "../statements";
+import { issueStatement, presentableBankName } from "../statements";
+import { renderStatementPdfToBuffer } from "../statementPdfOffThread";
 import { verifyStatement } from "../statement-verification";
 import {
   adminSessionCookieValue,
@@ -15438,19 +15439,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const data = await issueStatement({ userId: userId!, from: start, to: end });
 
-      // Buffered rather than streamed: it has to become an email attachment, and the
-      // period is bounded by the same row cap and 12-month limit as the PDF route.
-      const chunks: Buffer[] = [];
-      const sink = new (await import("node:stream")).Writable({
-        write(chunk: any, _enc: any, cb: any) { chunks.push(Buffer.from(chunk)); cb(); },
-      });
-      const finished = new Promise<void>((resolve, reject) => {
-        sink.on("finish", () => resolve());
-        sink.on("error", reject);
-      });
-      renderStatementPdf(data, sink);
-      await finished;
-      const pdf = Buffer.concat(chunks);
+      /*
+       * Rendered on a WORKER THREAD. It has to be buffered anyway to become an email
+       * attachment, and buffering was never the expensive part — `renderStatementPdf` is
+       * synchronous and blocks the event loop for up to 2.4 seconds at the 2,000-row cap.
+       * See statementPdfOffThread.ts for the measurements and the inline fallback.
+       */
+      const pdf = await renderStatementPdfToBuffer(data);
 
       /*
        * The email is a covering note, not a second copy of the statement.
@@ -15633,7 +15628,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // hand one customer's statement to another.
       res.setHeader("Cache-Control", "private, no-store");
 
-      renderStatementPdf(data, res);
+      /*
+       * Rendered on a worker thread, then sent in one go.
+       *
+       * This used to stream straight into `res`, which sounds better than buffering and
+       * was not: `renderStatementPdf` is synchronous, so the "stream" was produced by
+       * 2.4 seconds of uninterrupted CPU (measured at the 2,000-row cap) during which
+       * nothing else in the process ran — no transfers, no balance reads, no 9PSB
+       * webhooks. Streaming saved memory that was never the constraint; the cap bounds a
+       * statement at ~340KB.
+       *
+       * Content-Length is set now that the size is known, which also lets the browser
+       * show a real download progress bar instead of an unbounded spinner.
+       */
+      const pdf = await renderStatementPdfToBuffer(data);
+      res.setHeader("Content-Length", String(pdf.length));
+      res.end(pdf);
     } catch (e: any) {
       console.error("[GET /api/transactions/statement.pdf] Error:", e?.message);
       // Headers may already be sent once the stream has started; a partial PDF
