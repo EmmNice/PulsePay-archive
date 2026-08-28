@@ -179,7 +179,7 @@ export function FinMessage({
     >
       {!isUser && (
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-surface">
-          <FinMark className="h-3.5 w-3.5 text-primary" />
+          <FinMark className="h-3.5 w-3.5 text-primary" size={14} />
         </div>
       )}
 

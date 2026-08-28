@@ -128,11 +128,43 @@ describe("touch targets", () => {
 });
 
 describe("the bottom navigation shows where the customer is", () => {
-  it("Fin belongs to the Money tab", () => {
-    // With no owner, activeTabFor("/fin") returned null and the bar highlighted
-    // nothing at all while Fin was open.
-    const money = navigation.slice(navigation.indexOf('tab: "/money"'), navigation.indexOf('tab: "/payments"'));
-    expect(money).toContain('p === "/fin"');
+  /*
+   * This used to assert "Fin belongs to the Money tab", because Money was the only screen
+   * that linked to it and an unowned path highlighted nothing at all. Fin is a tab now, so
+   * it owns itself — the same invariant, one level up.
+   */
+  it("Fin is a primary tab", () => {
+    expect(navigation).toMatch(/href: "\/fin", label: "Fin"/);
+  });
+
+  it("Fin owns itself, and still owns its old path", () => {
+    const fin = navigation.slice(navigation.indexOf('tab: "/fin"'));
+    expect(fin).toContain('p === "/fin"');
+    // /money-ai redirects to /fin; a redirect still renders a frame, and an unowned path
+    // in that frame is a tab bar with nothing lit.
+    expect(fin).toContain('p === "/money-ai"');
+  });
+
+  it("every ownership rule points at a tab that actually exists", () => {
+    /*
+     * The failure this guards is precise: Pay stopped being a tab when Fin took the slot,
+     * and an ownership rule naming a non-tab lights nothing — exactly the bug the table
+     * was written to prevent, reintroduced by removing a tab rather than by adding a page.
+     */
+    const tabs = [...navigation.matchAll(/\{ href: "([^"]+)", label: "[^"]+", icon:/g)].map((m) => m[1]);
+    expect(tabs.length).toBeGreaterThanOrEqual(5);
+    const owners = [...navigation.matchAll(/^\s*tab: "([^"]+)",$/gm)].map((m) => m[1]);
+    expect(owners.length).toBeGreaterThan(0);
+    for (const owner of owners) {
+      expect(tabs, `${owner} owns paths but is not a tab`).toContain(owner);
+    }
+  });
+
+  it("the Pay hub and both its destinations still have an owner", () => {
+    // Reachable from Money, and its two actions are buttons on Home.
+    for (const path of ['p === "/payments"', 'p === "/transfer"', 'p === "/add-funds"']) {
+      expect(navigation, path).toContain(path);
+    }
   });
 });
 

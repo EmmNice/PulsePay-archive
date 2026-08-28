@@ -119,6 +119,14 @@ export const NOTIFICATION_ROUTES: Readonly<Record<string, string>> = {
   '/cards': '/(tabs)/cards',
   '/transfer': '/(tabs)/transfer',
   '/bills': '/(tabs)/bills',
+  /*
+   * Fin. Two keys for one destination: `/fin` is what web uses and what Fin's own
+   * proactive notifications will carry, and `/money-ai` is the path Fin lived at before
+   * it became a tab. Notifications already delivered to a phone cannot be rewritten, so
+   * dropping the old key would strand every one of them on the dashboard.
+   */
+  '/fin': '/(tabs)/fin',
+  '/money-ai': '/(tabs)/fin',
   '/vaults': '/(tabs)/more',
   '/referrals': '/referrals',
   '/settings': '/settings',

@@ -7,6 +7,7 @@ import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { FinMark } from '@/components/brand/FinMark';
 
 export default function TabLayout() {
   const colors = useColors();
@@ -84,22 +85,45 @@ export default function TabLayout() {
         }}
       />
       {/*
-        Pay. The file is still `transfer.tsx` so existing deep links and the
-        notification route map keep resolving; only the customer-facing label
-        changed, to match web's "Pay" tab.
+        Fin takes the slot Pay used to hold.
+
+        Pay was a hub with exactly two rows — "Send money" and "Add money" — and both
+        are already buttons on the balance card on Home (components/BalanceCard.tsx),
+        one tap from launch. So the tab was spending a fifth of the bar on a menu to
+        reach two things that were never more than one tap away.
+
+        Fin is the opposite case: it is the only part of the product that can answer
+        "where is my money going", and it was buried two levels down, behind a row in
+        the Money tab and a row in Services.
+
+        The mark is the same on both platforms rather than an SF Symbol on iOS and a
+        Feather glyph on Android, because unlike the other four this one is a LOGO. A
+        per-OS substitute would mean Fin had no consistent identity.
       */}
       <Tabs.Screen
-        name="transfer"
+        name="fin"
         options={{
-          title: 'Pay',
-          tabBarIcon: ({ color, size }) =>
-            isIOS ? (
-              <SymbolView name="arrow.right.arrow.left" tintColor={color} size={size ?? 22} />
-            ) : (
-              <Feather name="send" size={22} color={color} />
-            ),
+          title: 'Fin',
+          tabBarIcon: ({ color, focused }) => (
+            <FinMark
+              size={22}
+              color={color}
+              variant={focused ? 'fill' : 'line'}
+              // In the solid state the F is cut out of the coral block, so it has to be
+              // filled with whatever the bar is actually painted — which on iOS is a
+              // blur over the page, hence the theme background rather than white.
+              knockout={colors.background}
+            />
+          ),
         }}
       />
+      {/*
+        Pay is REACHABLE but no longer a tab, for the reasons above. `href: null` keeps
+        the route registered — `lib/homeActions.ts` has a Transfer quick action pointing
+        at it and `lib/notificationsLogic.ts` maps `/transfer` deep links here — while
+        taking it out of the bar.
+      */}
+      <Tabs.Screen name="transfer" options={{ href: null }} />
       {/*
         Bills is REACHABLE but no longer a tab.
         `href: null` keeps the route registered — `lib/notificationsLogic.ts`

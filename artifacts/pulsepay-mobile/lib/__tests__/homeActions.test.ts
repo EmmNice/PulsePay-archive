@@ -89,15 +89,26 @@ describe('the Services tab is not a second copy of Home', () => {
   it('keeps what Home does not offer', () => {
     expect(SERVICE_ROWS.map((s) => s.label)).toEqual([
       'Transactions',
-      'Ask Fin (Money AI)',
       'Referrals',
       'Help & support',
     ]);
   });
 
+  it('does not list Fin, which is now a tab of its own', () => {
+    /*
+     * Fin was `Ask Fin (Money AI)` here while it was a modal two levels down. It has its
+     * own tab in the bottom bar now, so a row here is the same duplication that took
+     * Airtime, Data, Electricity and Cable TV out of this list.
+     */
+    const labels = SERVICE_ROWS.map((s) => s.label).join(' | ');
+    expect(labels).not.toMatch(/Fin/);
+    expect(SERVICE_ROWS.map((s) => s.route)).not.toContain('/money-ai');
+    expect(SERVICE_ROWS.map((s) => s.route)).not.toContain('/(tabs)/fin');
+  });
+
   it('still has enough rows to be worth a tab', () => {
     // A guard against the de-duplication being taken further until Services is empty.
-    expect(SERVICE_ROWS.length).toBeGreaterThanOrEqual(4);
+    expect(SERVICE_ROWS.length).toBeGreaterThanOrEqual(3);
   });
 
   it('every row has a real-looking route, and none is listed twice', () => {

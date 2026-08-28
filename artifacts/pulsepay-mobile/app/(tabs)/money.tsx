@@ -20,6 +20,7 @@ import {
   type RawTransaction,
 } from '@/lib/transactionsLogic';
 import type { Transaction, Wallet } from '@/lib/types';
+import { FinMark } from '@/components/brand/FinMark';
 
 /**
  * Money — where the customer's money went.
@@ -217,9 +218,16 @@ export default function MoneyScreen() {
                 </View>
                 <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.linkRow} onPress={() => router.push('/money-ai')}>
+              {/*
+                Kept even though Fin now has its own tab. This row is contextual — it sits
+                under the statement links, at the moment somebody is already looking at
+                their spending — which is a different job from the tab, the way "See all"
+                on Home is a different job from the Transactions screen in Services.
+                The generic `zap` glyph is replaced by Fin's own mark now that one exists.
+              */}
+              <TouchableOpacity style={styles.linkRow} onPress={() => router.push('/(tabs)/fin')}>
                 <View style={[styles.linkIcon, { backgroundColor: `${colors.primary}15` }]}>
-                  <Feather name="zap" size={16} color={colors.primary} />
+                  <FinMark size={16} color={colors.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.linkLabel, { color: colors.foreground }]}>Ask Fin</Text>

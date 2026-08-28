@@ -165,9 +165,12 @@ export default function HomeScreen() {
         right side had Fin(zap)/Bell/Settings-gear — none of which is web's
         pattern. Web's header never shows a Settings gear anywhere (on any
         page); Settings is reached via the avatar -> /account hub ->
-        Preferences -> "App preferences". Fin is not a header icon on web
-        either — it's reached via the Money tab (see navigation.ts's
-        TAB_OWNERSHIP comment "Fin belongs to Money").
+        Preferences -> "App preferences".
+
+        Fin is still not a header icon, but the reason changed: it used to be
+        "Fin belongs to Money", and Fin now has its own tab in the bar below.
+        A header button would be a second route to a destination that is
+        already one tap away on every screen.
       */}
       <View style={styles.header}>
         <TouchableOpacity

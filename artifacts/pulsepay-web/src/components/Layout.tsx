@@ -459,7 +459,15 @@ export function Layout({
                       aria-hidden="true"
                     />
                   )}
-                  <tab.icon className="h-5 w-5" aria-hidden="true" />
+                  {/*
+                    A tab may supply a distinct selected mark. Only Fin does: it is a brand
+                    logo rather than a stroke glyph, and a logo's selected state is the
+                    solid version of itself, not the same outline in a different colour.
+                  */}
+                  {(() => {
+                    const Icon = isActive && tab.activeIcon ? tab.activeIcon : tab.icon;
+                    return <Icon className="h-5 w-5" aria-hidden="true" />;
+                  })()}
                   <span className="text-micro">{tab.label}</span>
                 </button>
               </Link>
