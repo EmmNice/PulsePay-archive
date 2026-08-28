@@ -54,11 +54,27 @@ import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
+import {
+  checkProvisioningReadiness,
+  describeProvisioningGaps,
+} from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
+import { timingReport, timingTotals } from "../requestTiming";
+
+/**
+ * When this process started, fixed at module load.
+ *
+ * Reported by `/api/health` so a deploy can be confirmed to have actually taken effect. A
+ * timestamp that has not moved after a release is the clearest evidence that the platform
+ * is still serving the previous one — which `app.ts` documents as a real failure mode, and
+ * which we spent a round of debugging on while unable to tell "the fix does not work" from
+ * "the fix is not running".
+ */
+const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -434,7 +450,40 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  /**
+   * GET /api/health — Railway's healthcheck target, and the answer to "what is deployed?"
+   *
+   * ## Why it reports a commit
+   *
+   * It returned `{ status: "ok" }` and nothing else, which meant there was no way to tell
+   * a running deployment apart from the one before it. That is not a theoretical gap:
+   * `app.ts` documents that a failed boot leaves Railway serving the PREVIOUS release, so
+   * merged work can sit undeployed behind a container that starts, listens and looks
+   * healthy. We hit exactly that — a security-alert fix was merged, verified on `main`, and
+   * the old behaviour carried on in production, with no way to distinguish "the fix does
+   * not work" from "the fix is not running". Those need completely different responses and
+   * we could not tell which we had.
+   *
+   * `RAILWAY_GIT_COMMIT_SHA` is injected by the platform, so this needs no build step. When
+   * it is absent (local, or another host) the field says so rather than inventing a value.
+   *
+   * Unauthenticated on purpose — it is the healthcheck, and a commit SHA of a private
+   * repository is not a secret worth protecting at the cost of being unable to diagnose a
+   * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
+   */
+  app.get("/api/health", (_req, res) =>
+    res.json({
+      status: "ok",
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+      /*
+       * When this process started. A timestamp that has not moved after a deploy is the
+       * clearest possible evidence that the deploy did not take effect.
+       */
+      startedAt: PROCESS_STARTED_AT,
+      uptimeSeconds: Math.round(process.uptime()),
+    }),
+  );
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
@@ -3600,7 +3649,15 @@ export async function registerRoutes(
      * the case where retrying will not help; the customer needs to be sent to support.
      */
     const customerReadable =
-      err?.code === "GENDER_REQUIRED" || err instanceof VirtualAccountConflictError;
+      err?.code === "GENDER_REQUIRED" ||
+      /*
+       * The whole point of the readiness preflight: the customer is told which field to
+       * fill in. Falling through to the generic line here would have preserved the
+       * original defect — a message saying "try again shortly" when retrying cannot
+       * possibly work, because the data is simply not there.
+       */
+      err?.code === "PROVISIONING_DATA_INCOMPLETE" ||
+      err instanceof VirtualAccountConflictError;
     const detail = customerReadable
       ? String(err.message)
       : "We could not finish opening your account with our banking partner. " +
@@ -3691,14 +3748,68 @@ export async function registerRoutes(
     // the caller would log and discard.
     const genderLabel = normalizeGenderLabel(opts.gender)
       ?? normalizeGenderLabel(opts.user?.gender);
-    if (!genderLabel) {
-      const err: any = new Error(
-        "Gender is required by our banking partner to open your account, and it " +
-        "was not present on your verified BVN record. Please contact support so " +
-        "we can complete your account setup.",
+
+    /*
+     * ── One preflight for EVERY field the provider needs ────────────────────
+     *
+     * Gender used to be the only field checked here, and it was checked because it had
+     * already caused an incident. The others were "handled" by fallbacks that look
+     * defensive and are not: `placeOfBirth ?? ""`, `address ?? ""`, `phone ?? ""`, and an
+     * email synthesised as `<userId>@pulsepay.app`. Each of those sends the bank a KYC
+     * record we know to be wrong, and the bank ACCEPTS it — which is worse than a
+     * rejection, because nothing afterwards tells anyone the record is false.
+     *
+     * `checkProvisioningReadiness` is the shared list, used by the clients and the admin
+     * diagnostic too, so the three cannot disagree about what "ready" means. It inspects
+     * stored VALUES rather than `onboardingStep`, which is what lets it see the customers
+     * backfilled to COMPLETE with no date of birth or address on file — the cohort the
+     * previous step-based preflight structurally could not catch.
+     */
+    const readiness = checkProvisioningReadiness({
+      bvn: opts.bvn,
+      dateOfBirth: opts.dateOfBirth,
+      gender: genderLabel,
+      lastName: opts.user?.lastName,
+      firstName: opts.user?.firstName,
+      middleName: opts.user?.middleName,
+      phone: opts.phone || (opts.user as any)?.phone,
+      email: opts.user?.email,
+      address: (opts.user as any)?.address,
+      placeOfBirth: (opts.user as any)?.placeOfBirth,
+    });
+
+    if (!readiness.ready) {
+      /*
+       * Refuse, and NAME the fields. The old behaviour was a generic "please try again
+       * shortly", which is advice that could not work — the data was missing, so every
+       * retry failed identically. Weeks were spent believing the provider was at fault.
+       */
+      const err: any = new Error(describeProvisioningGaps(readiness));
+      // GENDER_REQUIRED is preserved as the code when gender is the only gap, because
+      // the customer-facing routes and the admin repair tool already branch on it.
+      err.code =
+        readiness.missing.length === 1 && readiness.missing[0].field === "gender"
+          ? "GENDER_REQUIRED"
+          : "PROVISIONING_DATA_INCOMPLETE";
+      err.missingFields = readiness.missing.map((m) => m.field);
+      console.error(
+        `[Provisioning] REFUSED for ${opts.userId} — missing ${err.missingFields.join(", ")}. ` +
+        "No request was sent to the provider. " +
+        readiness.missing.map((m) => `${m.field}: ${m.rationale}`).join(" | "),
       );
-      err.code = "GENDER_REQUIRED";
       throw err;
+    }
+
+    if (readiness.incomplete.length > 0) {
+      /*
+       * Advisory gaps. Provisioning proceeds — the provider accepts these empty today,
+       * proven by sandbox probe — but the gap is recorded so it is visible if that ever
+       * changes, and so the KYC record's incompleteness is not silent.
+       */
+      console.warn(
+        `[Provisioning] ${opts.userId} has incomplete KYC data that the provider currently ` +
+        `tolerates: ${readiness.incomplete.map((m) => m.field).join(", ")}. Proceeding.`,
+      );
     }
 
     let created: { accountNumber: string; bankName: string; bankCode: string; accountName?: string } | null;
@@ -3706,7 +3817,14 @@ export async function registerRoutes(
       const opened = await PaymentService.createVirtualAccount({
         accountReference: provisionRef,
         accountName: acctName,
-        customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
+        /*
+         * No synthetic fallback. This was `opts.user?.email || `${opts.userId}@pulsepay.app``,
+         * which opened a bank account against an address that does not exist and cannot
+         * receive a statement, a dispute notice or a security alert. The readiness check
+         * above now refuses when the email is absent, so reaching here means there is a
+         * real one — and if that check is ever weakened, this must fail rather than invent.
+         */
+        customerEmail: opts.user!.email!,
         customerName: acctName,
         bvn: opts.bvn,
         dateOfBirth: opts.dateOfBirth,
@@ -3807,7 +3925,28 @@ export async function registerRoutes(
       createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
-      accountName: acctName,
+      /*
+       * The name 9PSB ACTUALLY hold, not the one we asked for.
+       *
+       * `open_wallet` takes no account-name field — it takes `lastName` and `otherNames`
+       * and 9PSB compose the account name themselves. A sandbox probe on 2026-08-29 sent
+       * lastName "Linus" / otherNames "Michael" and got back
+       * `fullName: "PULSEPAY/MICHAEL LINUS"`.
+       *
+       * This stored `acctName` — our own `PP / <surname> <first> <middle>` string — which
+       * the provider never received and does not use. So the name in our app and the name
+       * at the bank were different, in both wording and word order. Anyone doing a name
+       * enquiry on the customer's account from another bank sees 9PSB's version, so a
+       * sender confirming the beneficiary would read a name that did not match what the
+       * customer had told them — which is exactly when a person abandons a transfer.
+       *
+       * `created.accountName` is 9PSB's `fullName` where they returned one (including the
+       * adopt-by-BVN path, which reads it from `get_wallet`), falling back to ours only
+       * when they did not. Note the `allAccounts` blob below already recorded the
+       * provider's value — so the right answer was being stored in a JSON string nothing
+       * reads, while the column every screen reads got the wrong one.
+       */
+      accountName: created.accountName ?? acctName,
       accountNumber: created.accountNumber,
       bankName: created.bankName,
       bankCode: created.bankCode,
@@ -11450,6 +11589,45 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             "not 9PSB's answer about gender.",
         });
       }
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/performance — the slowest endpoints since this process started.
+   *
+   * ## Why this exists
+   *
+   * Nothing measured HTTP latency, so there was no way to answer "which endpoint is slow?"
+   * except by guessing. That makes a performance effort unfalsifiable: you cannot tell an
+   * optimisation that worked from one that did nothing.
+   *
+   * Ranked by AVERAGE, not total. Total ranks by popularity — the wallet endpoint would
+   * always come first simply because it is called most. Average identifies what is slow
+   * per call, which is what a customer actually experiences. `maxMs` sits alongside it
+   * because an endpoint that is usually fast and occasionally terrible is a different
+   * problem from one that is uniformly slow, and an average hides that entirely.
+   *
+   * In-process and reset by every deploy, deliberately. This is a "what is slow right
+   * now" tool, not a metrics store; persisting it would mean a table, a write on every
+   * request, and a retention policy — all to answer a question this answers for free.
+   *
+   * Admin-only. It exposes no customer data: route PATTERNS only, never a populated URL,
+   * which in this product can contain an account number or a user id.
+   */
+  app.get(
+    "/api/admin/diag/performance",
+    isAuthenticated,
+    isAdminMiddleware,
+    (_req, res) => {
+      const totals = timingTotals();
+      res.json({
+        ...totals,
+        slowThresholdMs: Number(process.env.SLOW_REQUEST_LOG_MS ?? 1000),
+        note:
+          "Averages since this process started; a deploy resets them. Ranked by average " +
+          "duration, so the top entries are slow PER CALL rather than merely popular.",
+        slowest: timingReport(30),
+      });
     },
   );
 

@@ -1,4 +1,6 @@
 import express, { type Express } from "express";
+import compression from "compression";
+import { requestTiming } from "./requestTiming";
 import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, productionInferredFromPlatform, testModeRequestedButRefused } from "./env";
 import { createServer } from "http";
 import fs from "fs";
@@ -20,6 +22,7 @@ import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -304,6 +307,57 @@ app.use((req, res, next) => {
   next();
 });
 
+/*
+ * ── Response compression ──────────────────────────────────────────────────────
+ *
+ * There was none. Every JSON response — including the transaction history, which is
+ * the largest payload the product sends — went over the wire uncompressed. For a
+ * customer on a Nigerian 3G connection that is the single largest avoidable cost in
+ * the whole request path: transaction JSON is highly repetitive (the same field names
+ * on every row) and typically compresses by 80-90%.
+ *
+ * Placed BEFORE the body parsers and all routes so it wraps every response, and after
+ * CORS so a preflight is still answered without doing compression work.
+ *
+ * `threshold: 1024` — below about a kilobyte the gzip header plus the CPU cost is not
+ * repaid, and most of our responses under that size are on latency-sensitive paths
+ * (session checks, balance polls) where adding work would be a net loss.
+ *
+ * The `filter` is the part worth reading. `compression`'s default would happily
+ * re-compress a PDF, and the statement route streams pdfkit output directly into the
+ * socket — buffering that through gzip would both waste CPU on already-compact data
+ * and interfere with the streaming behaviour that keeps memory flat. So anything that
+ * is not text/JSON is passed through untouched, and a handler can opt out explicitly
+ * with `X-No-Compression` if it ever needs to.
+ */
+/*
+ * Request timing, first in the chain so it measures everything that follows —
+ * compression, body parsing, the middleware stack and the handler.
+ *
+ * There was no HTTP timing of any kind before this: provider calls and cron jobs were
+ * timed, but the thing customers actually wait for was not. "The app feels slow" could
+ * not be turned into "this endpoint takes 3 seconds", which makes every optimisation
+ * unverifiable. Records the route PATTERN only — never a populated URL, which in this
+ * product can contain an account number or a user id.
+ */
+app.use(requestTiming);
+
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.headers["x-no-compression"]) return false;
+      const type = String(res.getHeader("Content-Type") ?? "");
+      // Only the things that actually benefit. PDFs, images and octet-streams are
+      // either already compressed or streamed.
+      if (type && !/^(application\/json|application\/.*\+json|text\/)/i.test(type)) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
+
 // rawBody capture for webhook signature verification
 declare module "http" {
   interface IncomingMessage {
@@ -418,6 +472,23 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
+    );
+  }
+  /*
+   * The indexes the hot read paths need. Uses CREATE INDEX CONCURRENTLY, so it does not
+   * lock the tables it builds on — important because `transactions` is on every customer
+   * read path and a plain CREATE INDEX would block the whole product for the duration.
+   *
+   * Deliberately NOT fatal: a missing index is a slow product, not a broken one, and
+   * refusing to boot over one would turn a performance problem into an outage. Failures
+   * are logged per index and `verify:performance-indexes` exits non-zero.
+   */
+  try {
+    await runPerformanceIndexMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Performance-index migration FAILED — hot queries may fall back to sequential scans",
     );
   }
   // Revenue margin columns + fee-engine tables. Deploys do not run
