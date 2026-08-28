@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { formatNaira } from '@/lib/api';
+import type { AccountNextAction } from '@/hooks/useAccountNumber';
 
 interface BalanceCardProps {
   balance: number;
@@ -17,6 +18,46 @@ interface BalanceCardProps {
    * web's AccountState.
    */
   bankName?: string;
+  /**
+   * What the customer must do to get an account number, resolved by the server's
+   * `/api/onboarding/status`. Drives the chip copy and where it leads when there is
+   * no number yet — see the comment on that branch.
+   */
+  nextAction?: AccountNextAction;
+  /** Run the "generate my account" action. Provided by the screen that owns the mutation. */
+  onResolveAccount?: () => void;
+  /** True while that action is in flight, so the chip cannot be double-tapped. */
+  resolvingAccount?: boolean;
+}
+
+/**
+ * The chip's copy, for exactly one reason at a time.
+ *
+ * Kept as a function rather than inlined so the label and the accessibility label
+ * cannot drift apart — a screen reader announcing something different from what is
+ * printed is its own bug.
+ */
+function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: boolean): string {
+  if (busy) return 'Creating your account number…';
+  switch (nextAction) {
+    case 'COMPLETE_ONBOARDING':
+      return 'Finish setting up to get your account number';
+    case 'GENERATE_ACCOUNT':
+      // Verified already. The account simply has not been opened yet.
+      return 'Tap to get your account number';
+    case 'RETRY_PROVISIONING':
+      // It was attempted and failed. Do not imply the customer did anything wrong.
+      return "We couldn't create your account number — tap to retry";
+    case 'VERIFY_IDENTITY':
+      return 'Verify to get your account number';
+    default:
+      /*
+       * `NOTHING` with no number, or status not loaded yet. The server believes an
+       * account exists but we have not got it, so asking the customer to verify
+       * would be wrong. Neutral wording, and the tap still leads somewhere useful.
+       */
+      return 'Account number unavailable — tap for details';
+  }
 }
 
 /**
@@ -48,7 +89,14 @@ interface BalanceCardProps {
  * verification rather than rendering an empty gap — an empty space where an
  * account number should be tells the customer nothing about why it is missing.
  */
-export function BalanceCard({ balance, accountNumber, bankName }: BalanceCardProps) {
+export function BalanceCard({
+  balance,
+  accountNumber,
+  bankName,
+  nextAction,
+  onResolveAccount,
+  resolvingAccount,
+}: BalanceCardProps) {
   const [hidden, setHidden] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -144,15 +192,46 @@ export function BalanceCard({ balance, accountNumber, bankName }: BalanceCardPro
           </View>
         </TouchableOpacity>
       ) : (
+        /*
+          No account number yet — but say WHICH reason, and offer the matching action.
+
+          This used to be a single "Verify to get your account number" chip pointing
+          at /kyc, shown whenever `accountNumber` was falsy. Two problems. First, the
+          prop was fed from fields that do not exist, so it was falsy for everyone and
+          this branch was all anyone ever saw. Second, even with the data fixed, the
+          copy asserts the one cause that is usually wrong: a customer whose identity
+          IS verified but whose 9PSB provisioning has not run (or failed) was told to
+          go and verify again, which they cannot do and which would not help.
+
+          `nextAction` is resolved by the server's own ladder, so the four states here
+          are the four states web's AccountState already renders.
+        */
         <TouchableOpacity
           style={styles.acctChip}
-          onPress={() => router.push('/kyc')}
+          onPress={() => {
+            if (onResolveAccount && (nextAction === 'GENERATE_ACCOUNT' || nextAction === 'RETRY_PROVISIONING')) {
+              onResolveAccount();
+              return;
+            }
+            router.push(nextAction === 'COMPLETE_ONBOARDING' ? '/onboarding/profile' : '/kyc');
+          }}
           activeOpacity={0.7}
+          disabled={resolvingAccount}
           accessibilityRole="button"
-          accessibilityLabel="Verify your identity to get your account number"
+          accessibilityLabel={accountChipLabel(nextAction, resolvingAccount)}
         >
-          <Feather name="shield" size={12} color="rgba(255,255,255,0.7)" />
-          <Text style={styles.acctText}>Verify to get your account number</Text>
+          <Feather
+            name={
+              nextAction === 'RETRY_PROVISIONING'
+                ? 'alert-triangle'
+                : nextAction === 'GENERATE_ACCOUNT'
+                  ? 'plus-circle'
+                  : 'shield'
+            }
+            size={12}
+            color="rgba(255,255,255,0.7)"
+          />
+          <Text style={styles.acctText}>{accountChipLabel(nextAction, resolvingAccount)}</Text>
         </TouchableOpacity>
       )}
 

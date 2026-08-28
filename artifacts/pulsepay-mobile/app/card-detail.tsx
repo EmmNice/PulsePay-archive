@@ -951,7 +951,7 @@ export default function CardDetailScreen() {
                     icon="key"
                     label="Card PIN"
                     hint={
-                      card.cardPinHash
+                      card.hasCardPin
                         ? 'Change your card PIN for POS & ATM'
                         : 'Set a PIN to authorise card payments'
                     }
@@ -1118,7 +1118,7 @@ export default function CardDetailScreen() {
                     key={cardPinStep}
                     label={
                       cardPinStep === 'enter'
-                        ? card.cardPinHash
+                        ? card.hasCardPin
                           ? 'Enter your new card PIN'
                           : 'Choose your card PIN'
                         : 'Re-enter your card PIN'
@@ -1306,8 +1306,8 @@ export default function CardDetailScreen() {
                             {token.merchantName}
                           </Text>
                           <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
-                            {token.lastUsedAt
-                              ? `Last charged ${new Date(token.lastUsedAt).toLocaleDateString('en-NG')}`
+                            {token.lastChargeDate
+                              ? `Last charged ${new Date(token.lastChargeDate).toLocaleDateString('en-NG')}`
                               : 'Can charge this card'}
                           </Text>
                         </View>

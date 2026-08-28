@@ -137,7 +137,9 @@ export default function SecurityCenterScreen() {
     }
   };
 
-  const hasPin = !!user?.transferPinHash;
+  // The server's presence flag, not a hash it never sends. Reading
+  // `user.transferPinHash` here made this permanently false — see lib/types.ts.
+  const hasPin = !!user?.hasPin;
   const kycTier = user?.kycTier ?? 0;
   const posture = securityPosture(hasPin, kycTier);
 

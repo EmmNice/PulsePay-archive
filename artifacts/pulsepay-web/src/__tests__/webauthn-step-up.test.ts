@@ -146,8 +146,40 @@ describe("Transfer.tsx and VirtualCards.tsx wire the grant nonce as an alternati
   });
 
   it("VirtualCards.tsx scopes fund and reveal to their own actions, not to \"transfer\"", () => {
+    /*
+     * Asserted on the mapping, not on one literal expression.
+     *
+     * This used to pin the exact string
+     * `webauthnScope={pinAction?.kind === "fund" ? "card_fund" : "card_reveal"}`,
+     * which broke the moment a third `pinAction` kind was added (`set-card-pin`,
+     * for the card-PIN change that web could previously never complete). The
+     * behaviour worth protecting is that each action carries its OWN scope and
+     * that neither borrows `"transfer"` — a grant issued for one purpose must not
+     * authorise another.
+     */
     const src = stripComments(read("pages/VirtualCards.tsx"));
-    expect(src).toContain('webauthnScope={pinAction?.kind === "fund" ? "card_fund" : "card_reveal"}');
+    const at = src.indexOf("webauthnScope=");
+    expect(at).toBeGreaterThan(-1);
+    const expr = src.slice(at, at + 400);
+    expect(expr).toContain('"card_fund"');
+    expect(expr).toContain('"card_reveal"');
+    expect(expr).toMatch(/kind === "fund"/);
+    expect(expr).toMatch(/kind === "reveal"/);
+    // The card sheet must never present a transfer-scoped grant.
+    expect(expr).not.toContain('"transfer"');
+  });
+
+  it("setting a card PIN carries no passkey scope at all", () => {
+    /*
+     * There is no server-side WebAuthn scope for changing a card PIN, so the sheet
+     * must offer no passkey shortcut for it rather than borrowing `card_fund` or
+     * `transfer`. The transaction PIN is the only accepted authorisation.
+     */
+    const src = stripComments(read("pages/VirtualCards.tsx"));
+    expect(src).toContain('kind: "set-card-pin"');
+    const at = src.indexOf("webauthnScope=");
+    const expr = src.slice(at, at + 400);
+    expect(expr).toContain("undefined");
   });
 
   it("card termination's inline confirmation gets its own WebauthnStepUpChrome scoped to card_terminate", () => {

@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { useThemePreference, type ThemePreference } from '@/context/ThemeContext';
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
@@ -48,6 +49,7 @@ export default function SettingsScreen() {
     enableBiometricLogin,
     disableBiometricLogin,
   } = useAuth();
+  const { accountNumber } = useAccountNumber();
   const { preference, setPreference } = useThemePreference();
   const [biometricToggling, setBiometricToggling] = useState(false);
   const [push, setPush] = useState<PushState | null>(null);
@@ -334,7 +336,12 @@ export default function SettingsScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: colors.foreground }]}>{user?.firstName} {user?.lastName}</Text>
                 <Text style={[styles.email, { color: colors.mutedForeground }]}>{user?.email}</Text>
-                <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {user?.accountNumber}</Text>
+                {/* Hidden entirely until there is a number, rather than printing
+                    "Acc: " followed by nothing — which is what the old read of
+                    `user.accountNumber` produced for every customer. */}
+                {accountNumber ? (
+                  <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {accountNumber}</Text>
+                ) : null}
               </View>
             </View>
           </View>

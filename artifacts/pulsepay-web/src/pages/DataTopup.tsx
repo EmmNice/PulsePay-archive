@@ -8,6 +8,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { PinSetupModal } from "@/components/PinSetupModal";
+import { useAuth } from "@/hooks/use-auth";
 import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
@@ -87,13 +90,28 @@ interface PlanCatalogue {
  * groups (`catalogue.buckets`), so both clients show the same names in the same order.
  */
 
-type DataStep = "network" | "details" | "review" | "processing" | "result";
+/*
+ * `"pin"` was missing from this union, and that absence WAS the bug.
+ *
+ * This endpoint is guarded by `requirePinForDebit`, so it refuses any request
+ * without a `pin`. The page went straight from `review` to `processing` to
+ * `mutate()`, so the server answered "Your transaction PIN is required." every
+ * time and the page rendered it as a FAILED RECEIPT — a receipt for a payment
+ * that never left the browser. `Transfer.tsx` has always had this step.
+ */
+type DataStep = "network" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function DataTopup() {
   const { data: wallet } = useWallet();
+  const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+
+  // PIN step-up. See the note above the step union for why this was missing.
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
+  const [showPinSetup, setShowPinSetup] = useState(false);
 
   // Step state
   const [step, setStep] = useState<DataStep>("network");
@@ -143,7 +161,7 @@ export default function DataTopup() {
   const visiblePlans = plans.filter((p: LivePlan) => p.bucket === bucketId);
 
   const mutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
       // No `amount`: the server reads the price from the provider's catalogue for
       // this number. Sending it was the pricing hole, and the field being required
       // while this caller omitted it is what broke every web data purchase.
@@ -151,6 +169,10 @@ export default function DataTopup() {
         network: selectedNetwork,
         phoneNumber,
         planId: selectedPlan,
+        // Sent WITH the debit, never verified separately: one attempt spent per
+        // real attempt.
+        ...(auth.pin ? { pin: auth.pin } : {}),
+        ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
       return res.json();
     },
@@ -175,6 +197,29 @@ export default function DataTopup() {
       if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
         setShowDuplicateModal(true);
         setStep("review");
+        return;
+      }
+      /*
+       * PIN problems keep the customer on the keypad with the reason on it. A
+       * mistyped PIN is not a failed payment — nothing was debited — so issuing a
+       * failure receipt for it would be wrong as well as alarming.
+       */
+      const pinCode = e instanceof ApiError ? e.code : undefined;
+      if (pinCode === "WRONG_PIN" || pinCode === "PIN_REQUIRED") {
+        setPinError(toUserMessage(e, "bill"));
+        const left = (e as any)?.body?.attemptsLeft ?? (e as any)?.data?.attemptsLeft;
+        setPinAttemptsLeft(typeof left === "number" ? left : null);
+        setStep("pin");
+        return;
+      }
+      if (pinCode === "PIN_SETUP_REQUIRED") {
+        setStep("review");
+        setShowPinSetup(true);
+        return;
+      }
+      if (pinCode === "ACCOUNT_LOCKED") {
+        setStep("review");
+        toast({ title: "Account locked", description: toUserMessage(e, "bill"), variant: "destructive" });
         return;
       }
       setReceiptData({
@@ -208,9 +253,27 @@ export default function DataTopup() {
     if (idx > 0) setStep(stepOrder[idx - 1]);
   }
 
+  /**
+   * Review → PIN. Deliberately does NOT submit.
+   *
+   * A customer with no PIN is sent to set one rather than to a keypad the server
+   * must refuse — the same branch `Transfer.tsx` takes.
+   */
   function handleSubmit() {
+    setPinError(null);
+    setPinAttemptsLeft(null);
+    if (user && !(user as any).pinReady) {
+      setShowPinSetup(true);
+      return;
+    }
+    setStep("pin");
+  }
+
+  /** Authorise and pay in one request. */
+  function submitPayment(pin?: string, webauthnAuthorization?: string) {
+    setPinError(null);
     setStep("processing");
-    mutation.mutate();
+    mutation.mutate({ pin, webauthnAuthorization });
   }
 
   // RESULT STEP
@@ -531,6 +594,36 @@ export default function DataTopup() {
           </div>
         )}
       </div>
+
+      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {showPinSetup && (
+        <PinSetupModal
+          open={showPinSetup}
+          hasPin={!!(user as any)?.pinReady}
+          onClose={() => setShowPinSetup(false)}
+          onSuccess={async () => {
+            setShowPinSetup(false);
+            setPinError(null);
+            await new Promise((r) => setTimeout(r, 300));
+            setStep("pin");
+          }}
+        />
+      )}
+
+      {/* The step-up itself. Closing it returns to review with the details intact —
+          nothing has been sent, so nothing is half-done. */}
+      {step === "pin" && (
+        <PinVerifyModal
+          open={true}
+          onClose={() => { setStep("review"); setPinError(null); }}
+          pinError={pinError}
+          attemptsLeft={pinAttemptsLeft}
+          onVerified={(pin) => submitPayment(pin)}
+          webauthnScope="transfer"
+          onWebauthnAuthorized={(nonce) => submitPayment(undefined, nonce)}
+          loading={mutation.isPending}
+        />
+      )}
 
       <DuplicateTransactionModal
         open={showDuplicateModal}

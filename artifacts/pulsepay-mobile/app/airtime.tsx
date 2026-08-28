@@ -14,8 +14,10 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { PinStepUp } from '@/components/PinStepUp';
 import { detectNetwork } from '@workspace/nigeria';
 
 /*
@@ -54,6 +56,22 @@ export default function AirtimeScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  /*
+   * The PIN step. This screen had none.
+   *
+   * `POST /api/airtime/topup` sits behind `requirePinForDebit`, so it refuses any
+   * request without a `pin` — and this screen never collected one. The server's
+   * refusal ("Your transaction PIN is required.") was rendered in the same red
+   * inline slot used for "Enter a valid phone number", so a mandatory security
+   * step-up looked like a form validation error with nothing to correct, and
+   * buying airtime was simply impossible. Same for data, electricity and cable.
+   *
+   * Wired the way `send-internal.tsx` does it: a 'pin' step, `PinStepUp` rendered
+   * for it, and the PIN travelling WITH the debit so the server verifies it once.
+   */
+  const [step, setStep] = useState<'form' | 'pin'>('form');
+  const [pinError, setPinError] = useState('');
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
   const handlePhoneChange = (text: string) => {
     const cleaned = text.replace(/\D/g, '').slice(0, 11);
@@ -62,12 +80,29 @@ export default function AirtimeScreen() {
     if (detected) setNetwork(detected);
   };
 
-  const handleBuy = async () => {
+  /** Validate locally, then hand over to the PIN step. No debit is sent from here. */
+  const handleBuy = () => {
     if (!phoneNumber.trim() || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
     if (!network) { setError('Choose the network for this number'); return; }
     const amt = parseFloat(amount);
     if (!amt || amt < 50) { setError('Minimum amount is ₦50'); return; }
     setError('');
+    setPinError('');
+    setAttemptsLeft(null);
+    setStep('pin');
+  };
+
+  /**
+   * Authorise and buy in one request.
+   *
+   * `pin` and `biometricAuthorization` are the either/or `PinStepUp` provides; the
+   * server accepts a device-bound biometric grant in place of the PIN. Neither is
+   * verified locally — the PIN goes out with the purchase so one attempt is spent
+   * per real attempt.
+   */
+  const submitPurchase = async (pin?: string, biometricAuthorization?: string) => {
+    const amt = parseFloat(amount);
+    setPinError('');
     setLoading(true);
     try {
       // Backend: { network (enum), phoneNumber (string), amount (string) }
@@ -75,11 +110,26 @@ export default function AirtimeScreen() {
         network,
         phoneNumber: phoneNumber.trim(),
         amount: String(amt),
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || 'Airtime purchase failed');
+    } catch (err: unknown) {
+      const outcome = describePinOutcome(err);
+      if (outcome.keepPinOpen) {
+        // Wrong PIN, or no PIN set yet. Keep the keypad up with the reason on it
+        // rather than dropping the customer back to a form that says nothing.
+        setPinError(outcome.message);
+        setAttemptsLeft(outcome.attemptsLeft);
+        if (outcome.sendToPinSetup) {
+          setStep('form');
+          router.push('/(auth)/pin-setup');
+        }
+        return;
+      }
+      setStep('form');
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
@@ -96,6 +146,37 @@ export default function AirtimeScreen() {
           ₦{amount} airtime sent to {phoneNumber}
         </Text>
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  if (step === 'pin') {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
+        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
+          {/*
+            Back returns to the form with the entered details intact. It does NOT
+            submit anything: nothing has been sent at this point, so abandoning the
+            PIN step cannot leave a half-finished purchase.
+          */}
+          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
+          <View style={{ width: 32 }} />
+        </View>
+        <PinStepUp
+          summary={`Buy ₦${parseFloat(amount || '0').toLocaleString('en-NG')} ${
+            NETWORKS.find((n) => n.id === network)?.label ?? ''
+          } airtime for ${phoneNumber}.`}
+          note="The money leaves your PulsePay wallet as soon as this is authorised."
+          onComplete={(pin) => void submitPurchase(pin)}
+          biometricScope="transfer"
+          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
+          error={pinError}
+          loading={loading}
+          attemptsLeft={attemptsLeft}
+        />
       </View>
     );
   }

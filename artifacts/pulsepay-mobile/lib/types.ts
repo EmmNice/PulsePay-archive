@@ -4,13 +4,39 @@ export interface User {
   firstName: string;
   middleName?: string;
   lastName: string;
-  accountNumber: string;
   tag?: string;
   kycTier: number;
   referralCode?: string;
   pinSet?: boolean;
-  /** Present when the customer has set a transfer PIN (drives Security Center). */
-  transferPinHash?: string | null;
+  /*
+   * REMOVED: `accountNumber` and `transferPinHash`.
+   *
+   * Neither is ever sent by the API, and declaring them here is what let two real
+   * bugs typecheck for months:
+   *
+   *   - `users` has no `account_number` column at all (only `walletAccountReference`).
+   *     The home screen read `user?.accountNumber` as its fallback and therefore
+   *     always rendered "Verify to get your account number", for every customer,
+   *     however verified. The NUBAN lives in `virtual_accounts` and is served by
+   *     `GET /api/virtual-account`.
+   *   - `transferPinHash` is stripped by `toSafeUser` (it is a bcrypt hash — it must
+   *     never leave the server). Security Center read `!!user.transferPinHash` to
+   *     decide whether a PIN was set, so the answer was permanently "no": the
+   *     badge said Not set, the posture stayed insecure, and enabling biometric
+   *     approval was refused with "Set your transaction PIN first" to customers who
+   *     already had one.
+   *
+   * Use the server's presence flags below instead. They exist precisely so the
+   * client never needs the secret.
+   */
+  /** True when a transaction PIN is set. Derived server-side by `toSafeUser`. */
+  hasPin?: boolean;
+  /**
+   * True when the PIN is set AND usable right now. False during a forced reset,
+   * which is why this is separate from `hasPin` — prompting for a PIN that the
+   * server will reject is worse than sending the customer to set a new one.
+   */
+  pinReady?: boolean;
   walletBalance?: number;
   phone?: string;
   phoneVerified?: boolean;
@@ -88,8 +114,15 @@ export interface Card {
   nameOnCard?: string | null;
   /** Card network, e.g. "MASTERCARD". Drives which network mark is drawn. */
   cardType?: string | null;
-  /** Whether a card PIN has been set — presence flag only, never the hash. */
-  cardPinHash?: string | null;
+  /**
+   * Whether a card PIN has been set.
+   *
+   * This is `hasCardPin`, not `cardPinHash`. `toSafeCard` deletes the hash and
+   * derives this flag — so the old declaration described a field that never
+   * arrived, and every screen reading it concluded "no card PIN" forever. After
+   * successfully setting one, the row still offered to "Set a PIN".
+   */
+  hasCardPin?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: number | string | null;
@@ -126,7 +159,19 @@ export interface MerchantToken {
   id: string;
   merchantName: string;
   status?: string;
-  lastUsedAt?: string | null;
+  /**
+   * When this merchant last charged the card.
+   *
+   * Named to match the API DTO. It was previously declared as `lastUsedAt`, which
+   * the server never sends, so the card screen's "last charged" line was always
+   * undefined and every row silently fell back to the generic "Can charge this
+   * card" caption — hiding the real charge history even when it was present.
+   */
+  lastChargeDate?: string | null;
+  lastChargeAmount?: number | null;
+  currency?: string | null;
+  merchantId?: string | null;
+  category?: string | null;
   createdAt?: string | null;
 }
 

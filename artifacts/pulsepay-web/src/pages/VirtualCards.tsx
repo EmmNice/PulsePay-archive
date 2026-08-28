@@ -39,7 +39,13 @@ interface VirtualCard {
   alertsEnabled: boolean;
   createdAt?: string;
   // Card security controls
-  cardPinHash?: string | null;
+  /**
+   * Whether a card PIN is set. Derived by `toSafeCard`, which deletes the hash.
+   *
+   * Was declared as `cardPinHash` — a field the server strips before responding —
+   * so every screen asking "does this card have a PIN?" was told no, permanently.
+   */
+  hasCardPin?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
@@ -577,6 +583,15 @@ export default function VirtualCards() {
     | null
     | { kind: "fund"; card: VirtualCard; amountNgn: number; expectedUsd?: number; summary: string }
     | { kind: "reveal"; card: VirtualCard; summary: string }
+    /*
+     * Setting a card PIN needs the TRANSACTION PIN as authorisation — the server's
+     * `checkPinForDebit(userId, transferPin)` on `/api/cards/:id/pin/set` is
+     * unconditional. Web used to post only `{ pin }`, so setting a card PIN from
+     * the browser failed every time with PIN_REQUIRED while the same action
+     * succeeded on mobile, which sends both. `newPin` is the card PIN the customer
+     * just chose and confirmed; the sheet collects the transaction PIN.
+     */
+    | { kind: "set-card-pin"; card: VirtualCard; newPin: string; summary: string }
   >(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
@@ -1066,6 +1081,43 @@ export default function VirtualCards() {
       return;
     }
 
+    if (pinAction.kind === "set-card-pin") {
+      // `pin` here is the TRANSACTION PIN (authorisation); `newPin` is the card PIN.
+      const { card: targetCard, newPin } = pinAction;
+      setCardPinLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/cards/${targetCard.cardId}/pin/set`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pin: newPin,
+            ...(pin ? { transferPin: pin } : {}),
+            ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          // Keep a wrong/locked transaction PIN inside the sheet so the customer
+          // can retry without retyping the card PIN they already chose twice.
+          if (handlePinError({ body: data, message: data?.message }, data?.code)) return;
+          closePinPrompt();
+          setCardPinError(data?.message ?? "Failed to set card PIN");
+          return;
+        }
+        queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
+        closePinPrompt();
+        setCardPinError("");
+        setCardPinStep("success");
+      } catch {
+        closePinPrompt();
+        setCardPinError("Please check your connection and try again.");
+      } finally {
+        setCardPinLoading(false);
+      }
+      return;
+    }
+
     // Reveal. POST, not GET: it carries a PIN and must never be cached.
     setRevealLoading(true);
     try {
@@ -1116,17 +1168,42 @@ export default function VirtualCards() {
     <PinConfirmSheet
       open={!!pinAction}
       summary={pinAction?.summary ?? ""}
+      title={
+        pinAction?.kind === "set-card-pin"
+          ? "Now confirm with your transaction PIN"
+          : "Confirm with your transaction PIN"
+      }
       note={
         pinAction?.kind === "reveal"
           ? "Your card details are shown once and are not stored on this device."
-          : "The money moves from your PulsePay wallet to this card."
+          : pinAction?.kind === "set-card-pin"
+            ? "Your transaction PIN authorises the change. The card PIN you just chose is what you'll use at ATMs and POS."
+            : "The money moves from your PulsePay wallet to this card."
       }
-      confirming={pinAction?.kind === "fund" ? fundMutation.isPending : revealLoading}
+      confirming={
+        pinAction?.kind === "fund"
+          ? fundMutation.isPending
+          : pinAction?.kind === "set-card-pin"
+            ? cardPinLoading
+            : revealLoading
+      }
       error={pinError}
       attemptsLeft={pinAttemptsLeft}
       onConfirm={(pin) => submitPin(pin)}
       onCancel={closePinPrompt}
-      webauthnScope={pinAction?.kind === "fund" ? "card_fund" : "card_reveal"}
+      /*
+       * No passkey shortcut for setting a card PIN. The server issues WebAuthn
+       * grants against specific scopes (`card_fund`, `card_reveal`, …); there is no
+       * scope for this action, and borrowing one would be asking the server to
+       * accept a credential issued for a different purpose.
+       */
+      webauthnScope={
+        pinAction?.kind === "fund"
+          ? "card_fund"
+          : pinAction?.kind === "reveal"
+            ? "card_reveal"
+            : undefined
+      }
       onWebauthnAuthorized={(nonce) => submitPin(undefined, nonce)}
     />
   );
@@ -1524,7 +1601,10 @@ export default function VirtualCards() {
   /* ── CARD PIN SCREEN ── */
   if (view.screen === "card-pin") {
     const card = view.card;
-    const hasCardPin = !!card.cardPinHash;
+    // `hasCardPin`, not `cardPinHash`: `toSafeCard` strips the hash and derives
+    // this flag, so the old read was permanently false and this screen always
+    // offered to "set" a PIN even immediately after one had been set.
+    const hasCardPin = !!card.hasCardPin;
 
     const handleCardPinSubmit = async () => {
       if (cardPinStep === "enter") {
@@ -1538,23 +1618,22 @@ export default function VirtualCards() {
         setCardPinConfirm("");
         return;
       }
-      setCardPinLoading(true);
       setCardPinError("");
-      try {
-        const res = await fetch(`${API_BASE}/api/cards/${card.cardId}/pin/set`, {
-          method: "POST", credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin: cardPinValue }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.message || "Failed to set card PIN");
-        queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
-        setCardPinStep("success");
-      } catch (e: any) {
-        setCardPinError(e.message);
-      } finally {
-        setCardPinLoading(false);
-      }
+      /*
+       * Both entries match, so the card PIN is chosen. Now ask for the transaction
+       * PIN, which is what actually authorises the change server-side.
+       *
+       * This step did not exist: the request went straight out with `{ pin }` only
+       * and came back PIN_REQUIRED every single time, so a card PIN could never be
+       * set from the web at all. Mobile's equivalent is the `'authorise'` step in
+       * card-detail.tsx, and the wording here deliberately matches it.
+       */
+      setPinAction({
+        kind: "set-card-pin",
+        card,
+        newPin: cardPinValue,
+        summary: `Set the card PIN for your card ending ${card.maskedNumber?.slice(-4) ?? ""}.`,
+      });
     };
 
     const numPad = [["1","2","3"],["4","5","6"],["7","8","9"],["","0","⌫"]];
@@ -1563,6 +1642,9 @@ export default function VirtualCards() {
 
     return (
       <Layout title="Card PIN" onBack={() => setView({ screen: "detail", card })}>
+        {/* The transaction-PIN sheet that authorises the change. This screen
+            returns early, so it needs its own mount point. */}
+        {pinSheet}
         <div className="max-w-sm mx-auto">
 
           {cardPinStep === "success" ? (
@@ -2050,7 +2132,7 @@ export default function VirtualCards() {
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
-                    <p className="text-xs text-muted-foreground">{card.cardPinHash ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
+                    <p className="text-xs text-muted-foreground">{card.hasCardPin ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>

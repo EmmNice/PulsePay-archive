@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
+  Alert,
   FlatList,
   RefreshControl,
   ScrollView,
@@ -9,12 +10,19 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { toUserMessage } from '@/lib/errors';
+import {
+  ONBOARDING_STATUS_KEY,
+  VIRTUAL_ACCOUNT_KEY,
+  useAccountNumber,
+  type VirtualAccountInfo,
+} from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
 import { PromoBanner } from '@/components/PromoBanner';
 import { Avatar } from '@/components/Avatar';
@@ -66,6 +74,49 @@ export default function HomeScreen() {
     queryKey: ['wallet'],
     queryFn: () => api.get<Wallet>('/api/wallet'),
     retry: 1,
+  });
+
+  /*
+   * The account number comes from `virtual_accounts` via `GET /api/virtual-account`,
+   * NOT from the wallet row and not from the user record. This screen used to read
+   * `walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber` — two fields
+   * that do not exist in the API response or the database — so the balance card was
+   * handed `undefined` for every customer and always rendered the "Verify" pill.
+   * See hooks/useAccountNumber.ts for the full account of that bug.
+   */
+  const account = useAccountNumber();
+  const queryClient = useQueryClient();
+
+  /*
+   * Provisioning is user-initiated by design: the automatic attempt after identity
+   * verification happens outside that transaction, so it can fail without
+   * un-verifying anyone, and nothing retries it in the background. Web has offered
+   * this button for a while; mobile had no way to trigger it except by wandering
+   * into Add Money, which called the endpoint as a silent side effect.
+   */
+  const resolveAccount = useMutation({
+    mutationFn: () => api.post<VirtualAccountInfo>('/api/virtual-account/create', {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ONBOARDING_STATUS_KEY });
+      queryClient.invalidateQueries({ queryKey: VIRTUAL_ACCOUNT_KEY });
+    },
+    onError: (err: unknown) => {
+      /*
+       * Route on the code rather than echoing a sentence with nothing to press.
+       * KYC_TIER_REQUIRED and ONBOARDING_INCOMPLETE are both "go and finish
+       * something", and the destination differs.
+       */
+      const code = err instanceof ApiError ? err.code : undefined;
+      if (code === 'KYC_TIER_REQUIRED' || code === 'BVN_MISSING') {
+        router.push('/kyc');
+        return;
+      }
+      if (code === 'ONBOARDING_INCOMPLETE') {
+        router.push('/onboarding/profile');
+        return;
+      }
+      Alert.alert('Could not create your account number', toUserMessage(err, 'generic'));
+    },
   });
 
   const txQ = useQuery({
@@ -159,10 +210,11 @@ export default function HomeScreen() {
       ) : (
         <BalanceCard
           balance={walletQ.data?.balance ?? 0}
-          /* `virtualAccount` is the provisioned NUBAN; `user.accountNumber` is
-             the fallback the wallet endpoint does not always populate. */
-          accountNumber={walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber}
-          bankName={walletQ.data?.virtualAccount?.bankName}
+          accountNumber={account.accountNumber}
+          bankName={account.bankName}
+          nextAction={account.nextAction}
+          onResolveAccount={() => resolveAccount.mutate()}
+          resolvingAccount={resolveAccount.isPending}
         />
       )}
 
