@@ -132,6 +132,52 @@ export async function ensureFinPlanningSchema(): Promise<void> {
         CREATE UNIQUE INDEX IF NOT EXISTS fin_memory_user_kind
           ON fin_memory (user_id, kind)
       `);
+
+      /*
+       * ── Alerts already sent ───────────────────────────────────────────────────
+       *
+       * This table exists to make Fin STOP talking, not to make it talk.
+       *
+       * `notifyUser` deduplicates on `push_outbox.dedupe_key`, which prevents the same EVENT
+       * being enqueued twice. It has no concept of how many things a customer has been told
+       * this week, and there is no rate limit, quiet-hours window or daily cap anywhere in the
+       * notification system. So a set of alert rules wired directly into it would fire once per
+       * rule per sweep, and a customer having a bad month — over on two budgets, a payment due,
+       * spending up in a category — would be notified four times in an hour.
+       *
+       * `sent_at` is what the weekly cap and the minimum gap are computed from, and `rule` plus
+       * `dedupe_key` is what stops one situation being reported repeatedly as it persists: a
+       * budget stays over for the rest of the month, and the customer needs to hear that once.
+       *
+       * Rows are kept rather than pruned aggressively. The cap only needs a week, but "what has
+       * Fin been telling this customer" is the first question anybody will ask when a complaint
+       * about notifications arrives, and it cannot be answered from a table that deleted itself.
+       */
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS fin_alerts_sent (
+          id          SERIAL PRIMARY KEY,
+          user_id     VARCHAR NOT NULL,
+          rule        VARCHAR NOT NULL,
+          dedupe_key  TEXT NOT NULL,
+          sent_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      // The cap query: everything this customer has been sent since a cutoff.
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS fin_alerts_sent_user_time
+          ON fin_alerts_sent (user_id, sent_at DESC)
+      `);
+      /*
+       * One row per situation, enforced by the database.
+       *
+       * Two sweeps overlapping — a slow one and the next tick — would otherwise both see no
+       * previous send and both notify. The insert is the claim, so the loser of the race
+       * inserts nothing and sends nothing.
+       */
+      await db.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS fin_alerts_sent_dedupe
+          ON fin_alerts_sent (user_id, rule, dedupe_key)
+      `);
     })().catch((err) => {
       // Same recovery as ensureFinSchema: a failed attempt must not memoise, or the
       // process never retries and every subsequent request fails for the same reason.
