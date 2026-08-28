@@ -1,0 +1,151 @@
+# Build the mobile app on EAS, on demand.
+#
+# ## Why this is a workflow and not a command someone runs
+#
+# An Expo access token is not a build key — it is full account access. It can publish
+# an OTA update straight to installed phones (`eas update`, no store review), submit
+# to Google Play and the App Store, and read or rotate the stored signing credentials.
+# The Android keystore lives in EAS; losing control of it means losing the ability to
+# ship updates to existing installs.
+#
+# So the token belongs in GitHub Secrets, where it is write-only from the outside: you
+# add it, Actions injects it into the runner, and it never appears in a file, a chat
+# transcript, or a log. Nobody has to hand it to anybody.
+#
+# ## First run — read this once
+#
+# EAS stores your Android keystore and iOS signing assets server-side. On a project
+# that has never been built, generating them is INTERACTIVE, and `--non-interactive`
+# below will fail rather than prompt. So do the very first build from your own machine:
+#
+#     cd artifacts/pulsepay-mobile
+#     pnpm dlx eas-cli login
+#     pnpm dlx eas-cli build --profile preview --platform android
+#
+# Accept the prompt to generate a keystore. Every run after that — including this
+# workflow — reuses it. You can inspect what is stored with `eas credentials`.
+#
+# ## Setup
+#
+#   1. Expo dashboard → account settings → Access tokens → create one.
+#   2. GitHub → Settings → Secrets and variables → Actions → New repository secret
+#      Name: EXPO_TOKEN
+#   3. Actions tab → "Mobile build (EAS)" → Run workflow.
+#
+# ## Store submission is deliberately not here
+#
+# `eas.json`'s submit profiles expect ./credentials/google-play-service-account.json,
+# which is gitignored and not in the repo — correctly. Adding submission to CI would
+# mean putting a Play service-account key in secrets too, which is a bigger decision
+# than a build and should be made separately.
+name: Mobile build (EAS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which platform to build
+        required: true
+        default: android
+        type: choice
+        options: [android, ios, all]
+      profile:
+        description: eas.json build profile
+        required: true
+        default: preview
+        type: choice
+        # development = dev client, preview = internal release build,
+        # production = store artifact (aab / Release). See eas.json.
+        options: [development, preview, production]
+      wait:
+        description: Wait for the build to finish (off = queue and return)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  # One mobile build at a time. Two concurrent builds of the same profile race for
+  # the same version code and waste EAS build minutes.
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ inputs.profile }} / ${{ inputs.platform }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The gate. A build takes EAS minutes and produces an artifact somebody will
+      # install and trust, so it does not start until the code that goes into it has
+      # been checked. Bills payment shipped unusable on four screens partly because
+      # nothing ran automatically before an artifact was produced.
+      - name: Typecheck (all packages)
+        run: pnpm run typecheck
+
+      - name: Unit tests (all packages)
+        run: pnpm -r --if-present run test
+
+      # Metro + Hermes over the real entry point. This is what catches a missing
+      # module, a bad require or syntax Hermes rejects — none of which a typecheck
+      # sees, and all of which would produce a build that installs and then white-
+      # screens on launch.
+      - name: Verify the mobile bundle compiles (Metro + Hermes)
+        working-directory: artifacts/pulsepay-mobile
+        env:
+          EXPO_PUBLIC_API_URL: https://pulsepay.com.ng
+        run: |
+          pnpm exec expo export --platform android --output-dir .bundle-check
+          test -f "$(ls .bundle-check/_expo/static/js/android/*.hbc | head -1)"
+          echo "Hermes bundle produced:"
+          ls -la .bundle-check/_expo/static/js/android/*.hbc
+
+      # Checked through env, not `if: ${{ !secrets.EXPO_TOKEN }}`. The `secrets`
+      # context is not available in step-level `if` expressions, so that condition
+      # would silently evaluate as though the token were present and the failure
+      # would surface later as an opaque EAS auth error.
+      - name: Confirm the token is configured
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::EXPO_TOKEN is not set. Add it under Settings → Secrets and variables → Actions, then re-run."
+            exit 1
+          fi
+          echo "EXPO_TOKEN is present."
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: EAS build
+        working-directory: artifacts/pulsepay-mobile
+        run: |
+          pnpm exec eas build \
+            --platform ${{ inputs.platform }} \
+            --profile ${{ inputs.profile }} \
+            --non-interactive \
+            ${{ inputs.wait && '' || '--no-wait' }}
+
+      - name: Where to find it
+        if: success()
+        run: |
+          echo "### Build queued on EAS" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Profile: \`${{ inputs.profile }}\` · Platform: \`${{ inputs.platform }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Artifacts and logs: https://expo.dev/accounts/paypulse-ng/projects/pulsepay/builds" >> "$GITHUB_STEP_SUMMARY"
