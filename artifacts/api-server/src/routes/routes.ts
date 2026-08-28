@@ -149,7 +149,7 @@ import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import { issueStatement, renderStatementPdf } from "../statements";
+import { issueStatement, renderStatementPdf, presentableBankName } from "../statements";
 import { verifyStatement } from "../statement-verification";
 import {
   adminSessionCookieValue,
@@ -5524,7 +5524,54 @@ export async function registerRoutes(
         });
         return;
       }
-      res.json(va);
+
+      /*
+       * The bank name is decided HERE, once, for every client.
+       *
+       * Two things were wrong before, and together they put different bank names on
+       * the same account in the web app and the mobile app:
+       *
+       * 1. The raw row went out untouched, including the environment markers the
+       *    provisioning provider adds off production — "Wema Bank (Dev)" and the
+       *    like. `presentableBankName` already existed to strip those, but it was
+       *    only applied to the statement PDF (`statements.ts`), so a customer's
+       *    statement said one thing and both apps said another.
+       *
+       * 2. `allAccounts` is a JSON array on the row AND `bankName` is a column, so
+       *    each client picked its own: web parsed the array and displayed entries
+       *    from it, mobile read the column. Whenever those disagree — which they do
+       *    on any account provisioned by an earlier provider that returned several
+       *    partner banks — the two apps confidently show different institutions for
+       *    the same account number. This is a bank name a customer reads out to
+       *    somebody who is about to send them money, so "the clients disagree" means
+       *    "money goes to the wrong bank".
+       *
+       * Both are now normalised at the boundary: the column and every entry in
+       * `allAccounts` are cleaned the same way. The stored values are untouched,
+       * because they are what the provider actually said and support needs to see
+       * them — this is presentation only, applied at the edge, exactly as the
+       * statement does it.
+       */
+      let allAccounts = va.allAccounts;
+      if (typeof allAccounts === "string" && allAccounts.length > 0) {
+        try {
+          const parsed = JSON.parse(allAccounts);
+          if (Array.isArray(parsed)) {
+            allAccounts = JSON.stringify(
+              parsed.map((a: any) => ({ ...a, bankName: presentableBankName(a?.bankName ?? null) })),
+            );
+          }
+        } catch {
+          // Unparseable JSON: pass it through rather than dropping the field, so a
+          // malformed row degrades to "no extra accounts" instead of a 500.
+        }
+      }
+
+      res.json({
+        ...va,
+        bankName: presentableBankName(va.bankName ?? null),
+        allAccounts,
+      });
     } catch (e: any) {
       internalError(res, e);
     }

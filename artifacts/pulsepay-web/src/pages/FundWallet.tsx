@@ -148,8 +148,28 @@ export default function FundWallet() {
       ? [{ bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }]
       : [];
 
-  const wemaAccounts = accounts.filter(a => a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
-  const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+  /*
+   * REMOVED: a filter that preferred a Wema Bank account over every other one.
+   *
+   * It read:
+   *
+   *     const wemaAccounts = accounts.filter(a =>
+   *       a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
+   *     const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+   *
+   * That is left over from a previous provisioning provider whose accounts were
+   * issued through Wema. It hid every other account whenever a Wema one existed,
+   * and it is the same defect already recorded in docs/design/02-design-system.md:
+   * "Dashboard.tsx and FundWallet.tsx displayed 'Wema Bank' for the customer's own
+   * account in four places. 9PSB is the sole issuing bank ... A customer funding
+   * from another app would have been sent to the wrong institution." The hardcoded
+   * labels were removed then; this filter survived and could still put the wrong
+   * institution in front of a customer about to send real money to it.
+   *
+   * The bank name is now whatever the server says it is, for every account on the
+   * record, and the server is the only thing that decides it.
+   */
+  const displayAccounts = accounts;
   const hasAccount = !!virtualAccount && !(error as any);
 
   return (
