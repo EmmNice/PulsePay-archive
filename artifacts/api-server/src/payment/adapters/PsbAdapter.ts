@@ -35,6 +35,7 @@
 
 import * as psb from "../../psb-waas.js";
 import { toPsbDateOfBirth, toPsbGender, toPsbIdDate } from "../../psb-format.js";
+import { upgradeApprovalStatus } from "../../psb-upgrade-approval.js";
 import {
   KYC_ID_TYPES,
   DEFAULT_KYC_ID_TYPE,
@@ -507,6 +508,21 @@ export class PsbAdapter implements IPaymentProvider {
         nearestLandmark: d.nearestLandmark,
         placeOfBirth: d.placeOfBirth,
         proofOfAddressVerification: d.proofOfAddressVerification,
+        /*
+         * `approvalStatus` — omitted unless explicitly configured, and refused outright
+         * in production. See ../../psb-upgrade-approval.ts for why.
+         *
+         * 9PSB list this field in their own collection with no documented vocabulary,
+         * and they have said Tier 2 can be completed automatically in the sandbox. This
+         * is the most plausible mechanism, so it is wired as configuration: the moment
+         * they name the value it can be set and tested without a code change.
+         *
+         * Spread rather than assigned, so an unset variable sends NO key at all. A
+         * literal `approvalStatus: undefined` would still serialise the property on some
+         * paths, and offering the provider an empty approval state is a different
+         * request from not mentioning approval.
+         */
+        ...(upgradeApprovalStatus() ? { approvalStatus: upgradeApprovalStatus() } : {}),
       });
 
       /*

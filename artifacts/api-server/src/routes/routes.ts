@@ -162,6 +162,9 @@ import { adminIpAllowlist } from "../adminIpAllowlist";
 import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TTL_MS } from "../adminWebauthn";
 import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
 import { countOtherActiveAdmins } from "../adminApprovers";
+import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
+import { extractUpgradeStatus } from "../kycUpgradeReconciler";
+import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
@@ -12257,8 +12260,152 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // gate refuses it, which is the opposite of what a diagnostic is for.
       allowTestMode: testModeAllowed,
       allowTestModeRequestedButRefused: testModeRequestedButRefused,
+      /*
+       * Whether the sandbox self-approval field is active. Reported as the EFFECTIVE
+       * value, not the raw variable: in production the code refuses it, and a
+       * diagnostic that said "on" while the sender omits the field is worse than no
+       * diagnostic. Same reasoning as allowTestMode directly above.
+       */
+      upgradeApprovalStatusActive: upgradeApprovalStatusConfigured(),
     });
   });
+
+  /*
+   * GET /api/admin/diag/psb/upgrade-status/:userId
+   *
+   * Ask 9PSB, right now, what became of a customer's Tier 2 upgrade — and show the
+   * raw answer.
+   *
+   * ## Why this exists
+   *
+   * "I am stuck on Tier 2" and "9PSB has not approved my upgrade" look identical from
+   * every screen PulsePay has. Before this, establishing which one you were looking at
+   * meant reading server logs, and the scheduled reconciler only speaks up when the
+   * answer is terminal or the review is a fortnight old.
+   *
+   * This returns the provider's own envelope verbatim alongside our classification of
+   * it, so three questions are answerable in one request: does 9PSB have this upgrade
+   * at all, what do they say its status is, and does OUR classifier agree. A
+   * disagreement between the last two is the bug that once granted Tier 2 on an
+   * unreviewed upgrade, so both are shown rather than just the verdict.
+   *
+   * READ-ONLY on purpose. It changes no KYC state even when 9PSB reports an approval:
+   * the reconciler applies terminal outcomes within fifteen minutes through the same
+   * code path the webhook uses, and a diagnostic that also promotes customers is a
+   * second promotion path to keep correct. Use the KYC Tier Override to act.
+   *
+   * Super-admin, because the response contains a raw provider envelope.
+   */
+  app.get(
+    "/api/admin/diag/psb/upgrade-status/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+
+        const [user] = await db
+          .select({
+            id: users.id,
+            kycTier: users.kycTier,
+            identityStatus: users.identityStatus,
+            ninVerified: users.ninVerified,
+            kycRejectionReason: users.kycRejectionReason,
+            updatedAt: users.updatedAt,
+          })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!user) {
+          res.status(404).json({ message: "User not found" });
+          return;
+        }
+
+        const [va] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, userId));
+
+        const ours = {
+          kycTier: user.kycTier,
+          identityStatus: user.identityStatus,
+          ninVerified: user.ninVerified,
+          kycRejectionReason: user.kycRejectionReason,
+          pendingSince: user.identityStatus === "PENDING" ? user.updatedAt : null,
+          accountNumber: va?.accountNumber ?? null,
+        };
+
+        if (!va?.accountNumber) {
+          // `upgrade_status` is keyed on the account number, so there is nothing to ask.
+          res.json({
+            ours,
+            provider: null,
+            verdict: "NO_VIRTUAL_ACCOUNT",
+            explanation:
+              "This customer has no virtual account, so 9PSB cannot be asked about an " +
+              "upgrade. The scheduled reconciler skips them for the same reason.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            ours,
+            provider: null,
+            verdict: "PROVIDER_NOT_CONFIGURED",
+            explanation:
+              "9PSB WaaS credentials are not configured in this environment, so no " +
+              "status enquiry can be made.",
+          });
+          return;
+        }
+
+        const raw = await psbWaas.upgradeStatus(va.accountNumber);
+
+        /*
+         * Read through the SAME extractor the reconciler uses, so this diagnostic
+         * cannot quietly disagree with the job it exists to explain — including on the
+         * `data.message` over `data.status` precedence that once caused a false
+         * approval.
+         */
+        const reported = extractUpgradeStatus(raw);
+        const outcome = classifyUpgradeStatus(reported);
+
+        res.json({
+          ours,
+          provider: {
+            // Verbatim, because this is the artefact to forward to 9PSB when their
+            // answer and their documentation disagree.
+            raw,
+            statusFieldRead: reported ?? null,
+            // Shown so the trap is visible rather than folded away: data.status reads
+            // "Successful" while an upgrade is still pending, and is deliberately
+            // never consulted.
+            dataStatusIgnored: (raw as any)?.data?.status ?? null,
+          },
+          verdict: outcome,
+          explanation: {
+            approved:
+              "9PSB reports this upgrade as APPROVED. The reconciler will apply it " +
+              "within 15 minutes, granting the tier through the same path the webhook " +
+              "uses. No action needed.",
+            declined:
+              "9PSB reports this upgrade as DECLINED. The reconciler will record that " +
+              "and clear the review, after which the customer can correct and resubmit.",
+            pending:
+              "9PSB still has this upgrade under review. Nothing on our side is stuck — " +
+              "we are waiting on them. In the sandbox this can remain Pending " +
+              "indefinitely; to unblock a customer now, use the KYC Tier Override.",
+            unrecognised:
+              "9PSB returned a status we do not recognise. If this is how they now " +
+              "spell an approval, every upgraded customer is stuck on Tier 1 — add it " +
+              "to classifyUpgradeStatus in webhooks/handleInboundWebhook.ts.",
+          }[outcome],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to query the upgrade status");
+      }
+    },
+  );
 
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
