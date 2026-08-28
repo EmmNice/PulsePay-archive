@@ -901,12 +901,75 @@ export type UpgradeOutcome = "approved" | "declined" | "pending" | "unrecognised
  * pending, or vice versa.
  */
 export function classifyUpgradeStatus(raw: string | null | undefined): UpgradeOutcome {
-  const status = String(raw ?? "").toUpperCase();
+  const status = String(raw ?? "").trim().toUpperCase();
+  if (!status) return "unrecognised";
+
+  /*
+   * ── Stage 1: exact tokens ──────────────────────────────────────────────────
+   *
+   * The values 9PSB put in the `status` field of their webhooks. Highest
+   * confidence, and — for APPROVAL — very nearly the only route in. See stage 2.
+   */
   if (["APPROVED", "COMPLETED", "COMPLETE"].includes(status)) return "approved";
   if (["DECLINED", "REJECTED", "FAILED"].includes(status)) return "declined";
   if (["PENDING", "IN_REVIEW", "PROCESSING", "SUCCESS", "SUCCESSFUL"].includes(status)) {
     return "pending";
   }
+
+  /*
+   * ── Stage 2: sentences ─────────────────────────────────────────────────────
+   *
+   * `upgrade_status` answers in PROSE, not tokens. 9PSB's own documented
+   * submission response carries:
+   *
+   *   "data": { "message": "Your request is now under review" }
+   *
+   * Against exact matching alone that is `unrecognised` — which is not a harmless
+   * mislabel. `unrecognised` is deliberately loud: it raises
+   * `kyc_upgrade_status_unrecognised` at HIGH severity because it can mean every
+   * upgraded customer is silently stuck on Tier 1. Applied to the NORMAL pending
+   * state it would fire for every customer under review, on every hourly pass —
+   * an alert flood, which is the failure mode that already had to be fixed once
+   * when admin notification emails became unreadable noise. A control nobody reads
+   * is not a control.
+   *
+   * THE ORDER OF THESE THREE CHECKS IS A SAFETY PROPERTY, not a style choice.
+   *
+   *   1. Refusal first. A decline reason is free text ("Reason for the
+   *      decline....") and could contain almost anything, including the word
+   *      "completed". Testing for approval before refusal would let
+   *      "Declined: documents not completed" grant Tier 2.
+   *   2. Then pending, so anything still under review is recognised as such.
+   *   3. Approval LAST, and only via a phrase specific enough that no refusal or
+   *      progress message could produce it.
+   *
+   * Both mistakes this ordering can still make are recoverable. A wrong "declined"
+   * leaves the customer able to edit and resubmit — 9PSB have confirmed upgrade
+   * data can be edited after a DECLINE — and a wrong "pending" changes nothing and
+   * alerts after 72 hours. A wrong "approved" raises a balance cap and issues a
+   * card against an identity nobody checked, and leaves a record indistinguishable
+   * from a legitimate upgrade. Only one of the three is irreversible.
+   */
+
+  // 1. Refusal.
+  if (/DECLIN|REJECT|UNSUCCESSFUL|\bFAIL(ED|URE)?\b/.test(status)) return "declined";
+
+  // 2. Still being looked at.
+  if (/UNDER REVIEW|IN REVIEW|\bPENDING\b|IN PROGRESS|PROCESSING|AWAITING/.test(status)) {
+    return "pending";
+  }
+
+  /*
+   * 3. Approval, from their documented completion message only:
+   *    "Account upgraded to tierX".
+   *
+   * Anchored on the whole phrase rather than on "COMPLETED", because a bare
+   * substring test is genuinely dangerous here — "INCOMPLETE" contains "COMPLETE",
+   * and "NOT COMPLETED" contains "COMPLETED". Requiring the words 9PSB actually
+   * send cannot be produced by either.
+   */
+  if (/ACCOUNT UPGRADED TO TIER/.test(status)) return "approved";
+
   return "unrecognised";
 }
 
