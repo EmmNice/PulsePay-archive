@@ -2620,6 +2620,30 @@ export async function registerRoutes(
           ? { identityStatusFrom: "PENDING", identityStatusTo: updated.identityStatus ?? null }
           : {}),
       });
+
+      /*
+       * Re-derive the compliance risk rating, exactly as the 9PSB webhook does after it
+       * grants a tier.
+       *
+       * Without this the manual override is a HALF promotion: `kycTier` says 2 while the
+       * stored risk rating still says what "no NIN and below Tier 2" gave them, which is
+       * MEDIUM — and that rating feeds the fraud engine's RISK_RATING signal. So the
+       * customer an administrator just rescued would keep meeting extra friction on their
+       * transfers for a reason no longer true of them, and nothing in the UI would explain
+       * it.
+       *
+       * Best-effort and never fatal: the tier change is already committed and is the part
+       * the customer is waiting on. A failure here is logged rather than rolled back,
+       * because refusing the whole override on a risk-rating hiccup would put them back
+       * where they started.
+       */
+      try {
+        const { applyComplianceRisk } = await import("../compliance");
+        await applyComplianceRisk(userId);
+      } catch (e: any) {
+        console.error(`[AdminKycOverride] applyComplianceRisk failed for ${userId}:`, e?.message);
+      }
+
       res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
       internalError(res, e);

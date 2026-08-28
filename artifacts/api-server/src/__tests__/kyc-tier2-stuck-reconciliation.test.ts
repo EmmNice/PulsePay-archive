@@ -561,3 +561,49 @@ describe("the shipped code matches what is tested here", () => {
     expect(src).toMatch(/eq\(users\.identityStatus,\s*"PENDING"\)/);
   });
 });
+
+
+describe("the manual override is a COMPLETE promotion, not half of one", () => {
+  const API = join(import.meta.dirname, "..");
+
+  it("re-derives the compliance risk rating, as the webhook does", () => {
+    /*
+     * Without this the override is a half promotion: `kycTier` reads 2 while the stored
+     * risk rating still holds what "no NIN and below Tier 2" assigned — MEDIUM — and
+     * that rating feeds the fraud engine's RISK_RATING signal.
+     *
+     * So the customer an administrator had just rescued would keep hitting extra
+     * friction on their transfers for a reason no longer true of them, with nothing in
+     * the UI to explain it. The webhook path already calls this after granting a tier;
+     * the manual path is the one a stuck customer actually gets rescued by, so it needs
+     * to leave the account in the same state.
+     */
+    const src = readFileSync(join(API, "routes", "routes.ts"), "utf8");
+    const at = src.indexOf('app.patch("/api/admin/users/:userId/kyc"');
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, src.indexOf("\n  });", at));
+    expect(body).toContain("applyComplianceRisk");
+  });
+
+  it("does not let a risk-rating failure undo the rescue", () => {
+    // The tier change is committed and is the part the customer is waiting on. Refusing
+    // the whole override because a secondary re-rating threw would put them back exactly
+    // where they started.
+    const src = readFileSync(join(API, "routes", "routes.ts"), "utf8");
+    const at = src.indexOf('app.patch("/api/admin/users/:userId/kyc"');
+    const body = src.slice(at, src.indexOf("\n  });", at));
+    const riskAt = body.indexOf("applyComplianceRisk");
+    // Wrapped in its own try/catch, after the response-bearing update.
+    expect(body.lastIndexOf("try {", riskAt)).toBeGreaterThan(body.indexOf(".returning("));
+  });
+
+  it("still clears the banner, which is what the customer actually sees", () => {
+    // Guards the ordering: the identity clear must not have been displaced by the
+    // compliance call.
+    const src = readFileSync(join(API, "routes", "routes.ts"), "utf8");
+    const at = src.indexOf('app.patch("/api/admin/users/:userId/kyc"');
+    const body = src.slice(at, src.indexOf("\n  });", at));
+    expect(body).toContain("identityPatch");
+    expect(body).toMatch(/kycTier >= 2 \? "VERIFIED" : null/);
+  });
+});
