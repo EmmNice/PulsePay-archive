@@ -5,6 +5,27 @@
 **Depends on:** `01-payment-collection-discovery.md` (Steps 1–2)
 **Next gate:** Step 6 (Build sandbox configuration) — awaiting approval of this document.
 
+> ## ⚠️ PARKED — read this first
+>
+> Written 2026-08-13, merged 2026-08-28 to stop the work being lost. **No code from it
+> exists.** This describes a *possible second product* — merchant payment collection and
+> a public banking API — which is a different thing from the consumer app that ships
+> today.
+>
+> The six architecture decisions it needed were answered and are listed below, so the
+> design is not blocked on us. What it is blocked on:
+>
+> 1. **Approval of this document** (the Step 6 gate).
+> 2. **Flutterwave v4 test credentials.**
+> 3. **A provider answer, and this is the real blocker:** §0.1 found that v4 has **no
+>    documented subaccount or split-payment support**. Every such page lives under the
+>    v3 documentation. Decision 2 chose subaccount/split settlement *"where supported"*,
+>    so whether that mechanism exists on v4 at all is unresolved — and it is the pivot
+>    the schema turns on. Ask Flutterwave before building anything on it.
+>
+> Nothing here needs attention while the consumer app is the priority. It is on `main` so
+> it is findable when it does.
+
 **Architecture decisions received and applied:**
 1. New product on Flutterwave **v4**; consumer app stays on v3, untouched.
 2. Collect-on-behalf-of via Flutterwave **subaccount/split settlement where supported**. PulsePay does **not** operate an internal customer-money settlement ledger as the primary mechanism.

@@ -5,6 +5,35 @@
 **Date:** 2026-08-13
 **Next gate:** Step 3 (Target Architecture Design) — blocked pending decisions in §19.
 
+> ## ⚠️ PARKED — read this first
+>
+> **This is a dated snapshot, not a description of the codebase as it stands.** It was
+> written on 2026-08-13 and merged on 2026-08-28 to stop the research being lost; it has
+> deliberately **not** been updated, because rewriting an audit destroys the thing that
+> makes it useful — a record of what was true when the decisions were framed.
+>
+> So treat every count, file size and "there is no X" statement as *true on 2026-08-13*
+> and verify against the code before relying on it. Two weeks of work has landed since,
+> including KYC upgrade reconciliation, account-number uniqueness enforced in Postgres,
+> three rounds of performance work and a local verification gate.
+>
+> **Nothing here is in progress.** It describes a *possible second product* — merchant
+> payment collection and a public banking API — which is a different thing from the
+> consumer app that exists today. No code from it has been written.
+>
+> **§19 items 1–6 have since been ANSWERED.** Do not re-litigate them from this file —
+> the decisions received, and the design built on them, are recorded at the top of
+> `02-architecture-schema-auth-design.md`. §19 is preserved here as the record of what
+> was asked, not as an open question.
+>
+> **What is actually outstanding** is in doc 02: approval of that design, Flutterwave v4
+> test credentials, and one genuine provider blocker — v4 has **no documented subaccount
+> or split-payment support**, which is the mechanism decision 2 depends on. That is a
+> question for Flutterwave, not a decision for us.
+>
+> This is here so the research is on `main` and findable, rather than sitting in an open
+> pull request nobody reads.
+
 > Produced per the Master Implementation Prompt §35. Per §36, where official current provider
 > documentation conflicts with assumptions, the documentation wins. Everything below is either
 > read directly from this repository or cited from official provider/regulator sources.
