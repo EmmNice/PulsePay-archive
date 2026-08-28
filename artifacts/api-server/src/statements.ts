@@ -42,7 +42,7 @@
 import PDFDocument from "pdfkit";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "./db";
-import { transactions, platformRevenue, virtualAccounts, users, wallets, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
+import { transactions, platformRevenue, virtualAccounts, users, wallets, bankTransfers, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
 import { recordStatementIssue } from "./statement-verification";
 import {
@@ -164,13 +164,79 @@ function fullName(u: { firstName: string | null; lastName: string | null; email:
   return u.email || "PulsePay Customer";
 }
 
-function describe(row: { note: string | null; type: string }): string {
-  if (row.note && row.note.trim()) {
-    // Internal idempotency markers are bookkeeping, not descriptions. They would
-    // otherwise appear on a customer's statement as e.g. "card_ref:PP-CARD-12".
-    if (/^(card_ref:|[a-z]+_ref:)/.test(row.note)) return prettyType(row.type);
-    return row.note.trim();
+/**
+ * Placeholder notes that carry no information about the transaction.
+ *
+ * `POST /api/transfers/internal` stores `note || "Transfer to user"`, so every internal
+ * transfer where the sender left the note blank has that literal string on the ledger
+ * row — and the statement printed it verbatim. "Transfer to user" is what a system log
+ * says, not what a bank statement says. No bank in Nigeria issues a statement that
+ * declines to name the person you paid.
+ *
+ * Listed rather than pattern-matched so that a genuine customer note reading "transfer
+ * to user" — however unlikely — is still their own words and still printed.
+ */
+const PLACEHOLDER_NOTES = new Set(["transfer to user", "transfer", "wallet transfer", "p2p"]);
+
+/**
+ * The counterparty label for one ledger row, external first.
+ *
+ * External wins because it is more specific: it names the institution as well as the
+ * person, which is what a customer reconciling against another bank's records needs.
+ */
+function counterpartyFor(
+  row: { gatewayTransactionReference: string | null; fromWalletId: number | null; toWalletId: number | null },
+  ownWalletId: number,
+  externalByRef: Map<string, string>,
+  internalByWallet: Map<number, string>,
+): string | null {
+  const external = externalByRef.get(row.gatewayTransactionReference ?? "");
+  if (external) return external;
+  // Both legs of an internal double entry carry both wallet ids, so the other party is
+  // whichever side is not this customer's wallet.
+  const other = row.fromWalletId === ownWalletId ? row.toWalletId : row.fromWalletId;
+  return typeof other === "number" ? internalByWallet.get(other) ?? null : null;
+}
+
+function describe(row: {
+  note: string | null;
+  type: string;
+  /** Resolved name of the other party, when there is one. */
+  counterparty?: string | null;
+}): string {
+  const counterparty = (row.counterparty ?? "").trim();
+
+  /*
+   * The counterparty outranks a placeholder note, and defers to a real one.
+   *
+   * A customer who wrote "rent for August" wants to read that back — it is the whole
+   * reason the field exists, and replacing it with a name would lose information. But
+   * "Transfer to user" is not information, and neither is an empty note, so in those
+   * cases the name is by far the most useful thing the row can say.
+   */
+  const note = row.note?.trim() ?? "";
+  const noteIsUseful =
+    note.length > 0 &&
+    !PLACEHOLDER_NOTES.has(note.toLowerCase()) &&
+    !/^(card_ref:|[a-z]+_ref:)/.test(note);
+
+  if (noteIsUseful) {
+    // A real note, plus the name when we have one: "rent for August — ADAEZE OKONKWO".
+    return counterparty ? `${note} — ${counterparty}` : note;
   }
+
+  if (counterparty) {
+    /*
+     * Direction is carried by which money column the amount lands in, but naming it in
+     * the description too is what makes a statement scannable — and it is what every
+     * bank does. `transfer_in`/`funding` are money arriving.
+     */
+    const inbound = row.type === "transfer_in" || row.type === "funding";
+    return `${inbound ? "Transfer from" : "Transfer to"} ${counterparty}`;
+  }
+
+  // Internal idempotency markers are bookkeeping, not descriptions. They would
+  // otherwise appear on a customer's statement as e.g. "card_ref:PP-CARD-12".
   return prettyType(row.type);
 }
 
@@ -238,14 +304,35 @@ export function presentableBankName(raw: string | null): string | null {
 }
 
 /** Present a raw ledger status as something a customer can act on. */
+/**
+ * The customer-facing word for a ledger status.
+ *
+ * "Successful" is the value the renderer treats as ordinary and therefore does NOT
+ * badge — the badge exists to draw the eye to exceptions, so labelling every settled
+ * transaction with an amber flag defeats it.
+ *
+ * The owner's statement showed an amber `COMPLETED` on both rows, which means the stored
+ * status fell through this ladder to the raw value. `=== "completed"` is a narrow test:
+ * it fails on stray whitespace and on any spelling not written here, and every miss
+ * becomes a warning badge on a normal transaction. Trimmed, and matched against every
+ * spelling this system has used for a settled row, so the badge means something again.
+ */
+const SUCCESS_STATUSES = new Set(["completed", "complete", "success", "successful", "settled"]);
+const PENDING_STATUSES = new Set(["processing", "pending", "in_progress", "queued"]);
+
 function presentStatus(status: string): string {
-  const s = (status ?? "").toLowerCase();
-  if (s === "completed") return "Successful";
-  if (s === "processing") return "Pending";
+  const s = (status ?? "").trim().toLowerCase();
+  if (SUCCESS_STATUSES.has(s)) return "Successful";
+  if (PENDING_STATUSES.has(s)) return "Pending";
   if (s === "refunded") return "Refunded";
   if (s === "failed") return "Failed";
-  if (s === "pending") return "Pending";
-  return status || "Unknown";
+  if (s === "reversed") return "Reversed";
+  /*
+   * An unrecognised status is shown as-is rather than guessed at. It will be badged,
+   * which is the safe direction: a status nobody has taught this function is exactly the
+   * one a reader should notice.
+   */
+  return status?.trim() || "Unknown";
 }
 
 export async function assembleStatement(params: {
@@ -441,6 +528,66 @@ export async function assembleStatement(params: {
     }
   }
 
+  /*
+   * ── Who each transfer was with ────────────────────────────────────────────────
+   *
+   * The statement printed "Transfer to user" — the literal placeholder note stored by
+   * the internal-transfer route when the sender leaves the note blank. That is a system
+   * log entry, not a bank statement line. No bank issues a statement that declines to
+   * name the person you paid, and this is a document customers hand to landlords,
+   * embassies and lenders.
+   *
+   * Two lookups, one query each, both scoped to this customer:
+   *
+   *   • EXTERNAL — `bank_transfers.recipientAccountName` and the bank, matched through
+   *     the deterministic `PP-XFER-<id>` reference, the same join the fee lookup above
+   *     already uses.
+   *   • INTERNAL — the other wallet's owner, by name only.
+   *
+   * Nothing else is read. Not the counterparty's account number, phone, email or
+   * balance. A name and an institution are what the customer already sees in their own
+   * transaction history, so printing them on their own statement discloses nothing new.
+   */
+  const externalNameByRef = new Map<string, string>();
+  if (transferIdsOnStatement.length > 0) {
+    const CHUNK = 500;
+    for (let i = 0; i < transferIdsOnStatement.length; i += CHUNK) {
+      const slice = transferIdsOnStatement.slice(i, i + CHUNK).map(Number);
+      const rows = await db
+        .select({
+          id: bankTransfers.id,
+          name: bankTransfers.recipientAccountName,
+          bank: bankTransfers.recipientBankName,
+        })
+        .from(bankTransfers)
+        .where(and(eq(bankTransfers.userId, userId), inArray(bankTransfers.id, slice)));
+      for (const t of rows) {
+        const label = [t.name, t.bank].filter(Boolean).join(" · ");
+        if (label) externalNameByRef.set(`PP-XFER-${t.id}`, label);
+      }
+    }
+  }
+
+  const otherWalletIds = [
+    ...new Set(
+      page
+        .flatMap((r) => [r.fromWalletId, r.toWalletId])
+        .filter((id): id is number => typeof id === "number" && id !== wallet.id),
+    ),
+  ];
+  const internalNameByWallet = new Map<number, string>();
+  if (otherWalletIds.length > 0) {
+    const rows = await db
+      .select({ walletId: wallets.id, firstName: users.firstName, lastName: users.lastName })
+      .from(wallets)
+      .innerJoin(users, eq(users.id, wallets.userId))
+      .where(inArray(wallets.id, otherWalletIds));
+    for (const r of rows) {
+      const label = [r.firstName, r.lastName].filter(Boolean).join(" ");
+      if (label) internalNameByWallet.set(r.walletId, label);
+    }
+  }
+
   const statementRows: StatementRow[] = [];
   // Captured once, so the period cap below and the footer's "Generated on" cannot
   // disagree by the few milliseconds it takes to build the rows.
@@ -480,7 +627,10 @@ export async function assembleStatement(params: {
 
     statementRows.push({
       date: r.createdAt,
-      description: describe(r),
+      description: describe({
+        ...r,
+        counterparty: counterpartyFor(r, wallet.id, externalNameByRef, internalNameByWallet),
+      }),
       reference: r.walletTransactionReference ?? null,
       providerReference: r.gatewayTransactionReference ?? null,
       debit: isCredit ? null : amount,
@@ -602,7 +752,19 @@ export const COLS = [
   // so the last character clipped / the token wrapped — which reads as broken on an
   // official document. 46pt gives a ~36pt box that holds a full short reference on
   // one line, while Description stays comfortably more than double its width.
-  { key: "ref", label: "Reference", w: 46, align: "left" as const },
+  /*
+   * Labelled "Ref." rather than "Reference".
+   *
+   * The column was already widened once for the VALUE, and `lineBreak: false` was added
+   * for the HEADER — and it still rendered as "REFEREN" / "CE" on two lines, which is
+   * what the owner photographed. Chasing another two points of width to fit a nine-letter
+   * uppercase word with letter-spacing is the wrong move: it takes width from Description,
+   * which is the column that has just been given the counterparty name to display.
+   *
+   * "REF." is what bank statements actually print, it cannot wrap, and it hands the
+   * saved width to the column that needs it.
+   */
+  { key: "ref", label: "Ref.", w: 46, align: "left" as const },
   // The money columns get the width they need for ₦9,999,999.99 — the widest amount
   // a wallet can hold — rather than whatever was left over. A clipped figure is not
   // a cosmetic problem on a statement.
@@ -789,7 +951,10 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       : ` No fees were charged in this period.`;
 
   doc.font(fonts.body).fontSize(8).fillColor(MUTED).text(
-    `${data.totals.count} transaction(s) in this period.${feeNote} All amounts in ${data.account.currency}.`,
+    // "1 transaction" / "2 transactions". "transaction(s)" is a form field, not
+    // something a bank prints on a document a customer hands to a landlord.
+    `${data.totals.count} ${data.totals.count === 1 ? "transaction" : "transactions"} in this period.` +
+      `${feeNote} All amounts in ${data.account.currency}.`,
     left, y, { width },
   );
   y = doc.y + 6;
@@ -982,6 +1147,29 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   y += panelH;
 
   /*
+   * ── A visible end to the statement ────────────────────────────────────────
+   *
+   * A short statement left the lower half of the page completely blank, which reads as
+   * a document that failed to finish printing — and on something a customer submits to
+   * a landlord or an embassy, "looks truncated" is a real problem rather than an
+   * aesthetic one. The reader cannot tell whether rows are missing.
+   *
+   * A closing rule and an explicit statement of completeness answers that: the figures
+   * are all here, and the count is repeated so it can be checked against the table
+   * without scrolling back up.
+   */
+  y += 10;
+  doc.moveTo(left, y).lineTo(right, y).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
+  doc.font(fonts.bold).fontSize(7).fillColor(MUTED).text(
+    data.truncated
+      ? `END OF PAGE — THIS STATEMENT IS TRUNCATED AT ${data.rows.length} TRANSACTIONS`
+      : `END OF STATEMENT — ${data.totals.count} ${data.totals.count === 1 ? "TRANSACTION" : "TRANSACTIONS"} SHOWN`,
+    left,
+    y + 7,
+    { width, align: "center", characterSpacing: 0.8 },
+  );
+
+  /*
    * ── Watermark, footers and pagination, on every page ──────────────────────
    *
    * All three happen here, after the content, because only now is the page count
@@ -1014,7 +1202,16 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     // line — wrapping is the other way this used to spill onto a new page.
     doc.save();
     doc.rotate(-38, { origin: [doc.page.width / 2, doc.page.height / 2] });
-    doc.font(fonts.bold).fontSize(30).fillColor(BRAND_ACCENT).fillOpacity(0.05)
+    /*
+     * 22pt at 3.5% rather than 30pt at 5%.
+     *
+     * At the previous size the mark ran the full width of the page and crossed the
+     * transaction table, and because it is drawn last it sat ON TOP of the figures. On a
+     * statement with only a few rows the words landed squarely across the amounts — the
+     * one part of the document nobody may have to squint at. A seal should be visible
+     * when looked for and invisible when reading.
+     */
+    doc.font(fonts.bold).fontSize(22).fillColor(BRAND_ACCENT).fillOpacity(0.035)
       .text("OFFICIAL STATEMENT OF ACCOUNT", 40, doc.page.height / 2 - 20, {
         width: doc.page.width - 80,
         align: "center",
