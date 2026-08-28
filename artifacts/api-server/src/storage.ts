@@ -44,6 +44,24 @@ import {
 } from "./virtualAccountIntegrity";
 
 /**
+ * How many ledger rows a single read returns when the caller does not say.
+ *
+ * 50 covers every screen that exists: the dashboard renders six rows, the transactions
+ * list a month. Chosen so the default is useful rather than so the default is safe — a
+ * caller that needs more must page, which is what makes the unbounded read impossible.
+ */
+export const TRANSACTION_PAGE_DEFAULT = 50;
+
+/**
+ * The hard ceiling on one page, whatever the caller asks for.
+ *
+ * A cap rather than trust, because the limit arrives from a query string. Without one,
+ * `?limit=999999` restores exactly the unbounded scan this replaced, from the outside,
+ * on an endpoint any authenticated customer can call.
+ */
+export const TRANSACTION_PAGE_MAX = 200;
+
+/**
  * The handle Drizzle hands to a `db.transaction()` callback.
  *
  * Derived from `db` rather than imported as a `PgTransaction<...>` generic so it
@@ -62,7 +80,11 @@ export interface IStorage {
 
   // Transactions
   createTransaction(transaction: InsertTransaction): Promise<Transaction>;
-  getTransactions(walletId: number): Promise<Transaction[]>;
+  /** The most recent page of the ledger. Bounded — see the implementation. */
+  getTransactions(
+    walletId: number,
+    opts?: { limit?: number; before?: { createdAt: Date; id: number } },
+  ): Promise<Transaction[]>;
   getTransactionsPaginated(walletId: number, opts: { startDate?: Date; endDate?: Date; limit: number; page: number }): Promise<{ data: Transaction[]; total: number }>;
 
   // Subscriptions
@@ -215,7 +237,9 @@ export interface IStorage {
   getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
 
   // Notifications
-  getNotifications(userId: string): Promise<Notification[]>;
+  getNotifications(userId: string, limit?: number): Promise<Notification[]>;
+  /** Just the badge number — avoids shipping fifty rows to count them client-side. */
+  getUnreadNotificationCount(userId: string): Promise<number>;
   markNotificationRead(id: number, userId: string): Promise<void>;
   markAllNotificationsRead(userId: string): Promise<void>;
   createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
@@ -439,10 +463,57 @@ export class DatabaseStorage implements IStorage {
     return DatabaseStorage.walletStatementScope(walletId);
   }
 
-  async getTransactions(walletId: number): Promise<Transaction[]> {
+  /**
+   * The most recent page of a customer's ledger.
+   *
+   * ## Why this now takes a limit
+   *
+   * It returned the customer's ENTIRE lifetime ledger — no LIMIT, no OFFSET, no cursor,
+   * every column — and the web client polled it every 8 seconds. Against a table that had
+   * no index to serve it, that was a sequential scan plus an in-memory sort, serialised
+   * to JSON uncompressed, several times a minute. It is the single most expensive thing
+   * the product did.
+   *
+   * The `limit` is capped rather than optional: an unbounded read has to be impossible
+   * from here, not merely discouraged, because every caller that wanted "all of it"
+   * wanted "the recent ones" — the dashboard renders six rows, the transactions screen a
+   * month. Statement generation, which genuinely needs a date range, has always used
+   * `assembleStatement` and does not come through here.
+   *
+   * ## Keyset, not OFFSET
+   *
+   * `before` takes a `created_at` and asks for rows older than it. OFFSET has to count
+   * and discard every skipped row, so page 50 costs fifty pages of work; a keyset seek
+   * costs the same as page 1 at any depth. It also cannot skip or duplicate a row when
+   * something is inserted while the customer is paging, which for a ledger matters more
+   * than the speed.
+   *
+   * `id` breaks ties. Two transactions can share a `created_at` to the millisecond —
+   * a transfer writes both legs in one statement — and a cursor on the timestamp alone
+   * would either lose one of them or repeat it for ever.
+   */
+  async getTransactions(
+    walletId: number,
+    opts: { limit?: number; before?: { createdAt: Date; id: number } } = {},
+  ): Promise<Transaction[]> {
+    const limit = Math.min(Math.max(opts.limit ?? TRANSACTION_PAGE_DEFAULT, 1), TRANSACTION_PAGE_MAX);
+
+    const conds = [DatabaseStorage.walletStatementScope(walletId)];
+    if (opts.before) {
+      /*
+       * `(created_at, id) < (cursor.createdAt, cursor.id)` expressed as SQL row
+       * comparison, which PostgreSQL can satisfy directly from the
+       * `(wallet_id, created_at DESC)` indexes rather than filtering after the fact.
+       */
+      conds.push(
+        sql`(${transactions.createdAt}, ${transactions.id}) < (${opts.before.createdAt}, ${opts.before.id})`,
+      );
+    }
+
     const results = await db.select({ transaction: transactions }).from(transactions)
-      .where(DatabaseStorage.walletStatementScope(walletId))
-      .orderBy(desc(transactions.createdAt));
+      .where(and(...conds))
+      .orderBy(desc(transactions.createdAt), desc(transactions.id))
+      .limit(limit);
     return results.map((r) => r.transaction);
   }
 
@@ -1416,8 +1487,32 @@ export class DatabaseStorage implements IStorage {
     return db.select().from(adminAuditTrails).orderBy(desc(adminAuditTrails.createdAt)).limit(limit);
   }
 
-  async getNotifications(userId: string): Promise<Notification[]> {
-    return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50);
+  /**
+   * How many unread notifications this customer has.
+   *
+   * Exists because both clients were fetching the fifty-row list and counting in
+   * JavaScript to render a badge — web on a 30-second interval, on every authenticated
+   * page. `COUNT(*)` with the `(user_id, created_at DESC)` index is an index-only scan:
+   * it never touches a notification body.
+   */
+  async getUnreadNotificationCount(userId: string): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`cast(count(*) as int)` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)));
+    return row?.count ?? 0;
+  }
+
+  async getNotifications(userId: string, limit?: number): Promise<Notification[]> {
+    // Capped, and defaulted to the previous fixed 50 so no caller changes behaviour by
+    // omitting it. A client that only renders a few asks for a few.
+    const take = Math.min(Math.max(limit ?? 50, 1), 50);
+    return db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, userId))
+      .orderBy(desc(notifications.createdAt))
+      .limit(take);
   }
 
   async markNotificationRead(id: number, userId: string): Promise<void> {

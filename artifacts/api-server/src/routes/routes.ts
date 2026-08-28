@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
-import { storage } from "../storage";
+import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray, notInArray } from "drizzle-orm";
@@ -1048,11 +1048,83 @@ export async function registerRoutes(
 
   // --- Transaction Routes ---
 
+  /**
+   * GET /api/transactions?limit=&beforeId=&beforeAt=
+   *
+   * The most recent page of the customer's ledger, newest first.
+   *
+   * ## What changed, and why the response shape did not
+   *
+   * This returned the ENTIRE lifetime ledger — no LIMIT of any kind — and the web client
+   * polled it every 8 seconds against a table with no index to serve it. It was the most
+   * expensive thing in the product.
+   *
+   * It still responds with a plain ARRAY. Wrapping the page in
+   * `{ items, nextCursor }` would have been tidier and would have broken both clients and
+   * the zod contract they parse against, so the cursor travels in headers instead:
+   *
+   *   X-Next-Cursor-Id / X-Next-Cursor-At   the keyset for the following page
+   *   X-Page-Limit                          what the server actually applied
+   *
+   * A client that knows nothing about paging gets the 50 most recent rows, which is more
+   * than any screen displays. A client that wants more reads the headers. Nothing had to
+   * change on either client for this to be correct — they just got faster.
+   *
+   * ## Keyset, not OFFSET
+   *
+   * OFFSET counts and discards every skipped row, so deep pages get progressively slower,
+   * and a row inserted mid-paging shifts the window so the customer sees a duplicate or
+   * misses an entry. For a ledger the second is the real objection.
+   */
   app.get(api.transactions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
-      const txs = await storage.getTransactions(wallet.id);
+
+      const requestedLimit = Number(req.query?.limit);
+      /*
+       * A cursor is only honoured when BOTH halves are present and valid. Half a cursor
+       * would silently page from an arbitrary point, which is worse than ignoring it —
+       * the customer would see a gap in their ledger and have no way to tell.
+       */
+      const beforeId = Number(req.query?.beforeId);
+      const beforeAtRaw = String(req.query?.beforeAt ?? "");
+      const beforeAt = beforeAtRaw ? new Date(beforeAtRaw) : null;
+      const before =
+        Number.isInteger(beforeId) &&
+        beforeId > 0 &&
+        beforeAt !== null &&
+        !Number.isNaN(beforeAt.getTime())
+          ? { createdAt: beforeAt, id: beforeId }
+          : undefined;
+
+      const txs = await storage.getTransactions(wallet.id, {
+        limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+        before,
+      });
+
+      /*
+       * A next cursor is offered only when the page came back FULL. A short page is the
+       * end of the ledger, and handing out a cursor there would invite a client to make
+       * one more round trip to learn nothing.
+       */
+      const appliedLimit = Math.min(
+        Math.max(Number.isFinite(requestedLimit) ? requestedLimit : TRANSACTION_PAGE_DEFAULT, 1),
+        TRANSACTION_PAGE_MAX,
+      );
+      const last = txs.length === appliedLimit ? txs[txs.length - 1] : undefined;
+      res.setHeader("X-Page-Limit", String(appliedLimit));
+      if (last?.createdAt) {
+        res.setHeader("X-Next-Cursor-Id", String(last.id));
+        res.setHeader("X-Next-Cursor-At", new Date(last.createdAt).toISOString());
+        // Cross-origin in production (Vercel → Railway), so the browser cannot read a
+        // response header unless it is explicitly exposed.
+        res.setHeader(
+          "Access-Control-Expose-Headers",
+          "X-Next-Cursor-Id, X-Next-Cursor-At, X-Page-Limit",
+        );
+      }
+
       res.json(txs);
     } catch (err: any) {
       console.error("[GET /api/transactions] Error:", err.message);
@@ -2830,7 +2902,17 @@ export async function registerRoutes(
       const safeUser = maskAdminUser(toSafeUser(userRow as any));
 
       const wallet = await storage.getWallet(userId);
-      const txs = wallet ? await storage.getTransactions(wallet.id) : [];
+      /*
+       * The admin customer view now takes the largest single page rather than the whole
+       * ledger. It previously read every row a customer had ever had, which on a busy
+       * account was a slow admin screen AND a large amount of a customer's financial
+       * history rendered into one response for a support query that only ever looks at the
+       * recent entries. `TRANSACTION_PAGE_MAX` is the widest view the storage layer will
+       * serve; a genuine full history is what statement generation is for.
+       */
+      const txs = wallet
+        ? await storage.getTransactions(wallet.id, { limit: TRANSACTION_PAGE_MAX })
+        : [];
       const [chatRoom] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
 
       res.json({ user: safeUser, wallet: wallet || null, transactions: txs, chatRoom: chatRoom || null });
@@ -13471,8 +13553,42 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
-      const items = await storage.getNotifications(userId);
+      /*
+       * `?limit=` so a caller that only needs the recent few does not pay for fifty.
+       * The web header dropdown shows a handful and drives the new-notification toasts;
+       * it has no use for the fiftieth row. Capped in the storage layer.
+       */
+      const requested = Number(req.query?.limit);
+      const items = await storage.getNotifications(
+        userId,
+        Number.isFinite(requested) ? requested : undefined,
+      );
       res.json(items);
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/notifications/unread-count — one integer, instead of fifty rows.
+   *
+   * Both clients rendered a badge by fetching the full notification list and counting the
+   * unread ones in JavaScript. Mobile said so in a comment ("the backend has no count
+   * endpoint, so the list is fetched and counted"), and web did the same in `Layout.tsx` —
+   * which wraps EVERY authenticated page and re-fetched on a 30-second interval for the
+   * whole session.
+   *
+   * So the steadiest background drain in the product was downloading fifty rows of
+   * notification bodies, every thirty seconds, to display a number. This returns the
+   * number.
+   *
+   * `COUNT(*)` against the new `notifications (user_id, created_at DESC)` index, so it is
+   * an index scan rather than a read of the rows themselves.
+   */
+  app.get("/api/notifications/unread-count", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      const count = await storage.getUnreadNotificationCount(userId);
+      res.json({ count });
     } catch (e: any) { internalError(res, e); }
   });
 

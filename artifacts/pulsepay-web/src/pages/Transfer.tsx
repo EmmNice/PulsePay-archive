@@ -130,6 +130,12 @@ export default function Transfer() {
     },
   });
 
+  /*
+   * The internal resolver's own guard. Same reasoning as the external one: the debounce
+   * below reduces overlap, and this makes a late reply harmless rather than merely
+   * unlikely.
+   */
+
   // Fetch fee preview whenever the external amount changes
   useEffect(() => {
     const amt = parseFloat(externalAmount);
@@ -142,12 +148,43 @@ export default function Transfer() {
     return () => controller.abort();
   }, [externalAmount]);
 
+  /**
+   * Resolve a PulsePay account number to its owner — debounced, and cancelled.
+   *
+   * This fired IMMEDIATELY on reaching ten digits, with no debounce and no cancellation,
+   * unlike the external-bank resolver 200 lines below and unlike both mobile equivalents.
+   * Every paste, and every backspace-and-retype of the tenth digit, sent an uncancelled
+   * request.
+   *
+   * The 500 ms quiet period matches the external path, and matters for the same reason:
+   * correcting the last digit of an account number is normal, and each attempt costs a
+   * rate-limited lookup.
+   *
+   * `cancelled` is the important half. The debounce prevents most overlap but not all —
+   * type ten digits, wait, then correct one, and the first request can still be in flight
+   * when the second starts. Nothing sequenced the responses, so on a slow connection a
+   * LATE-ARRIVING STALE RESPONSE could overwrite a newer one and show the customer the
+   * wrong beneficiary name for the number now in the field. That is a correctness bug that
+   * only appears on 3G, i.e. exactly the target device. The fee-preview effect directly
+   * above already used an AbortController for this; the resolver did not.
+   */
   useEffect(() => {
-    if (internalAccountNumber.length === 10) {
-      lookupMutation.mutate(internalAccountNumber);
-    } else {
+    if (internalAccountNumber.length !== 10) {
       setResolvedUser(null);
+      return;
     }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      lookupMutation.mutate(internalAccountNumber, {
+        // Only apply a result that still corresponds to what is in the field.
+        onSuccess: (data) => { if (!cancelled) setResolvedUser(data); },
+        onError: () => { if (!cancelled) setResolvedUser(null); },
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [internalAccountNumber]);
 
   const { data: banks = [], isLoading: banksLoading, isError: banksError, refetch: refetchBanks } = useQuery<Bank[]>({
@@ -206,6 +243,14 @@ export default function Transfer() {
    */
   const [resolveError, setResolveError] = useState<string | null>(null);
   /**
+   * The `(accountNumber|bankCode)` pair the in-flight resolve was issued for.
+   *
+   * A ref, not state, because changing it must not re-render — it exists purely so the
+   * response handler can ask "is this still the answer to the question on screen?" and
+   * discard a late reply for a pair the customer has moved away from.
+   */
+  const resolveRequestToken = useRef<string>("");
+  /**
    * The sentence shown on the PulsePay step after a lookup moved the customer there.
    *
    * Kept separate from `resolveNotice` on purpose. `resolveNotice` belongs to the
@@ -219,9 +264,17 @@ export default function Transfer() {
   const resolveMutation = useMutation({
     mutationFn: async (payload: { accountNumber: string; bankCode?: string }) => {
       const res = await apiRequest("POST", "/api/transfers/resolve-account", payload);
-      return res.json();
+      /*
+       * The token this request was issued under, carried through with the response so the
+       * handler can tell whether it is still the answer to the question on screen. See the
+       * note on `resolveRequestToken` in the debounce effect.
+       */
+      return { ...(await res.json()), __token: `${payload.accountNumber}|${payload.bankCode ?? ""}` };
     },
     onSuccess: (data: any) => {
+      // A response for a (number, bank) pair the customer has since moved away from.
+      // Applying it would show the wrong beneficiary name for what is now in the field.
+      if (data?.__token && data.__token !== resolveRequestToken.current) return;
       if (data?.resolved && data.isInternal) {
         /*
          * This account belongs to another PulsePay customer. Switch the whole
@@ -349,7 +402,25 @@ export default function Transfer() {
       setResolveError(null);
       return;
     }
+    /*
+     * The request token is what makes a late response harmless.
+     *
+     * The debounce stops most overlap; it cannot stop all of it. Type ten digits, wait for
+     * the request to go out, then change the bank — and the first response is still in
+     * flight when the second request starts. Nothing ordered the two, so a late STALE
+     * response could overwrite a newer one and display the wrong account holder's name for
+     * the (number, bank) pair now on screen. On a 3G connection, where a resolve can take
+     * longer than the debounce, that is not a rare race — and showing the wrong beneficiary
+     * name is the single thing this lookup exists to prevent.
+     *
+     * A token rather than an AbortController because the handler this feeds does real work
+     * (it can switch the whole flow to the internal-transfer path), so the check belongs
+     * where the result is APPLIED, not where the request is made. The mutation's own
+     * `onSuccess`/`onError` compare against this ref and return early when it has moved on.
+     */
+    const token = `${accountNumber}|${selectedBank}`;
     const t = setTimeout(() => {
+      resolveRequestToken.current = token;
       resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
     }, 500);
     return () => clearTimeout(t);
@@ -359,6 +430,8 @@ export default function Transfer() {
   const retryResolve = () => {
     if (accountNumber.length !== 10) return;
     setResolveError(null);
+    // Must claim the token too, or the retry's own response would be discarded as stale.
+    resolveRequestToken.current = `${accountNumber}|${selectedBank}`;
     resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
   };
 

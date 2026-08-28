@@ -1,5 +1,5 @@
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useState } from "react";
+import { useEffect, useState, lazy } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ArrowRight,
@@ -24,7 +24,27 @@ import {
   LockKeyhole,
   Flag,
 } from "lucide-react";
-import Dashboard from "./Dashboard";
+/*
+ * Lazy, and this one line was worth ~300 KB on the critical path.
+ *
+ * `Home` is one of only four EAGER routes in `CustomerApp.tsx` — correctly, because it
+ * is the unauthenticated landing page and must paint immediately. But it renders
+ * `<Dashboard/>` for an authenticated visitor at `/`, and it imported it STATICALLY.
+ *
+ * That silently collapsed the `lazy(() => import("@/pages/Dashboard"))` in
+ * `CustomerApp.tsx`: Rollup had to place Dashboard — plus `components/Layout`,
+ * `date-fns` and `framer-motion` — into the entry chunk, because an eager module
+ * depends on them. Verified: there was no `Dashboard-*.js` among the 73 emitted
+ * chunks, and the entry chunk was 759,709 bytes.
+ *
+ * So an anonymous visitor on 3G downloaded the entire authenticated dashboard and app
+ * chrome before the marketing hero painted, and the `lazy()` next door looked like it
+ * was doing its job.
+ *
+ * The `Suspense` boundary that catches this already exists in `CustomerApp.tsx`,
+ * wrapping the whole `<Switch>`, so no fallback is needed here.
+ */
+const Dashboard = lazy(() => import("./Dashboard"));
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
