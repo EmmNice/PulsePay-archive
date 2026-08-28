@@ -11230,6 +11230,246 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
+  /**
+   * POST /api/admin/diag/psb/open-wallet-gender-probe
+   *
+   * Send 9PSB an `open_wallet` request with **no gender** and return their unedited
+   * answer.
+   *
+   * ## Why this has to exist
+   *
+   * 9PSB asked us (2026-08-29) to "share the payload and response body" for the gender
+   * rejection, and we could not — because there is no response body. Our own code
+   * refuses first: `provisionPsbWallet` throws `GENDER_REQUIRED` when the verified BVN
+   * record carries no gender, since §3 lists the field as mandatory and guessing a
+   * customer's gender is not acceptable. So the request is never sent, 9PSB never sees
+   * it, and neither of us has the artefact the other is asking for.
+   *
+   * The only way to produce one is to deliberately send a gender-less request. That is
+   * this endpoint, and it answers the question either way:
+   *
+   *   • 9PSB rejects it  → we have the exact response body to forward to them
+   *   • 9PSB ACCEPTS it  → the field is not actually mandatory with a BVN, and we can
+   *                        stop blocking these customers today
+   *
+   * The second outcome is the reason this is worth building rather than waiting. It is
+   * currently our most frequent provisioning failure: a customer completes identity
+   * verification and is left with no account number, over a field they cannot influence.
+   *
+   * ## Why it is safe
+   *
+   * `open_wallet` is a state change at the provider — it opens a real wallet — so this
+   * is constrained hard:
+   *
+   *   - Super-admin session AND `ALLOW_TEST_MODE=true`, so it cannot be reached on a
+   *     live deployment at all.
+   *   - The BVN is supplied by the operator in the request body. It is never read from a
+   *     customer row, so this cannot be pointed at a real customer by accident, and the
+   *     intended input is one of 9PSB's own sandbox test BVNs.
+   *   - The tracking reference is prefixed `GENDERPROBE`, so if a wallet IS created it is
+   *     immediately identifiable to both sides as a diagnostic.
+   *   - Writes nothing to our database. No user row, no virtual_accounts row. A wallet
+   *     created here is a sandbox wallet 9PSB holds and we do not — which is exactly
+   *     what we want, since adopting it would be a real provisioning.
+   *   - The BVN, date of birth, name and address are never logged, and the response is
+   *     scrubbed before it is returned.
+   */
+  app.post(
+    "/api/admin/diag/psb/open-wallet-gender-probe",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, dateOfBirth, lastName, otherNames, phoneNo, email, placeOfBirth, address } =
+        req.body ?? {};
+
+      if (!bvn || !/^\d{11}$/.test(String(bvn))) {
+        res.status(400).json({
+          code: "BVN_REQUIRED",
+          message:
+            "Supply an 11-digit BVN — use one of 9PSB's sandbox test BVNs, never a real " +
+            "customer's. This probe deliberately sends an invalid request and may open a " +
+            "sandbox wallet against whatever BVN it is given.",
+        });
+        return;
+      }
+      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
+        res.status(400).json({
+          code: "DOB_REQUIRED",
+          message: "dateOfBirth is required in dd/MM/yyyy form, which is what §3 specifies.",
+        });
+        return;
+      }
+
+      /*
+       * Built here rather than through `psbWaas.openWallet`, because that function's whole
+       * job is to refuse an invalid request — it would reject a gender-less body before it
+       * reached the wire, which is the correct behaviour and the opposite of what this
+       * probe needs. `rawWaasCall` sends exactly what it is given and interprets nothing.
+       */
+      const trackingRef = `GENDERPROBE${Date.now().toString(36).toUpperCase()}`;
+      const body: Record<string, unknown> = {
+        bvn: String(bvn),
+        dateOfBirth: String(dateOfBirth),
+        // gender is DELIBERATELY ABSENT. That is the entire point of this endpoint.
+        lastName: String(lastName ?? "PROBE"),
+        otherNames: String(otherNames ?? "DIAGNOSTIC"),
+        phoneNo: String(phoneNo ?? ""),
+        transactionTrackingRef: trackingRef,
+        placeOfBirth: String(placeOfBirth ?? ""),
+        address: String(address ?? ""),
+        email: String(email ?? ""),
+      };
+
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/open_wallet", body);
+
+        /*
+         * Did 9PSB accept a request with no gender? Read from their envelope the same way
+         * `waasRequest` does, so this verdict cannot disagree with how the rest of the
+         * system reads a 9PSB success.
+         */
+        const envelope: any = raw.body ?? {};
+        const status = String(envelope?.status ?? "").toUpperCase();
+        const responseCode = envelope?.responseCode ?? envelope?.data?.responseCode ?? "";
+        const accepted =
+          raw.ok &&
+          (status === "SUCCESS" || responseCode === "00" || responseCode === "0");
+
+        res.json({
+          trackingRef,
+          /*
+           * Field NAMES only, plus the fact that gender was omitted. The values are a
+           * BVN, a date of birth and a name — none of which belongs in a response body an
+           * operator will copy into an email.
+           */
+          sentFields: Object.keys(body),
+          genderOmitted: true,
+          httpStatus: raw.httpStatus,
+          providerAcceptedWithoutGender: accepted,
+          verdict: accepted
+            ? "9PSB ACCEPTED an open_wallet request with no gender. The field is not " +
+              "mandatory on this path — we can stop blocking customers whose BVN record " +
+              "carries no gender. Confirm with 9PSB in writing before relying on it, and " +
+              "note a SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
+            : "9PSB REJECTED the request. The envelope below is what they asked us for — " +
+              "send it to them together with the field list above.",
+          providerResponse: JSON.parse(
+            scrubProviderMessage(JSON.stringify(raw.body ?? null)),
+          ),
+        });
+      } catch (e: any) {
+        // A transport failure, not a provider verdict — say so rather than implying 9PSB
+        // rejected anything.
+        res.status(502).json({
+          trackingRef,
+          error: scrubProviderMessage(String(e?.message ?? e)),
+          verdict:
+            "The request did not reach a verdict — this is a transport or auth failure, " +
+            "not 9PSB's answer about gender.",
+        });
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/webhook-credential
+   *
+   * Generate the Basic auth credential 9PSB asked for, and report the exact URL to give
+   * them.
+   *
+   * ## Why the app generates this rather than a person
+   *
+   * 9PSB require a webhook URL, a Basic auth username and a "strong, not in plain text"
+   * password, sent privately. The password has to be created somewhere, and every
+   * convenient option is a bad one: typing one by hand produces something guessable,
+   * pasting it through a chat or an AI session puts it in a transcript that outlives it,
+   * and a random website generator means trusting an unknown third party with a
+   * credential that authenticates money notifications.
+   *
+   * So it is generated here, with `crypto.randomBytes`, shown once, and never stored or
+   * logged. This endpoint reads no secret — it only produces one — which is why it is
+   * safe in a way that an endpoint revealing the CURRENT credential would not be.
+   *
+   * ## What it deliberately does not do
+   *
+   * It does not save the value anywhere. The operator copies it into
+   * `PSB_WEBHOOK_PASSWORD` on the api-server service and sends the same value to 9PSB;
+   * until both of those happen the credential does not exist as far as the system is
+   * concerned. Persisting it here would mean holding a secret in the database that also
+   * has to be in the environment — two copies, one of which nobody would remember to
+   * rotate.
+   */
+  app.post(
+    "/api/admin/diag/psb/webhook-credential",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        /*
+         * Base64url over 24 random bytes: 32 characters, ~192 bits, and alphanumeric plus
+         * `-_` only.
+         *
+         * Punctuation is avoided on purpose. The credential travels as
+         * `Authorization: Basic base64(user:pass)`, and a colon in the password would
+         * corrupt the split on any server that parses it naively — including, possibly,
+         * theirs. There is no security cost: 192 bits of entropy is far beyond what any
+         * character-class requirement is trying to buy.
+         */
+        const password = randomBytes(24).toString("base64url");
+
+        /*
+         * The URL is derived from the request this admin is currently making, not from a
+         * configured value, because the thing we want to hand 9PSB is the host that
+         * demonstrably works — the one the operator just reached the admin panel on.
+         * A hardcoded or env-derived host is exactly how a webhook gets registered
+         * against a domain that no longer serves traffic.
+         */
+        const host = String(req.get("x-forwarded-host") || req.get("host") || "").trim();
+        const proto = String(req.get("x-forwarded-proto") || req.protocol || "https")
+          .split(",")[0]
+          .trim();
+        const base = host ? `${proto}://${host}` : "https://<your-api-host>";
+
+        res.json({
+          username: "pulsepay-psb-webhook",
+          password,
+          webhookUrl: `${base}/api/webhooks/psb`,
+          eventUrls: {
+            inboundCredit: `${base}/api/webhooks/psb?event=transfer`,
+            accountUpgrade: `${base}/api/webhooks/psb?event=account-upgrade`,
+            reversal: `${base}/api/webhooks/psb?event=reversal`,
+          },
+          reachabilityProbe: `${base}/api/webhooks/psb/ping`,
+          /*
+           * Whether the endpoint is live RIGHT NOW. Reports only presence, never the
+           * configured values — an endpoint that echoed the current credential back to a
+           * browser would be a far worse idea than one that generates a new one.
+           */
+          currentlyConfigured: {
+            username: Boolean(process.env.PSB_WEBHOOK_USERNAME),
+            password: Boolean(process.env.PSB_WEBHOOK_PASSWORD),
+          },
+          nextSteps: [
+            "Copy the password now — it is not stored anywhere and will not be shown again.",
+            "Set PSB_WEBHOOK_USERNAME and PSB_WEBHOOK_PASSWORD on the api-server service, " +
+              "then redeploy. They are read at startup, so a running container will not pick " +
+              "them up.",
+            "Send the URL and username to 9PSB (JanetKalu), and the password by a separate " +
+              "channel — not the shared integration thread.",
+            "Ask 9PSB for the source IP addresses their callbacks come from. Our endpoint is " +
+              "IP-restricted ahead of Basic auth, so without them the callbacks would be " +
+              "rejected before the credential is checked.",
+            "Until the endpoint is configured it rejects every webhook, which is the safe " +
+              "direction — no callback is ever accepted unauthenticated.",
+          ],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to generate a webhook credential.");
+      }
+    },
+  );
+
   /*
    * 9PSB VAS read-only diagnostics (admin only).
    *
