@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   ScrollView,
   StyleSheet,
   Switch,
@@ -538,6 +539,14 @@ export default function CardDetailScreen() {
   };
   const headerTitle = HEADER_TITLES[mode];
 
+  /** Abandon the card-PIN flow outright, discarding the chosen PIN. */
+  const discardCardPin = () => {
+    setNewCardPin('');
+    setCardPinStep('enter');
+    setCardPinError('');
+    setMode('settings');
+  };
+
   const goBack = () => {
     setActionError('');
     resetPinState();
@@ -550,7 +559,38 @@ export default function CardDetailScreen() {
      */
     if (mode === 'card-pin' && cardPinStep === 'authorise') { setCardPinStep('confirm'); setCardPinError(''); return; }
     if (mode === 'card-pin' && cardPinStep === 'confirm') { setCardPinStep('enter'); setCardPinError(''); return; }
-    if (mode === 'card-pin') { setNewCardPin(''); setCardPinStep('enter'); setMode('settings'); return; }
+    if (mode === 'card-pin') {
+      /*
+       * Leaving the flow from the first step throws the chosen PIN away, and it was
+       * doing so in silence.
+       *
+       * Reported as "I can set a PIN and press the back arrow to cancel it". Nothing
+       * was ever written server-side — the request only goes out after the transaction
+       * PIN authorises it — so no data was corrupted. The problem is that the customer
+       * could not tell: they had typed a PIN twice, tapped back, and were returned to a
+       * settings row that (because of the `cardPinHash` bug fixed alongside this) still
+       * said "Set a PIN to authorise card payments". Indistinguishable from a save that
+       * silently failed.
+       *
+       * So an abandonment with digits entered is now confirmed out loud. With nothing
+       * entered there is nothing to lose, and a confirmation would just be in the way.
+       */
+      if (newCardPin.length > 0) {
+        setDialog({
+          tone: 'warning',
+          title: 'Discard this card PIN?',
+          message:
+            "You have not finished setting it, so your card PIN will not change. You'll need to start again.",
+          actions: [
+            { label: 'Keep editing', quiet: true },
+            { label: 'Discard', destructive: true, onPress: discardCardPin },
+          ],
+        });
+        return;
+      }
+      discardCardPin();
+      return;
+    }
     // The rest are reached from Card Settings, so that is where back goes.
     if (mode === 'card-controls' || mode === 'merchants' || mode === 'terminate-pin') {
       setMode('settings');
@@ -558,6 +598,30 @@ export default function CardDetailScreen() {
     }
     setMode('detail');
   };
+
+  /*
+   * Route the Android hardware back button through `goBack` as well.
+   *
+   * This screen is registered `presentation: 'modal'` with gestures enabled, and
+   * nothing in the app intercepted hardware back — so pressing it from ANY sub-mode
+   * popped the entire route. A customer three steps into setting a card PIN, or on
+   * the funding PIN pad, lost the whole screen in one press and landed back on the
+   * card list with no explanation. The header arrow behaved correctly; the system
+   * button did something completely different.
+   *
+   * Returning true means "handled, do not pop". Only `mode === 'detail'` is allowed
+   * to fall through to the default, because there back genuinely means leave.
+   */
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (mode === 'detail') return false;
+      goBack();
+      return true;
+    });
+    return () => sub.remove();
+    // `goBack` closes over `mode`, `cardPinStep` and `newCardPin`, so the listener
+    // must be re-registered when any of them change or it will act on stale state.
+  }, [mode, cardPinStep, newCardPin]);
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>

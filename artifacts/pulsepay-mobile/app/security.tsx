@@ -250,7 +250,23 @@ export default function SecurityCenterScreen() {
                 : 'Required to authorise every payment. Separate from your card PIN.'
             }
             badge={hasPin ? { label: 'Set', tone: colors.success } : { label: 'Not set', tone: colors.warning }}
-            onPress={() => router.push('/(auth)/pin-setup')}
+            /*
+             * `mode=change` when a PIN already exists.
+             *
+             * `pin-setup` supports a `'current'` step that asks for the existing PIN
+             * first, but NO call site ever passed the parameter — so `isChange` was
+             * always false. A customer changing their PIN therefore chose a new one,
+             * confirmed it, watched the request fail with OLD_PIN_REQUIRED, and was
+             * only then bounced to the step asking for their current PIN. The
+             * recovery branch works, but it costs a wasted round trip and shows an
+             * error for something the customer did nothing wrong in.
+             *
+             * Now that `hasPin` reads the server's flag rather than a hash the server
+             * strips, this condition is finally able to be true.
+             */
+            onPress={() =>
+              router.push(hasPin ? '/(auth)/pin-setup?mode=change' : '/(auth)/pin-setup')
+            }
             colors={colors}
           />
           <Row
