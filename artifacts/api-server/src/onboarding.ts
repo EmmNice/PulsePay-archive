@@ -21,8 +21,8 @@
  * details, and neither can be submitted before contacts are verified.
  */
 import type { Express } from "express";
-import { eq } from "drizzle-orm";
-import { users } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
+import { users, virtualAccounts } from "@workspace/db";
 import { isNigerianState, isLgaOfState, lgasForState, formatNigerianAddress } from "@workspace/nigeria";
 import { validateStreet } from "@workspace/onboarding-profile";
 import { db } from "./db.js";
@@ -145,7 +145,40 @@ export interface OnboardingStatus {
   };
 }
 
-export function buildOnboardingStatus(user: any): OnboardingStatus {
+/**
+ * Was this account opened by the provider we use today?
+ *
+ * The previous provider issued accounts through Wema, and used *collection* accounts —
+ * shared across customers by design, with the payer identified by a transaction
+ * reference rather than by the account number. Those rows outlived the provider's
+ * removal on 2026-08-12, so customers were still being shown a Wema number as their
+ * own funding account, and two live customers were observed holding the SAME number.
+ *
+ * Money sent to one now reaches an account this platform no longer collects from and
+ * cannot attribute. So such a row is treated as no account at all, which puts the
+ * customer in the recoverable state of being offered a real 9PSB wallet.
+ *
+ * Matched on the bank name because this table has no provider column; `PsbAdapter`
+ * stamps "9PSB" on everything it opens, so anything else predates it. Exported so the
+ * route and this resolver cannot drift apart on what "current" means.
+ */
+export function isCurrentProviderAccount(
+  account: { bankName?: string | null } | null | undefined,
+): boolean {
+  if (!account) return false;
+  return /9\s*psb|9\s*payment\s*service/i.test(account.bankName ?? "");
+}
+
+export function buildOnboardingStatus(
+  user: any,
+  /**
+   * The customer's active virtual-account row, when the caller has it.
+   *
+   * `undefined` means "not looked up" and falls back to the legacy reference check;
+   * `null` means "looked up, and there is none".
+   */
+  virtualAccount?: { bankName?: string | null } | null,
+): OnboardingStatus {
   const step = (user.onboardingStep ?? "ACCOUNT") as OnboardingStep;
   const phoneRequired = phoneVerificationEnforced();
   const emailVerified = !!user.isVerified;
@@ -172,7 +205,27 @@ export function buildOnboardingStatus(user: any): OnboardingStatus {
     if (!user.streetAddress || !user.state || !user.lga) missing.push("Add your residential address");
   }
 
-  const provisioned = !!user.walletAccountReference;
+  /*
+   * "Provisioned" must mean a USABLE account, not merely a reference string.
+   *
+   * This read `!!user.walletAccountReference` alone. That column is the previous
+   * provider's reference renamed (`monnify_account_reference` →
+   * `wallet_account_reference`, see migrate_provider_rename.ts), so every customer
+   * from that era has it set — and therefore reported `provisioned: true` and
+   * `nextAction: "NOTHING"` while holding no account this platform can collect on.
+   *
+   * The effect was a dead end: the dashboard believed an account existed, so it never
+   * offered the button that would open a real one, and `GET /api/virtual-account`
+   * answered 404. Nothing on screen, nothing to press, and no explanation.
+   *
+   * When the caller supplies the account row we judge on that. When it does not, fall
+   * back to the reference so the function stays usable — and unit-testable — without a
+   * database read.
+   */
+  const provisioned =
+    virtualAccount !== undefined
+      ? isCurrentProviderAccount(virtualAccount)
+      : !!user.walletAccountReference;
   const kycTier = user.kycTier ?? 0;
 
   /*
@@ -234,9 +287,24 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
    */
   app.get("/api/onboarding/status", isAuthenticated, async (req: any, res) => {
     try {
-      const [user] = await db.select().from(users).where(eq(users.id, getUserId(req)));
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "Account not found" }); return; }
-      res.json(buildOnboardingStatus(user));
+
+      /*
+       * The account row is looked up and passed in, so `provisioned` reflects an
+       * account that actually exists and was opened by the current provider — rather
+       * than the presence of `wallet_account_reference`, which the retired provider
+       * also set. See the note on `provisioned` in buildOnboardingStatus: judging by
+       * the reference alone reported "you have an account" to customers who had a
+       * dead one, and hid the button that would give them a real one.
+       */
+      const [account] = await db
+        .select({ bankName: virtualAccounts.bankName })
+        .from(virtualAccounts)
+        .where(and(eq(virtualAccounts.userId, userId), eq(virtualAccounts.isActive, true)));
+
+      res.json(buildOnboardingStatus(user, account ?? null));
     } catch (e: any) {
       internalError(res, e, "Could not load onboarding status");
     }

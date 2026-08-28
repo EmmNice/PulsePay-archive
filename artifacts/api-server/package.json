@@ -19,7 +19,8 @@
     "test:push-integration": "./scripts/run-push-integration.sh",
     "migrate:push": "tsx scripts/run-push-migration.ts",
     "cards:retire-unissued": "tsx scripts/retire-unissued-cards.ts",
-    "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts"
+    "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts",
+    "accounts:audit": "tsx scripts/audit-virtual-accounts.ts"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

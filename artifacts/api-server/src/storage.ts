@@ -70,6 +70,8 @@ export interface IStorage {
   // Virtual Accounts (9PSB open_wallet)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
   getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
+  /** Whose account this is — null when ambiguous. See the implementation's note. */
+  resolveAccountOwner(accountNumber: string): Promise<string | null>;
   createVirtualAccount(params: {
     userId: string;
     accountReference: string;
@@ -460,8 +462,20 @@ export class DatabaseStorage implements IStorage {
 
   // ── Virtual Accounts ───────────────────────────────────────────────────────
 
+  /**
+   * The customer's own funding account.
+   *
+   * Only ACTIVE rows. `is_active` has existed on this table since it was created and
+   * nothing ever filtered on it, so a row retired by an operator kept being served as
+   * the customer's account number. That matters now: retiring a bad row is the remedy
+   * for the shared-account defect described on `getVirtualAccountByNumber`, and a
+   * remedy that has no effect is not a remedy.
+   */
   async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
-    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.userId, userId));
+    const [va] = await db
+      .select()
+      .from(virtualAccounts)
+      .where(and(eq(virtualAccounts.userId, userId), eq(virtualAccounts.isActive, true)));
     return va;
   }
 
@@ -478,8 +492,67 @@ export class DatabaseStorage implements IStorage {
       .innerJoin(users, eq(virtualAccounts.userId, users.id))
       .where(eq(virtualAccounts.accountNumber, accountNumber));
     if (!rows[0]) return undefined;
+
+    /*
+     * Deliberately NOT filtered by `is_active`, and deliberately still answering when
+     * several rows match. This is the "is this number one of ours?" question, asked by
+     * the external-transfer guard, and its safety property must not depend on either.
+     * An account that is ours but deactivated is still ours, and disbursing to it
+     * through 9PSB as though it belonged to a stranger would be just as wrong as doing
+     * so for an active one. Returning nothing here would make that guard fail OPEN.
+     *
+     * Ambiguity is logged rather than acted on, because for this caller any match is a
+     * sufficient answer. The question "WHOSE is it?" has the opposite failure mode and
+     * is answered by `resolveAccountOwner` below — do not use this method for that.
+     */
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS: account number ${accountNumber} is held by ${rows.length} ` +
+        `rows (users ${rows.map((r) => r.userId).join(", ")}). Safe for the internal-account ` +
+        "guard, NOT safe for attribution. Retire the stale rows — see " +
+        "scripts/audit-virtual-accounts.ts.",
+      );
+    }
+
     const { va, userId, firstName, lastName, email } = rows[0];
     return { ...va, user: { id: userId, firstName, lastName, email } };
+  }
+
+  /**
+   * Whose account is this — answered only when there is exactly one honest answer.
+   *
+   * Separate from `getVirtualAccountByNumber` because the two questions fail in
+   * opposite directions. That one asks "is this one of ours?" and must answer yes
+   * whenever it might be. This one decides which customer receives money, and must
+   * refuse rather than guess.
+   *
+   * The guessing was real: attribution used to take the first row of however many
+   * matched. `account_number` has no unique constraint — only `account_reference`
+   * does — and the previous provider issued *collection* accounts, shared across
+   * customers by design and distinguished by a transaction reference, which is why the
+   * old DTO carried a `banks[]` array. Those rows outlived the provider's removal, so
+   * two live customers genuinely held the same number, and both were shown it.
+   *
+   * Refusing means an inbound credit waits for manual reconciliation. That is
+   * recoverable. Crediting the wrong wallet means clawing money back from a customer
+   * who did nothing wrong, which frequently is not.
+   */
+  async resolveAccountOwner(accountNumber: string): Promise<string | null> {
+    const rows = await db
+      .select({ userId: virtualAccounts.userId })
+      .from(virtualAccounts)
+      .where(and(eq(virtualAccounts.accountNumber, accountNumber), eq(virtualAccounts.isActive, true)))
+      // Two is all it takes to know the answer is unsafe.
+      .limit(2);
+
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS OWNER for ${accountNumber} — more than one active row. ` +
+        "Refusing to attribute. Retire the stale rows with scripts/audit-virtual-accounts.ts.",
+      );
+      return null;
+    }
+    return rows[0]?.userId ?? null;
   }
 
   async createVirtualAccount(params: {

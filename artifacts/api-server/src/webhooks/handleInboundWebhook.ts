@@ -602,11 +602,22 @@ async function resolveUserId(
 
   if (!evt.accountNumber) return null;
 
-  const [va] = await db
-    .select({ userId: virtualAccounts.userId })
-    .from(virtualAccounts)
-    .where(eq(virtualAccounts.accountNumber, evt.accountNumber));
-  if (va?.userId) return va.userId;
+  /*
+   * Attribution by account number, and it must be UNAMBIGUOUS.
+   *
+   * This read `const [va] = ...` — the first row of however many matched — and its
+   * answer decides whose wallet real money is credited to. `account_number` has no
+   * unique constraint (only `account_reference` does), and the previous provider
+   * issued shared *collection* accounts that were left behind when it was removed,
+   * so several active rows can carry one number.
+   *
+   * `.limit(2)` is enough to detect that: one row means a safe answer, two means stop.
+   * Returning null sends the credit to manual reconciliation, which is the only
+   * acceptable outcome — crediting an arbitrary customer with someone else's deposit
+   * would then have to be clawed back from somebody who did nothing wrong.
+   */
+  const owner = await storage.resolveAccountOwner(evt.accountNumber);
+  if (owner) return owner;
 
   // Fall back to the reference stored on the user record.
   const [u] = await db
@@ -715,11 +726,16 @@ function isTerminalUpgradeOutcome(raw: string | null | undefined): boolean {
  * run this query by hand before they can do anything about it.
  */
 async function userIdForAccount(accountNumber: string): Promise<string | null> {
-  const [va] = await db
-    .select({ userId: virtualAccounts.userId })
-    .from(virtualAccounts)
-    .where(eq(virtualAccounts.accountNumber, accountNumber));
-  return va?.userId ?? null;
+  /*
+   * Through the strict resolver, like every other attribution in this file.
+   *
+   * This was a second unguarded first-row read. It names the customer on the security
+   * event recorded when 9PSB's webhook disagrees with our own tier record — so on an
+   * ambiguous number it would have attached that audit trail to an arbitrary person.
+   * An audit record naming the wrong customer is worse than one naming nobody, because
+   * the first is believed.
+   */
+  return storage.resolveAccountOwner(accountNumber);
 }
 
 /** §9b — persist the KYC tier change 9PSB reports. */

@@ -240,7 +240,7 @@ import * as cardFees from "../cards/fees";
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
-import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -5509,7 +5509,37 @@ export async function registerRoutes(
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const va = await storage.getVirtualAccount(userId);
+      const stored = await storage.getVirtualAccount(userId);
+
+      /*
+       * An account not issued by the CURRENT provider is not a funding account.
+       *
+       * The previous provider (removed 2026-08-12) issued accounts through Wema, and
+       * used *collection* accounts — shared across customers by design, with the payer
+       * identified by a transaction reference. Those rows survived the provider's
+       * removal, so customers were still being shown a Wema number as "your account
+       * number", and two different customers were observed holding the SAME one.
+       *
+       * Money sent to it now would reach an account this platform no longer collects
+       * from, and could not be attributed. So it is not shown at all: the customer is
+       * treated as un-provisioned and offered the button that opens a real 9PSB wallet,
+       * which is a recoverable state. A stale number on screen is not — it is an
+       * instruction to send money somewhere it cannot arrive.
+       *
+       * `isCurrentProviderAccount` is shared with `buildOnboardingStatus`, so this
+       * route and the `nextAction` the dashboard reads cannot disagree about whether
+       * the customer has an account.
+       */
+      const issuedByCurrentProvider = !stored || isCurrentProviderAccount(stored);
+      if (stored && !issuedByCurrentProvider) {
+        console.error(
+          `[VirtualAccount] User ${userId} holds a legacy account (${stored.bankName}) from a ` +
+          "retired provider. Not presenting it as a funding account — see " +
+          "scripts/audit-virtual-accounts.ts.",
+        );
+      }
+
+      const va = issuedByCurrentProvider ? stored : undefined;
       if (!va) {
         // A 404 alone can't distinguish "not provisioned yet" from "provisioning
         // failed and will never succeed on its own", which is why this looked
@@ -9458,7 +9488,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!accountNumber || String(accountNumber).length < 10) {
         { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
-      const result = await storage.getVirtualAccountByNumber(String(accountNumber));
+      /*
+       * Attribution, so it must refuse when ambiguous rather than name a customer.
+       * `resolveAccountOwner` returns null both when nothing matches and when several
+       * active rows do, and the 404 below is the right answer to either: we cannot
+       * tell the caller whose account this is, so we do not.
+       */
+      const ownerId = await storage.resolveAccountOwner(String(accountNumber));
+      const result = ownerId ? await storage.getVirtualAccountByNumber(String(accountNumber)) : undefined;
       if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
