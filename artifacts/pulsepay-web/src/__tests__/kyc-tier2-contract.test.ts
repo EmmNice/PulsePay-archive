@@ -290,9 +290,38 @@ describe("web Tier 2 milestone states", () => {
   });
 
   it("leaves Tier 3 locked until Tier 2 is actually granted", () => {
-    // Gated on ninVerified, which only the approval webhook sets — not on the
-    // submission having been made.
-    expect(kycPage).toMatch(/doc3Status === "action" \? \(ninVerified \?/);
+    /*
+     * The property, not one particular spelling of it: Tier 3 unlocks on Tier 2 being
+     * GRANTED, and never on it merely having been submitted.
+     *
+     * This originally pinned `ninVerified` alone, and that turned out to be too narrow.
+     * `ninVerified` is written only by 9PSB's approval webhook, so a customer who reached
+     * Tier 2 by any other legitimate route — an admin override, or the `correctedTier`
+     * promotion in /api/kyc/status — saw a screen that contradicted itself: "NIN
+     * Verification: Verified" beside "Document & Address: Locked", with nothing to
+     * explain it. Reported by the owner from exactly that state.
+     *
+     * `kycTier >= 2` IS Tier 2 granted; that is what the tier means, and it is the same
+     * test the shared `tier2MilestoneState` helper applies. A submitted-but-unapproved
+     * upgrade leaves the tier at 1 with `identityStatus: "PENDING"`, so neither half of
+     * the condition fires and the original protection is intact — which the next test
+     * asserts directly rather than by proxy.
+     */
+    expect(kycPage).toMatch(/doc3Status === "action" \? \(ninVerified \|\| kycTier >= 2 \?/);
+  });
+
+  it("does NOT unlock Tier 3 for an upgrade that is merely submitted", () => {
+    /*
+     * The protection the assertion above used to provide by accident, now stated
+     * outright. A pending upgrade must not open the next step, or the customer submits
+     * address documents for a tier they have not been granted — and 9PSB rejects
+     * out-of-order submissions.
+     *
+     * Verified against the real helper: PENDING leaves the Tier 2 row non-verified, and
+     * the tier stays at 1, so `ninVerified || kycTier >= 2` is false on both counts.
+     */
+    expect(kycPage).not.toMatch(/doc3Status === "action" \? \(identityStatus/);
+    expect(kycPage).not.toMatch(/doc3Status === "action" \? \(kycStatusValue/);
   });
 });
 

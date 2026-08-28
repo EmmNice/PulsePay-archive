@@ -489,9 +489,50 @@ describe("buildFinancialContext", () => {
         },
       ],
     });
+    /*
+     * `counterparty` was added deliberately, and this list is the gate it had to pass.
+     *
+     * It exists because Fin was asked "Who did I sent to?" and answered "no recipient
+     * name is stored against that transaction" — untrue; the name was in
+     * `bank_transfers` and simply had no field to travel in.
+     *
+     * What it may hold is a display NAME, optionally with the institution — both of
+     * which the customer already reads on their own receipt and statement. It may never
+     * hold the counterparty's account number, phone, email, id or balance.
+     * `sanitiseCounterparty` enforces that mechanically; the two assertions below prove
+     * this test still catches a widening rather than just having been updated to agree
+     * with the code.
+     */
     expect(Object.keys(ctx.recentTransactions[0]).sort()).toEqual(
-      ["amount", "date", "direction", "note", "status", "type"],
+      ["amount", "counterparty", "date", "direction", "note", "status", "type"],
     );
+    // The row above carries recipientAccountNumber and pinHash. Neither may appear
+    // anywhere in the serialised context, under any key.
+    expect(JSON.stringify(ctx)).not.toContain("0123456789");
+    expect(JSON.stringify(ctx)).not.toContain("$2b$10$");
+  });
+
+  it("does not turn an account number on the row into a counterparty", () => {
+    /*
+     * The adjacent failure mode to the one above: not a stray key, but a legitimate key
+     * carrying an illegitimate value. If a future caller passes the whole row through as
+     * the counterparty label, the sanitiser must still refuse the digits.
+     */
+    const ctx = buildFinancialContext({
+      balance: 10,
+      periodLabel: "p",
+      transactions: [
+        {
+          amount: 10,
+          type: "transfer",
+          status: "completed",
+          createdAt: new Date("2026-08-10"),
+          counterparty: "MICHAEL LINUS 1100090640",
+        } as any,
+      ],
+    });
+    expect(ctx.recentTransactions[0].counterparty).toBe("MICHAEL LINUS");
+    expect(JSON.stringify(ctx)).not.toContain("1100090640");
     expect(JSON.stringify(ctx)).not.toContain("0123456789");
     expect(JSON.stringify(ctx)).not.toContain("pinHash");
   });

@@ -134,6 +134,8 @@ export function namedPeriods(now: Date = new Date()): {
   lastWeek: PeriodWindow;
   thisMonth: PeriodWindow;
   lastMonth: PeriodWindow;
+  last7Days: PeriodWindow;
+  last30Days: PeriodWindow;
 } {
   const todayStart = startOfLagosDay(now);
   const weekStart = startOfLagosWeek(now);
@@ -151,6 +153,32 @@ export function namedPeriods(now: Date = new Date()): {
       label: `last month (${lagosMonthName(prevMonthStart)})`,
       from: prevMonthStart,
       to: monthStart,
+    },
+    /*
+     * ── Rolling windows, because that is how customers actually ask ──────────────
+     *
+     * Asked "How much have I spent in last 30 days", the deployed assistant answered:
+     * "Your records only go back to July 2026, so I can't give a precise 30-day window.
+     * For the closest available view, you've spent ₦1,000.00 this month."
+     *
+     * Every part of that was avoidable. There WERE 30 days of records; there simply was
+     * no 30-day total in the context, so the model reached for the nearest thing it had
+     * and then explained the substitution as a limitation of the data. It read as the
+     * assistant being unable to count.
+     *
+     * Calendar periods and rolling periods are different questions and both get asked.
+     * "This month" on the 2nd of the month is two days; "the last 30 days" never is.
+     *
+     * Marked complete: these windows always end at `now` and are always exactly as long
+     * as they claim, so there is no half-finished period to warn about — unlike
+     * `thisMonth`, where comparing a partial month to a whole one is how you conclude
+     * spending has collapsed.
+     */
+    last7Days: { label: "the last 7 days", from: new Date(now.getTime() - 7 * MS_PER_DAY), to: now },
+    last30Days: {
+      label: "the last 30 days",
+      from: new Date(now.getTime() - 30 * MS_PER_DAY),
+      to: now,
     },
   };
 }
