@@ -137,19 +137,60 @@ export default function FundWallet() {
     });
   }
 
-  const allAccounts: ParsedAccount[] = (() => {
-    if (!virtualAccount?.allAccounts) return [];
-    try { return JSON.parse(virtualAccount.allAccounts); } catch { return []; }
-  })();
+  /*
+   * ONE account, from the canonical record. `allAccounts` is no longer rendered.
+   *
+   * This used to `JSON.parse(virtualAccount.allAccounts)` with no validation and render
+   * each element as its own fundable account card, falling back to the top-level record
+   * only when the array was empty or unparseable.
+   *
+   * `all_accounts` is a Monnify-era column. It existed because that provider returned
+   * several *collection* banks for one reference — shared accounts, with the payer
+   * identified by a transaction reference. 9PSB returns exactly one wallet, so
+   * provisioning writes a single-element array and the column's meaning changed
+   * underneath the readers without a data migration.
+   *
+   * So on a legacy record this loop rendered the retired provider's Wema account as a
+   * real, copyable, fundable account number — the exact defect reported. It was the last
+   * client-side surface where a legacy row could still reach a customer, and it bypassed
+   * the top-level `bankName` the server normalises.
+   *
+   * The server is now provider-scoped (`GET /api/virtual-account` returns only an active
+   * 9PSB record), so the canonical fields are authoritative and are the only thing
+   * displayed. Bank name, account name and number therefore always come from the SAME
+   * record and cannot describe different accounts.
+   */
+  const accounts: ParsedAccount[] = virtualAccount
+    ? [{
+        bankName: virtualAccount.bankName,
+        bankCode: virtualAccount.bankCode || "",
+        accountNumber: virtualAccount.accountNumber,
+        accountName: virtualAccount.accountName,
+      }]
+    : [];
 
-  const accounts: ParsedAccount[] = allAccounts.length > 0
-    ? allAccounts
-    : virtualAccount
-      ? [{ bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }]
-      : [];
-
-  const wemaAccounts = accounts.filter(a => a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
-  const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+  /*
+   * REMOVED: a filter that preferred a Wema Bank account over every other one.
+   *
+   * It read:
+   *
+   *     const wemaAccounts = accounts.filter(a =>
+   *       a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
+   *     const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+   *
+   * That is left over from a previous provisioning provider whose accounts were
+   * issued through Wema. It hid every other account whenever a Wema one existed,
+   * and it is the same defect already recorded in docs/design/02-design-system.md:
+   * "Dashboard.tsx and FundWallet.tsx displayed 'Wema Bank' for the customer's own
+   * account in four places. 9PSB is the sole issuing bank ... A customer funding
+   * from another app would have been sent to the wrong institution." The hardcoded
+   * labels were removed then; this filter survived and could still put the wrong
+   * institution in front of a customer about to send real money to it.
+   *
+   * The bank name is now whatever the server says it is, for every account on the
+   * record, and the server is the only thing that decides it.
+   */
+  const displayAccounts = accounts;
   const hasAccount = !!virtualAccount && !(error as any);
 
   return (

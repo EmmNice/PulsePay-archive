@@ -30,7 +30,15 @@ const CableTV = lazy(() => import("@/pages/CableTV"));
 const Support = lazy(() => import("@/pages/Support"));
 const TicketDetail = lazy(() => import("@/pages/TicketDetail"));
 const ReportTransactionIssue = lazy(() => import("@/pages/ReportTransactionIssue"));
-const AddFunds = lazy(() => import("@/pages/AddFunds"));
+/*
+ * REMOVED: `const AddFunds = lazy(() => import("@/pages/AddFunds"));`
+ *
+ * `/add-funds` routes to `FundWallet`, so `AddFunds` was never rendered — but the lazy
+ * import still pulled it into the build as its own chunk. Dropping the import stops an
+ * unreachable duplicate of the funding screen shipping to customers, and stops it being
+ * routed by accident. The file itself is left in place pending a decision on whether to
+ * delete it; a test reads it as source.
+ */
 const Profile = lazy(() => import("@/pages/Profile"));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ResetPassword = lazy(() => import("@/pages/ResetPassword"));

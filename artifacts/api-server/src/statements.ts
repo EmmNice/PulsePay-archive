@@ -42,7 +42,7 @@
 import PDFDocument from "pdfkit";
 import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "./db";
-import { transactions, platformRevenue, virtualAccounts, users, wallets } from "@workspace/db";
+import { transactions, platformRevenue, virtualAccounts, users, wallets, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
 import { recordStatementIssue } from "./statement-verification";
 import {
@@ -283,6 +283,20 @@ export async function assembleStatement(params: {
     .where(eq(wallets.userId, userId));
   if (!wallet) throw new Error("No wallet for this customer");
 
+  /*
+   * The ACTIVE account from the CURRENT provider, or none at all.
+   *
+   * This query was unscoped: any row for the user, whatever its provider and whether or
+   * not it was active. A customer with a leftover Monnify/Wema record therefore got an
+   * official statement of account headed with that institution and that account number —
+   * and `presentableBankName` below stripped the "(Dev)" marker on the way out, so it
+   * read as a clean, credible "Wema Bank".
+   *
+   * A statement is submitted to landlords, embassies and lenders. Naming a bank that
+   * does not hold the customer's money, on a document whose own footer asserts it is
+   * valid for official purposes, is worse than leaving the field blank — and the
+   * renderer already handles a null account by omitting it.
+   */
   const [va] = await db
     .select({
       accountNumber: virtualAccounts.accountNumber,
@@ -290,7 +304,13 @@ export async function assembleStatement(params: {
       accountName: virtualAccounts.accountName,
     })
     .from(virtualAccounts)
-    .where(eq(virtualAccounts.userId, userId));
+    .where(
+      and(
+        eq(virtualAccounts.userId, userId),
+        eq(virtualAccounts.isActive, true),
+        eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+      ),
+    );
 
   const scope = DatabaseStorage.walletStatementScope(wallet.id);
 

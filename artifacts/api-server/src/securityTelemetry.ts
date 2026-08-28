@@ -182,6 +182,37 @@ export type SecurityEventType =
   // The fraud engine itself failed. It fails OPEN, so this event is the only
   // signal that payments are currently going through unscored.
   | "fraud_engine_error"
+  /*
+   * Provisioning was handed an account number that ANOTHER active account already
+   * holds, and refused to attach it.
+   *
+   * Critical, and the most serious event in this file after a break-glass reset. It
+   * means the provider has issued a NUBAN that is already live on this platform, so
+   * until it is investigated there is a number in existence that two parties could
+   * believe is theirs. No account was created — the customer is left without one,
+   * which is recoverable — but somebody must find out why the provider reissued it.
+   */
+  | "virtual_account_number_collision"
+  /*
+   * The database is NOT enforcing account-number uniqueness — the unique index is
+   * absent, because conflicting rows are blocking its creation.
+   *
+   * Critical because it is the enforcement layer itself being down. The application
+   * guards still hold money rather than misdirecting it, so this is not an emergency
+   * in the "money is moving wrongly" sense; it is an emergency in the "the last line
+   * of defence is not there" sense, and it will not fix itself.
+   */
+  | "account_uniqueness_unenforced"
+  /*
+   * Real money arrived that cannot be attributed to exactly one customer, and has
+   * been placed in the suspense account instead of being credited.
+   *
+   * Critical because it is a customer's deposit sitting in limbo. Every hour it stays
+   * there is an hour somebody is asking where their money is. It is raised on the
+   * FIRST quarantine only, not on the provider's redeliveries, so it pages once per
+   * stuck payment rather than once per retry.
+   */
+  | "inbound_credit_quarantined"
   // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
   // card is left in a protected pending state, but somebody must know that the
   // card may still be live at Allawee.
@@ -358,7 +389,26 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
-  admin_session_ip_drift: "high",
+  /*
+   * "low" by default, escalated to "high" by the caller when the address moved to a
+   * DIFFERENT network.
+   *
+   * It was "high" unconditionally, and fired on every admin API request. Carrier NAT
+   * reassigns a mobile operator's public address every few minutes, so a legitimate
+   * administrator using the console produced a continuous stream of HIGH alerts about
+   * their own session — hundreds of emails, each describing something the system had
+   * already decided to honour by design.
+   *
+   * That is not a stricter posture, it is a weaker one. It exhausts the alerting quota
+   * that a real incident needs, and it teaches the only person who reads these emails
+   * that they are noise. An alert nobody can act on, about a decision already taken,
+   * should not be an alert.
+   *
+   * Every drift is still recorded in `security_events`, which is what "which addresses
+   * has this session been used from" actually needs. See `sameAdminNetwork` for where
+   * the escalation is decided.
+   */
+  admin_session_ip_drift: "low",
   admin_webauthn_register_fail: "medium",
   // A failed assertion is either a wrong key or a forgery attempt; the caller is told
   // nothing either way, so the log is the only place the difference is visible.
@@ -402,6 +452,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   str_export: "medium",
   fraud_block: "critical",
   fraud_engine_error: "high",
+  // All three of these mean the one-number-one-owner invariant is in question.
+  // Nothing about them is routine, and each needs a human the same day.
+  virtual_account_number_collision: "critical",
+  account_uniqueness_unenforced: "critical",
+  inbound_credit_quarantined: "critical",
   card_provider_sync_failed: "critical",
   card_state_diverged: "high",
   card_auto_frozen: "high",
@@ -468,6 +523,91 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_force_reset_blocked: "high",
 };
 
+/**
+ * How long one alert subject stays coalesced.
+ *
+ * Long enough that a condition repeating on every request produces one email rather
+ * than hundreds; short enough that a genuinely new incident is not sat on. Thirty
+ * minutes is also comfortably inside the window in which somebody would act on a real
+ * alert, so nothing urgent is meaningfully delayed.
+ */
+const ALERT_COALESCE_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Highest number of distinct alert subjects tracked at once.
+ *
+ * A bound is required because the key includes the user id: without one, an attacker
+ * who could provoke a high-severity event while varying the account would grow this map
+ * until the process ran out of memory — turning an alerting improvement into a denial of
+ * service. When the cap is reached the oldest entries are dropped, which at worst means
+ * an extra email.
+ */
+const ALERT_COALESCE_MAX_KEYS = 500;
+
+interface CoalescedAlert {
+  /** When the email that represents this window was sent. */
+  sentAt: number;
+  /** Occurrences since then that did NOT send an email. */
+  suppressed: number;
+}
+
+const recentAlerts = new Map<string, CoalescedAlert>();
+
+/**
+ * Should this occurrence send an email, and what was suppressed since the last one?
+ *
+ * ## Why the alert channel needs this at all
+ *
+ * Every high or critical event sent an email, with no coalescing of any kind. That is
+ * fine for events that happen once — a break-glass reset, a card issuer disagreement —
+ * and it is actively harmful for anything that can repeat, because the alert channel is
+ * a shared, rate-limited resource. One recurring condition exhausts the sending quota
+ * and then NOTHING gets through, including the events that would have mattered.
+ *
+ * `admin_session_ip_drift` is what proved it: fired per request, on every admin API call
+ * from a mobile network whose carrier reassigns the public address every few minutes. The
+ * operator received hundreds of identical HIGH alerts about their own legitimate session,
+ * which is worse than no alert — it trains the reader to ignore the channel, and it burns
+ * the quota that a real incident needs.
+ *
+ * ## Why the key is (type, user) and not the whole event
+ *
+ * The IP and endpoint are deliberately NOT in the key. Including them would defeat the
+ * point in exactly the cases that flood: carrier NAT changes the address every few
+ * minutes and an admin browsing the console hits a different endpoint every click, so
+ * each occurrence would look unique and email anyway. "This kind of problem, with this
+ * account" is the granularity a human acts on.
+ */
+export function alertCoalescing(
+  type: SecurityEventType,
+  userId: string | null | undefined,
+  now: number = Date.now(),
+): { send: boolean; suppressedSincePrevious: number } {
+  const key = `${type}:${userId ?? "-"}`;
+  const existing = recentAlerts.get(key);
+
+  if (existing && now - existing.sentAt < ALERT_COALESCE_WINDOW_MS) {
+    existing.suppressed += 1;
+    return { send: false, suppressedSincePrevious: existing.suppressed };
+  }
+
+  // Window expired (or first ever). This occurrence emails, and reports what was
+  // swallowed while the previous window was open so the volume is never invisible.
+  const suppressed = existing?.suppressed ?? 0;
+  if (recentAlerts.size >= ALERT_COALESCE_MAX_KEYS && !existing) {
+    // Map preserves insertion order, so the first key is the oldest.
+    const oldest = recentAlerts.keys().next().value;
+    if (oldest !== undefined) recentAlerts.delete(oldest);
+  }
+  recentAlerts.set(key, { sentAt: now, suppressed: 0 });
+  return { send: true, suppressedSincePrevious: suppressed };
+}
+
+/** Test seam — the coalescing cache is process-global and would leak between tests. */
+export function __resetAlertCoalescingForTests(): void {
+  recentAlerts.clear();
+}
+
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
   userId?: string | null;
   ipAddress?: string | null;
@@ -476,6 +616,14 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
 }) {
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
+
+  /*
+   * Coalesce BEFORE any provider work. Checked here rather than in `logSecurityEvent` so
+   * that the database record is always written in full — the event log must be complete
+   * for an investigation to be worth anything. It is only the email that is rationed.
+   */
+  const { send, suppressedSincePrevious } = alertCoalescing(type, options.userId);
+  if (!send) return;
   // Asks the active provider rather than reading one vendor's key, so security
   // alerts keep flowing after an EMAIL_PROVIDER change instead of going quiet at
   // exactly the moment they matter most.
@@ -500,8 +648,24 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
             <tr><td style="padding:6px 0;color:#6b7280">Details</td><td style="padding:6px 0">${options.details ?? "No details"}</td></tr>
             <tr><td style="padding:6px 0;color:#6b7280">Time</td><td style="padding:6px 0">${new Date().toISOString()}</td></tr>
           </table>
+          ${
+            /*
+             * Only rendered when something was actually held back. An operator must never
+             * have to wonder whether an alert represents one occurrence or four hundred —
+             * that ambiguity is the thing that makes a coalesced channel untrustworthy.
+             */
+            suppressedSincePrevious > 0
+              ? `<p style="font-size:13px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:10px;border-radius:8px;margin-top:16px">
+                   <strong>${suppressedSincePrevious}</strong> further occurrence(s) of this event
+                   were recorded in the last ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes
+                   and not emailed separately. The full list is in the Security tab.
+                 </p>`
+              : ""
+          }
           <p style="font-size:12px;color:#9ca3af;margin-top:24px">
             Log in to the PulsePay Admin Console → Security tab to view the full event log.
+            Repeat occurrences of the same event for the same account are grouped for
+            ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes; every one is still recorded.
           </p>
         </div>
       `,

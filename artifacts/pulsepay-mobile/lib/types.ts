@@ -52,10 +52,30 @@ export interface Wallet {
   /** Wallet row id — used to resolve transaction direction on ambiguous rows. */
   id?: number;
   balance: number;
-  accountNumber?: string;
-  virtualAccount?: VirtualAccount;
+  /*
+   * REMOVED: `accountNumber` and `virtualAccount`.
+   *
+   * `GET /api/wallet` returns the `wallets` row — id, userId, balance, currency — and
+   * joins nothing. Neither field has ever been in that response. Declaring them here
+   * is what allowed the home screen to read
+   * `walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber` and typecheck
+   * cleanly while being `undefined` for every customer, which is why every customer was
+   * told to "Verify to get your account number" regardless of their KYC state.
+   *
+   * The account number comes from `virtual_accounts` via `GET /api/virtual-account`,
+   * and on the client only from `hooks/useAccountNumber.ts`. Keeping these declarations
+   * would let the same wrong read be written again and still compile.
+   */
 }
 
+/**
+ * The customer's funding account, as `GET /api/virtual-account` returns it.
+ *
+ * There is deliberately no `provider` field. The server decides whether an account
+ * belongs to the current provider and simply does not return rows that do not — a
+ * legacy Monnify/Wema record is filtered out server-side, so the client is never in a
+ * position to display one or to have an opinion about it.
+ */
 export interface VirtualAccount {
   accountNumber: string;
   bankName: string;

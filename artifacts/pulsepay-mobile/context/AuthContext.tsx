@@ -20,6 +20,7 @@ import {
   transientFailureMessage,
 } from '@/lib/authFailure';
 import { storeSigningSecret } from '@/lib/requestSigning';
+import { clearQueryCacheForAuthChange } from '@/lib/queryClient';
 import type { User } from '@/lib/types';
 
 /** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
@@ -298,6 +299,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();
 
+    /*
+     * Clear the cache on the way IN as well as on the way out.
+     *
+     * Signing out is not the only way a session ends. A crash, the OS killing the app,
+     * or a session expiring server-side all leave cached responses behind that were
+     * fetched as somebody else — and on a shared handset the next customer's first
+     * screen would be rendered from them. Clearing here means the first thing a
+     * customer sees can only have been fetched as that customer.
+     *
+     * Before the network call, so a slow login cannot show stale data in the meantime.
+     */
+    await clearQueryCacheForAuthChange();
+
     // Use apiFetch so we can inspect the raw HTTP status code.
     // The backend returns 202 for REQUIRES_REACTIVATION (not a throw),
     // so we cannot use api.post which would treat 202 as success silently.
@@ -404,6 +418,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // This is the line that raises the OS prompt.
     const token = await readBiometricToken();
     if (!token) return { type: 'unavailable' };
+
+    // Same reason as the password path: an auth boundary must not inherit a cache.
+    // Quick sign-in is the most likely route back in on a shared handset.
+    await clearQueryCacheForAuthChange();
 
     const response = await apiFetch('/api/auth/biometric/login', {
       method: 'POST',
@@ -656,6 +674,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.post('/api/auth/logout');
     } catch {}
     await clearSession();
+    /*
+     * Drop every cached response. This was missing entirely, and its absence was a
+     * cross-customer data leak.
+     *
+     * The QueryClient is a module-level singleton that outlives every navigation and
+     * every auth transition, so signing out left customer A's account number, wallet
+     * balance, transactions and notifications sitting in memory. With the 5-minute
+     * default `gcTime` and a 10-minute `staleTime` on `['virtual-account']`, customer B
+     * signing in on the same handset within that window saw A's account number rendered
+     * immediately, from cache, with no refetch.
+     *
+     * It is also how a retired provider's account survives a migration: the server
+     * begins returning the correct 9PSB account and a long-lived session keeps showing
+     * the old Wema one.
+     *
+     * See lib/queryClient.ts. Placed after `clearSession()` so that anything the cancel
+     * step aborts cannot re-authenticate and refill the cache on its way out.
+     */
+    await clearQueryCacheForAuthChange();
     /*
      * The biometric sign-in credential deliberately SURVIVES a logout.
      *

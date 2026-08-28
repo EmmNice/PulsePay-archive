@@ -23,6 +23,7 @@
  *     Renaming those would be a migration, not a copy change, and the customer
  *     never sees them.
  *   - Test files and `docs/`, for the same reason as comments.
+ *   - The ADMIN-ONLY screens, listed in `ADMIN_ONLY_FILES` below. See the note there.
  *
  * A REAL bank name returned by the provider for a real account is also allowed and
  * expected: that is the customer's own bank, it appears on their statement, and it
@@ -30,7 +31,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 const WEB_SRC = join(import.meta.dirname, "..");
 const MOBILE = join(import.meta.dirname, "..", "..", "..", "pulsepay-mobile");
@@ -42,6 +43,29 @@ const TREES = [
 ];
 
 const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave"];
+
+/**
+ * Screens only an administrator can reach, where naming the provider is REQUIRED.
+ *
+ * This rule protects customers from being shown vendors they have no relationship with
+ * and that we may replace. An administrator is the opposite case: they correspond with
+ * 9PSB directly, and a panel that said "our licensed banking partner" while they were
+ * generating a credential to send to 9PSB would be actively misleading. The
+ * `9PSB Integration` panel exists precisely to produce artefacts for that provider, so
+ * it has to name them.
+ *
+ * Kept as an explicit file list rather than a directory or a filename pattern, so that
+ * adding a screen to it is a visible decision in a diff and not something a new file
+ * inherits by being called `Admin*`. The test below checks each entry really is
+ * unreachable from the customer app, so this cannot quietly become a hole.
+ */
+const ADMIN_ONLY_FILES = ["pages/Admin.tsx"];
+
+function isAdminOnly(file: string): boolean {
+  // Separators normalised so the comparison holds on Windows as well as POSIX.
+  const normalised = file.split(sep).join("/");
+  return ADMIN_ONLY_FILES.some((rel) => normalised.endsWith(`/${rel}`));
+}
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -85,8 +109,39 @@ describe.each(TREES)("$app: $root", ({ root }) => {
     // Word-bounded so `allaweeStatus` (a data field) and `flw_ref` style
     // identifiers are not mistaken for customer-facing prose.
     const pattern = new RegExp(`\\b${vendor.replace(/\s+/g, "\\s+")}\\b`, "i");
-    const offenders = files.filter((f) => pattern.test(renderedText(f)));
+    const offenders = files
+      .filter((f) => !isAdminOnly(f))
+      .filter((f) => pattern.test(renderedText(f)));
     expect(offenders.map((f) => f.slice(f.indexOf("artifacts")))).toEqual([]);
+  });
+});
+
+describe("the admin-only exemption cannot leak to customers", () => {
+  /*
+   * The exemption is only defensible while those files are genuinely unreachable from
+   * the customer bundle. `Admin.tsx` is lazy-loaded from `AdminApp.tsx`, a separate
+   * entry point built and deployed on its own — that separation is what this asserts.
+   * If a customer route ever imported an exempted screen, the vendor names inside it
+   * would become customer-facing copy and this rule would have been silently reversed.
+   */
+  it("no exempted screen is imported by the customer app", () => {
+    const customerApp = readFileSync(join(WEB_SRC, "CustomerApp.tsx"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
+    for (const rel of ADMIN_ONLY_FILES) {
+      const moduleName = rel.replace(/^pages\//, "").replace(/\.tsx?$/, "");
+      expect(
+        customerApp,
+        `${rel} is exempted from the vendor-name rule but the customer app imports it`,
+      ).not.toMatch(new RegExp(`import\\(["'][^"']*${moduleName}["']\\)`));
+      expect(customerApp).not.toMatch(new RegExp(`from\\s+["'][^"']*pages/${moduleName}["']`));
+    }
+  });
+
+  it("every exempted file exists, so a stale entry cannot widen the sweep's blind spot", () => {
+    for (const rel of ADMIN_ONLY_FILES) {
+      expect(() => readFileSync(join(WEB_SRC, rel), "utf8")).not.toThrow();
+    }
   });
 });
 

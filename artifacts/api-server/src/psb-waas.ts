@@ -13,7 +13,7 @@
  * the root of the base URL.
  */
 
-import { recordProviderFailure } from "./providerDiag";
+import { recordProviderFailure, scrubProviderMessage } from "./providerDiag";
 
 import { lazyProviderBaseUrl } from "./env";
 /*
@@ -362,7 +362,65 @@ export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult>
     );
   }
 
-  const res: PsbEnvelope<OpenWalletResult> = await waasRequest("POST", "/api/v1/open_wallet", body);
+  /*
+   * On failure, emit a diagnostic that can be handed to 9PSB verbatim.
+   *
+   * 9PSB's answer to our provisioning questions (2026-08-29) was "kindly share the
+   * payload and response body", and we could not: the generic handler logs only
+   * `status` and `responseCode`, and by the time the error reaches a route it has been
+   * through `classifyProviderError` and a customer-facing message, so the provider's
+   * own wording is gone. Reproducing a failure on demand is not an option either —
+   * it happens to real customers during identity verification.
+   *
+   * So the request is described FIELD BY FIELD with values replaced by their shape,
+   * and the provider's response is included scrubbed. `gender` is the exception and is
+   * printed literally: it is the field under dispute, 0/1 is not personal data, and the
+   * whole point is to show 9PSB what we sent.
+   *
+   * Nothing identifying is emitted. A BVN, date of birth, phone number, address and
+   * full name are all in this payload, and a log line is the wrong place for every one
+   * of them.
+   */
+  let res: PsbEnvelope<OpenWalletResult>;
+  try {
+    res = await waasRequest("POST", "/api/v1/open_wallet", body);
+  } catch (err: any) {
+    const describe = (v: unknown): string => {
+      if (v === undefined) return "<omitted>";
+      if (v === null) return "<null>";
+      if (typeof v === "number") return `<number>`;
+      const s = String(v);
+      if (s === "") return "<empty string>";
+      if (/^\d+$/.test(s)) return `<${s.length} digits>`;
+      return `<string, ${s.length} chars>`;
+    };
+    console.error(
+      "[9PSB] open_wallet FAILED — request field shapes (values withheld): " +
+      JSON.stringify(
+        {
+          bvn: describe(body.bvn),
+          dateOfBirth: describe(body.dateOfBirth),
+          // Literal, deliberately: this is the field 9PSB asked us about.
+          gender: body.gender,
+          lastName: describe(body.lastName),
+          otherNames: describe(body.otherNames),
+          phoneNo: describe(body.phoneNo),
+          transactionTrackingRef: describe(body.transactionTrackingRef),
+          placeOfBirth: describe(body.placeOfBirth),
+          address: describe(body.address),
+          nationalIdentityNo: describe(body.nationalIdentityNo),
+          ninUserId: describe(body.ninUserId),
+          nextOfKinName: describe(body.nextOfKinName),
+          nextOfKinPhoneNo: describe(body.nextOfKinPhoneNo),
+          email: describe(body.email),
+        },
+        null,
+        0,
+      ) +
+      ` | provider response: ${scrubProviderMessage(JSON.stringify(err?.raw ?? err?.message ?? "none")).slice(0, 600)}`,
+    );
+    throw err;
+  }
   const d = res.data ?? {};
   return {
     orderRef:      d.orderRef      ?? "",
@@ -515,6 +573,119 @@ export function extractAccountName(payload: unknown): string {
   return "";
 }
 
+/**
+ * 9PSB's own institution code, as it appears in `get_banks`.
+ *
+ * Named rather than written inline because it is now a routing decision, not just a
+ * label: an account at this code is one of 9PSB's own NUBANs and is looked up through
+ * `wallet_enquiry`, not pushed out through NIBSS via `other_banks_enquiry`.
+ */
+export const PSB_BANK_CODE = "120001";
+
+/** Is this bank code 9PSB itself? Tolerates padding/whitespace from a client. */
+export function isPsbBankCode(bankCode: string | null | undefined): boolean {
+  return String(bankCode ?? "").trim() === PSB_BANK_CODE;
+}
+
+/**
+ * Name enquiry for a NUBAN held at 9PSB itself.
+ *
+ * ## Why this is separate from `other_banks_enquiry`
+ *
+ * `other_banks_enquiry` is an *inter-bank* lookup — it leaves 9PSB and goes out over
+ * NIBSS. Asking it about 9PSB's own account is asking the network to route back to the
+ * institution we are already talking to, and 9PSB have a direct endpoint for exactly
+ * this: `wallet_enquiry`, which takes a bare `accountNo` and no bank at all.
+ *
+ * It also happens to be the only name enquiry that can be TESTED right now. 9PSB have
+ * confirmed (2026-08-04, re-confirmed 2026-08-29) that their sandbox only simulates
+ * 9PSB-to-9PSB, bank code 120001, and that other Nigerian banks work only in
+ * production. And unlike `other_banks_enquiry` — whose success shape is still unknown,
+ * because the only 200 example we were given is `{}` — `wallet_enquiry` has a
+ * documented response with the name at `data.name`. So this path is verifiable and the
+ * other one is not, which is why sending 120001 through the inter-bank call was
+ * silently costing us our only testable case.
+ *
+ * ## What must not leak
+ *
+ * `wallet_enquiry` answers with far more than a name: the account holder's BVN, email,
+ * phone number, tier, and their ledger and available BALANCES. That is a third party's
+ * personal and financial data. This function deliberately narrows the result to
+ * `OtherBankAccountResult` — name, number, bank code — so the extra fields cannot reach
+ * a route, a response body, or a log. Do not widen the return type.
+ */
+export async function verifyPsbWalletAccount(
+  accountNumber: string,
+): Promise<OtherBankAccountResult> {
+  const w = await walletEnquiry(accountNumber);
+
+  /*
+   * `name` is the documented field. `firstName`/`lastName` are the fallback, because
+   * `walletEnquiry` coalesces a missing name to "" rather than throwing and a wallet
+   * that carries only its parts is still an identified account.
+   *
+   * `looksLikeAccountName` gates both, so an echoed account number can never be
+   * presented to a customer as the person they are about to pay.
+   */
+  const composed = [w.firstName, w.lastName].filter(Boolean).join(" ").trim();
+  const accountName = looksLikeAccountName(w.name)
+    ? w.name.trim()
+    : looksLikeAccountName(composed)
+      ? composed
+      : "";
+
+  /*
+   * Same invariant as the inter-bank path, for the same reason: an enquiry that returns
+   * no name is a FAILED enquiry. `isSuccessful` is checked alongside it because a
+   * non-existent wallet is the expected answer to a mistyped account number, and that
+   * must read as "not found", never as a confirmed account with a blank name.
+   */
+  if (!w.isSuccessful || !accountName) {
+    console.error(
+      `[9PSB] wallet_enquiry returned no usable account name ` +
+      `(isSuccessful=${w.isSuccessful}) — payload shape: ${payloadShape(w.raw)}`,
+    );
+    const err: any = new Error(
+      "We could not find a 9PSB account with that number. " +
+      "Check the account number and try again.",
+    );
+    err.code = "NAME_ENQUIRY_EMPTY";
+    throw err;
+  }
+
+  return {
+    accountName,
+    accountNumber: w.number || accountNumber,
+    bankCode:      PSB_BANK_CODE,
+  };
+}
+
+/**
+ * THE name-enquiry entry point. Every caller should use this, not the two below.
+ *
+ * It picks the right 9PSB endpoint for the destination institution:
+ *   • 120001 (9PSB itself) → `wallet_enquiry`      — direct, documented, testable today
+ *   • anything else        → `other_banks_enquiry` — inter-bank, via NIBSS
+ *
+ * The branch lives here, in the provider module, rather than in either of the two
+ * seams that call it (`psb-transfers.verifyBankAccount` and
+ * `PsbAdapter.verifyBankAccount`). Putting it in one seam would have left the other
+ * still routing 9PSB accounts over NIBSS, and a third seam added later would not think
+ * to ask. Deciding it once, at the point where the provider's endpoints are known, is
+ * what makes it impossible to get wrong.
+ */
+export async function resolveBankAccountName(
+  accountNumber: string,
+  bankCode:      string,
+): Promise<OtherBankAccountResult> {
+  if (isPsbBankCode(bankCode)) return verifyPsbWalletAccount(accountNumber);
+  return verifyOtherBankAccount(accountNumber, bankCode);
+}
+
+/**
+ * Inter-bank name enquiry. Prefer `resolveBankAccountName` — it routes 9PSB's own
+ * account numbers to `wallet_enquiry` instead of sending them out over NIBSS.
+ */
 export async function verifyOtherBankAccount(
   accountNumber: string,
   bankCode:      string,

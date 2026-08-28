@@ -46,7 +46,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
-type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1178,6 +1178,271 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+
+/**
+ * The two things 9PSB are waiting on from us, made clickable.
+ *
+ * Both exist because the answer could not be produced any other way:
+ *
+ * - **Gender probe.** 9PSB asked for "the payload and response body" for the gender
+ *   rejection, and there is no response body — our own code refuses first, so the
+ *   request is never sent and neither side has the artefact. This sends one
+ *   deliberately. If 9PSB accept it, the field is not mandatory and we can stop
+ *   stranding customers whose BVN record has no gender.
+ * - **Webhook credential.** The password has to be created somewhere. Typing one by
+ *   hand produces something guessable, and pasting it through a chat or an AI session
+ *   puts it in a transcript that outlives the secret. Generated server-side with
+ *   crypto.randomBytes, shown once, stored nowhere.
+ */
+function PsbIntegrationPanel() {
+  const [probeInput, setProbeInput] = React.useState({
+    bvn: "",
+    dateOfBirth: "",
+    phoneNo: "",
+    lastName: "",
+    otherNames: "",
+    email: "",
+  });
+  const [probeResult, setProbeResult] = React.useState<any>(null);
+  const [probeBusy, setProbeBusy] = React.useState(false);
+  const [probeError, setProbeError] = React.useState<string | null>(null);
+
+  const [credential, setCredential] = React.useState<any>(null);
+  const [credBusy, setCredBusy] = React.useState(false);
+  const [copied, setCopied] = React.useState<string | null>(null);
+
+  const copy = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+      setTimeout(() => setCopied((c) => (c === label ? null : c)), 2000);
+    } catch {
+      /* clipboard blocked — the value is on screen to select manually */
+    }
+  };
+
+  const runProbe = async () => {
+    setProbeBusy(true);
+    setProbeError(null);
+    setProbeResult(null);
+    try {
+      const res = await apiRequest("POST", "/api/admin/diag/psb/open-wallet-gender-probe", probeInput);
+      const d = await res.json();
+      if (!res.ok) {
+        setProbeError(d?.message || d?.error || `Request failed (${res.status})`);
+        setProbeResult(d?.providerResponse ? d : null);
+      } else {
+        setProbeResult(d);
+      }
+    } catch (e: any) {
+      setProbeError(e?.message ?? "Request failed");
+    }
+    setProbeBusy(false);
+  };
+
+  const generateCredential = async () => {
+    setCredBusy(true);
+    try {
+      const res = await apiRequest("POST", "/api/admin/diag/psb/webhook-credential", {});
+      setCredential(await res.json());
+    } catch (e: any) {
+      setCredential({ error: e?.message ?? "Failed to generate" });
+    }
+    setCredBusy(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-bold text-foreground">9PSB Integration</h2>
+        <p className="text-sm text-muted-foreground">
+          The two outstanding items 9PSB asked us for. Both are diagnostic — neither moves
+          customer money.
+        </p>
+      </div>
+
+      {/* ── 1. Webhook credential ─────────────────────────────────────────── */}
+      <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-foreground">Webhook credential (their item 6)</h3>
+          <p className="text-xs text-muted-foreground mt-1">
+            Generates a fresh Basic auth password and shows the exact URL to send them. The
+            password is created here, shown once, and stored nowhere — copy it before you
+            close this.
+          </p>
+        </div>
+
+        <button
+          onClick={generateCredential}
+          disabled={credBusy}
+          className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
+        >
+          {credBusy ? "Generating…" : credential ? "Generate a new one" : "Generate credential"}
+        </button>
+
+        {credential?.error && (
+          <p className="text-sm text-destructive">{credential.error}</p>
+        )}
+
+        {credential && !credential.error && (
+          <div className="space-y-3">
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+              <p className="text-xs font-semibold text-amber-900">
+                Copy the password now. It is not saved anywhere and cannot be shown again.
+              </p>
+            </div>
+
+            {[
+              { label: "Webhook URL", value: credential.webhookUrl },
+              { label: "Username", value: credential.username },
+              { label: "Password", value: credential.password, secret: true },
+            ].map((row) => (
+              <div key={row.label} className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground w-28 shrink-0">{row.label}</span>
+                <code
+                  className={`flex-1 text-xs bg-muted rounded-lg px-3 py-2 break-all ${
+                    row.secret ? "font-bold text-foreground" : "text-foreground"
+                  }`}
+                >
+                  {row.value}
+                </code>
+                <button
+                  onClick={() => copy(row.label, row.value)}
+                  className="px-2 py-1.5 rounded-lg border border-border text-micro font-semibold text-muted-foreground hover:bg-accent shrink-0"
+                >
+                  {copied === row.label ? "Copied" : "Copy"}
+                </button>
+              </div>
+            ))}
+
+            <div className="text-xs text-muted-foreground space-y-1.5 pt-1">
+              <p className="font-semibold text-foreground">
+                Currently live on this deployment:{" "}
+                {credential.currentlyConfigured?.username && credential.currentlyConfigured?.password ? (
+                  <span className="text-emerald-600">configured</span>
+                ) : (
+                  <span className="text-amber-600">not configured — all webhooks rejected</span>
+                )}
+              </p>
+              <ol className="list-decimal ml-4 space-y-1">
+                {(credential.nextSteps ?? []).map((s: string, i: number) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── 2. Gender probe ───────────────────────────────────────────────── */}
+      <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-foreground">
+            open_wallet gender probe (their item 5)
+          </h3>
+          <p className="text-xs text-muted-foreground mt-1">
+            Sends 9PSB an <code className="text-micro">open_wallet</code> request with{" "}
+            <strong>no gender</strong> and shows their unedited answer. This is the response
+            body they asked for — and if they accept it, the field is not mandatory and we can
+            stop stranding customers whose BVN record has no gender.
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-destructive/5 border border-destructive/20 p-3">
+          <p className="text-xs text-destructive font-semibold">
+            Use one of 9PSB's sandbox test BVNs — never a real customer's.
+          </p>
+          <p className="text-xs text-muted-foreground mt-1">
+            The request is invalid by design, so it should be rejected. But if 9PSB accept it,
+            a sandbox wallet will have been opened against whatever BVN you supply. Sandbox
+            only: this is disabled unless <code className="text-micro">ALLOW_TEST_MODE=true</code>.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {[
+            { k: "bvn", label: "Test BVN (11 digits)", ph: "22222222222" },
+            { k: "dateOfBirth", label: "Date of birth (dd/MM/yyyy)", ph: "12/05/1990" },
+            { k: "phoneNo", label: "Phone", ph: "08030000000" },
+            { k: "lastName", label: "Surname", ph: "PROBE" },
+            { k: "otherNames", label: "Other names", ph: "DIAGNOSTIC" },
+            { k: "email", label: "Email", ph: "probe@example.com" },
+          ].map((f) => (
+            <label key={f.k} className="space-y-1">
+              <span className="text-xs text-muted-foreground">{f.label}</span>
+              <input
+                value={(probeInput as any)[f.k]}
+                onChange={(e) => setProbeInput({ ...probeInput, [f.k]: e.target.value })}
+                placeholder={f.ph}
+                className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm"
+              />
+            </label>
+          ))}
+        </div>
+
+        <button
+          onClick={runProbe}
+          disabled={probeBusy}
+          className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
+        >
+          {probeBusy ? "Sending to 9PSB…" : "Send gender-less open_wallet"}
+        </button>
+
+        {probeError && <p className="text-sm text-destructive">{probeError}</p>}
+
+        {probeResult && (
+          <div className="space-y-3">
+            <div
+              className={`rounded-xl p-3 border ${
+                probeResult.providerAcceptedWithoutGender
+                  ? "bg-emerald-50 border-emerald-200"
+                  : "bg-sky-50 border-sky-200"
+              }`}
+            >
+              <p className="text-xs font-semibold text-foreground">{probeResult.verdict}</p>
+            </div>
+
+            <div className="text-xs text-muted-foreground space-y-1">
+              <p>
+                <span className="font-semibold text-foreground">Tracking ref:</span>{" "}
+                <code className="text-micro">{probeResult.trackingRef}</code>
+              </p>
+              <p>
+                <span className="font-semibold text-foreground">Fields sent:</span>{" "}
+                {(probeResult.sentFields ?? []).join(", ")}{" "}
+                <span className="text-destructive font-semibold">(gender omitted)</span>
+              </p>
+              <p>
+                <span className="font-semibold text-foreground">HTTP:</span>{" "}
+                {probeResult.httpStatus}
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs font-semibold text-foreground">
+                  9PSB's response — send this to them
+                </span>
+                <button
+                  onClick={() =>
+                    copy("response", JSON.stringify(probeResult.providerResponse, null, 2))
+                  }
+                  className="px-2 py-1 rounded-lg border border-border text-micro font-semibold text-muted-foreground hover:bg-accent"
+                >
+                  {copied === "response" ? "Copied" : "Copy JSON"}
+                </button>
+              </div>
+              <pre className="text-micro bg-muted rounded-xl p-3 overflow-auto max-h-64 text-foreground">
+                {JSON.stringify(probeResult.providerResponse, null, 2)}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -2408,6 +2673,9 @@ export default function Admin() {
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
+    // Super-admin only: the gender probe talks to the provider and the credential
+    // generator produces a secret. Neither belongs on a general admin's screen.
+    ...(isSuperAdmin ? [{ key: "psb-integration" as const, label: "9PSB Integration", icon: Link2 }] : []),
     /*
      * Visible to every admin, not only to those who can approve. The person who
      * raised a draft needs to see that it is still waiting, or they will assume the
@@ -2430,7 +2698,7 @@ export default function Admin() {
     { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -4182,6 +4450,13 @@ export default function Admin() {
         {/* ── Admin Audit Log ─────────────────────────────────────────────── */}
         {tab === "audit-log" && (
           <AuditLogPanel apiBase={API_BASE} />
+        )}
+
+        {/* ── 9PSB integration diagnostics ────────────────────────────────── */}
+        {tab === "psb-integration" && (
+          <TabErrorBoundary label="9PSB Integration">
+            <PsbIntegrationPanel />
+          </TabErrorBoundary>
         )}
 
         {/* ── Dual-control approvals ── */}

@@ -123,6 +123,54 @@ const EXPECTATIONS = [
     expect: (r) => r.n === 1,
     detail: () => "table missing",
   },
+  {
+    /*
+     * The two objects that make "one account number, one customer" a database property.
+     *
+     * Asserted here rather than trusted, because the first version of this constraint
+     * shipped inside a migration that warned and continued when duplicates blocked it —
+     * so on a database that had the defect the index simply never appeared, and the only
+     * evidence was one line in a boot log. `UNIQUE` and the `is_active` predicate are
+     * both checked: a non-unique index of the same name would pass a presence test while
+     * enforcing nothing, and a TOTAL unique index would be the wrong constraint, blocking
+     * reissue of a number whose retired row is kept as evidence.
+     */
+    what: "the one-active-account-number unique index",
+    sql: `SELECT indexdef FROM pg_indexes
+           WHERE indexname = 'virtual_accounts_active_account_number_idx'`,
+    expect: (r) =>
+      Boolean(r?.indexdef?.includes("UNIQUE") && /is_active/.test(r.indexdef)),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    what: "the one-active-account-per-customer unique index",
+    sql: `SELECT indexdef FROM pg_indexes
+           WHERE indexname = 'virtual_accounts_active_user_idx'`,
+    expect: (r) =>
+      Boolean(r?.indexdef?.includes("UNIQUE") && /is_active/.test(r.indexdef)),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * The suspense account. It is written to from inside the webhook's async block —
+     * after the provider has already been acked — so if the table is absent the first
+     * unattributable credit is lost exactly as it was before this change, only with a
+     * stack trace attached. That makes its existence a boot-time guarantee, not an
+     * on-demand one.
+     */
+    what: "inbound_credit_quarantine table",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name = 'inbound_credit_quarantine'`,
+    expect: (r) => r.n === 1,
+    detail: () => "table missing — unattributable inbound credits cannot be recorded",
+  },
+  {
+    what: "one quarantine row per provider reference",
+    sql: `SELECT indexdef FROM pg_indexes
+           WHERE indexname = 'inbound_credit_quarantine_provider_ref_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
 ];
 
 const child = spawn(process.execPath, [entry], {

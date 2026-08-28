@@ -58,6 +58,7 @@ import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
+import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -149,15 +150,17 @@ import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import { issueStatement, renderStatementPdf } from "../statements";
+import { issueStatement, renderStatementPdf, presentableBankName } from "../statements";
 import { verifyStatement } from "../statement-verification";
 import {
   adminSessionCookieValue,
   clearAdminSessionCookie,
   readAdminSessionForRequest,
+  sameAdminNetwork,
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
+import { shouldRecordAdminIpDrift } from "../admin-session-drift";
 import {
   ISSUER,
   lagosMonthRange,
@@ -240,7 +243,8 @@ import * as cardFees from "../cards/fees";
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
-import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
+import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -1732,20 +1736,60 @@ export async function registerRoutes(
      *
      * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
      * reassigns a mobile administrator's public address every few minutes, and terminating
-     * on that signed the real operator out mid-task in a loop. It is still recorded at high
-     * severity, because the case the strict mode used to block is now visible rather than
-     * prevented, and "which addresses has this session been used from" is the question an
-     * investigation actually asks.
+     * on that signed the real operator out mid-task in a loop.
+     *
+     * It is still recorded, because "which addresses has this session been used from" is
+     * the question an investigation actually asks. What changed is the volume and the
+     * severity: once per address rather than once per request, and at "low" unless the
+     * address moved to another network. Recording it at HIGH on every request emailed the
+     * operator hundreds of times about their own session, which exhausted the alerting
+     * quota and made the channel worthless.
      */
     if (sessionResult.ipDrift) {
-      logSecurityEvent("admin_session_ip_drift", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        details:
-          `Admin session presented from ${getClientIp(req)}, which is not the address it was ` +
-          `issued to. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`,
-      }).catch(() => {});
+      /*
+       * `req.ip` — the same value the binding check compared — not `getClientIp(req)`.
+       *
+       * `getClientIp` returns the LEFT-MOST `X-Forwarded-For` entry, which is whatever
+       * the caller chose to send: the proxy appends, it does not replace. So the address
+       * this event reported was attacker-nameable, while the address the session was
+       * actually judged against was `req.ip`, derived by Express through the trusted proxy
+       * depth. An investigation would have been reading a field the suspect could set.
+       */
+      const observedIp = req.ip ?? "unknown";
+      const issuedIp = sessionResult.claim.ip;
+
+      /*
+       * Record once per (session, address), not once per request.
+       *
+       * An administrator clicking through the console makes dozens of API calls from the
+       * same rotated address, and each one wrote an identical row. That buried the signal
+       * the event exists for — the SET of addresses a session has been used from — under
+       * hundreds of duplicates, and grew the table for no information gain. One row per
+       * new address preserves exactly the useful part.
+       */
+      if (shouldRecordAdminIpDrift(userId, sessionResult.claim.verifiedAt, observedIp)) {
+        /*
+         * Severity depends on whether this looks like carrier rotation or a move to
+         * another network. See `sameAdminNetwork` — rotation inside the operator's own
+         * allocation is routine and recorded quietly; anything else is the case strict
+         * mode used to block, and is alerted.
+         */
+        const routine = sameAdminNetwork(issuedIp, observedIp);
+        logSecurityEvent("admin_session_ip_drift", {
+          userId,
+          severity: routine ? "low" : "high",
+          ipAddress: observedIp,
+          endpoint: req.path,
+          details: routine
+            ? `Admin session presented from ${observedIp}, a different address on the same ` +
+              `network as the one it was issued to (${issuedIp}) — consistent with carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`
+            : `Admin session presented from ${observedIp}, which is on a DIFFERENT network ` +
+              `from the address it was issued to (${issuedIp}). Not explained by carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict — set it ` +
+              `to "strict" to terminate on this instead of recording it.`,
+        }).catch(() => {});
+      }
     }
 
     // Real activity, so the idle window moves. A status poll must not do this — see
@@ -3548,7 +3592,16 @@ export async function registerRoutes(
    * inside a background task and take the process down.
    */
   async function recordProvisioningFailure(userId: string, err: any): Promise<void> {
-    const detail = err?.code === "GENDER_REQUIRED"
+    /*
+     * `VirtualAccountConflictError` messages are written for a customer to read — they
+     * name no account numbers and blame nobody — so they are passed through like
+     * GENDER_REQUIRED rather than replaced by the generic line. That matters because
+     * the generic line says "please try again shortly", and a collision is precisely
+     * the case where retrying will not help; the customer needs to be sent to support.
+     */
+    const customerReadable =
+      err?.code === "GENDER_REQUIRED" || err instanceof VirtualAccountConflictError;
+    const detail = customerReadable
       ? String(err.message)
       : "We could not finish opening your account with our banking partner. " +
         "Our team has been notified — please try again shortly.";
@@ -3591,13 +3644,35 @@ export async function registerRoutes(
     try {
       await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
       walletLockAcquired = true;
+    /*
+     * Idempotency, but ONLY against an account this provider actually opened.
+     *
+     * This was `if (existing?.accountNumber)` with `bankName: existing.bankName ?? "9PSB"`,
+     * and the combination was the single most misleading thing in the provisioning path.
+     * A leftover Monnify/Wema row satisfied the guard, so provisioning short-circuited
+     * and returned it — and if that legacy row happened to have a null bank name, the
+     * `?? "9PSB"` relabelled it as the approved provider on the way out. A record the
+     * approved provider had never opened would then be indistinguishable from one it had,
+     * for the rest of its life, including to the bank-name check that used to gate
+     * display.
+     *
+     * Now: only a `provider === "psb"` row counts as already-provisioned, and its own
+     * stored bank name is returned rather than a default. A legacy row falls through to a
+     * real `open_wallet` call.
+     */
     const existing = await storage.getVirtualAccount(opts.userId);
-    if (existing?.accountNumber) {
+    if (existing?.accountNumber && isCurrentProviderAccount(existing)) {
       return {
         accountNumber: existing.accountNumber,
-        bankName: existing.bankName ?? "9PSB",
+        bankName: existing.bankName,
         bankCode: existing.bankCode ?? "120001",
       };
+    }
+    if (existing?.accountNumber) {
+      console.warn(
+        `[ProvisionPsbWallet] User ${opts.userId} holds an account from a retired provider ` +
+        `(provider="${existing.provider}") — not treating it as provisioned. Opening a 9PSB wallet.`,
+      );
     }
 
     // Stable provider idempotency key: every retry for this user uses the same
@@ -3709,7 +3784,27 @@ export async function registerRoutes(
 
     if (!created?.accountNumber) return null;
 
-    await storage.createVirtualAccount({
+    /*
+     * The database has the last word on whether this account number may be attached.
+     *
+     * The advisory lock taken at the top of this function is keyed
+     * `psb-wallet:<userId>`, so it serialises attempts for ONE customer and offers no
+     * protection at all against two DIFFERENT customers being handed the same NUBAN —
+     * which is the case that matters, because that is the one where money reaches the
+     * wrong person. Only a constraint spanning all rows can catch that, so
+     * `createVirtualAccount` inserts under the unique indexes and this block interprets
+     * the refusal.
+     *
+     * What must not happen on a collision, and used to be possible: attaching the
+     * existing number to this customer, overwriting the other row, deactivating the
+     * other row to make room, or picking a "next free" number. All four would give one
+     * customer a claim on money intended for another. The only correct action is to
+     * create nothing and escalate — the customer is left without an account number,
+     * which support can fix, rather than with somebody else's.
+     */
+    let createdAccount: Awaited<ReturnType<typeof storage.createVirtualAccount>>;
+    try {
+      createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
       accountName: acctName,
@@ -3723,7 +3818,70 @@ export async function registerRoutes(
         accountName: created.accountName,
       }]),
       contractCode: undefined,
-    });
+      /*
+       * Stated explicitly, and this is the ONLY place in the codebase that writes it.
+       *
+       * `provisionPsbWallet` opens the wallet through `PaymentService`'s 9PSB provider,
+       * so this row is 9PSB's by construction. Recording it here — rather than leaving
+       * later readers to infer it from `bank_name` — is the fix for the isolation
+       * defect: the bank name is a provider-supplied display string that has been
+       * defaulted to "9PSB" elsewhere, whereas this value is set only when we actually
+       * called 9PSB and it actually returned an account.
+       */
+      provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
+      });
+    } catch (err: any) {
+      if (!(err instanceof VirtualAccountConflictError)) throw err;
+
+      if (err.kind === "account_number_taken" || err.kind === "unknown_constraint") {
+        /*
+         * A NUBAN the provider just issued is already live on this platform under
+         * another account. Nothing here tries to recover: it is a provider-side fault
+         * and a human has to establish how it happened before anyone touches either row.
+         */
+        const clashingOwner = await storage
+          .getVirtualAccountByNumber(created.accountNumber)
+          .catch(() => undefined);
+        await logSecurityEvent("virtual_account_number_collision", {
+          severity: "critical",
+          userId: opts.userId,
+          endpoint: "provisionPsbWallet",
+          details:
+            `9PSB issued account ${created.accountNumber} for user ${opts.userId}, but it is ` +
+            `already held by ${clashingOwner ? `user ${clashingOwner.user.id} ` : "another row "}` +
+            `(provider="${clashingOwner?.provider ?? "unknown"}", ` +
+            `active=${clashingOwner?.isActive ?? "unknown"}). ` +
+            "NO account was created and the existing number was NOT reassigned. " +
+            "Investigate with the provider before altering either row.",
+        }).catch(() => {});
+        /*
+         * `recordProviderFailure` too, so it shows up on the provider-health surface
+         * alongside other 9PSB faults. Its scrubber strips digit runs of 11 or more, so
+         * the NUBAN is not readable there — the security event above is where the number
+         * is recorded, and that is the right split: the health board says "9PSB is
+         * misbehaving", the security event says which number.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/open_wallet", {
+          message: "provider issued an account number that is already active on another account",
+          detail: `user=${opts.userId}`,
+        });
+        await recordProvisioningFailure(opts.userId, err);
+        throw err;
+      }
+
+      /*
+       * Otherwise this customer already has an account and a concurrent attempt won.
+       * `createVirtualAccount` only raises for these kinds when it could not read that
+       * winning row back, which means it is not servable — treat it as unprovisioned
+       * rather than returning a number we cannot stand behind.
+       */
+      console.warn(
+        `[ProvisionPsbWallet] Concurrent provisioning for ${opts.userId} (${err.kind}), and the ` +
+        "winning row is not servable. Reporting as not provisioned.",
+      );
+      return null;
+    }
+
     await db.update(users)
       .set({
         walletAccountReference: provisionRef,
@@ -3733,10 +3891,19 @@ export async function registerRoutes(
       })
       .where(eq(users.id, opts.userId));
 
+    /*
+     * Report the STORED row, not the provider's response.
+     *
+     * These are the same values on a clean first provisioning, and deliberately are not
+     * when a concurrent attempt for this customer won the race: `createVirtualAccount`
+     * then returns the account that actually exists, and returning `created.*` here
+     * would tell the caller — and the customer's screen — about an account number that
+     * was discarded and was never written anywhere.
+     */
     return {
-      accountNumber: created.accountNumber,
-      bankName: created.bankName,
-      bankCode: created.bankCode,
+      accountNumber: createdAccount.accountNumber,
+      bankName: createdAccount.bankName,
+      bankCode: createdAccount.bankCode ?? created.bankCode,
     };
     } finally {
       try {
@@ -5509,7 +5676,37 @@ export async function registerRoutes(
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const va = await storage.getVirtualAccount(userId);
+      const stored = await storage.getVirtualAccount(userId);
+
+      /*
+       * An account not issued by the CURRENT provider is not a funding account.
+       *
+       * The previous provider (removed 2026-08-12) issued accounts through Wema, and
+       * used *collection* accounts — shared across customers by design, with the payer
+       * identified by a transaction reference. Those rows survived the provider's
+       * removal, so customers were still being shown a Wema number as "your account
+       * number", and two different customers were observed holding the SAME one.
+       *
+       * Money sent to it now would reach an account this platform no longer collects
+       * from, and could not be attributed. So it is not shown at all: the customer is
+       * treated as un-provisioned and offered the button that opens a real 9PSB wallet,
+       * which is a recoverable state. A stale number on screen is not — it is an
+       * instruction to send money somewhere it cannot arrive.
+       *
+       * `isCurrentProviderAccount` is shared with `buildOnboardingStatus`, so this
+       * route and the `nextAction` the dashboard reads cannot disagree about whether
+       * the customer has an account.
+       */
+      const issuedByCurrentProvider = !stored || isCurrentProviderAccount(stored);
+      if (stored && !issuedByCurrentProvider) {
+        console.error(
+          `[VirtualAccount] User ${userId} holds a legacy account (${stored.bankName}) from a ` +
+          "retired provider. Not presenting it as a funding account — see " +
+          "scripts/audit-virtual-accounts.ts.",
+        );
+      }
+
+      const va = issuedByCurrentProvider ? stored : undefined;
       if (!va) {
         // A 404 alone can't distinguish "not provisioned yet" from "provisioning
         // failed and will never succeed on its own", which is why this looked
@@ -5524,7 +5721,54 @@ export async function registerRoutes(
         });
         return;
       }
-      res.json(va);
+
+      /*
+       * The bank name is decided HERE, once, for every client.
+       *
+       * Two things were wrong before, and together they put different bank names on
+       * the same account in the web app and the mobile app:
+       *
+       * 1. The raw row went out untouched, including the environment markers the
+       *    provisioning provider adds off production — "Wema Bank (Dev)" and the
+       *    like. `presentableBankName` already existed to strip those, but it was
+       *    only applied to the statement PDF (`statements.ts`), so a customer's
+       *    statement said one thing and both apps said another.
+       *
+       * 2. `allAccounts` is a JSON array on the row AND `bankName` is a column, so
+       *    each client picked its own: web parsed the array and displayed entries
+       *    from it, mobile read the column. Whenever those disagree — which they do
+       *    on any account provisioned by an earlier provider that returned several
+       *    partner banks — the two apps confidently show different institutions for
+       *    the same account number. This is a bank name a customer reads out to
+       *    somebody who is about to send them money, so "the clients disagree" means
+       *    "money goes to the wrong bank".
+       *
+       * Both are now normalised at the boundary: the column and every entry in
+       * `allAccounts` are cleaned the same way. The stored values are untouched,
+       * because they are what the provider actually said and support needs to see
+       * them — this is presentation only, applied at the edge, exactly as the
+       * statement does it.
+       */
+      let allAccounts = va.allAccounts;
+      if (typeof allAccounts === "string" && allAccounts.length > 0) {
+        try {
+          const parsed = JSON.parse(allAccounts);
+          if (Array.isArray(parsed)) {
+            allAccounts = JSON.stringify(
+              parsed.map((a: any) => ({ ...a, bankName: presentableBankName(a?.bankName ?? null) })),
+            );
+          }
+        } catch {
+          // Unparseable JSON: pass it through rather than dropping the field, so a
+          // malformed row degrades to "no extra accounts" instead of a 500.
+        }
+      }
+
+      res.json({
+        ...va,
+        bankName: presentableBankName(va.bankName ?? null),
+        allAccounts,
+      });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -5533,8 +5777,31 @@ export async function registerRoutes(
   app.post("/api/virtual-account/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      /*
+       * Only an account from the CURRENT provider short-circuits provisioning.
+       *
+       * This read `if (existing) { res.json(existing); return; }`, and that single line
+       * reproduced the reported incident on its own: a customer holding a leftover
+       * Monnify/Wema row was handed it verbatim — unlabelled, unfiltered, with its
+       * "Wema Bank (Dev)" name — and was permanently prevented from ever opening a real
+       * 9PSB wallet, because the endpoint that exists to open one returned early every
+       * time. The account they were shown could not receive money, and the only route
+       * out of that state was the route that refused to run.
+       *
+       * A legacy row now falls through to provisioning. It is not deleted (it is a
+       * financial record) and it is not deactivated here either — that is a reviewable
+       * operator step, `scripts/audit-virtual-accounts.ts --deactivate`. The partial
+       * unique index on active account numbers is what keeps the two from colliding.
+       */
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) { res.json(existing); return; }
+      if (existing && isCurrentProviderAccount(existing)) { res.json(existing); return; }
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${userId} holds an account from a retired provider ` +
+          `(provider="${existing.provider}"). Provisioning a real 9PSB wallet instead of ` +
+          "returning it.",
+        );
+      }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
@@ -5673,10 +5940,26 @@ export async function registerRoutes(
     async (req: any, res) => {
       const { userId } = req.params;
       try {
+        /*
+         * A legacy row is exactly what this endpoint exists to repair, so it must not
+         * be treated as "already provisioned".
+         *
+         * The unguarded `if (existing)` made the repair tool refuse precisely the cases
+         * it was built for: support would look at a customer stuck on a Wema account,
+         * call the repair endpoint, and be told `alreadyProvisioned: true` — with the
+         * legacy account echoed back as proof. The one deliberate remedy in the system
+         * was unreachable for the one condition it addressed.
+         */
         const existing = await storage.getVirtualAccount(userId);
-        if (existing) {
+        if (existing && isCurrentProviderAccount(existing)) {
           res.json({ repaired: false, alreadyProvisioned: true, account: existing });
           return;
+        }
+        if (existing) {
+          console.warn(
+            `[AdminVirtualAccountRepair] User ${userId} holds a retired-provider account ` +
+            `(provider="${existing.provider}") — repairing rather than reporting it as provisioned.`,
+          );
         }
 
         const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -5762,6 +6045,161 @@ export async function registerRoutes(
       } catch (e: any) {
         console.error("[AdminVirtualAccountRepair] Error:", e);
         internalError(res, e, "Failed to repair the virtual account.");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/credit-quarantine
+   *
+   * Money that has arrived and is being HELD because it cannot be attributed to
+   * exactly one customer.
+   *
+   * ## Why this endpoint exists
+   *
+   * Attribution refuses to guess — an inbound credit whose destination NUBAN matches no
+   * active account, or matches several, is never paid to "whoever came first". That was
+   * already true; what was missing was anywhere for the refused credit to GO. The
+   * webhook marked itself failed and returned, so the deposit left the sender's account
+   * and then existed nowhere on this platform. Support could not answer "where is my
+   * money?" because there was nothing to look at.
+   *
+   * This is that list. Oldest first, because age is the thing that matters: the top row
+   * is the customer who has been waiting longest.
+   *
+   * Read-only. Nothing here moves money.
+   */
+  app.get(
+    "/api/admin/credit-quarantine",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const status = typeof req.query?.status === "string" ? req.query.status : undefined;
+        const held = await storage.listQuarantinedCredits({
+          status,
+          limit: Number(req.query?.limit) || 100,
+        });
+        res.json({
+          count: held.length,
+          /*
+           * The outstanding total, computed over the rows returned.
+           *
+           * Summed in integer kobo. A held credit is a liability figure an operator will
+           * reconcile against a bank statement, and float addition over a page of
+           * decimals lands a kobo out often enough to make the two disagree for no
+           * reason.
+           */
+          totalHeld: koboToNumber(
+            held.reduce((sum, row) => sum + toKobo(row.amount ?? "0"), 0),
+          ),
+          items: held,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to list quarantined credits.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/credit-quarantine/:id/resolve
+   *
+   * Close a held credit, recording who decided and what they decided.
+   *
+   * ## What this deliberately does NOT do
+   *
+   * It does not credit anybody. There is exactly one path that puts money into a wallet
+   * — `creditWallet`, under the wallet row lock, behind the unique credit-marker index —
+   * and adding a second one here would be adding a second way to pay the same deposit
+   * twice, which is the failure mode this entire change exists to remove. An operator
+   * attributes the money through the normal funding path and then records that decision
+   * here, with `creditedUserId` pointing at who received it.
+   *
+   * Super-admin, not admin: releasing a claim on real money is a higher bar than reading
+   * the list. The `open`-only guard lives in the UPDATE's WHERE clause, so two
+   * administrators acting at the same moment cannot both close the same row.
+   */
+  app.post(
+    "/api/admin/credit-quarantine/:id/resolve",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ message: "A numeric quarantine id is required." });
+          return;
+        }
+        const status = String(req.body?.status ?? "");
+        if (status !== "resolved" && status !== "returned" && status !== "rejected") {
+          res.status(400).json({
+            code: "INVALID_STATUS",
+            message: 'status must be one of "resolved", "returned" or "rejected".',
+          });
+          return;
+        }
+        /*
+         * A note is mandatory, and long enough to be a sentence.
+         *
+         * This row is the only record of why somebody else's money was released. "ok" or
+         * "done" is not an audit trail, and the person who has to reconstruct this in six
+         * months will be a different person.
+         */
+        const resolutionNote = String(req.body?.resolutionNote ?? "").trim();
+        if (resolutionNote.length < 10) {
+          res.status(400).json({
+            code: "RESOLUTION_NOTE_REQUIRED",
+            message:
+              "Explain how this credit was reconciled — what evidence identified the owner, " +
+              "or why the money was returned. At least 10 characters.",
+          });
+          return;
+        }
+        /*
+         * `resolved` means "this money was credited to a customer", so it must name them.
+         * Accepting it without one would produce a closed row asserting money was paid
+         * out with no record of to whom — worse than leaving it open.
+         */
+        const creditedUserId = req.body?.creditedUserId ? String(req.body.creditedUserId) : null;
+        if (status === "resolved" && !creditedUserId) {
+          res.status(400).json({
+            code: "CREDITED_USER_REQUIRED",
+            message:
+              'Marking a credit "resolved" means it reached a customer, so creditedUserId is ' +
+              'required. Use "returned" if the money went back to the sender, or "rejected" if ' +
+              "it was never ours.",
+          });
+          return;
+        }
+
+        const row = await storage.resolveQuarantinedCredit({
+          id,
+          status,
+          resolvedBy: req.user.id,
+          resolutionNote,
+          creditedUserId,
+        });
+        if (!row) {
+          res.status(409).json({
+            code: "NOT_OPEN",
+            message:
+              "That quarantined credit is not open — it may already have been resolved by " +
+              "someone else. Re-read the list before acting.",
+          });
+          return;
+        }
+
+        logSecurityEvent("admin_virtual_account_repair", {
+          userId: req.user?.id,
+          ipAddress: getClientIp(req),
+          details:
+            `Resolved quarantined credit #${id} as "${status}" ` +
+            `(₦${row.amount}, ref ${row.providerRef}` +
+            `${creditedUserId ? `, credited to ${creditedUserId}` : ""}).`,
+        });
+        res.json({ resolved: true, item: row });
+      } catch (e: any) {
+        internalError(res, e, "Failed to resolve the quarantined credit.");
       }
     },
   );
@@ -9411,7 +9849,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!accountNumber || String(accountNumber).length < 10) {
         { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
-      const result = await storage.getVirtualAccountByNumber(String(accountNumber));
+      /*
+       * Attribution, so it must refuse when ambiguous rather than name a customer.
+       * `resolveAccountOwner` returns null both when nothing matches and when several
+       * active rows do, and the 404 below is the right answer to either: we cannot
+       * tell the caller whose account this is, so we do not.
+       */
+      const ownerId = await storage.resolveAccountOwner(String(accountNumber));
+      const result = ownerId ? await storage.getVirtualAccountByNumber(String(accountNumber)) : undefined;
       if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
@@ -10823,6 +11268,246 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         res.json({ sentRef: String(transactionRef), ...raw });
       } catch (e: any) {
         res.status(502).json({ error: e?.message ?? String(e) });
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/open-wallet-gender-probe
+   *
+   * Send 9PSB an `open_wallet` request with **no gender** and return their unedited
+   * answer.
+   *
+   * ## Why this has to exist
+   *
+   * 9PSB asked us (2026-08-29) to "share the payload and response body" for the gender
+   * rejection, and we could not — because there is no response body. Our own code
+   * refuses first: `provisionPsbWallet` throws `GENDER_REQUIRED` when the verified BVN
+   * record carries no gender, since §3 lists the field as mandatory and guessing a
+   * customer's gender is not acceptable. So the request is never sent, 9PSB never sees
+   * it, and neither of us has the artefact the other is asking for.
+   *
+   * The only way to produce one is to deliberately send a gender-less request. That is
+   * this endpoint, and it answers the question either way:
+   *
+   *   • 9PSB rejects it  → we have the exact response body to forward to them
+   *   • 9PSB ACCEPTS it  → the field is not actually mandatory with a BVN, and we can
+   *                        stop blocking these customers today
+   *
+   * The second outcome is the reason this is worth building rather than waiting. It is
+   * currently our most frequent provisioning failure: a customer completes identity
+   * verification and is left with no account number, over a field they cannot influence.
+   *
+   * ## Why it is safe
+   *
+   * `open_wallet` is a state change at the provider — it opens a real wallet — so this
+   * is constrained hard:
+   *
+   *   - Super-admin session AND `ALLOW_TEST_MODE=true`, so it cannot be reached on a
+   *     live deployment at all.
+   *   - The BVN is supplied by the operator in the request body. It is never read from a
+   *     customer row, so this cannot be pointed at a real customer by accident, and the
+   *     intended input is one of 9PSB's own sandbox test BVNs.
+   *   - The tracking reference is prefixed `GENDERPROBE`, so if a wallet IS created it is
+   *     immediately identifiable to both sides as a diagnostic.
+   *   - Writes nothing to our database. No user row, no virtual_accounts row. A wallet
+   *     created here is a sandbox wallet 9PSB holds and we do not — which is exactly
+   *     what we want, since adopting it would be a real provisioning.
+   *   - The BVN, date of birth, name and address are never logged, and the response is
+   *     scrubbed before it is returned.
+   */
+  app.post(
+    "/api/admin/diag/psb/open-wallet-gender-probe",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, dateOfBirth, lastName, otherNames, phoneNo, email, placeOfBirth, address } =
+        req.body ?? {};
+
+      if (!bvn || !/^\d{11}$/.test(String(bvn))) {
+        res.status(400).json({
+          code: "BVN_REQUIRED",
+          message:
+            "Supply an 11-digit BVN — use one of 9PSB's sandbox test BVNs, never a real " +
+            "customer's. This probe deliberately sends an invalid request and may open a " +
+            "sandbox wallet against whatever BVN it is given.",
+        });
+        return;
+      }
+      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
+        res.status(400).json({
+          code: "DOB_REQUIRED",
+          message: "dateOfBirth is required in dd/MM/yyyy form, which is what §3 specifies.",
+        });
+        return;
+      }
+
+      /*
+       * Built here rather than through `psbWaas.openWallet`, because that function's whole
+       * job is to refuse an invalid request — it would reject a gender-less body before it
+       * reached the wire, which is the correct behaviour and the opposite of what this
+       * probe needs. `rawWaasCall` sends exactly what it is given and interprets nothing.
+       */
+      const trackingRef = `GENDERPROBE${Date.now().toString(36).toUpperCase()}`;
+      const body: Record<string, unknown> = {
+        bvn: String(bvn),
+        dateOfBirth: String(dateOfBirth),
+        // gender is DELIBERATELY ABSENT. That is the entire point of this endpoint.
+        lastName: String(lastName ?? "PROBE"),
+        otherNames: String(otherNames ?? "DIAGNOSTIC"),
+        phoneNo: String(phoneNo ?? ""),
+        transactionTrackingRef: trackingRef,
+        placeOfBirth: String(placeOfBirth ?? ""),
+        address: String(address ?? ""),
+        email: String(email ?? ""),
+      };
+
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/open_wallet", body);
+
+        /*
+         * Did 9PSB accept a request with no gender? Read from their envelope the same way
+         * `waasRequest` does, so this verdict cannot disagree with how the rest of the
+         * system reads a 9PSB success.
+         */
+        const envelope: any = raw.body ?? {};
+        const status = String(envelope?.status ?? "").toUpperCase();
+        const responseCode = envelope?.responseCode ?? envelope?.data?.responseCode ?? "";
+        const accepted =
+          raw.ok &&
+          (status === "SUCCESS" || responseCode === "00" || responseCode === "0");
+
+        res.json({
+          trackingRef,
+          /*
+           * Field NAMES only, plus the fact that gender was omitted. The values are a
+           * BVN, a date of birth and a name — none of which belongs in a response body an
+           * operator will copy into an email.
+           */
+          sentFields: Object.keys(body),
+          genderOmitted: true,
+          httpStatus: raw.httpStatus,
+          providerAcceptedWithoutGender: accepted,
+          verdict: accepted
+            ? "9PSB ACCEPTED an open_wallet request with no gender. The field is not " +
+              "mandatory on this path — we can stop blocking customers whose BVN record " +
+              "carries no gender. Confirm with 9PSB in writing before relying on it, and " +
+              "note a SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
+            : "9PSB REJECTED the request. The envelope below is what they asked us for — " +
+              "send it to them together with the field list above.",
+          providerResponse: JSON.parse(
+            scrubProviderMessage(JSON.stringify(raw.body ?? null)),
+          ),
+        });
+      } catch (e: any) {
+        // A transport failure, not a provider verdict — say so rather than implying 9PSB
+        // rejected anything.
+        res.status(502).json({
+          trackingRef,
+          error: scrubProviderMessage(String(e?.message ?? e)),
+          verdict:
+            "The request did not reach a verdict — this is a transport or auth failure, " +
+            "not 9PSB's answer about gender.",
+        });
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/webhook-credential
+   *
+   * Generate the Basic auth credential 9PSB asked for, and report the exact URL to give
+   * them.
+   *
+   * ## Why the app generates this rather than a person
+   *
+   * 9PSB require a webhook URL, a Basic auth username and a "strong, not in plain text"
+   * password, sent privately. The password has to be created somewhere, and every
+   * convenient option is a bad one: typing one by hand produces something guessable,
+   * pasting it through a chat or an AI session puts it in a transcript that outlives it,
+   * and a random website generator means trusting an unknown third party with a
+   * credential that authenticates money notifications.
+   *
+   * So it is generated here, with `crypto.randomBytes`, shown once, and never stored or
+   * logged. This endpoint reads no secret — it only produces one — which is why it is
+   * safe in a way that an endpoint revealing the CURRENT credential would not be.
+   *
+   * ## What it deliberately does not do
+   *
+   * It does not save the value anywhere. The operator copies it into
+   * `PSB_WEBHOOK_PASSWORD` on the api-server service and sends the same value to 9PSB;
+   * until both of those happen the credential does not exist as far as the system is
+   * concerned. Persisting it here would mean holding a secret in the database that also
+   * has to be in the environment — two copies, one of which nobody would remember to
+   * rotate.
+   */
+  app.post(
+    "/api/admin/diag/psb/webhook-credential",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        /*
+         * Base64url over 24 random bytes: 32 characters, ~192 bits, and alphanumeric plus
+         * `-_` only.
+         *
+         * Punctuation is avoided on purpose. The credential travels as
+         * `Authorization: Basic base64(user:pass)`, and a colon in the password would
+         * corrupt the split on any server that parses it naively — including, possibly,
+         * theirs. There is no security cost: 192 bits of entropy is far beyond what any
+         * character-class requirement is trying to buy.
+         */
+        const password = randomBytes(24).toString("base64url");
+
+        /*
+         * The URL is derived from the request this admin is currently making, not from a
+         * configured value, because the thing we want to hand 9PSB is the host that
+         * demonstrably works — the one the operator just reached the admin panel on.
+         * A hardcoded or env-derived host is exactly how a webhook gets registered
+         * against a domain that no longer serves traffic.
+         */
+        const host = String(req.get("x-forwarded-host") || req.get("host") || "").trim();
+        const proto = String(req.get("x-forwarded-proto") || req.protocol || "https")
+          .split(",")[0]
+          .trim();
+        const base = host ? `${proto}://${host}` : "https://<your-api-host>";
+
+        res.json({
+          username: "pulsepay-psb-webhook",
+          password,
+          webhookUrl: `${base}/api/webhooks/psb`,
+          eventUrls: {
+            inboundCredit: `${base}/api/webhooks/psb?event=transfer`,
+            accountUpgrade: `${base}/api/webhooks/psb?event=account-upgrade`,
+            reversal: `${base}/api/webhooks/psb?event=reversal`,
+          },
+          reachabilityProbe: `${base}/api/webhooks/psb/ping`,
+          /*
+           * Whether the endpoint is live RIGHT NOW. Reports only presence, never the
+           * configured values — an endpoint that echoed the current credential back to a
+           * browser would be a far worse idea than one that generates a new one.
+           */
+          currentlyConfigured: {
+            username: Boolean(process.env.PSB_WEBHOOK_USERNAME),
+            password: Boolean(process.env.PSB_WEBHOOK_PASSWORD),
+          },
+          nextSteps: [
+            "Copy the password now — it is not stored anywhere and will not be shown again.",
+            "Set PSB_WEBHOOK_USERNAME and PSB_WEBHOOK_PASSWORD on the api-server service, " +
+              "then redeploy. They are read at startup, so a running container will not pick " +
+              "them up.",
+            "Send the URL and username to 9PSB (JanetKalu), and the password by a separate " +
+              "channel — not the shared integration thread.",
+            "Ask 9PSB for the source IP addresses their callbacks come from. Our endpoint is " +
+              "IP-restricted ahead of Basic auth, so without them the callbacks would be " +
+              "rejected before the credential is checked.",
+            "Until the endpoint is configured it rejects every webhook, which is the safe " +
+              "direction — no callback is ever accepted unauthenticated.",
+          ],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to generate a webhook credential.");
       }
     },
   );

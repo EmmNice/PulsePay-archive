@@ -255,9 +255,22 @@ export function readAdminSession(
  * copy the User-Agent string trivially, but not the source address. Relaxing it means a
  * stolen admin cookie replayed from elsewhere is no longer stopped by this check alone —
  * it is stopped by the 15-minute idle window, the User-Agent binding, and, where enabled,
- * the IP allowlist. Every change is recorded as `admin_session_ip_drift` at high severity,
- * so the case this used to block is now visible rather than prevented. That is a real
- * reduction and it is the price of the console being usable on a mobile network.
+ * the IP allowlist. Every change is recorded as `admin_session_ip_drift`, so the case this
+ * used to block is now visible rather than prevented. That is a real reduction and it is
+ * the price of the console being usable on a mobile network.
+ *
+ * ## How loudly a drift is reported, and why that changed
+ *
+ * Originally every drift was recorded at HIGH severity, which emails the administrator.
+ * On a mobile network that produced hundreds of alerts about the operator's own
+ * legitimate session, which is worse than none: it exhausts the alerting quota a real
+ * incident needs and teaches the only person who reads those emails to ignore them.
+ *
+ * So a drift within the operator's own network allocation is now recorded at "low" — a
+ * record, not an alert — while a drift to a DIFFERENT network, which carrier
+ * reassignment does not explain, is still reported at "high". `sameAdminNetwork` below
+ * draws that line, and it affects reporting only: nothing is permitted or refused on the
+ * strength of it.
  */
 export type AdminIpBindingMode = "strict" | "observe" | "off";
 
@@ -269,6 +282,90 @@ export function adminIpBindingMode(): AdminIpBindingMode {
 }
 
 export type AdminSessionRejection = "absent" | "invalid" | "ip_changed" | "user_agent_changed";
+
+/**
+ * Normalise an address for network comparison, unwrapping IPv4-in-IPv6.
+ *
+ * Express reports `::ffff:102.91.104.187` on a dual-stack listener, and comparing that
+ * form against a plain dotted quad as strings would call every rotation a network change.
+ */
+function normaliseIp(ip: string): string {
+  const s = String(ip ?? "").trim().toLowerCase();
+  const mapped = s.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  return mapped ? mapped[1] : s;
+}
+
+/**
+ * Are these two addresses plausibly the same network — i.e. is the change explained by
+ * carrier NAT rather than by the session having moved somewhere else?
+ *
+ * ## Why this distinction has to exist
+ *
+ * Under the default `observe` mode every address change was recorded at HIGH severity and
+ * emailed. On a Nigerian mobile network the carrier reassigns the operator's public
+ * address every few minutes, so a legitimate administrator clicking around the console
+ * generated a continuous stream of HIGH alerts about themselves — which exhausts the
+ * alerting quota and teaches whoever reads it to ignore the channel. Both effects make a
+ * real incident LESS likely to be noticed, so the noise was a security regression in its
+ * own right.
+ *
+ * Not every drift is equal, though, and the interesting half is worth keeping. A carrier
+ * reassignment lands inside the operator's own allocation; a cookie replayed from another
+ * network or another country does not. So:
+ *
+ *   • same network  → routine rotation. Recorded, not alerted.
+ *   • different one → the case strict mode used to block. Alerted.
+ *
+ * ## Why /16 and /32
+ *
+ * A Nigerian mobile carrier's NAT pool commonly spans a whole /16, so a narrower IPv4
+ * comparison (/24) would classify ordinary rotation as a network change and reproduce the
+ * flood this exists to stop. /16 is wide enough to absorb rotation and still catches the
+ * case that matters — an address on someone else's network. IPv6 /32 is the equivalent
+ * granularity, being the typical size of an operator's allocation.
+ *
+ * This is a heuristic for how loudly to report something, NOT an access decision. Nothing
+ * is permitted or refused on the strength of it — `observe` mode honours the request
+ * either way — so a same-network attacker loses no protection they previously had. The
+ * controls that actually stop a stolen cookie are the 15-minute idle window, the
+ * User-Agent binding, `strict` mode, and the IP allowlist.
+ */
+export function sameAdminNetwork(a: string, b: string): boolean {
+  const left = normaliseIp(a);
+  const right = normaliseIp(b);
+  if (!left || !right) return false;
+  if (left === right) return true;
+
+  const leftIsV4 = left.includes(".");
+  const rightIsV4 = right.includes(".");
+  // One moved between address families. That is never carrier rotation of the same
+  // connection; it is a different path to us and deserves reporting.
+  if (leftIsV4 !== rightIsV4) return false;
+
+  if (leftIsV4) {
+    const l = left.split(".");
+    const r = right.split(".");
+    if (l.length !== 4 || r.length !== 4) return false;
+    return l[0] === r[0] && l[1] === r[1];
+  }
+
+  // IPv6 — compare the first two hextets (/32). Expanded rather than parsed, because a
+  // `::` elision at the START would make a naive split compare the wrong groups.
+  const hextets = (v: string): string[] => {
+    const [head] = v.split("%"); // strip any zone index
+    if (!head.includes("::")) return head.split(":");
+    const [before, after] = head.split("::");
+    const b = before ? before.split(":") : [];
+    const a2 = after ? after.split(":") : [];
+    const fill = Array(Math.max(0, 8 - b.length - a2.length)).fill("0");
+    return [...b, ...fill, ...a2];
+  };
+  const l = hextets(left);
+  const r = hextets(right);
+  if (l.length < 2 || r.length < 2) return false;
+  const strip = (h: string) => h.replace(/^0+/, "") || "0";
+  return strip(l[0]) === strip(r[0]) && strip(l[1]) === strip(r[1]);
+}
 
 /**
  * `claim` is present on both variants — null on refusal — so a caller that only needs

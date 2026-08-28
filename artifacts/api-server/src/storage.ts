@@ -10,6 +10,7 @@ import {
   subscriptions,
   supportMessages,
   virtualAccounts,
+  inboundCreditQuarantine,
   bankTransfers,
   virtualCards,
   vaultSavings,
@@ -22,6 +23,7 @@ import {
   type Transaction,
   type Subscription,
   type VirtualAccount,
+  type InboundCreditQuarantine,
   type BankTransfer,
   type VirtualCard,
   type VaultSaving,
@@ -35,7 +37,11 @@ import {
   type InsertSupportMessage,
 } from "@workspace/db";
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
-import { users } from "@workspace/db";
+import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
+import {
+  classifyVirtualAccountConflict,
+  VirtualAccountConflictError,
+} from "./virtualAccountIntegrity";
 
 /**
  * The handle Drizzle hands to a `db.transaction()` callback.
@@ -70,6 +76,14 @@ export interface IStorage {
   // Virtual Accounts (9PSB open_wallet)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
   getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
+  /** Whose account this is — null when ambiguous. See the implementation's note. */
+  resolveAccountOwner(accountNumber: string): Promise<string | null>;
+  /** The same answer, plus why it refused — needed to triage a quarantined credit. */
+  describeAccountOwner(accountNumber: string): Promise<{
+    userId: string | null;
+    matchedRows: number;
+    ambiguous: boolean;
+  }>;
   createVirtualAccount(params: {
     userId: string;
     accountReference: string;
@@ -79,7 +93,43 @@ export interface IStorage {
     bankCode?: string;
     allAccounts?: string;
     contractCode?: string;
+    /**
+     * Required here too, not just on the implementation.
+     *
+     * The interface used to omit it while the class demanded it, which TypeScript
+     * permits — method parameters are compared bivariantly — so an `IStorage`-typed
+     * caller could create an account with no stated provider and be type-checked. The
+     * column would then fall back to its `'legacy'` default and the customer would hold
+     * an account number nothing will ever serve them. Stating it in both places closes
+     * that hole at the type level.
+     */
+    provider: typeof VIRTUAL_ACCOUNT_PROVIDER_PSB;
   }): Promise<VirtualAccount>;
+
+  // Inbound Credit Quarantine (the suspense account)
+  /**
+   * Hold money that arrived but cannot be attributed to exactly one customer.
+   * Returns `firstTime: false` for a provider redelivery of an already-held credit.
+   */
+  quarantineInboundCredit(params: {
+    provider: string;
+    providerRef: string;
+    eventKind?: string;
+    amount: number;
+    accountNumber?: string | null;
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    senderName?: string | null;
+    senderAccountNumber?: string | null;
+    senderBank?: string | null;
+  }): Promise<{ id: number; firstTime: boolean }>;
+  listQuarantinedCredits(opts?: { status?: string; limit?: number }): Promise<InboundCreditQuarantine[]>;
+  resolveQuarantinedCredit(params: {
+    id: number;
+    status: "resolved" | "returned" | "rejected";
+    resolvedBy: string;
+    resolutionNote: string;
+    creditedUserId?: string | null;
+  }): Promise<InboundCreditQuarantine | undefined>;
 
   // Bank Transfers
   createBankTransfer(params: {
@@ -460,8 +510,39 @@ export class DatabaseStorage implements IStorage {
 
   // ── Virtual Accounts ───────────────────────────────────────────────────────
 
+  /**
+   * The customer's own funding account: ACTIVE, and opened by the CURRENT provider.
+   *
+   * Both filters are load-bearing, and both were missing.
+   *
+   * `is_active` has existed on this table since it was created and nothing ever
+   * filtered on it, so a row retired by an operator kept being served as the customer's
+   * account number — the remedy for a bad row had no effect.
+   *
+   * `provider` is the fix for the isolation defect. Around a dozen call sites read this
+   * method — provisioning, the admin repair tool, transfer source resolution, the
+   * pending-transfer reconciliation cron, statements — and only one of them applied a
+   * provider check of its own. Scoping it HERE means a legacy Monnify/Wema account
+   * cannot reach any of them, including call sites added later that would not think to
+   * ask. A caller that genuinely needs to see legacy rows (the audit script, the
+   * migration) queries the table directly and says so.
+   *
+   * Returning undefined for a customer who holds only a legacy row is deliberate and is
+   * the safe direction: they are treated as having no account and are offered a real
+   * one, which is recoverable. Showing them an account number that cannot receive money
+   * is not.
+   */
   async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
-    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.userId, userId));
+    const [va] = await db
+      .select()
+      .from(virtualAccounts)
+      .where(
+        and(
+          eq(virtualAccounts.userId, userId),
+          eq(virtualAccounts.isActive, true),
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      );
     return va;
   }
 
@@ -478,8 +559,107 @@ export class DatabaseStorage implements IStorage {
       .innerJoin(users, eq(virtualAccounts.userId, users.id))
       .where(eq(virtualAccounts.accountNumber, accountNumber));
     if (!rows[0]) return undefined;
+
+    /*
+     * Deliberately NOT filtered by `is_active`, and deliberately still answering when
+     * several rows match. This is the "is this number one of ours?" question, asked by
+     * the external-transfer guard, and its safety property must not depend on either.
+     * An account that is ours but deactivated is still ours, and disbursing to it
+     * through 9PSB as though it belonged to a stranger would be just as wrong as doing
+     * so for an active one. Returning nothing here would make that guard fail OPEN.
+     *
+     * Ambiguity is logged rather than acted on, because for this caller any match is a
+     * sufficient answer. The question "WHOSE is it?" has the opposite failure mode and
+     * is answered by `resolveAccountOwner` below — do not use this method for that.
+     */
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS: account number ${accountNumber} is held by ${rows.length} ` +
+        `rows (users ${rows.map((r) => r.userId).join(", ")}). Safe for the internal-account ` +
+        "guard, NOT safe for attribution. Retire the stale rows — see " +
+        "scripts/audit-virtual-accounts.ts.",
+      );
+    }
+
     const { va, userId, firstName, lastName, email } = rows[0];
     return { ...va, user: { id: userId, firstName, lastName, email } };
+  }
+
+  /**
+   * Whose account is this — answered only when there is exactly one honest answer.
+   *
+   * Separate from `getVirtualAccountByNumber` because the two questions fail in
+   * opposite directions. That one asks "is this one of ours?" and must answer yes
+   * whenever it might be. This one decides which customer receives money, and must
+   * refuse rather than guess.
+   *
+   * The guessing was real: attribution used to take the first row of however many
+   * matched. `account_number` has no unique constraint — only `account_reference`
+   * does — and the previous provider issued *collection* accounts, shared across
+   * customers by design and distinguished by a transaction reference, which is why the
+   * old DTO carried a `banks[]` array. Those rows outlived the provider's removal, so
+   * two live customers genuinely held the same number, and both were shown it.
+   *
+   * Refusing means an inbound credit waits for manual reconciliation. That is
+   * recoverable. Crediting the wrong wallet means clawing money back from a customer
+   * who did nothing wrong, which frequently is not.
+   */
+  async resolveAccountOwner(accountNumber: string): Promise<string | null> {
+    return (await this.describeAccountOwner(accountNumber)).userId;
+  }
+
+  /**
+   * The same refusal as `resolveAccountOwner`, but it also says WHY it refused.
+   *
+   * Both callers need the identity; only one needs the reason, and it needs it badly.
+   * When an inbound credit cannot be attributed it goes into the suspense account, and
+   * "no active account holds this number" and "several active accounts hold it" send an
+   * operator to completely different places — the first is a payment to a number we do
+   * not recognise at all (wrong digits, a closed account, a number from another
+   * platform), the second is a duplicate that a human has to adjudicate between. Writing
+   * one row that just says "unattributable" for both, which is what happened before,
+   * makes that first triage step guesswork.
+   *
+   * `resolveAccountOwner` stays as the one-line answer because most callers only get to
+   * make a yes/no decision with it, and giving them a shape they must destructure would
+   * invite somebody to read `.userId` off a refusal without checking it.
+   */
+  async describeAccountOwner(accountNumber: string): Promise<{
+    userId: string | null;
+    /** How many active current-provider rows hold this number, capped at 2. */
+    matchedRows: number;
+    /** True when the number resolves to more than one customer. */
+    ambiguous: boolean;
+  }> {
+    const rows = await db
+      .select({ userId: virtualAccounts.userId })
+      .from(virtualAccounts)
+      .where(
+        and(
+          eq(virtualAccounts.accountNumber, accountNumber),
+          eq(virtualAccounts.isActive, true),
+          /*
+           * Attribution is scoped to the current provider too.
+           *
+           * A legacy Monnify collection account was shared across customers by design,
+           * so it can never identify one person. Money arriving against such a number
+           * must go to manual reconciliation, not to whichever customer happens to
+           * still carry the row.
+           */
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      )
+      // Two is all it takes to know the answer is unsafe.
+      .limit(2);
+
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS OWNER for ${accountNumber} — more than one active row. ` +
+        "Refusing to attribute. Retire the stale rows with scripts/audit-virtual-accounts.ts.",
+      );
+      return { userId: null, matchedRows: rows.length, ambiguous: true };
+    }
+    return { userId: rows[0]?.userId ?? null, matchedRows: rows.length, ambiguous: false };
   }
 
   async createVirtualAccount(params: {
@@ -491,20 +671,219 @@ export class DatabaseStorage implements IStorage {
     bankCode?: string;
     allAccounts?: string;
     contractCode?: string;
+    /**
+     * The integration that opened this account. REQUIRED — there is no default here.
+     *
+     * The column defaults to `"legacy"` so that a row inserted by some other path
+     * cannot masquerade as approved, but at this seam the caller must say. An account
+     * whose provider is unknown is not servable, and silently creating one would
+     * present the customer with an account number that this platform then refuses to
+     * show them.
+     */
+    provider: typeof VIRTUAL_ACCOUNT_PROVIDER_PSB;
   }): Promise<VirtualAccount> {
-    const [va] = await db.insert(virtualAccounts).values({
-      userId: params.userId,
-      accountReference: params.accountReference,
-      accountName: params.accountName,
-      accountNumber: params.accountNumber,
-      bankName: params.bankName,
-      bankCode: params.bankCode,
-      allAccounts: params.allAccounts,
-      contractCode: params.contractCode,
-      currencyCode: "NGN",
-      isActive: true,
-    }).returning();
-    return va;
+    /*
+     * The insert runs inside a transaction, and the two unique indexes on
+     * `virtual_accounts` are what actually enforce "one active number, one owner".
+     *
+     * This used to be a bare `db.insert`. Two things were wrong with that.
+     *
+     * The transaction: on a constraint violation the statement aborted alone, leaving
+     * the caller mid-way through provisioning with no defined boundary — and the caller
+     * goes on to write `users.wallet_account_reference`. A partially applied
+     * provisioning is the worst of the three possible outcomes, because the user row
+     * then claims an account that does not exist.
+     *
+     * The classification: without one, ANY unique violation looked identical. Two
+     * concurrent taps by the same customer (benign — they already have an account) was
+     * indistinguishable from the provider handing us a NUBAN another customer already
+     * holds (a serious fault). Guessing "already provisioned" in the second case would
+     * have attached somebody else's account number to this customer, which is exactly
+     * the incident.
+     *
+     * Note what is NOT here: no `SELECT … WHERE account_number = …` before the insert.
+     * A read-then-write cannot be safe — two provisionings racing on one number both
+     * read "free" and both insert — and having one would suggest the check was doing the
+     * work. The index does the work. This code only interprets its answer.
+     */
+    try {
+      return await db.transaction(async (tx) => {
+        const [va] = await tx.insert(virtualAccounts).values({
+          userId: params.userId,
+          accountReference: params.accountReference,
+          accountName: params.accountName,
+          accountNumber: params.accountNumber,
+          bankName: params.bankName,
+          bankCode: params.bankCode,
+          provider: params.provider,
+          allAccounts: params.allAccounts,
+          contractCode: params.contractCode,
+          currencyCode: "NGN",
+          isActive: true,
+        }).returning();
+        return va;
+      });
+    } catch (err) {
+      const kind = classifyVirtualAccountConflict(err);
+      // Not a uniqueness failure — a dropped connection, a missing column, a bug.
+      // Must propagate untouched rather than be reported as a customer-facing conflict.
+      if (!kind) throw err;
+
+      if (kind === "account_number_taken" || kind === "unknown_constraint") {
+        console.error(
+          `[VirtualAccount] ⛔ REFUSED to attach account ${params.accountNumber} to user ` +
+          `${params.userId}: the database rejected it (${kind}). No account was created and ` +
+          "the existing account number has NOT been reassigned.",
+        );
+        throw new VirtualAccountConflictError({
+          kind,
+          accountNumber: params.accountNumber,
+          userId: params.userId,
+        });
+      }
+
+      /*
+       * The customer already has an active account — another attempt for the SAME person
+       * committed first. Return that account rather than raising: from the customer's
+       * point of view provisioning succeeded, which it did.
+       *
+       * Read after the failed insert, not before it, so there is no window: the row is
+       * known to exist because the index just said so. If it somehow cannot be read back
+       * (retired between the two statements, or the winning row belongs to a retired
+       * provider and is therefore not servable) we surface the conflict rather than
+       * inventing a result.
+       */
+      const existing = await this.getVirtualAccount(params.userId);
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${params.userId} already had an active account ` +
+          `(${existing.accountNumber}); a concurrent provisioning attempt won. Returning theirs ` +
+          `and discarding ${params.accountNumber}.`,
+        );
+        return existing;
+      }
+      throw new VirtualAccountConflictError({
+        kind,
+        accountNumber: params.accountNumber,
+        userId: params.userId,
+      });
+    }
+  }
+
+  /**
+   * Record real money that arrived and cannot be attributed to exactly one customer.
+   *
+   * This is the replacement for dropping it. The previous behaviour was to mark the
+   * webhook row `failed` with the reason "unattributable" and return, which left a
+   * customer's deposit with no owner, no list it appeared on, and nobody informed.
+   *
+   * Returns whether this was the FIRST time the credit was quarantined. The caller
+   * alerts only on the first, because a failed webhook deliberately releases its mutex
+   * so the provider keeps retrying — so the same stuck credit arrives again and again,
+   * and paging on every redelivery would train whoever is on call to ignore it.
+   */
+  async quarantineInboundCredit(params: {
+    provider: string;
+    providerRef: string;
+    eventKind?: string;
+    /** The PROVIDER-CONFIRMED amount. Never the webhook-stated one. */
+    amount: number;
+    accountNumber?: string | null;
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    senderName?: string | null;
+    senderAccountNumber?: string | null;
+    senderBank?: string | null;
+  }): Promise<{ id: number; firstTime: boolean }> {
+    /*
+     * Insert-or-touch against the total unique index on (provider, provider_ref).
+     *
+     * `onConflictDoUpdate` rather than a select-then-insert because redeliveries of the
+     * same credit can be concurrent, and because the conflict target is the same index
+     * that guarantees one row per stuck credit — so this cannot create a second row for
+     * an operator to credit twice.
+     *
+     * The update touches only `attempts` and `last_seen_at`. It must NOT overwrite the
+     * amount, the reason, or anything else: if a row has already been resolved, the
+     * resolution note and the figure it was resolved against are the record of what a
+     * human decided, and a provider retry has no business editing that.
+     */
+    const [row] = await db
+      .insert(inboundCreditQuarantine)
+      .values({
+        provider: params.provider,
+        providerRef: params.providerRef,
+        eventKind: params.eventKind,
+        amount: params.amount.toFixed(2),
+        accountNumber: params.accountNumber ?? null,
+        reason: params.reason,
+        senderName: params.senderName ?? null,
+        senderAccountNumber: params.senderAccountNumber ?? null,
+        senderBank: params.senderBank ?? null,
+        status: QUARANTINE_STATUS_OPEN,
+      })
+      .onConflictDoUpdate({
+        target: [inboundCreditQuarantine.provider, inboundCreditQuarantine.providerRef],
+        set: {
+          attempts: sql`${inboundCreditQuarantine.attempts} + 1`,
+          lastSeenAt: new Date(),
+        },
+      })
+      .returning({ id: inboundCreditQuarantine.id, attempts: inboundCreditQuarantine.attempts });
+
+    return { id: row.id, firstTime: row.attempts === 1 };
+  }
+
+  /**
+   * The operator's queue: credits still waiting on a human, oldest first.
+   *
+   * Oldest first because age is the thing that matters — the longest-held deposit is
+   * the customer who has been waiting longest to be told where their money is.
+   */
+  async listQuarantinedCredits(opts: { status?: string; limit?: number } = {}): Promise<InboundCreditQuarantine[]> {
+    return db
+      .select()
+      .from(inboundCreditQuarantine)
+      .where(eq(inboundCreditQuarantine.status, opts.status ?? QUARANTINE_STATUS_OPEN))
+      .orderBy(inboundCreditQuarantine.createdAt)
+      .limit(Math.min(opts.limit ?? 100, 500));
+  }
+
+  /**
+   * Close a quarantined credit, recording who decided and what they decided.
+   *
+   * Deliberately does NOT move money. Crediting a customer goes through
+   * `creditWallet` like every other credit, so that it is a real transaction with the
+   * real idempotency marker behind it; this method records the decision afterwards.
+   * Combining the two would create a second, weaker credit path — and a second credit
+   * path is how money gets paid twice.
+   *
+   * Only an `open` row can be closed. The guard is in the WHERE clause rather than a
+   * prior read, so two administrators clicking at the same moment cannot both succeed.
+   */
+  async resolveQuarantinedCredit(params: {
+    id: number;
+    status: "resolved" | "returned" | "rejected";
+    resolvedBy: string;
+    resolutionNote: string;
+    creditedUserId?: string | null;
+  }): Promise<InboundCreditQuarantine | undefined> {
+    const [row] = await db
+      .update(inboundCreditQuarantine)
+      .set({
+        status: params.status,
+        resolutionNote: params.resolutionNote,
+        resolvedBy: params.resolvedBy,
+        creditedUserId: params.creditedUserId ?? null,
+        resolvedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(inboundCreditQuarantine.id, params.id),
+          eq(inboundCreditQuarantine.status, QUARANTINE_STATUS_OPEN),
+        ),
+      )
+      .returning();
+    return row;
   }
 
   // ── Bank Transfers ─────────────────────────────────────────────────────────

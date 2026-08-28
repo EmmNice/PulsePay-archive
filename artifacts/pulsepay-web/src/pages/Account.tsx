@@ -69,14 +69,22 @@ export default function Account() {
               />
             </div>
           </div>
-          {(user as any)?.accountNumber && (
-            <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
-              <span className="text-label text-muted-foreground">Account number</span>
-              <span className="text-body-strong tabular-nums text-foreground" data-testid="text-account-number">
-                {(user as any).accountNumber}
-              </span>
-            </div>
-          )}
+          {/*
+            REMOVED: an account-number row reading `(user as any)?.accountNumber`.
+
+            `users` has no `account_number` column and the auth payload has never carried
+            one, so this rendered nothing — but the `as any` cast meant it typechecked,
+            and whatever the auth response happened to contain under that name would have
+            been printed to the customer as their account number.
+
+            It is the same defect that was removed from five mobile screens (see
+            pulsepay-mobile/hooks/useAccountNumber.ts). The account number belongs to the
+            `virtual_accounts` record and reaches the UI through
+            `GET /api/virtual-account` only — which is provider-scoped server-side, so a
+            retired provider's account cannot appear. `AccountState` on the dashboard is
+            the component that renders it, with the copy affordance and the
+            provisioning states.
+          */}
           {kycTier < 3 && (
             <Link href="/kyc">
               <Button variant="outline" size="sm" block className="mt-4">
