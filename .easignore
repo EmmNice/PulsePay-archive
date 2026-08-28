@@ -1,0 +1,122 @@
+# What NOT to upload to EAS Build.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# READ THIS BEFORE EDITING
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# `.easignore` REPLACES `.gitignore` for the build archive — it does not add to it.
+# The moment this file exists, every rule in `.gitignore` stops applying unless it is
+# also written here.
+#
+# That makes an incomplete version of this file actively dangerous rather than merely
+# suboptimal. Omit `uploads/` and the archive carries customers' KYC identity documents
+# — passports, driver's licences, utility bills — to a third-party build server. Omit
+# `.env` and it carries live 9PSB, Allawee, Flutterwave, Resend and AWS credentials plus
+# SESSION_SECRET and KYC_ENCRYPTION_KEY, the last of which retroactively decrypts every
+# stored identity document.
+#
+# So everything below the first heading is a faithful copy of `.gitignore`, and the only
+# additions are under "EAS-specific" at the bottom. If you add a rule to `.gitignore`,
+# add it here too.
+#
+# ── Why this file exists at all ───────────────────────────────────────────────
+#
+# EAS reported the project archive at 392 MB. 217 MB of that is tracked files, and
+# ~150 MB is nine marketing videos in `attached_assets/generated_videos/` which the
+# Android app does not reference — verified by grep across the mobile source. They were
+# being compressed and uploaded on every single build.
+#
+# On the free plan that matters beyond the wait: builds have shorter timeouts, so
+# minutes spent shipping promotional MP4s to a build server are minutes not spent
+# compiling.
+
+
+# ─── Copied verbatim from .gitignore ─────────────────────────────────────────
+
+# compiled output
+dist
+tmp
+out-tsc
+*.tsbuildinfo
+.expo
+.expo-shared
+
+# dependencies
+node_modules
+
+# IDEs and editors
+/.idea
+.project
+.classpath
+.c9/
+*.launch
+.settings/
+*.sublime-workspace
+
+# IDE - VSCode
+.vscode/*
+
+# misc
+/.sass-cache
+/connect.lock
+/coverage
+/libpeerconnection.log
+npm-debug.log
+yarn-error.log
+testem.log
+/typings
+
+# System Files
+.DS_Store
+Thumbs.db
+
+.cursor/rules/nx-rules.mdc
+.github/instructions/nx.instructions.md
+
+# Local tool caches
+.cache/
+.local/
+
+# Pre-monorepo source tree.
+.migration-backup/
+
+# Local document storage — customers' KYC identity documents in development.
+# NEVER upload these.
+uploads/
+
+# Environment files. Live provider credentials, SESSION_SECRET, KYC_ENCRYPTION_KEY.
+.env
+.env.*
+*.env
+
+# Private keys and certificates.
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa
+id_ed25519
+
+# Provider credential dumps.
+service-account*.json
+gcp-credentials*.json
+aws-credentials*
+.db-transfer/
+
+
+# ─── EAS-specific: things the ANDROID BUILD does not need ────────────────────
+
+# Marketing videos and audio, ~150 MB. Nothing in artifacts/pulsepay-mobile
+# references `attached_assets` — only the API server and the web app do, and neither is
+# built here. This is the single biggest saving available.
+attached_assets/
+
+# Git history, 259 MB. The build works from the archive, never from the repository.
+.git/
+
+# Documentation and the agent notebook. No build step reads them.
+docs/
+.agents/
+
+# The static mockup sandbox — a separate artifact, not a dependency of the app.
+artifacts/mockup-sandbox/
