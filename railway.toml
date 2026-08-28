@@ -4,10 +4,25 @@ builder = "nixpacks"
 #   1. api-server (esbuild → dist/)  — cleans dist/ first, so must run before frontend copy
 #   2. pulsepay-web (vite → artifacts/pulsepay-web/dist/public/)
 #   3. copy frontend output into dist/public/ so Express serveStatic() finds it
+# APP_TARGET=customer is pinned deliberately, not omitted.
+#
+# This Railway service serves pulsepay.com.ng — the CUSTOMER app — and APP_TARGET is
+# what selects the customer entry point. The customer and admin consoles are separate
+# builds from separate entry points (src/CustomerApp.tsx and src/AdminApp.tsx), so this
+# build contains no admin code at all.
+#
+# It used to be a runtime flag, VITE_ADMIN_PORTAL, that lived only in a hosting
+# dashboard, where it had been set to `true` — so the customer domain presented the
+# internal admin login to every visitor. Assigning the target inline overrides any
+# dashboard variable, and the build now rejects an unset or unrecognised value outright,
+# because "unset" silently meaning "customer app" is how the ADMIN deployment came to
+# build and serve the customer landing page.
+#
+# See docs/deployments.md and docs/incident-2026-08-16-portal-swap.md.
 buildCommand = """
 pnpm install && \
 pnpm --filter @workspace/api-server run build && \
-BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
+APP_TARGET=customer BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build && \
 cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 """
 

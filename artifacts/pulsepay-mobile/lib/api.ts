@@ -1,5 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import { secureStore } from '@/lib/secureStorage';
+import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
+import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 
 export const API_BASE =
   process.env.EXPO_PUBLIC_API_URL || 'https://pulsepay.com.ng';
@@ -7,49 +10,90 @@ export const API_BASE =
 const COOKIE_KEY = 'pulsepay_session';
 const DEVICE_ID_KEY = 'pulsepay_device_id';
 
-// ---------------------------------------------------------------------------
-// Platform-aware storage (SecureStore on native, AsyncStorage on web)
-// ---------------------------------------------------------------------------
+/**
+ * The session cookie and device id are credentials, so they go through
+ * `secureStore`, which refuses to fall back to AsyncStorage on native. On web
+ * there is no keychain, so AsyncStorage is the only option available.
+ */
 const storage = {
   async get(key: string): Promise<string | null> {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.getItem(key);
-    }
-    const SecureStore = await import('expo-secure-store');
-    return SecureStore.getItemAsync(key);
+    if (Platform.OS === 'web') return AsyncStorage.getItem(key);
+    return secureStore.get(key);
   },
   async set(key: string, value: string): Promise<void> {
     if (Platform.OS === 'web') {
       await AsyncStorage.setItem(key, value);
       return;
     }
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.setItemAsync(key, value);
+    await secureStore.set(key, value);
   },
   async remove(key: string): Promise<void> {
     if (Platform.OS === 'web') {
       await AsyncStorage.removeItem(key);
       return;
     }
-    const SecureStore = await import('expo-secure-store');
-    await SecureStore.deleteItemAsync(key);
+    await secureStore.remove(key);
   },
 };
 
+/**
+ * Cached device id.
+ *
+ * `apiFetch` sends the device id on EVERY request, and without this that is a
+ * secure-store read per request — on Android a JNI hop into the Keystore, on a
+ * screen that fires five calls on mount. The value never changes for the life of
+ * the install, so reading it once is correct rather than merely faster. The
+ * promise itself is cached, not the resolved string, so concurrent first calls
+ * cannot both generate an id and race to write different ones.
+ */
+let deviceIdPromise: Promise<string> | null = null;
+
 export async function getOrCreateDeviceId(): Promise<string> {
-  const stored = await storage.get(DEVICE_ID_KEY);
-  if (stored) return stored;
-  const id =
-    Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
-  await storage.set(DEVICE_ID_KEY, id);
-  return id;
+  if (deviceIdPromise) return deviceIdPromise;
+  deviceIdPromise = (async () => {
+    const stored = await storage.get(DEVICE_ID_KEY);
+    if (stored) return stored;
+    const id =
+      Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+    await storage.set(DEVICE_ID_KEY, id);
+    return id;
+  })().catch((err) => {
+    // Never cache a failure: a transient keystore error must not permanently
+    // strip the device id off every subsequent request.
+    deviceIdPromise = null;
+    throw err;
+  });
+  return deviceIdPromise;
 }
 
+/*
+ * In-memory copy of the session cookie.
+ *
+ * `apiFetch` reads the session on EVERY request. On native `storage.get` is a
+ * Keystore read — a JNI hop — so a screen that fires five queries on mount paid
+ * five serial Keystore reads before any of them left the device. The device id
+ * (below) was cached for exactly this reason; the session, read far more often,
+ * was not. This closes that gap.
+ *
+ * `undefined` = not yet loaded from storage; `null` = loaded and absent. The
+ * cache is kept authoritative by the only two things that change the stored
+ * cookie: `persistCookieFromResponse` (a Set-Cookie on any response) and
+ * `clearSession` (sign-out). Both update it below, so a read never returns a
+ * value the storage layer would contradict.
+ */
+let sessionCache: string | null | undefined = undefined;
+
 export async function getStoredSession(): Promise<string | null> {
-  return storage.get(COOKIE_KEY);
+  if (sessionCache !== undefined) return sessionCache;
+  const stored = await storage.get(COOKIE_KEY);
+  // A value written by a build that used a name the server no longer accepts would
+  // look like a live session and authenticate nobody.
+  sessionCache = isKnownSessionCookie(stored) ? stored : null;
+  return sessionCache;
 }
 
 export async function clearSession(): Promise<void> {
+  sessionCache = null;
   await storage.remove(COOKIE_KEY);
 }
 
@@ -57,77 +101,268 @@ async function persistCookieFromResponse(headers: Headers): Promise<void> {
   const setCookie =
     headers.get('set-cookie') || headers.get('Set-Cookie') || '';
   if (!setCookie) return;
-  const match = setCookie.match(/connect\.sid=([^;,\s]+)/);
-  if (match) {
-    await storage.set(COOKIE_KEY, `connect.sid=${match[1]}`);
+  /*
+   * The name is not `connect.sid`.
+   *
+   * This looked for the express-session default; the server renamed the customer
+   * session to `pulse_user_session` so that admin capability could move onto a
+   * separate, path-scoped cookie. The regex therefore stopped matching, nothing was
+   * ever written, and `apiFetch` below never sent a `Cookie` header — so the app
+   * depended entirely on the platform cookie jar, which does not reliably survive
+   * process death or an app update. That is the "it signs me out for no reason" bug.
+   *
+   * See lib/sessionCookie.ts, where the extraction is pure and tested.
+   */
+  const cookie = extractSessionCookie(setCookie);
+  if (cookie) {
+    sessionCache = cookie; // keep the in-memory copy authoritative
+    await storage.set(COOKIE_KEY, cookie);
   }
 }
 
+/**
+ * Carries the machine-readable `code` alongside the message.
+ *
+ * The previous version stored the parsed body in an untyped `data` field and
+ * exposed only `message`, so every caller that needed to branch on a code had to
+ * cast `data` back to a shape. That is not a cosmetic problem: the backend uses
+ * codes to distinguish outcomes whose messages are deliberately similar, and the
+ * most important of those is on the KYC OTP path. `OTP_INVALID` means "wrong
+ * digits, stay on this screen and let them retry", while `OTP_SESSION_EXPIRED`
+ * means "this session is dead, send them back to the start". Both originate from
+ * the same provider response code. A client that only reads the message cannot
+ * reliably tell them apart, and picking wrong in either direction is bad: either
+ * a customer loses a valid session on one typo, or they retype a code forever
+ * into a session that can never accept it.
+ */
 export class ApiError extends Error {
   status: number;
-  data: unknown;
-  constructor(message: string, status: number, data?: unknown) {
+  code?: string;
+  data: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    status: number,
+    data: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = typeof data.code === 'string' ? data.code : undefined;
     this.data = data;
   }
 }
 
+/**
+ * A per-operation key so a retried money request is not applied twice.
+ *
+ * The backend accepts 8–200 characters (`readIdempotencyKey` in the api-server)
+ * and falls back to fingerprinting the request when the header is absent. The
+ * fallback is a safety net for old clients, not something to rely on: it cannot
+ * tell a genuine second transfer of the same amount to the same person from a
+ * retry of the first one. Sending a real key removes that ambiguity, so we do.
+ */
+export function newIdempotencyKey(): string {
+  return `m-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 12)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+interface RequestOptions extends RequestInit {
+  /**
+   * Set on every request that moves money. Generate once per user intent and
+   * reuse it across retries of that same intent — regenerating per attempt
+   * defeats the point.
+   */
+  idempotencyKey?: string;
+}
+
 export async function apiFetch(
   path: string,
-  options: RequestInit = {},
+  options: RequestOptions = {},
 ): Promise<Response> {
+  const { idempotencyKey, ...init } = options;
   const session = await getStoredSession();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
-  if (session) headers['Cookie'] = session;
+  const provided = (init.headers as Record<string, string>) ?? {};
+  const isFormData =
+    typeof FormData !== 'undefined' && init.body instanceof FormData;
 
-  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const headers: Record<string, string> = { ...provided };
+
+  // Let the platform set the multipart boundary. Declaring the content type by
+  // hand omits it, and the server then rejects the body as malformed.
+  if (!isFormData && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (session) headers['Cookie'] = session;
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
+  /*
+   * The device id, on every request.
+   *
+   * Added for biometric payment authorisation: a grant minted after Face ID is
+   * bound to the handset that authorised it, and the server re-checks that binding
+   * when the grant is spent (`consumeBiometricAuthorization` in the api-server's
+   * pinGate.ts). Without the header there the check has nothing to compare and is
+   * skipped, so sending it is what makes the binding real rather than documented.
+   *
+   * Sent globally rather than only on money-out calls, because the alternative is
+   * remembering to add it at each new payment endpoint — and the one that gets
+   * forgotten silently loses the binding instead of failing.
+   *
+   * Best-effort: if the id cannot be read, the request still goes. A device id is
+   * not a credential — it identifies hardware and is not secret — so a missing one
+   * must never be the reason a customer cannot see their balance.
+   */
+  /*
+   * Say which client this is.
+   *
+   * The server gives a session on a handset a longer idle window than one in a
+   * browser, because on a handset the lock is enforced by the OS and the session
+   * cookie lives in the Keychain/Keystore — see `clientKindFromHeaders` and
+   * `DEVICE_BOUND_INACTIVITY_MS` in the api-server's security.ts. Without this header
+   * the app is indistinguishable from a browser and gets the 24-hour window, which is
+   * what made customers sign in again every day.
+   *
+   * The server records it once, on the session's first authenticated request, and
+   * ignores it afterwards, so it cannot be used to extend a session later.
+   */
+  if (!headers['X-Pulse-Client']) {
+    headers['X-Pulse-Client'] = `mobile-${Platform.OS}`;
+  }
+
+  if (!headers['X-Device-Id']) {
+    try {
+      headers['X-Device-Id'] = await getOrCreateDeviceId();
+    } catch {
+      /* not fatal — see above */
+    }
+  }
+
+  /*
+   * HMAC-sign the request, for the small set of money-moving endpoints
+   * `computeSignatureHeaders` recognises (transfers, card fund/withdraw, vault
+   * deposit/withdraw). See lib/requestSigning.ts.
+   *
+   * Only a plain-string JSON body is signed — `init.body` is a FormData for the
+   * one multipart upload this client makes (`api.upload`, for KYC documents),
+   * which is never one of the signed paths, so `typeof body === 'string'`
+   * correctly excludes it without needing to check the path twice.
+   *
+   * Best-effort: a missing secret (unenrolled install) or a hashing failure
+   * both mean the request goes out unsigned, which is the server's accepted
+   * fail-open state for an account with no secret — never a reason to block a
+   * customer's own transfer.
+   */
+  try {
+    const secret = await getStoredSigningSecret();
+    if (secret) {
+      const bodyText = typeof init.body === 'string' ? init.body : undefined;
+      const sigHeaders = computeSignatureHeaders(init.method ?? 'GET', path, bodyText, secret);
+      if (sigHeaders) Object.assign(headers, sigHeaders);
+    }
+  } catch {
+    /* not fatal — see above */
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   await persistCookieFromResponse(response.headers);
   return response;
 }
 
-async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await apiFetch(path, options);
-  if (!response.ok) {
-    let data: Record<string, string> = {};
-    try {
-      data = await response.json();
-    } catch {}
-    throw new ApiError(
-      data?.message || data?.error || `Request failed (${response.status})`,
-      response.status,
-      data,
-    );
+async function readBody(response: Response): Promise<Record<string, unknown>> {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    // A proxy or gateway error page rather than our API. Keep it out of the UI.
+    return {};
   }
-  return response.json() as Promise<T>;
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const response = await apiFetch(path, options);
+  const body = await readBody(response);
+
+  if (!response.ok) {
+    const message =
+      (typeof body.message === 'string' && body.message) ||
+      (typeof body.error === 'string' && body.error) ||
+      `Request failed (${response.status})`;
+    throw new ApiError(message, response.status, body);
+  }
+
+  return body as T;
 }
 
 export const api = {
   get: <T>(path: string) => apiRequest<T>(path),
-  post: <T>(path: string, body?: unknown) =>
+  post: <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string }) =>
     apiRequest<T>(path, {
       method: 'POST',
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      idempotencyKey: opts?.idempotencyKey,
     }),
-  patch: <T>(path: string, body?: unknown) =>
+  patch: <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string }) =>
     apiRequest<T>(path, {
       method: 'PATCH',
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      idempotencyKey: opts?.idempotencyKey,
     }),
-  delete: <T>(path: string) => apiRequest<T>(path, { method: 'DELETE' }),
+  /**
+   * DELETE, optionally with a body.
+   *
+   * A body on DELETE is unusual but the server expects one for
+   * `/api/push/expo-token`, where the thing being deleted is identified by a token
+   * rather than by a path segment — and a push token in a URL would end up in access
+   * logs and proxy history.
+   */
+  delete: <T>(path: string, body?: unknown) =>
+    apiRequest<T>(path, {
+      method: 'DELETE',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+
+  /**
+   * Multipart upload, used for the KYC proof-of-address document.
+   *
+   * React Native's FormData takes `{ uri, name, type }` in place of a Blob and
+   * streams the file off disk, so a 5 MB document never has to be held in JS
+   * memory as base64.
+   */
+  upload: <T>(
+    path: string,
+    field: string,
+    file: { uri: string; name: string; type: string },
+    extra?: Record<string, string>,
+  ) => {
+    const form = new FormData();
+    // The RN FormData signature genuinely differs from the DOM one here.
+    form.append(field, file as unknown as Blob);
+    for (const [key, value] of Object.entries(extra ?? {})) {
+      form.append(key, value);
+    }
+    return apiRequest<T>(path, { method: 'POST', body: form });
+  },
 };
 
-/** Format kobo or naira amount as ₦ string */
-export function formatNaira(amount: number): string {
-  return `₦${amount.toLocaleString('en-NG', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
+/*
+ * Money formatting lives in `./formatMoney`, which imports nothing.
+ *
+ * Re-exported here so that every existing `import { formatNaira } from '@/lib/api'`
+ * keeps working — there are dozens, and rewriting them all would be a large diff
+ * across every screen for no behavioural gain.
+ *
+ * It was MOVED because this module imports `react-native`, whose `index.js` uses
+ * Flow's `import typeof` syntax and cannot be parsed by vitest. Nothing in this file
+ * is reachable from a test, which is exactly how a formatter that silently ignored
+ * its own options shipped and stayed shipped. See the note in `formatMoney.ts`.
+ */
+export { formatNaira, parseAmount } from './formatMoney';
 
 /** Format date string as human-readable */
 export function formatDate(dateStr: string): string {

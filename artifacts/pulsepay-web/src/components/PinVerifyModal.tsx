@@ -1,9 +1,12 @@
 import { useState, useRef, useEffect } from "react";
+import { useLocation } from "wouter";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Lock, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { AccountLockedModal } from "./AccountLockedModal";
 import { cn } from "@/lib/utils";
+import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
+import type { WebauthnScope } from "@/lib/webauthn";
 
 interface PinVerifyModalProps {
   open: boolean;
@@ -16,6 +19,19 @@ interface PinVerifyModalProps {
   pinError?: string | null;
   lockedUntil?: string | null;
   isLocked?: boolean;
+  /**
+   * Which action this authorises, for passkey step-up. When set, a passkey
+   * assertion is attempted automatically before the PIN grid is usable — see
+   * `useWebauthnStepUp`. Omitted entirely means this modal behaves exactly as
+   * it did before this feature existed: PIN entry only.
+   */
+  webauthnScope?: WebauthnScope;
+  /**
+   * Called with the grant nonce on a successful passkey step-up, INSTEAD of
+   * `onVerified`. The caller sends this nonce as `webauthnAuthorization`
+   * alongside the same request it would otherwise send `pin` on.
+   */
+  onWebauthnAuthorized?: (nonce: string) => void;
 }
 
 function PinInput({
@@ -99,7 +115,10 @@ export function PinVerifyModal({
   pinError,
   lockedUntil,
   isLocked,
+  webauthnScope,
+  onWebauthnAuthorized,
 }: PinVerifyModalProps) {
+  const [, navigate] = useLocation();
   const [pin, setPin] = useState("");
   const [showLocked, setShowLocked] = useState(false);
 
@@ -119,8 +138,8 @@ export function PinVerifyModal({
   const getAttemptsWarning = () => {
     if (attemptsLeft === null || attemptsLeft === undefined) return null;
     if (attemptsLeft <= 0) return null;
-    if (attemptsLeft === 1) return "⚠️ 1 attempt remaining before your account is locked for 24 hours!";
-    if (attemptsLeft <= 2) return `⚠️ ${attemptsLeft} attempts remaining before account lockout.`;
+    if (attemptsLeft === 1) return "1 attempt remaining before your account is locked for 24 hours!";
+    if (attemptsLeft <= 2) return `${attemptsLeft} attempts remaining before account lockout.`;
     return null;
   };
 
@@ -131,7 +150,7 @@ export function PinVerifyModal({
       <Dialog open={open && !showLocked} onOpenChange={(v) => { if (!v) onClose(); }}>
         <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
           {/* Header */}
-          <div className="bg-gradient-to-br from-primary to-primary/80 px-6 pt-8 pb-10 text-primary-foreground text-center">
+          <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
             <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
               <Lock className="w-9 h-9" />
             </div>
@@ -146,6 +165,21 @@ export function PinVerifyModal({
           </div>
 
           <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
+            {/*
+              Passkey step-up. "unavailable" renders nothing (via
+              WebauthnStepUpChrome), so a customer who never registered a
+              passkey sees exactly the PIN grid this modal always had.
+            */}
+            {webauthnScope && (
+              <div className="-mb-1">
+                <WebauthnStepUpChrome
+                  scope={webauthnScope}
+                  enabled={open}
+                  onAuthorized={onWebauthnAuthorized ?? (() => {})}
+                />
+              </div>
+            )}
+
             <p className="text-center text-sm text-muted-foreground">
               Enter your 4-digit Transfer PIN to confirm
             </p>
@@ -162,10 +196,10 @@ export function PinVerifyModal({
             {attemptsWarning && (
               <div className={cn(
                 "flex items-start gap-2 rounded-xl px-3 py-2 border",
-                "bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800",
+                "bg-warning-surface border-warning/30",
               )}>
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <p className="text-sm text-amber-700 dark:text-amber-400">{attemptsWarning}</p>
+                <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+                <p className="text-sm text-warning">{attemptsWarning}</p>
               </div>
             )}
 
@@ -184,11 +218,25 @@ export function PinVerifyModal({
               </Button>
             </div>
 
+            {/*
+              SPA navigation, not a raw <a href>.
+              A plain anchor triggers a full page load, which tears down the
+              running app and remounts it. /support is a ProtectedRoute, so on the
+              fresh mount it renders before the auth query has resolved and bounces
+              the customer to the login screen — from the middle of a payment. The
+              modal is closed first so the customer is not left with a dialog open
+              behind the page they land on.
+            */}
             <p className="text-center text-xs text-muted-foreground">
               Forgot your PIN?{" "}
-              <a href="/support" className="text-primary hover:underline">
+              <button
+                type="button"
+                onClick={() => { onClose(); navigate("/support"); }}
+                className="text-primary hover:underline"
+                data-testid="link-pin-contact-support"
+              >
                 Contact support
-              </a>
+              </button>
             </p>
           </div>
         </DialogContent>

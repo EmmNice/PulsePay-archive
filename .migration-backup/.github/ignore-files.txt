@@ -1,5 +1,0 @@
-# Files that were created but had build issues
-# Keeping notifyUser fix inline in routes.ts instead
-server/email.ts - DELETED (had nodemailer import + syntax errors)
-server/cron-utils.ts - DELETED (unused wrapper)
-server/routes-cron-fixes.ts - DELETED (reference only, fixes integrated into routes.ts)

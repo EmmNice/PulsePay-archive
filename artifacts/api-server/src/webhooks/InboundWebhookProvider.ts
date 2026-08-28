@@ -59,7 +59,8 @@ export interface NormalizedInboundEvent {
 
   /**
    * The provider's own unique identifier for this notification. This is the
-   * idempotency key — it MUST be stable across retries (9PSB retries up to 5x).
+   * idempotency key — it MUST be stable across retries (9PSB retries up to 10x,
+   * WaaS v3.1 §9).
    */
   providerRef: string;
 
@@ -118,6 +119,24 @@ export interface InboundConfirmation {
    * Preferred over the webhook body's status, which is unverified input.
    */
   upgradeStatus?: string;
+  /**
+   * Who this credit belongs to, as established from the PROVIDER'S verified
+   * response rather than the webhook body.
+   *
+   * Card funding has no NUBAN to attribute against, so the owning user is carried
+   * in metadata we attached when creating the charge. That metadata was being read
+   * out of the unverified webhook payload, which meant a caller holding the static
+   * `verif-hash` value could point a genuinely-successful transaction at any user
+   * id they liked and have the money credited there. Reading it from the
+   * confirmation response closes that, because the provider is the one telling us
+   * whose charge it was.
+   */
+  beneficiaryUserId?: string | null;
+  /**
+   * The provider's own record of OUR reference for this transaction, so the
+   * handler can refuse a body that pairs one transaction's id with another's ref.
+   */
+  merchantRef?: string | null;
   raw?: unknown;
 }
 

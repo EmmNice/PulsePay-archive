@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-004",
+  "type": "fix",
+  "description": "Admin panel polish - improve internal sections that look prototype-ish. The admin panel has a dark sidebar (already done) but internal content sections need refinement: better card styling, proper spacing, consistent use of design tokens.",
+  "status": "completed",
+  "steps": [
+    "In artifacts/pulsepay-web/src/pages/Admin.tsx: Review the StatCard component - it already uses bg-card and border-border which is good. Ensure all tab content areas use consistent bg-admin-content, text-admin-content-foreground tokens for the dark admin theme.",
+    "Ensure the admin panel's content area uses rounded cards with proper shadow-e1 elevation, consistent padding (p-5 or p-6), and border-border/60 borders - matching the StatCard pattern throughout.",
+    "Check that tables in admin sections (users list, transactions list, support tickets) use proper alternating rows or at minimum clear borders between rows. Ensure text is readable with proper text-foreground usage.",
+    "Ensure the admin tab navigation is polished - active tab should have clear visual distinction (bg-sidebar-accent, text-sidebar-accent-foreground).",
+    "Run typecheck and web build to confirm no errors."
+  ],
+  "acceptance_criteria": [
+    "Admin panel content sections use consistent design tokens (admin-content, admin-muted, etc.)",
+    "Admin cards and tables look professional with proper spacing, borders, and elevation",
+    "All admin text is readable in both light and dark modes",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/pulsepay-web run build succeeds"
+  ],
+  "verification": [
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "Admin panel already had decent styling with bg-card/border-border/60 on most cards. Applied: (1) bg-admin-content and text-admin-content-foreground to the main content area and header bar for consistent dark admin theme, (2) shadow-e1 elevation to all major card containers across overview, security, revenue, pricing, disputes, notifications, and user detail sections, (3) standardized all tab section headings to text-lg font-bold text-foreground for visual consistency, (4) improved the audit log table with bg-admin-muted/50 header and divide-border/40 row separators, (5) fixed the PCI badge to be dark-mode friendly by removing CBN reference and adding dark:variants, (6) sidebar tab styling was already excellent and needed no changes."
+}

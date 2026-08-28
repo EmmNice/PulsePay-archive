@@ -190,7 +190,7 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
         {/* Header */}
-        <div className="bg-gradient-to-br from-primary to-primary/80 px-6 pt-8 pb-10 text-primary-foreground text-center">
+        <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
           <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <Shield className="w-9 h-9" />
           </div>
@@ -205,8 +205,8 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
         <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
           {step === "success" ? (
             <div className="flex flex-col items-center gap-4 py-2">
-              <div className="w-16 h-16 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center">
-                <CheckCircle2 className="w-9 h-9 text-green-600" />
+              <div className="w-16 h-16 bg-success-surface rounded-full flex items-center justify-center">
+                <CheckCircle2 className="w-9 h-9 text-success" />
               </div>
               <p className="text-center text-muted-foreground text-sm">
                 Your 4-digit Transfer PIN has been {hasPin ? "updated" : "created"} successfully. You'll need it to confirm all transfers and payments.

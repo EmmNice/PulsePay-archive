@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { Link, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -6,17 +7,23 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, API_BASE } from "@/lib/queryClient";
+import { apiRequest, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
+import { PinConfirmSheet } from "@/components/PinConfirmSheet";
+import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { format } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
 import {
   CreditCard, Plus, Loader2, Snowflake,
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
   History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
+  Archive, ArrowLeft, AlertCircle,
 } from "lucide-react";
+import { describePinWeakness } from "@workspace/pin-policy";
+import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
 interface VirtualCard {
   id: number;
@@ -33,7 +40,13 @@ interface VirtualCard {
   alertsEnabled: boolean;
   createdAt?: string;
   // Card security controls
-  cardPinHash?: string | null;
+  /**
+   * Whether a card PIN is set. Derived by `toSafeCard`, which deletes the hash.
+   *
+   * Was declared as `cardPinHash` — a field the server strips before responding —
+   * so every screen asking "does this card have a PIN?" was told no, permanently.
+   */
+  hasCardPin?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
@@ -43,7 +56,7 @@ interface VirtualCard {
 function CurrencyBadge({ currency }: { currency: string }) {
   const isUsd = currency === "USD";
   return (
-    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" : "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200"}`}>
+    <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${isUsd ? "bg-info-surface text-info" : "bg-muted text-muted-foreground"}`}>
       {currency}
     </span>
   );
@@ -51,13 +64,13 @@ function CurrencyBadge({ currency }: { currency: string }) {
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
-    active: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-    frozen: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
-    terminated: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
-    pending: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+    active: "bg-success-surface text-success",
+    frozen: "bg-muted text-muted-foreground",
+    terminated: "bg-destructive-surface text-destructive",
+    pending: "bg-pending-surface text-pending",
   };
   return (
-    <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
+    <span className={`text-micro font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
       {status}
     </span>
   );
@@ -85,41 +98,74 @@ function MastercardLogo({ size = 36 }: { size?: number }) {
   );
 }
 
-function EMVChip() {
+/**
+ * EMV chip — deepened for the premium redesign.
+ *
+ * The previous version was a single flat gradient with two contact lines. A
+ * physical chip catches light from more than one angle, so this adds a highlight
+ * stop on both ends of the sweep (light → mid → deep → light → mid), an inset
+ * shadow on both the light AND dark side (real metal has both), a third contact
+ * line, and a shadowed centre pad so it reads as a die seated in a socket rather
+ * than a flat rounded rectangle.
+ */
+function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
+  const isGold = variant === "gold";
+  const chipBg = isGold
+    ? "linear-gradient(150deg, #f0d78a 0%, #d9b654 22%, #c8970a 42%, #f5e47a 58%, #b8860b 78%, #e8c84a 100%)"
+    : "linear-gradient(150deg, #fafafa 0%, #dcdcdc 22%, #b8b8b8 42%, #f0f0f0 58%, #a8a8a8 78%, #e0e0e0 100%)";
+  const lineColor = isGold ? "rgba(0,0,0,0.28)" : "rgba(0,0,0,0.28)";
+  const padBg = "rgba(0,0,0,0.12)";
+
   return (
     <div
-      className="relative rounded-[4px] overflow-hidden"
+      className="relative rounded-[7px] overflow-hidden"
       style={{
-        width: 42,
-        height: 32,
-        background: "linear-gradient(135deg, #d4af37 0%, #f5e47a 30%, #c8970a 55%, #e8c84a 75%, #b8860b 100%)",
-        boxShadow: "inset 0 1px 2px rgba(255,255,255,0.4), 0 1px 3px rgba(0,0,0,0.5)",
+        width: 48,
+        height: 37,
+        background: chipBg,
+        boxShadow:
+          "inset 0 1px 2px rgba(255,255,255,0.55), inset 0 -1px 2px rgba(0,0,0,0.25), 0 2px 4px rgba(0,0,0,0.5)",
       }}
     >
-      {/* Horizontal lines */}
-      <div className="absolute inset-0 flex flex-col justify-around py-[5px] px-[6px]">
-        {[0,1,2].map(i => (
-          <div key={i} className="w-full h-px bg-[#a07010]/50" />
+      {/* Horizontal contact lines */}
+      <div className="absolute inset-0 flex flex-col justify-around py-[6px] px-[8px]">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="w-full h-px" style={{ backgroundColor: lineColor }} />
         ))}
       </div>
       {/* Vertical divider */}
-      <div className="absolute inset-y-0 left-1/2 w-px bg-[#a07010]/50" />
-      {/* Center contact pad */}
       <div
         className="absolute"
-        style={{
-          top: "25%", left: "28%", right: "28%", bottom: "25%",
-          background: "linear-gradient(135deg, #e8c84a, #c8970a)",
-          borderRadius: 2,
-          border: "0.5px solid rgba(160,112,16,0.4)",
-        }}
+        style={{ top: "15%", bottom: "15%", left: "50%", width: 1, backgroundColor: lineColor }}
+      />
+      {/* Center contact pad, shadowed rather than a flat fill — reads as recessed */}
+      <div
+        className="absolute rounded-[2px]"
+        style={{ top: "26%", left: "30%", right: "30%", bottom: "26%", background: padBg }}
       />
     </div>
   );
 }
 
-function NetworkLogo({ cardType: _ }: { cardType: string }) {
-  return <MastercardLogo size={30} />;
+/**
+ * Card network mark.
+ *
+ * This previously ignored `cardType` entirely and stamped Mastercard on every
+ * card — including Verve NGN cards. Network branding is factual information about
+ * the instrument, so it must follow what the issuer actually returned. Unknown
+ * networks render the provider's own string rather than a guessed logo.
+ */
+function NetworkLogo({ cardType }: { cardType: string }) {
+  const network = (cardType || "").trim().toUpperCase();
+  if (network === "MASTERCARD") return <MastercardLogo size={30} />;
+  return (
+    <span
+      className="text-white/85 font-bold tracking-[0.1em]"
+      style={{ fontSize: 10, textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+    >
+      {network || "CARD"}
+    </span>
+  );
 }
 
 function CardVisual({ card, showDetails, revealedCard }: {
@@ -136,74 +182,179 @@ function CardVisual({ card, showDetails, revealedCard }: {
     ? revealedCard.fullCardNumber
     : showDetails && card.maskedNumber
     ? card.maskedNumber
-    : "•••• •••• •••• ••••";
+    : "\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022";
   const expiry = showDetails && card.expiryMonth && card.expiryYear
     ? `${card.expiryMonth}/${card.expiryYear}` : "MM/YY";
-  const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "•••";
+  const cvvDisplay = showDetails && revealedCard?.cvv ? revealedCard.cvv : "\u2022\u2022\u2022";
 
-  // USD = royal-blue premium (PulsePay signature), NGN = premium obsidian black
-  const activeBg = isUsd
-    ? "linear-gradient(145deg, #0a1c47 0%, #133a86 22%, #0b1f4d 48%, #1c47a0 74%, #060f2e 100%)"
-    : "linear-gradient(145deg, #1c1c1e 0%, #2b2b2f 22%, #101012 48%, #29292d 74%, #050506 100%)";
+  /*
+   * CARD ARTWORK — "premium physical card" redesign.
+   *
+   * Previous version: a shallow single-direction gradient at low contrast, a thin
+   * sheen, and a flat EMV chip — closer to a UI card component than a bank card.
+   * The customer's own reference (a black card and a red card, both with a
+   * genuine metal-and-light read) is the bar this now aims for.
+   *
+   * There are two colourways, GRAPHITE (brushed graphite black) and CORAL
+   * (deep coral-to-espresso). Which currency gets which is deliberately a
+   * separate decision from the colourway definitions themselves — see
+   * `coralTheme` below — because 9PSB is expected to add a PHYSICAL card in
+   * future, and NGN/USD may need to swap palettes again (as they already have
+   * once) without touching the actual gradient art.
+   *
+   * GRAPHITE = a near-black gradient with a highlight at the top-left as if lit
+   *       from one source, a repeating diagonal hairline texture standing in
+   *       for a brushed-metal finish, and the brand coral held to a quiet
+   *       ember at the bottom-left fold and along the right edge — visible,
+   *       not decorative.
+   * CORAL = the brand colour taken all the way to a dark espresso corner
+   *       rather than staying one flat hue, so it reads as a lacquered or
+   *       anodised surface rather than a solid fill. This is the stronger,
+   *       "premium" colourway.
+   *
+   * Three light layers per card rather than one: a diagonal sheen (mix-blend
+   * screen, so it lightens rather than muddies), a corner-to-corner accent
+   * wedge, and a bottom-left glow. Frozen and terminated states still desaturate
+   * to the previous flatter treatment rather than gaining this depth, so a
+   * disabled card visibly recedes instead of competing with an active one.
+   */
+  const coralBg =
+    "radial-gradient(circle at 85% 92%, rgba(0,0,0,0.28), transparent 45%), " +
+    "linear-gradient(150deg, #F0563A 0%, #DA4A2E 26%, #B5371F 52%, #7E2417 78%, #5C180F 100%)";
+  const graphiteBg =
+    "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
+    "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
+
+  /*
+   * Currency → colourway assignment: NGN carries the coral/espresso colourway,
+   * USD carries the brushed graphite black — the original pairing. (This flag
+   * was swapped both ways in earlier revisions before settling back here; the
+   * fix for the coral-card-on-coral-dashboard clash lives on the dashboard's
+   * OWN hero banner, in the "Premium Hero / Header Section" block further
+   * down in this file, not in which currency gets which card colour.)
+   *
+   * Every visual decision below reads `coralTheme`, not the currency directly,
+   * so a future re-pairing (e.g. once a physical card exists) only needs this
+   * one line changed.
+   */
+  const coralTheme = !isUsd;
+
+  const activeBg = coralTheme ? coralBg : graphiteBg;
 
   const cardBg = terminated
-    ? "linear-gradient(145deg, #4a4a4a 0%, #2d2d2d 40%, #3a3a3a 70%, #1a1a1a 100%)"
+    ? "linear-gradient(135deg, #2E2A29 0%, #262322 45%, #1F1D1C 100%)"
     : frozen
-    ? "linear-gradient(145deg, #2a3040 0%, #1a2030 40%, #252f40 70%, #141c2e 100%)"
+    ? "linear-gradient(135deg, #241A1B 0%, #2E2124 45%, #1D1617 100%)"
     : activeBg;
+
+  // Pulse Coral #E85D4A — the one accent channel shared by both card designs.
+  // Named `aqua` historically; kept so the diff against the prior version stays
+  // legible rather than renaming a variable threaded through the whole file.
+  const aqua = "232,93,74";
+  const labelColor = coralTheme ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.42)";
+  const borderAccent = terminated
+    ? "rgba(255,255,255,0.06)"
+    : coralTheme
+      ? "rgba(255,255,255,0.14)"
+      : "rgba(255,255,255,0.07)";
 
   return (
     <div
       className="relative rounded-2xl overflow-hidden aspect-[1.586/1] w-full select-none"
       style={{
         background: cardBg,
-        boxShadow: "0 20px 60px rgba(0,0,0,0.55), 0 4px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08)",
+        boxShadow: terminated
+          ? "0 10px 24px rgba(0,0,0,0.35)"
+          : coralTheme
+            ? "0 32px 56px -18px rgba(122,32,21,0.75), 0 8px 20px rgba(0,0,0,0.45), inset 0 1.5px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.25)"
+            : "0 32px 56px -18px rgba(0,0,0,0.95), 0 8px 20px rgba(0,0,0,0.55), inset 0 1.5px 0 rgba(255,255,255,0.09), inset 0 -1px 0 rgba(0,0,0,0.4)",
+        border: `1px solid ${borderAccent}`,
       }}
     >
-      {/* Brushed-metal texture overlay */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          backgroundImage: "repeating-linear-gradient(92deg, transparent 0px, transparent 2px, rgba(255,255,255,0.012) 2px, rgba(255,255,255,0.012) 3px)",
-          mixBlendMode: "overlay",
-        }}
-      />
-      {/* Subtle sheen */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background: "radial-gradient(ellipse at 20% 20%, rgba(255,255,255,0.06) 0%, transparent 60%)",
-        }}
-      />
+      {/*
+        Brushed-metal texture — a repeating diagonal hairline at near-zero
+        opacity. On its own it is barely visible; combined with the sheen below
+        it is what stops the surface reading as a flat CSS gradient.
+      */}
+      {!terminated && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            backgroundImage: `repeating-linear-gradient(100deg, rgba(255,255,255,${coralTheme ? 0.02 : 0.012}) 0px, rgba(255,255,255,${coralTheme ? 0.02 : 0.012}) 1px, transparent 1px, transparent 3px)`,
+          }}
+        />
+      )}
 
-      {/* Large embossed brand watermark (premium depth) */}
+      {/* Diagonal sheen — screen blend so it lightens the surface it crosses
+          rather than desaturating it, which is what made the old sheen look
+          like a low-opacity white rectangle instead of light on metal. */}
+      {!terminated && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            mixBlendMode: "screen",
+            background: coralTheme
+              ? `linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.10) 40%, rgba(255,255,255,0.20) 48%, rgba(255,255,255,0.06) 56%, transparent 70%)`
+              : "linear-gradient(115deg, transparent 22%, rgba(255,255,255,0.045) 40%, rgba(255,255,255,0.09) 48%, rgba(255,255,255,0.03) 56%, transparent 70%)",
+          }}
+        />
+      )}
+
+      {/*
+        BRAND WATERMARK — oversized symbol bled off the trailing edge.
+        This is how an issuer brands a physical card: large, low-contrast, behind
+        the data. It sits at z-0 under the content grid and is clipped by the card
+        radius, and it is anchored to the right so it can never collide with the
+        PAN, holder name, expiry or CVV on the left/bottom.
+      */}
       <div
-        className="absolute pointer-events-none select-none"
+        className="absolute pointer-events-none"
         style={{
-          right: "-6%",
-          bottom: "-14%",
-          fontSize: 200,
-          fontWeight: 900,
-          lineHeight: 1,
-          fontStyle: "italic",
-          color: isUsd ? "rgba(255,255,255,0.05)" : "rgba(255,255,255,0.035)",
-          textShadow: "0 1px 1px rgba(0,0,0,0.25)",
-          transform: "rotate(-4deg)",
+          right: "-14%",
+          top: "6%",
+          opacity: terminated ? 0.05 : coralTheme ? 0.11 : 0.075,
+          filter: "saturate(0.2)",
         }}
+        aria-hidden="true"
       >
-        P
+        <PulsePayMark size={168} variant="white" />
       </div>
-      {/* Diagonal light streak */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background: "linear-gradient(115deg, transparent 40%, rgba(255,255,255,0.05) 50%, transparent 60%)",
-        }}
-      />
+
+      {/* Minimal geometric accent - single angular line */}
+      {!terminated && (
+        <div
+          className="absolute pointer-events-none"
+          style={{
+            top: 0,
+            right: 0,
+            width: "40%",
+            height: "100%",
+            background: coralTheme
+              ? "linear-gradient(155deg, transparent 42%, rgba(20,8,6,0.22) 49%, rgba(20,8,6,0.06) 54%, transparent 60%)"
+              : `linear-gradient(155deg, transparent 42%, rgba(${aqua},0.16) 49%, rgba(${aqua},0.04) 54%, transparent 60%)`,
+          }}
+        />
+      )}
+
+      {/* Aqua edge glow, bottom-left — the brand accent, kept off the data area. */}
+      {!terminated && (
+        <div
+          className="absolute pointer-events-none"
+          style={{
+            bottom: 0,
+            left: 0,
+            width: "34%",
+            height: "34%",
+            background: coralTheme
+              ? "radial-gradient(ellipse at 0% 100%, rgba(20,8,6,0.3), transparent 68%)"
+              : `radial-gradient(ellipse at 0% 100%, rgba(${aqua},0.22), transparent 68%)`,
+          }}
+        />
+      )}
 
       {/* Frozen / pending overlay */}
       {(frozen || pending) && (
-        <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center z-10">
+        <div className="absolute inset-0 bg-black/40 flex items-center justify-center z-10">
           <div className="flex flex-col items-center gap-2 text-white">
             {frozen ? (
               <>
@@ -213,35 +364,56 @@ function CardVisual({ card, showDetails, revealedCard }: {
             ) : (
               <>
                 <Loader2 className="w-6 h-6 animate-spin opacity-80" />
-                <span className="text-xs font-bold tracking-[0.12em] uppercase opacity-80">Activating…</span>
+                <span className="text-xs font-bold tracking-[0.12em] uppercase opacity-80">Activating\u2026</span>
               </>
             )}
           </div>
         </div>
       )}
 
-      <div className="absolute inset-0 p-5 flex flex-col justify-between">
+      <div className="absolute inset-0 p-5 flex flex-col justify-between z-[1]">
         {/* Row 1: Brand name (left) + NFC icon (right) */}
         <div className="flex items-center justify-between">
-          <div className="flex flex-col gap-0.5">
-            <span
-              className="text-white font-bold tracking-[0.18em] uppercase"
-              style={{ fontSize: 11, letterSpacing: "0.22em", textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
-            >
-              PulsePay
-            </span>
-            <span className="text-white/40 text-[9px] font-medium tracking-widest uppercase">
-              {card.currency} · Virtual
-            </span>
+          {/*
+            Primary brand lock-up, top-left: the real symbol plus the wordmark, the
+            position an issuer uses. This was previously the word "PulsePay" typed
+            out in letter-spaced caps — the actual mark never appeared on the card.
+            The white variant is the brand-approved treatment for dark surfaces.
+          */}
+          <div className="flex items-center gap-2">
+            <PulsePayMark size={22} variant="white" />
+            <div className="flex flex-col gap-0.5">
+              <span
+                className="text-white font-bold tracking-[0.12em]"
+                style={{ fontSize: 11, textShadow: "0 1px 3px rgba(0,0,0,0.5)" }}
+              >
+                PulsePay
+              </span>
+              <span style={{ color: labelColor }} className="text-micro font-medium tracking-widest uppercase">
+                {/*
+                  "USD CARD" / "NGN CARD", not "USD · Virtual".
+                  The section this card lives in is already called Virtual Cards, so
+                  the word spent characters restating context instead of naming the
+                  thing that actually distinguishes one card from another — its
+                  currency. The mobile app prints the identical string.
+                */}
+                {card.currency} Card
+              </span>
+            </div>
           </div>
           {/* NFC / contactless icon */}
-          <Wifi className="w-5 h-5 text-white/30 rotate-90" />
+          <Wifi
+            className="w-5 h-5 rotate-90"
+            style={{ color: coralTheme ? "rgba(255,255,255,0.55)" : `rgba(${aqua},0.5)` }}
+          />
         </div>
 
         {/* Row 2: EMV Chip */}
         <div className="mt-1">
-          <EMVChip />
+          <EMVChip variant={coralTheme ? "silver" : "gold"} />
         </div>
+        {/* z-index note: the content grid sits above the watermark, so card data
+            is always fully legible over the brand mark. */}
 
         {/* Row 3: PAN */}
         <div
@@ -256,21 +428,21 @@ function CardVisual({ card, showDetails, revealedCard }: {
         <div className="flex items-end justify-between">
           <div className="flex gap-5">
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">Card Holder</p>
               <p className="text-white text-xs font-semibold tracking-wide truncate max-w-[90px]"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
-                {card.nameOnCard || "—"}
+                {card.nameOnCard || "\u2014"}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">Expires</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">Expires</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {expiry}
               </p>
             </div>
             <div>
-              <p className="text-white/40 text-[8px] uppercase tracking-[0.14em] mb-0.5">CVV</p>
+              <p style={{ color: labelColor }} className="text-micro uppercase tracking-[0.14em] mb-0.5">CVV</p>
               <p className="text-white text-xs font-mono font-semibold"
                 style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>
                 {cvvDisplay}
@@ -329,143 +501,25 @@ type ViewState =
   | { screen: "create" };
 
 // ── PIN Gate ────────────────────────────────────────────────────────────────
-function PinGate({ onUnlocked, userId }: { onUnlocked: () => void; userId: string }) {
-  const [digits, setDigits] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const [locked, setLocked] = useState(false);
-  const [loading, setLoading] = useState(false);
-
-  async function submit(pin: string) {
-    setLoading(true);
-    setError("");
-    try {
-      if (!userId) {
-        setError("Session error. Please refresh the page and try again.");
-        setLoading(false);
-        return;
-      }
-      // Use fetch directly so we always get the response body even on non-2xx
-      const res = await fetch(`${API_BASE}/api/pin/verify`, {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "X-User-ID": userId,
-        },
-        body: JSON.stringify({ pin, userId }),
-        credentials: "include",
-      });
-      const data = await res.json();
-
-      if (data.noPinSet || data.valid) {
-        onUnlocked();
-        return;
-      }
-      if (data.locked) {
-        setLocked(true);
-        setError("Too many wrong attempts. Your card access is locked for 24 hours. Please contact support.");
-        setLoading(false);
-        return;
-      }
-      if (data.error) {
-        setError(data.error);
-        setDigits([]);
-        setLoading(false);
-        return;
-      }
-      setError(data.attemptsLeft != null
-        ? `Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft !== 1 ? "s" : ""} remaining.`
-        : "Incorrect PIN. Please try again.");
-      setDigits([]);
-    } catch (e: any) {
-      setError("Connection error. Please check your internet and try again.");
-      setDigits([]);
-    }
-    setLoading(false);
-  }
-
-  function pressDigit(d: string) {
-    if (locked || loading) return;
-    const next = [...digits, d];
-    setDigits(next);
-    if (next.length === 4) submit(next.join(""));
-  }
-
-  function backspace() {
-    setDigits(d => d.slice(0, -1));
-    setError("");
-  }
-
-  const pad = ["1","2","3","4","5","6","7","8","9","","0","⌫"];
-
-  return (
-    <div className="min-h-screen bg-background flex flex-col items-center justify-center px-6">
-      <div className="w-full max-w-xs text-center">
-        <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-5">
-          <CreditCard className="w-8 h-8 text-primary" />
-        </div>
-        <h1 className="text-xl font-bold text-foreground mb-1">Enter your PIN</h1>
-        <p className="text-sm text-muted-foreground mb-8">Confirm your identity to access your cards</p>
-
-        {/* Dot indicators */}
-        <div className="flex justify-center gap-4 mb-8">
-          {[0,1,2,3].map(i => (
-            <div
-              key={i}
-              className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-150 ${
-                i < digits.length
-                  ? "bg-primary border-primary scale-110"
-                  : "border-border bg-transparent"
-              }`}
-            />
-          ))}
-        </div>
-
-        {/* Error message */}
-        {error && (
-          <p className="text-xs text-destructive font-medium mb-4 px-2">{error}</p>
-        )}
-
-        {loading && (
-          <div className="flex justify-center mb-4">
-            <Loader2 className="w-5 h-5 animate-spin text-primary" />
-          </div>
-        )}
-
-        {/* Numeric keypad */}
-        {!loading && !locked && (
-          <div className="grid grid-cols-3 gap-3">
-            {pad.map((key, i) => {
-              if (key === "") return <div key={i} />;
-              if (key === "⌫") return (
-                <button
-                  key={i}
-                  onClick={backspace}
-                  className="h-14 rounded-2xl flex items-center justify-center text-muted-foreground hover:bg-muted active:scale-95 transition-all"
-                  data-testid="pin-backspace"
-                >
-                  <svg width="20" height="16" viewBox="0 0 20 16" fill="none">
-                    <path d="M7 1L1 8l6 7h12V1H7z" stroke="currentColor" strokeWidth="1.5" fill="none"/>
-                    <path d="M12 5l4 6M16 5l-4 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-                  </svg>
-                </button>
-              );
-              return (
-                <button
-                  key={i}
-                  onClick={() => pressDigit(key)}
-                  className="h-14 rounded-2xl bg-card border border-border/60 text-xl font-semibold text-foreground hover:bg-muted active:scale-95 transition-all shadow-sm"
-                  data-testid={`pin-key-${key}`}
-                >
-                  {key}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+/*
+ * The blanket card-access PIN gate has been DELETED.
+ *
+ * It rendered instead of the whole Cards page whenever the customer had a PIN,
+ * demanding one before anything was on screen. That was both too strict and worth
+ * nothing:
+ *
+ *   • Too strict — somebody who only wanted to check a card balance had to
+ *     authorise "access to your cards", which is not an action. A PIN prompt that
+ *     names no action is how people learn to type their PIN whenever a screen asks,
+ *     which is precisely the habit phishing relies on.
+ *   • Worth nothing — it was a branch in JavaScript shipped to the browser.
+ *     Anyone who actually wanted the card credentials could call
+ *     `/api/cards/:cardId/reveal` directly with a session cookie and never meet it.
+ *
+ * Both endpoints that warrant a PIN — fund (a debit) and reveal (which hands out a
+ * spendable PAN and CVV) — now enforce it on the SERVER, and `PinConfirmSheet`
+ * collects it at the moment of the action while naming what it authorises.
+ */
 
 function CardNotifications({ cardId }: { cardId: number }) {
   const { data: allNotifs = [] } = useQuery<any[]>({ queryKey: ["/api/notifications"], staleTime: 30_000 });
@@ -478,18 +532,18 @@ function CardNotifications({ cardId }: { cardId: number }) {
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
         <Bell className="w-4 h-4 text-primary" />
         <h3 className="font-bold text-sm">Card Notifications</h3>
-        <span className="ml-auto text-[10px] text-muted-foreground">{cardNotifs.length} alert{cardNotifs.length !== 1 ? "s" : ""}</span>
+        <span className="ml-auto text-micro text-muted-foreground">{cardNotifs.length} alert{cardNotifs.length !== 1 ? "s" : ""}</span>
       </div>
       <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
         {cardNotifs.map((n: any) => (
           <div key={n.id} className={`flex items-start gap-3 px-4 py-3 ${!n.isRead ? "bg-primary/5" : ""}`} data-testid={`card-notif-${n.id}`}>
-            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${n.type === "alert" ? "bg-red-100 dark:bg-red-900/30" : "bg-blue-100 dark:bg-blue-900/30"}`}>
-              <Bell className={`w-4 h-4 ${n.type === "alert" ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`} />
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${n.type === "alert" ? "bg-destructive-surface" : "bg-info-surface"}`}>
+              <Bell className={`w-4 h-4 ${n.type === "alert" ? "text-destructive" : "text-info"}`} />
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
               <p className="text-xs text-muted-foreground mt-0.5 leading-snug">{n.body}</p>
-              <p className="text-[10px] text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
+              <p className="text-micro text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
             </div>
             {!n.isRead && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1.5" />}
           </div>
@@ -503,8 +557,45 @@ export default function VirtualCards() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [pinUnlocked, setPinUnlocked] = useState(false);
   const [view, setView] = useState<ViewState>({ screen: "list" });
+  /**
+   * The pending action awaiting a transaction PIN.
+   *
+   * ## Why a blanket gate was the wrong shape
+   *
+   * The whole cards section used to sit behind a PIN prompt, shown before anything
+   * was on screen. That was simultaneously too strict and worth nothing:
+   *
+   *   • Too strict — a customer who only wanted to look at a balance had to
+   *     authorise "access to your cards", which is not an action, so the PIN meant
+   *     nothing at the moment they typed it. That is exactly how people learn to
+   *     enter a PIN whenever a screen asks.
+   *   • Worth nothing — it was a branch in JavaScript we hand to the browser.
+   *     Anyone who actually wanted the card credentials could call
+   *     `/api/cards/:id/reveal` directly with a session cookie and never meet it.
+   *
+   * The gate now lives on the SERVER, on the two endpoints that warrant it —
+   * funding (a debit) and reveal (which hands out a spendable PAN and CVV). This
+   * state holds whichever of those the customer has just asked for, so the prompt
+   * can name the specific thing it is authorising and pass the PIN into the request
+   * itself rather than into a separate check that proved nothing.
+   */
+  const [pinAction, setPinAction] = useState<
+    | null
+    | { kind: "fund"; card: VirtualCard; amountNgn: number; expectedUsd?: number; summary: string }
+    | { kind: "reveal"; card: VirtualCard; summary: string }
+    /*
+     * Setting a card PIN needs the TRANSACTION PIN as authorisation — the server's
+     * `checkPinForDebit(userId, transferPin)` on `/api/cards/:id/pin/set` is
+     * unconditional. Web used to post only `{ pin }`, so setting a card PIN from
+     * the browser failed every time with PIN_REQUIRED while the same action
+     * succeeded on mobile, which sends both. `newPin` is the card PIN the customer
+     * just chose and confirmed; the sheet collects the transaction PIN.
+     */
+    | { kind: "set-card-pin"; card: VirtualCard; newPin: string; summary: string }
+  >(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [revealedCard, setRevealedCard] = useState<{ fullCardNumber: string; cvv: string } | null>(null);
   const [revealLoading, setRevealLoading] = useState(false);
@@ -514,10 +605,71 @@ export default function VirtualCards() {
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [terminatePin, setTerminatePin] = useState("");
   const [revokeTarget, setRevokeTarget] = useState<MerchantToken | null>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
 
   const hasPin = (user as any)?.hasPin ?? false;
+  const [, navigate] = useLocation();
+
+  const closePinPrompt = () => {
+    setPinAction(null);
+    setPinError(null);
+    setPinAttemptsLeft(null);
+  };
+
+
+  /**
+   * Interpret a PIN-gate rejection, keeping the customer on the prompt.
+   *
+   * Returns true when the error was a PIN problem and has been shown in place.
+   * These four codes come from `pinGate.ts` and each needs different handling:
+   * a wrong PIN is retryable and carries a budget, a missing PIN is a bug on our
+   * side, no PIN configured needs a setup trip, and a lockout is not retryable at
+   * all — showing a keypad to a locked-out customer is a dead end.
+   */
+  const handlePinError = (e: any, code?: string): boolean => {
+    const body = e?.body ?? {};
+    if (code === "WRONG_PIN") {
+      setPinAttemptsLeft(typeof body.attemptsLeft === "number" ? body.attemptsLeft : null);
+      setPinError(body.message ?? "Incorrect transaction PIN.");
+      return true;
+    }
+    if (code === "PIN_REQUIRED") {
+      setPinError("Your transaction PIN is required.");
+      return true;
+    }
+    if (code === "PIN_SETUP_REQUIRED") {
+      closePinPrompt();
+      toast({
+        title: "Set your transaction PIN",
+        description: body.message ?? "Set your 4-digit transaction PIN first. Your funds are safe — this is a one-time setup.",
+      });
+      navigate("/settings");
+      return true;
+    }
+    if (code === "ACCOUNT_LOCKED") {
+      closePinPrompt();
+      toast({
+        title: "Money-out is paused",
+        description: body.message ?? "Too many incorrect PIN attempts. Money-out is paused for 24 hours.",
+        variant: "destructive",
+      });
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Leaving the Cards section without unlocking it.
+   *
+   * Navigates rather than calling `history.back()`: the gate is reachable from a
+   * notification deep link, a direct URL and a hard refresh, in which case there
+   * is no in-app history entry to go back to and `back()` would leave the browser
+   * or do nothing. `/dashboard` is the tab bar's default and the app's own
+   * fallback destination elsewhere.
+   */
+  const leaveCards = () => navigate("/dashboard");
 
   // PIN gate is rendered inside JSX below (after all hooks)
 
@@ -534,10 +686,42 @@ export default function VirtualCards() {
   };
 
   const kycTier = (user as any)?.kycTier ?? 0;
-  const canCreate = kycTier >= 1;
+  /**
+   * Tier 2, matching what the SERVER actually requires.
+   *
+   * This was `kycTier >= 1`, while `POST /api/cards/create` refuses anything below
+   * Tier 2 with `KYC_TIER_REQUIRED`. So a Tier 1 customer was shown the "New Card"
+   * button, allowed all the way through the create screen — currency chosen, fees
+   * read, price on the button — and only then told they could not do it. That is
+   * the reported "trying to add card but getting error": the client was inviting an
+   * action the server was always going to refuse.
+   *
+   * A client-side gate that disagrees with the server is worse than no gate, so
+   * this now mirrors the server's threshold exactly.
+   */
+  const MIN_CARD_TIER = 2;
+  const canCreate = kycTier >= MIN_CARD_TIER;
 
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
-  const safeCards = Array.isArray(cards) ? cards : [];
+  const allCards = Array.isArray(cards) ? cards : [];
+
+  /*
+   * CARD LIFECYCLE SPLIT.
+   *
+   * A terminated card is DEAD — the issuer has DELETEd it and it can never
+   * transact again. Previously every card, terminated ones included, sat in the
+   * same swipeable carousel looking like a usable payment instrument.
+   *
+   * `liveCards` (active + frozen) are the customer's real cards and drive the
+   * carousel, totals and quick actions. Terminated cards move to a separate
+   * "Previous cards" section, from which they can be archived out of sight — the
+   * record is retained server-side for reconciliation either way.
+   */
+  const liveCards = allCards.filter((c) => c.status !== "terminated");
+  const terminatedCards = allCards.filter((c) => c.status === "terminated");
+  // The carousel indexes into liveCards, so keep the old name pointing at it to
+  // avoid resurrecting terminated cards in the swipe/quick-action paths.
+  const safeCards = liveCards;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
@@ -545,14 +729,91 @@ export default function VirtualCards() {
     queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
   };
 
+  /**
+   * Server-quoted card pricing. The USD issuance price is converted at an FX rate
+   * only the server knows, so the client must not compute or assume it.
+   */
+  const { data: pricing, isLoading: pricingLoading, isError: pricingError } = useQuery<{
+    ngnPerUsd: number;
+    issuance: Record<"USD" | "NGN", { amountNgn: number; priced: string }>;
+    maintenance: Record<"USD" | "NGN", { amountNgn: number; priced: string; everyDays: number | null; freeForFirstDays: number | null }>;
+    nonPayment: { warningAfterDays: number; terminatedAfterDays: number };
+  }>({
+    queryKey: ["/api/cards/pricing"],
+    queryFn: () => apiRequest("GET", "/api/cards/pricing").then((r) => r.json()),
+  });
+
+  /**
+   * The live NGN→USD rate, from the server.
+   *
+   * The rate is NEVER hardcoded here. The client is told `effectiveRate` at full
+   * precision and reproduces the server's arithmetic locally so the preview
+   * updates on every keystroke without a request per character — but the server
+   * recalculates from its own configuration when funding is confirmed, and
+   * rejects a preview built on a stale rate with FX_RATE_CHANGED.
+   *
+   * `staleTime: 0` with a refetch on mount: an operator can change the rate at
+   * any time, and showing a cached rate from an earlier visit is how a customer
+   * ends up confirming a number that is no longer true.
+   */
+  const { data: fx, isLoading: fxLoading, isError: fxError } = useQuery<{
+    baseRate: number;
+    effectiveRate: number;
+    markupRate: number;
+    spreadIncluded: boolean;
+    isActive: boolean;
+    minFundNgn: number | null;
+    maxFundNgn: number | null;
+    display: string;
+  }>({
+    queryKey: ["/api/cards/fx"],
+    queryFn: () => apiRequest("GET", "/api/cards/fx").then((r) => r.json()),
+    staleTime: 0,
+  });
+
+  /**
+   * The conversion preview.
+   *
+   * Mirrors `quoteNgnToUsd` on the server exactly, including the 2dp rounding —
+   * if these two ever diverge the customer is shown one figure and charged
+   * another, so the rounding is deliberate and must stay in step with
+   * cards/fx.ts.
+   */
+  const fundNgn = parseFloat(fundAmt);
+  const fundPreview = (() => {
+    if (!fx || !Number.isFinite(fundNgn) || fundNgn <= 0) return null;
+    const amountUsd = parseFloat((fundNgn / fx.effectiveRate).toFixed(2));
+    const belowMin = fx.minFundNgn !== null && fundNgn < fx.minFundNgn;
+    const aboveMax = fx.maxFundNgn !== null && fundNgn > fx.maxFundNgn;
+    return {
+      amountUsd,
+      belowMin,
+      aboveMax,
+      tooSmall: amountUsd <= 0,
+      acceptable: !belowMin && !aboveMax && amountUsd > 0 && fx.isActive,
+    };
+  })();
+
+  const issuanceFeeNgn = pricing ? pricing.issuance[newCurrency].amountNgn : null;
+  const issuancePriced = pricing ? pricing.issuance[newCurrency].priced : null;
+  const maintenanceFeeNgn = pricing ? pricing.maintenance[newCurrency].amountNgn : null;
+  const maintenancePriced = pricing ? pricing.maintenance[newCurrency].priced : null;
+  const maintenanceEveryDays = pricing ? pricing.maintenance[newCurrency].everyDays : null;
+
   const createMutation = useMutation({
     mutationFn: () => apiRequest("POST", "/api/cards/create", { currency: newCurrency }).then((r) => r.json()),
     onSuccess: (card) => {
       invalidate();
-      toast({ title: `${newCurrency} card created!` });
+      const charged = Number(card?.issuanceFeeNgn ?? 0);
+      toast({
+        title: `${newCurrency} card created!`,
+        description: charged > 0
+          ? `₦${charged.toLocaleString("en-NG", { minimumFractionDigits: 2 })} issuance fee debited from your wallet.`
+          : undefined,
+      });
       setView({ screen: "detail", card });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const freezeMutation = useMutation({
@@ -563,37 +824,166 @@ export default function VirtualCards() {
       if (updated.alertsEnabled) toast({ title: updated.status === "frozen" ? "Card frozen" : "Card unfrozen" });
       if (view.screen === "detail") setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
+  /*
+   * Termination is irreversible at the issuer, so it carries a transaction-PIN
+   * step-up (the server requires it whenever the customer has a PIN set) and a
+   * two-stage confirmation in the UI. It is never a one-tap action.
+   */
   const terminateMutation = useMutation({
-    mutationFn: (cardId: string) => apiRequest("DELETE", `/api/cards/${cardId}`).then((r) => r.json()),
-    onSuccess: () => { invalidate(); toast({ title: "Card terminated" }); setView({ screen: "list" }); },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    mutationFn: ({
+      cardId,
+      transferPin,
+      webauthnAuthorization,
+    }: {
+      cardId: string;
+      transferPin?: string;
+      webauthnAuthorization?: string;
+    }) =>
+      apiRequest("DELETE", `/api/cards/${cardId}`, {
+        ...(transferPin ? { transferPin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      }).then((r) => r.json()),
+    onSuccess: () => {
+      invalidate();
+      toast({
+        title: "Card terminated",
+        description: "The card was permanently cancelled with the issuer and can no longer be used.",
+      });
+      setDeleteConfirm(false);
+      setTerminatePin("");
+      setSettingsOpen(false);
+      setView({ screen: "list" });
+    },
+    onError: (e: any) => toast({ title: "Could not terminate card", description: toUserMessage(e, "card"), variant: "destructive" }),
+  });
+
+  /*
+   * Archive is a PRESENTATION action on an already-terminated card: it hides it
+   * from this list. It is deliberately separate from termination and never
+   * described as deleting the card, because the issuer record and our own
+   * transaction history both remain.
+   */
+  const archiveMutation = useMutation({
+    mutationFn: (cardId: string) => apiRequest("POST", `/api/cards/${cardId}/archive`).then((r) => r.json()),
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "Card removed from your list", description: "Its transaction history is still available to support." });
+    },
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const fundMutation = useMutation({
-    mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/fund`, { amountNgn: amount }).then((r) => r.json()),
+    mutationFn: ({
+      cardId,
+      amount,
+      expectedUsd,
+      pin,
+      webauthnAuthorization,
+    }: {
+      cardId: string;
+      amount: number;
+      expectedUsd?: number;
+      pin?: string;
+      webauthnAuthorization?: string;
+    }) =>
+      apiRequest("POST", `/api/cards/${cardId}/fund`, {
+        amountNgn: amount,
+        /*
+         * The transaction PIN, sent WITH the debit — or a passkey grant nonce
+         * as an alternative (see PinConfirmSheet's `webauthnScope`). The
+         * server's `requirePinForDebit` accepts either through
+         * `checkPinForDebit`.
+         *
+         * This was missing entirely, and its absence broke funding for every
+         * customer who had a PIN: the route is wrapped in `requirePinForDebit`,
+         * which reads `req.body.pin`, so every attempt was refused with
+         * `PIN_REQUIRED` and surfaced as a generic failure. The old code verified
+         * a PIN through `/api/pin/verify` and then posted without it — a check the
+         * server never saw, and a gate the client never satisfied.
+         *
+         * Sending it here means the server verifies it exactly once, as part of
+         * the operation it authorises, so one attempt is spent per real attempt.
+         */
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+        /*
+         * What we showed the customer.
+         *
+         * The server recalculates independently and refuses if it disagrees, so
+         * the customer can never be charged against a rate they did not see. This
+         * is a check, not an instruction — the server does not use this value for
+         * anything except comparison.
+         */
+        ...(expectedUsd === undefined ? {} : { expectedUsd }),
+      }, {
+        // One key per funding action, so a double-tap tops the card up once.
+        idempotencyKey: newIdempotencyKey(),
+      }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
-      if (updated.alertsEnabled) toast({ title: "Card funded!" });
+      // Re-read the rate: this conversion may have been the last one at it.
+      queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
+      if (updated.alertsEnabled) {
+        toast({
+          title: "Card funded",
+          description: updated.conversion
+            ? `$${updated.conversion.amountUsd.toFixed(2)} added at ₦${updated.conversion.effectiveRate.toFixed(2)}/$`
+            : undefined,
+        });
+      }
       setFundAmt("");
+      closePinPrompt();
       setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => {
+      const code = e?.body?.code ?? e?.code;
+
+      /*
+       * PIN failures stay ON the PIN prompt.
+       *
+       * Dismissing the sheet and showing a toast would lose the amount the
+       * customer already entered and give them nowhere to retype the PIN, so a
+       * single mistyped digit would mean starting the whole flow again.
+       */
+      if (handlePinError(e, code)) return;
+
+      /*
+       * The rate moved between preview and confirmation.
+       *
+       * Handled distinctly because the fix is "look at the new number", not "try
+       * again" — the generic retry copy would have the customer re-submitting
+       * against a rate that will keep being rejected.
+       */
+      if (code === "FX_RATE_CHANGED") {
+        closePinPrompt();
+        queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
+        toast({
+          title: "The rate changed",
+          description: "Please check the new amount and confirm again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      closePinPrompt();
+      toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" });
+    },
   });
 
   const withdrawMutation = useMutation({
     mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }).then((r) => r.json()),
+      apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }, {
+        idempotencyKey: newIdempotencyKey(),
+      }).then((r) => r.json()),
     onSuccess: (updated) => {
       invalidate();
       if (updated.alertsEnabled !== false) toast({ title: "Withdrawn to wallet" });
       setWithdrawAmt("");
       setView({ screen: "detail", card: updated });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const alertsMutation = useMutation({
@@ -602,7 +992,7 @@ export default function VirtualCards() {
       invalidate();
       if (view.screen === "detail") setView({ screen: "detail", card: { ...view.card, alertsEnabled: data.alertsEnabled } });
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   const controlsMutation = useMutation({
@@ -612,7 +1002,7 @@ export default function VirtualCards() {
       queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
       toast({ title: "Card settings updated" });
     },
-    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Update failed", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
   // ── Card PIN state ────────────────────────────────────────────────────────
@@ -621,6 +1011,8 @@ export default function VirtualCards() {
   const [cardPinConfirm, setCardPinConfirm] = useState("");
   const [cardPinLoading, setCardPinLoading] = useState(false);
   const [cardPinError, setCardPinError] = useState("");
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  const [cardPinWarning, setCardPinWarning] = useState("");
   const [spendLimitInput, setSpendLimitInput] = useState("");
 
 
@@ -661,13 +1053,173 @@ export default function VirtualCards() {
       refetchMerchants();
       toast({ title: "Access revoked", description: `${data.merchantName} can no longer charge this card.` });
     },
-    onError: (e: any) => toast({ title: "Failed to revoke", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed to revoke", description: toUserMessage(e, "card"), variant: "destructive" }),
   });
 
-  // ── PIN GATE (after all hooks — Rules of Hooks compliant) ──────────────────
-  if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
-  }
+  /**
+   * The customer entered four digits. Send them WITH the action they authorise.
+   *
+   * Both branches post the PIN to the endpoint doing the work, so the server
+   * verifies it once as part of that work. Nothing here checks the PIN itself —
+   * a client-side check would prove nothing and, as the old flow showed, silently
+   * diverge from what the server actually requires.
+   */
+  /**
+   * Authorised by EITHER a typed PIN or a passkey grant nonce — mirroring
+   * mobile's `card-detail.tsx` handlers, which accept the identical either/or
+   * from `PinStepUp`.
+   */
+  const submitPin = async (pin?: string, webauthnAuthorization?: string) => {
+    if (!pinAction) return;
+    setPinError(null);
+
+    if (pinAction.kind === "fund") {
+      fundMutation.mutate({
+        cardId: pinAction.card.cardId,
+        amount: pinAction.amountNgn,
+        expectedUsd: pinAction.expectedUsd,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      });
+      return;
+    }
+
+    if (pinAction.kind === "set-card-pin") {
+      // `pin` here is the TRANSACTION PIN (authorisation); `newPin` is the card PIN.
+      const { card: targetCard, newPin } = pinAction;
+      setCardPinLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/cards/${targetCard.cardId}/pin/set`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pin: newPin,
+            ...(pin ? { transferPin: pin } : {}),
+            ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          // Keep a wrong/locked transaction PIN inside the sheet so the customer
+          // can retry without retyping the card PIN they already chose twice.
+          if (handlePinError({ body: data, message: data?.message }, data?.code)) return;
+          closePinPrompt();
+          setCardPinError(data?.message ?? "Failed to set card PIN");
+          return;
+        }
+        queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
+        closePinPrompt();
+        setCardPinError("");
+        setCardPinStep("success");
+      } catch {
+        closePinPrompt();
+        setCardPinError("Please check your connection and try again.");
+      } finally {
+        setCardPinLoading(false);
+      }
+      return;
+    }
+
+    // Reveal. POST, not GET: it carries a PIN and must never be cached.
+    setRevealLoading(true);
+    try {
+      const r = await fetch(`${API_BASE}/api/cards/${pinAction.card.cardId}/reveal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(pin ? { pin } : {}),
+          ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+        }),
+        credentials: "include",
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const err = { body: data, message: data?.message };
+        if (handlePinError(err, data?.code)) return;
+        closePinPrompt();
+        toast({
+          title: "Could not reveal card details",
+          description: data?.message ?? "Please try again in a moment.",
+          variant: "destructive",
+        });
+        return;
+      }
+      setRevealedCard(data);
+      setShowDetails(true);
+      closePinPrompt();
+    } catch {
+      closePinPrompt();
+      toast({
+        title: "Could not reveal card details",
+        description: "Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setRevealLoading(false);
+    }
+  };
+
+  /*
+   * Rendered into the two screens that can raise it (fund and detail).
+   *
+   * Declared once rather than duplicated: the sheet is `position: fixed`, so where
+   * in the tree it mounts makes no visual difference, but two copies of the props
+   * would be two places to keep the wiring correct.
+   */
+  const pinSheet = (
+    <PinConfirmSheet
+      open={!!pinAction}
+      summary={pinAction?.summary ?? ""}
+      title={
+        pinAction?.kind === "set-card-pin"
+          ? "Now confirm with your transaction PIN"
+          : "Confirm with your transaction PIN"
+      }
+      note={
+        pinAction?.kind === "reveal"
+          ? "Your card details are shown once and are not stored on this device."
+          : pinAction?.kind === "set-card-pin"
+            ? "Your transaction PIN authorises the change. The card PIN you just chose is what you'll use at ATMs and POS."
+            : "The money moves from your PulsePay wallet to this card."
+      }
+      confirming={
+        pinAction?.kind === "fund"
+          ? fundMutation.isPending
+          : pinAction?.kind === "set-card-pin"
+            ? cardPinLoading
+            : revealLoading
+      }
+      error={pinError}
+      attemptsLeft={pinAttemptsLeft}
+      onConfirm={(pin) => submitPin(pin)}
+      onCancel={closePinPrompt}
+      /*
+       * No passkey shortcut for setting a card PIN. The server issues WebAuthn
+       * grants against specific scopes (`card_fund`, `card_reveal`, …); there is no
+       * scope for this action, and borrowing one would be asking the server to
+       * accept a credential issued for a different purpose.
+       */
+      webauthnScope={
+        pinAction?.kind === "fund"
+          ? "card_fund"
+          : pinAction?.kind === "reveal"
+            ? "card_reveal"
+            : undefined
+      }
+      onWebauthnAuthorized={(nonce) => submitPin(undefined, nonce)}
+    />
+  );
+
+  /*
+   * The blanket PIN gate that used to live here has been removed.
+   *
+   * It asked for a PIN before the customer had chosen to do anything, so the PIN
+   * authorised nothing specific — and being client-side, it protected nothing
+   * either: `/api/cards/:id/reveal` was reachable with a session cookie alone.
+   * Both endpoints that warrant a PIN now enforce it server-side, and
+   * `PinConfirmSheet` collects it at the point of the action. See `pinAction`.
+   */
 
   /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
   if (view.screen === "merchants") {
@@ -678,16 +1230,6 @@ export default function VirtualCards() {
       <Layout>
         <div className="max-w-md mx-auto space-y-5">
           {/* Header */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => { setView({ screen: "detail", card }); setSettingsOpen(false); }}
-              className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-              data-testid="button-back-from-merchants"
-            >
-              <ChevronRight className="w-4 h-4 rotate-180" /> Card Settings
-            </button>
-          </div>
-
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-xl font-bold">Connected Subscriptions</h2>
@@ -704,9 +1246,9 @@ export default function VirtualCards() {
           </div>
 
           {/* Info banner */}
-          <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
-            <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
+          <div className="flex gap-2.5 p-3.5 rounded-xl bg-info-surface border border-info/20">
+            <ShieldCheck className="w-4 h-4 text-info shrink-0 mt-0.5" />
+            <p className="text-xs text-info leading-relaxed">
               These merchants have a saved billing authorisation on this card. Revoking access cancels their ability to charge you — but does <strong>not</strong> automatically cancel your subscription plan with them.
             </p>
           </div>
@@ -752,11 +1294,11 @@ export default function VirtualCards() {
                       <p className="font-semibold text-sm">{token.merchantName}</p>
                       <p className="text-xs text-muted-foreground">{token.category}</p>
                       <div className="flex items-center gap-3 mt-1.5">
-                        <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                        <span className="flex items-center gap-1 text-micro text-muted-foreground">
                           <Calendar className="w-3 h-3" />
                           {daysSinceCharge === 0 ? "Today" : daysSinceCharge === 1 ? "Yesterday" : `${daysSinceCharge}d ago`}
                         </span>
-                        <span className="text-[10px] font-semibold text-foreground">
+                        <span className="text-micro font-semibold text-foreground">
                           ${token.lastChargeAmount.toFixed(2)} {token.currency}
                         </span>
                       </div>
@@ -765,7 +1307,7 @@ export default function VirtualCards() {
                     {/* Revoke button */}
                     <button
                       onClick={() => setRevokeTarget(token)}
-                      className="shrink-0 px-3 py-2 rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-95 transition-all"
+                      className="shrink-0 px-3 py-2 rounded-xl border border-destructive/20 bg-destructive-surface text-destructive text-xs font-semibold hover:bg-destructive-surface/80 active:scale-95 transition-all"
                       data-testid={`button-revoke-${token.id}`}
                     >
                       Revoke
@@ -776,7 +1318,7 @@ export default function VirtualCards() {
             </div>
           )}
 
-          <p className="text-center text-[10px] text-muted-foreground px-4">
+          <p className="text-center text-micro text-muted-foreground px-4">
             Revoking a merchant token is logged to our secure audit system for your protection.
           </p>
         </div>
@@ -804,12 +1346,12 @@ export default function VirtualCards() {
                 )}
               </div>
 
-              <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3 space-y-1">
+              <div className="bg-destructive-surface border border-destructive/20 rounded-xl p-3 space-y-1">
                 <div className="flex items-center gap-2">
-                  <ShieldOff className="w-4 h-4 text-red-600 shrink-0" />
-                  <p className="text-xs font-semibold text-red-700 dark:text-red-400">What happens when you revoke:</p>
+                  <ShieldOff className="w-4 h-4 text-destructive shrink-0" />
+                  <p className="text-xs font-semibold text-destructive">What happens when you revoke:</p>
                 </div>
-                <ul className="text-xs text-red-700 dark:text-red-300 space-y-0.5 pl-6 list-disc">
+                <ul className="text-xs text-destructive space-y-0.5 pl-6 list-disc">
                   <li>{revokeTarget.merchantName} loses billing access to this card immediately</li>
                   <li>Any future scheduled charges will be declined</li>
                   <li>Your subscription plan is <strong>not</strong> automatically cancelled — do that in their app</li>
@@ -849,39 +1391,180 @@ export default function VirtualCards() {
     const card = view.card;
     const isUsd = card.currency === "USD";
     return (
-      <Layout>
+      <Layout title="Fund Card" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Fund Card</h2>
           <p className="text-sm text-muted-foreground mb-6">{card.maskedNumber}</p>
           <div className="space-y-4">
             <div className="space-y-1">
-              <Label>{isUsd ? "Amount in ₦ (converted to $)" : "Amount in ₦"}</Label>
-              <Input type="number" placeholder="e.g. 5,000" value={fundAmt} onChange={(e) => setFundAmt(e.target.value)} className="h-12 text-base" />
-              {isUsd && (
-                <p className="text-xs text-muted-foreground">FX spread applied. Final USD amount shown after confirmation.</p>
-              )}
+              <Label>Amount</Label>
+              <Input
+                type="number"
+                inputMode="decimal"
+                placeholder="e.g. 5,000"
+                value={fundAmt}
+                onChange={(e) => setFundAmt(e.target.value)}
+                className="h-12 text-base"
+                data-testid="input-fund-amount"
+              />
             </div>
+
             <div className="flex gap-2">
               {[2000, 5000, 10000, 20000].map((amt) => (
-                <button key={amt} onClick={() => setFundAmt(String(amt))} className="flex-1 py-2 rounded-xl border border-border/60 text-xs font-semibold hover:bg-muted transition-colors">
+                <button
+                  key={amt}
+                  onClick={() => setFundAmt(String(amt))}
+                  className="flex-1 py-2 rounded-xl border border-border/60 text-xs font-semibold hover:bg-muted transition-colors"
+                  data-testid={`preset-${amt}`}
+                >
                   ₦{(amt / 1000).toFixed(0)}k
                 </button>
               ))}
             </div>
+
+            {/*
+              CONVERSION PREVIEW.
+
+              The screen used to say "FX spread applied. Final USD amount shown
+              after confirmation." — i.e. it asked the customer to convert an
+              unknown amount of money at an undisclosed rate and find out
+              afterwards. The rate and the dollars now appear as soon as an amount
+              is typed, and the same numbers are repeated on the button, so there
+              is no point in the flow where the customer does not know what they
+              are buying.
+
+              The preset buttons write into the same `fundAmt` state, so they get
+              the preview for free rather than through a second code path.
+            */}
+            {isUsd && (
+              <div className="rounded-2xl border border-border/60 bg-card px-4 py-3.5" data-testid="fx-preview">
+                {fxLoading ? (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching today's rate…
+                  </div>
+                ) : fxError || !fx ? (
+                  /* Never guess a rate on the client. If the server cannot quote
+                     one, say so and refuse rather than showing a plausible
+                     number. */
+                  <p className="text-sm text-destructive">
+                    Could not load the exchange rate. Please try again in a moment.
+                  </p>
+                ) : !fx.isActive ? (
+                  <p className="text-sm text-destructive">
+                    USD funding is temporarily unavailable.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">Rate</span>
+                      <span className="text-sm font-medium tabular-nums" data-testid="fx-rate">
+                        ₦{fx.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })} / $1
+                      </span>
+                    </div>
+                    <div className="h-px bg-border/60" />
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">You'll receive</span>
+                      <span className="text-lg font-bold tabular-nums" data-testid="fx-receive">
+                        {fundPreview ? `$${fundPreview.amountUsd.toFixed(2)}` : "$0.00"}
+                      </span>
+                    </div>
+                    {fx.spreadIncluded && (
+                      <p className="text-micro text-muted-foreground">Rate includes FX spread</p>
+                    )}
+                    {fundPreview?.belowMin && fx.minFundNgn !== null && (
+                      <p className="text-xs text-destructive font-medium">
+                        Minimum is ₦{fx.minFundNgn.toLocaleString("en-NG")}
+                      </p>
+                    )}
+                    {fundPreview?.aboveMax && fx.maxFundNgn !== null && (
+                      <p className="text-xs text-destructive font-medium">
+                        Maximum is ₦{fx.maxFundNgn.toLocaleString("en-NG")}
+                      </p>
+                    )}
+                    {fundPreview?.tooSmall && (
+                      <p className="text-xs text-destructive font-medium">
+                        That's less than $0.01 at today's rate.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <Button
               className="w-full h-11"
-              disabled={!fundAmt || parseFloat(fundAmt) <= 0 || fundMutation.isPending}
-              onClick={() => fundMutation.mutate({ cardId: card.cardId, amount: parseFloat(fundAmt) })}
+              disabled={
+                !fundAmt ||
+                !Number.isFinite(fundNgn) ||
+                fundNgn <= 0 ||
+                fundMutation.isPending ||
+                // A USD card cannot be funded without a rate to fund it at.
+                (isUsd && (!fx || !fundPreview?.acceptable))
+              }
+              /*
+                Open the PIN prompt — the amount and the rate are already validated
+                by the `disabled` guard above, so the PIN is only ever asked for
+                once there is a real, valid debit to authorise. Asking earlier meant
+                an amount mistake surfaced as a PIN error and spent a real attempt
+                against the 24-hour money-out lockout.
+              */
+              onClick={() =>
+                setPinAction({
+                  kind: "fund",
+                  card,
+                  amountNgn: fundNgn,
+                  // Only sent for USD, where a rate exists to disagree about.
+                  ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
+                  /*
+                   * The exact thing the PIN authorises, in the customer's terms.
+                   * Built here because this is the only place that knows both the
+                   * naira debit and the dollars it becomes.
+                   */
+                  summary: isUsd && fundPreview
+                    ? `Fund your card with ₦${fundNgn.toLocaleString("en-NG")} — $${fundPreview.amountUsd.toFixed(2)} at ₦${fx?.effectiveRate.toFixed(2)}/$1.`
+                    : `Fund your card with ₦${fundNgn.toLocaleString("en-NG")} from your PulsePay wallet.`,
+                })
+              }
               data-testid="button-confirm-fund"
             >
               {fundMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowDownLeft className="w-4 h-4 mr-2" />}
-              Fund ₦{fundAmt ? Number(fundAmt).toLocaleString() : "0"}
+              {/*
+                The button names what the customer GETS, not what they pay.
+                "Fund ₦5,000" describes the debit; the point of this screen is
+                the dollars arriving on the card.
+              */}
+              {isUsd
+                ? fundPreview
+                  ? `Fund Card — $${fundPreview.amountUsd.toFixed(2)}`
+                  : "Fund Card"
+                : `Fund ₦${fundAmt ? Number(fundAmt).toLocaleString() : "0"}`}
             </Button>
+
+            {/* Final summary, repeated immediately above the action so the three
+                facts are on screen together at the moment of commitment. */}
+            {isUsd && fundPreview?.acceptable && fx && (
+              <div className="rounded-xl bg-muted/50 px-3.5 py-3 space-y-1.5" data-testid="fund-summary">
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">NGN amount</span>
+                  <span className="font-medium tabular-nums">₦{fundNgn.toLocaleString("en-NG")}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">FX rate</span>
+                  <span className="font-medium tabular-nums">
+                    ₦{fx.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/$1
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-muted-foreground">USD credited</span>
+                  <span className="font-semibold tabular-nums">${fundPreview.amountUsd.toFixed(2)}</span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
+        {/* The PIN prompt, raised by the Fund button once the amount and rate
+            are already valid. See `pinAction`. */}
+        {pinSheet}
       </Layout>
     );
   }
@@ -892,11 +1575,8 @@ export default function VirtualCards() {
     const isUsd = card.currency === "USD";
     const maxStr = isUsd ? `$${parseFloat(card.balance).toFixed(2)}` : `₦${parseFloat(card.balance).toLocaleString()}`;
     return (
-      <Layout>
+      <Layout title="Withdraw to Wallet" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Withdraw to Wallet</h2>
           <p className="text-sm text-muted-foreground mb-6">Available: {maxStr}</p>
           <div className="space-y-4">
@@ -924,37 +1604,50 @@ export default function VirtualCards() {
   /* ── CARD PIN SCREEN ── */
   if (view.screen === "card-pin") {
     const card = view.card;
-    const hasCardPin = !!card.cardPinHash;
+    // `hasCardPin`, not `cardPinHash`: `toSafeCard` strips the hash and derives
+    // this flag, so the old read was permanently false and this screen always
+    // offered to "set" a PIN even immediately after one had been set.
+    const hasCardPin = !!card.hasCardPin;
 
     const handleCardPinSubmit = async () => {
       if (cardPinStep === "enter") {
         if (cardPinValue.length !== 4) { setCardPinError("Enter all 4 digits"); return; }
         setCardPinError("");
+        /*
+         * Advisory only, from the shared policy module so it says exactly what
+         * mobile and the server say. The card PIN — the one typed into ATMs and
+         * shop terminals — had no weakness check at all, while the transaction PIN
+         * has warned about 0000 / 1234 / 1212 / birth years for a long time.
+         *
+         * Warns, never blocks: the server does not refuse a weak PIN either, and a
+         * web-only rule would mean a PIN settable on mobile but not here.
+         */
+        setCardPinWarning(describePinWeakness(cardPinValue) ?? "");
         setCardPinStep("confirm");
         return;
       }
       if (cardPinConfirm !== cardPinValue) {
         setCardPinError("PINs do not match");
         setCardPinConfirm("");
+        setCardPinWarning("");
         return;
       }
-      setCardPinLoading(true);
       setCardPinError("");
-      try {
-        const res = await fetch(`${API_BASE}/api/cards/${card.cardId}/pin/set`, {
-          method: "POST", credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin: cardPinValue }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.message || "Failed to set card PIN");
-        queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
-        setCardPinStep("success");
-      } catch (e: any) {
-        setCardPinError(e.message);
-      } finally {
-        setCardPinLoading(false);
-      }
+      /*
+       * Both entries match, so the card PIN is chosen. Now ask for the transaction
+       * PIN, which is what actually authorises the change server-side.
+       *
+       * This step did not exist: the request went straight out with `{ pin }` only
+       * and came back PIN_REQUIRED every single time, so a card PIN could never be
+       * set from the web at all. Mobile's equivalent is the `'authorise'` step in
+       * card-detail.tsx, and the wording here deliberately matches it.
+       */
+      setPinAction({
+        kind: "set-card-pin",
+        card,
+        newPin: cardPinValue,
+        summary: `Set the card PIN for your card ending ${card.maskedNumber?.slice(-4) ?? ""}.`,
+      });
     };
 
     const numPad = [["1","2","3"],["4","5","6"],["7","8","9"],["","0","⌫"]];
@@ -962,16 +1655,16 @@ export default function VirtualCards() {
     const setActive = cardPinStep === "confirm" ? setCardPinConfirm : setCardPinValue;
 
     return (
-      <Layout>
+      <Layout title="Card PIN" onBack={() => setView({ screen: "detail", card })}>
+        {/* The transaction-PIN sheet that authorises the change. This screen
+            returns early, so it needs its own mount point. */}
+        {pinSheet}
         <div className="max-w-sm mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-8">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
 
           {cardPinStep === "success" ? (
             <div className="flex flex-col items-center gap-5 py-8">
-              <div className="w-20 h-20 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                <CheckCircle2 className="w-10 h-10 text-green-600" />
+              <div className="w-20 h-20 rounded-full bg-success-surface flex items-center justify-center">
+                <CheckCircle2 className="w-10 h-10 text-success" />
               </div>
               <div className="text-center">
                 <h2 className="text-2xl font-bold mb-2">Card PIN {hasCardPin ? "Updated" : "Set"}!</h2>
@@ -984,8 +1677,8 @@ export default function VirtualCards() {
           ) : (
             <>
               <div className="text-center mb-8">
-                <div className="w-16 h-16 bg-violet-100 dark:bg-violet-900/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                  <KeyRound className="w-8 h-8 text-violet-600 dark:text-violet-400" />
+                <div className="w-16 h-16 bg-processing-surface rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <KeyRound className="w-8 h-8 text-processing" />
                 </div>
                 <h2 className="text-xl font-bold">
                   {cardPinStep === "confirm" ? "Confirm Card PIN" : hasCardPin ? "Change Card PIN" : "Set Card PIN"}
@@ -1006,6 +1699,17 @@ export default function VirtualCards() {
 
               {cardPinError && (
                 <p className="text-center text-sm text-destructive mb-4">{cardPinError}</p>
+              )}
+
+              {/* Weak-PIN advisory for the card PIN just chosen. Warns, never blocks. */}
+              {cardPinWarning && cardPinStep !== "enter" && (
+                <div
+                  className="mb-4 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2"
+                  role="status"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <p className="text-xs text-foreground">{cardPinWarning}</p>
+                </div>
               )}
 
               {/* Numpad */}
@@ -1067,11 +1771,8 @@ export default function VirtualCards() {
     };
 
     return (
-      <Layout>
+      <Layout title="Card Settings" onBack={() => setView({ screen: "detail", card })}>
         <div className="max-w-sm mx-auto">
-          <button onClick={() => setView({ screen: "detail", card })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
 
           <div className="mb-6">
             <h2 className="text-xl font-bold">Card Controls</h2>
@@ -1091,8 +1792,8 @@ export default function VirtualCards() {
               <div className="flex-1">
                 <p className="font-semibold text-sm">Online Payments</p>
                 <p className="text-xs text-muted-foreground">E-commerce & web purchases</p>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
-                  onlineEnabled ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                  onlineEnabled ? "bg-success-surface text-success" : "bg-destructive-surface text-destructive"
                 }`}>{onlineEnabled ? "Enabled" : "Blocked"}</span>
               </div>
               <button
@@ -1116,8 +1817,8 @@ export default function VirtualCards() {
               <div className="flex-1">
                 <p className="font-semibold text-sm">Contactless / Tap-to-Pay</p>
                 <p className="text-xs text-muted-foreground">NFC & tap payments at POS</p>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
-                  contactlessOn ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" : "bg-red-100 text-red-600"
+                <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase mt-1 inline-block ${
+                  contactlessOn ? "bg-success-surface text-success" : "bg-destructive-surface text-destructive"
                 }`}>{contactlessOn ? "Enabled" : "Blocked"}</span>
               </div>
               <button
@@ -1132,8 +1833,8 @@ export default function VirtualCards() {
             {/* Spending Limit */}
             <div className="p-4 rounded-2xl border bg-card">
               <div className="flex items-center gap-3 mb-3">
-                <div className="w-12 h-12 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
-                  <DollarSign className="w-6 h-6 text-orange-600 dark:text-orange-400" />
+                <div className="w-12 h-12 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                  <DollarSign className="w-6 h-6 text-warning" />
                 </div>
                 <div>
                   <p className="font-semibold text-sm">Per-Transaction Limit</p>
@@ -1171,9 +1872,9 @@ export default function VirtualCards() {
             </div>
 
             {/* Security notice */}
-            <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-900/10 border border-amber-200/60 dark:border-amber-800/40">
-              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-amber-700 dark:text-amber-400">
+            <div className="flex items-start gap-3 p-4 rounded-2xl bg-warning-surface border border-warning/20">
+              <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+              <p className="text-xs text-warning">
                 Changes take effect immediately. Blocking online payments prevents all e-commerce purchases but does not affect ATM withdrawals.
               </p>
             </div>
@@ -1193,13 +1894,25 @@ export default function VirtualCards() {
       ? `$${parseFloat(card.balance).toFixed(2)}`
       : `₦${parseFloat(card.balance).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 
+    /*
+     * One back button, wired to the view state.
+     *
+     * The detail view is component state, not a route, so the header's default
+     * `history.back()` left the Cards page altogether — which is why a second
+     * "All Cards" link sat directly beneath it. Two back controls a few pixels
+     * apart, doing different things. The header arrow now returns to the card
+     * list, and the duplicate is gone.
+     */
     return (
-      <Layout>
+      <Layout
+        title="Cards"
+        onBack={() => {
+          setView({ screen: "list" });
+          setRevealedCard(null);
+          setShowDetails(false);
+        }}
+      >
         <div className="max-w-md mx-auto space-y-5">
-          <button onClick={() => { setView({ screen: "list" }); setRevealedCard(null); setShowDetails(false); }} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-            <ChevronRight className="w-4 h-4 rotate-180" /> All Cards
-          </button>
-
           {/* Card visual */}
           <CardVisual card={card} showDetails={showDetails} revealedCard={revealedCard} />
 
@@ -1207,25 +1920,33 @@ export default function VirtualCards() {
           <button
             onClick={async () => {
               if (showDetails) {
+                /*
+                 * Hiding DISCARDS the credentials rather than parking them in
+                 * component state. Previously the PAN stayed in memory for the
+                 * rest of the visit and re-showing it skipped the server
+                 * entirely — so a single authorisation revealed the card
+                 * indefinitely. Every reveal now goes back through the
+                 * owner-checked, rate-limited endpoint.
+                 */
                 setShowDetails(false);
+                setRevealedCard(null);
                 return;
               }
-              if (revealedCard) {
-                setShowDetails(true);
-                return;
-              }
-              setRevealLoading(true);
-              try {
-                const r = await fetch(`${API_BASE}/api/cards/${card.cardId}/reveal`, { credentials: "include" });
-                if (!r.ok) throw new Error((await r.json()).message || "Failed");
-                const data = await r.json();
-                setRevealedCard(data);
-                setShowDetails(true);
-              } catch (e: any) {
-                toast({ title: "Could not reveal card details", description: e.message, variant: "destructive" });
-              } finally {
-                setRevealLoading(false);
-              }
+              /*
+               * Revealing now requires the transaction PIN, enforced server-side.
+               *
+               * A full PAN plus CVV is spendable anywhere on the internet, which
+               * makes this strictly more dangerous than the wallet transfers that
+               * were already PIN-gated — and until now it was reachable with a
+               * session cookie alone. The prompt names what it is for, so this is
+               * the customer authorising the export of a card credential rather
+               * than clearing an unexplained gate on the way into the section.
+               */
+              setPinAction({
+                kind: "reveal",
+                card,
+                summary: `Show the full number, expiry and CVV for your card ending ${(card.maskedNumber ?? "").replace(/\D/g, "").slice(-4) || "••••"}.`,
+              });
             }}
             disabled={revealLoading}
             className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mx-auto disabled:opacity-50"
@@ -1302,7 +2023,7 @@ export default function VirtualCards() {
             <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
               <History className="w-4 h-4 text-primary" />
               <h3 className="font-bold text-sm">Card History</h3>
-              <span className="ml-auto text-[10px] text-muted-foreground">This card only</span>
+              <span className="ml-auto text-micro text-muted-foreground">This card only</span>
             </div>
             {cardHistoryLoading ? (
               <div className="divide-y divide-border/40">
@@ -1319,9 +2040,9 @@ export default function VirtualCards() {
                   const isCredit = tx.type === "CREDIT" || tx.type === "FUNDING";
                   const isFee = tx.type === "FEE";
                   const sign = isCredit ? "+" : "−";
-                  const color = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
-                  const bgColor = isCredit ? "bg-green-100 dark:bg-green-900/30" : isFee ? "bg-amber-100 dark:bg-amber-900/30" : "bg-red-100 dark:bg-red-900/30";
-                  const iconColor = isCredit ? "text-green-600" : isFee ? "text-amber-600" : "text-red-600";
+                  const color = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
+                  const bgColor = isCredit ? "bg-money-in-surface" : isFee ? "bg-warning-surface" : "bg-money-out-surface";
+                  const iconColor = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
                   return (
                     <div key={tx.id} className="flex items-center gap-3 px-4 py-3" data-testid={`card-history-${tx.id}`}>
                       <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${bgColor}`}>
@@ -1335,7 +2056,7 @@ export default function VirtualCards() {
                         <p className={`text-sm font-bold ${color}`}>
                           {sign}{tx.currency === "USD" ? "$" : "₦"}{Math.abs(parseFloat(tx.amount)).toFixed(2)}
                         </p>
-                        <p className={`text-[10px] font-semibold ${tx.status === "SUCCESS" ? "text-green-600" : tx.status === "PENDING" ? "text-amber-600" : "text-red-600"}`}>
+                        <p className={`text-micro font-semibold ${tx.status === "SUCCESS" ? "text-success" : tx.status === "PENDING" ? "text-pending" : "text-destructive"}`}>
                           {tx.status}
                         </p>
                       </div>
@@ -1376,8 +2097,8 @@ export default function VirtualCards() {
                   onClick={() => { freezeMutation.mutate(card.cardId); setSettingsOpen(false); }}
                   data-testid="settings-freeze"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center shrink-0">
-                    <Snowflake className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  <div className="w-10 h-10 rounded-xl bg-info-surface flex items-center justify-center shrink-0">
+                    <Snowflake className="w-5 h-5 text-info" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">{frozen ? "Unfreeze Card" : "Freeze Card"}</p>
@@ -1390,7 +2111,7 @@ export default function VirtualCards() {
                 <button
                   className={`w-full flex items-center gap-3 px-3 py-3.5 rounded-xl border transition-colors text-left ${
                     card.alertsEnabled
-                      ? "bg-green-50 dark:bg-green-900/10 border-green-200/60 dark:border-green-800/40"
+                      ? "bg-success-surface border-success/20"
                       : "bg-muted/40 border-border/60"
                   }`}
                   data-testid="settings-alerts"
@@ -1398,16 +2119,16 @@ export default function VirtualCards() {
                   disabled={alertsMutation.isPending}
                 >
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                    card.alertsEnabled ? "bg-green-100 dark:bg-green-900/30" : "bg-muted"
+                    card.alertsEnabled ? "bg-success-surface" : "bg-muted"
                   }`}>
-                    <Bell className={`w-5 h-5 ${card.alertsEnabled ? "text-green-600 dark:text-green-400" : "text-muted-foreground"}`} />
+                    <Bell className={`w-5 h-5 ${card.alertsEnabled ? "text-success" : "text-muted-foreground"}`} />
                   </div>
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <p className="font-semibold text-sm">Transaction Alerts</p>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
+                      <span className={`text-micro font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${
                         card.alertsEnabled
-                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400"
+                          ? "bg-success-surface text-success"
                           : "bg-muted text-muted-foreground"
                       }`}>
                         {card.alertsEnabled ? "Active" : "Off"}
@@ -1420,7 +2141,7 @@ export default function VirtualCards() {
                     </p>
                   </div>
                   {card.alertsEnabled
-                    ? <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />
+                    ? <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                     : <BellOff className="w-4 h-4 text-muted-foreground shrink-0" />}
                 </button>
 
@@ -1431,12 +2152,12 @@ export default function VirtualCards() {
                   onClick={() => { setView({ screen: "card-pin", card }); setSettingsOpen(false); setCardPinStep("enter"); setCardPinValue(""); setCardPinConfirm(""); setCardPinError(""); }}
                   data-testid="settings-card-pin"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0">
-                    <KeyRound className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                  <div className="w-10 h-10 rounded-xl bg-processing-surface flex items-center justify-center shrink-0">
+                    <KeyRound className="w-5 h-5 text-processing" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
-                    <p className="text-xs text-muted-foreground">{card.cardPinHash ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
+                    <p className="text-xs text-muted-foreground">{card.hasCardPin ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
@@ -1447,8 +2168,8 @@ export default function VirtualCards() {
                   onClick={() => { setView({ screen: "card-controls", card }); setSettingsOpen(false); setSpendLimitInput(card.spendingLimitUsd ?? ""); }}
                   data-testid="settings-card-controls"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center shrink-0">
-                    <Smartphone className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+                  <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5 text-warning" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card Controls</p>
@@ -1459,12 +2180,12 @@ export default function VirtualCards() {
 
                 {/* Delete card */}
                 <button
-                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-destructive-surface transition-colors text-left"
                   onClick={() => setDeleteConfirm(true)}
                   data-testid="settings-delete-card"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
-                    <Trash2 className="w-5 h-5 text-red-600 dark:text-red-400" />
+                  <div className="w-10 h-10 rounded-xl bg-destructive-surface flex items-center justify-center shrink-0">
+                    <Trash2 className="w-5 h-5 text-destructive" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm text-destructive">Delete Card</p>
@@ -1479,8 +2200,8 @@ export default function VirtualCards() {
                   onClick={() => { setSettingsOpen(false); setView({ screen: "merchants", card }); }}
                   data-testid="settings-merchant-controls"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center shrink-0">
-                    <Link2 className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                  <div className="w-10 h-10 rounded-xl bg-processing-surface flex items-center justify-center shrink-0">
+                    <Link2 className="w-5 h-5 text-processing" />
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Connected Subscriptions</p>
@@ -1506,27 +2227,77 @@ export default function VirtualCards() {
                 </button>
               </div>
 
-              {/* Delete Card Confirm Dialog */}
+              {/*
+                Terminate confirmation.
+                Wording matters here: this cancels the card WITH THE ISSUER and is
+                irreversible, so it must not be called "delete" (which implies the
+                record simply disappears) and it must not promise a refund the
+                backend does not perform. A transaction PIN is required when the
+                customer has one — the server enforces the same rule.
+              */}
               {deleteConfirm && (
                 <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-3">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-5 h-5 text-destructive shrink-0 mt-0.5" />
                     <div>
-                      <p className="text-sm font-bold text-destructive">Delete this card permanently?</p>
-                      <p className="text-xs text-muted-foreground mt-1">This will immediately close the card and notify our card provider. Any remaining balance will be refunded to your wallet. <strong>This cannot be undone.</strong></p>
+                      <p className="text-sm font-bold text-destructive">Terminate this card?</p>
+                      <ul className="text-xs text-muted-foreground mt-1.5 space-y-1 list-disc pl-4">
+                        <li>The card will be cancelled with our card issuer and will stop working immediately.</li>
+                        <li><strong>This cannot be undone.</strong> A terminated card can never be reactivated.</li>
+                        <li>You will need to create a new card if you want another one.</li>
+                        <li>Withdraw any remaining balance first — terminate does not move funds for you.</li>
+                      </ul>
                     </div>
                   </div>
+
+                  {hasPin && (
+                    <>
+                      {/*
+                        Passkey step-up, attempted automatically once this
+                        confirmation is actually open — `enabled` is gated on
+                        `deleteConfirm` for the identical reason
+                        PinConfirmSheet gates on `open`: this whole card
+                        detail sheet mounts well before the customer taps
+                        "Terminate", and without the gate the OS prompt would
+                        fire on mount, not on intent.
+                      */}
+                      <WebauthnStepUpChrome
+                        scope="card_terminate"
+                        enabled={deleteConfirm}
+                        onAuthorized={(nonce) =>
+                          terminateMutation.mutate({ cardId: card.cardId, webauthnAuthorization: nonce })
+                        }
+                      />
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-foreground">Transaction PIN</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={terminatePin}
+                          onChange={(e) => setTerminatePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                          placeholder="••••"
+                          className="w-full h-11 rounded-xl border border-border bg-background px-4 text-center tracking-[0.5em] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
+                          data-testid="input-terminate-pin"
+                        />
+                      </div>
+                    </>
+                  )}
+
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => setDeleteConfirm(false)} data-testid="cancel-delete-card">Cancel</Button>
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => { setDeleteConfirm(false); setTerminatePin(""); }} data-testid="cancel-delete-card">Cancel</Button>
                     <Button
                       size="sm"
                       variant="destructive"
                       className="flex-1"
-                      disabled={terminateMutation.isPending}
-                      onClick={() => { terminateMutation.mutate(card.cardId); setSettingsOpen(false); setDeleteConfirm(false); }}
+                      disabled={terminateMutation.isPending || (hasPin && terminatePin.length !== 4)}
+                      onClick={() => terminateMutation.mutate({
+                        cardId: card.cardId,
+                        ...(hasPin ? { transferPin: terminatePin } : {}),
+                      })}
                       data-testid="confirm-delete-card"
                     >
-                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Trash2 className="w-4 h-4 mr-1.5" />Delete Card</>}
+                      {terminateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Trash2 className="w-4 h-4 mr-1.5" />Terminate card</>}
                     </Button>
                   </div>
                 </div>
@@ -1534,55 +2305,167 @@ export default function VirtualCards() {
             </SheetContent>
           </Sheet>
         </div>
+        {/* The PIN prompt, raised by "View Card Details". Revealing a full PAN and
+            CVV is now PIN-gated server-side. See `pinAction`. */}
+        {pinSheet}
       </Layout>
     );
   }
 
   /* ── CREATE CARD SCREEN ── */
   if (view.screen === "create") {
+    // One live card per currency, matching the server's own limit.
+    const selectedCurrencyHeld = liveCards.some(
+      (c) => (c.currency ?? "").toUpperCase() === newCurrency,
+    );
     return (
-      <Layout>
+      <Layout title="New Card" onBack={() => setView({ screen: "list" })}>
         <div className="max-w-md mx-auto space-y-5">
-          <button onClick={() => setView({ screen: "list" })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <div>
             <h2 className="text-xl font-bold">Create Virtual Card</h2>
             <p className="text-sm text-muted-foreground mt-1">Choose your card currency type.</p>
           </div>
 
+          {/*
+            Currencies the customer ALREADY holds a live card in are shown as
+            taken rather than offered.
+
+            The server permits one live card per currency and answers
+            `CARD_LIMIT_REACHED`. Nothing here knew that, so somebody with a USD
+            card was invited to create a second one, read the fee, tapped a button
+            priced "$3", and got an error — which is the other half of the reported
+            "trying to add card but getting error". Terminated cards do not count,
+            matching the server, so replacing a card still works.
+          */}
           <div className="grid grid-cols-2 gap-3">
-            {(["USD", "NGN"] as const).map((curr) => (
-              <button
-                key={curr}
-                onClick={() => setNewCurrency(curr)}
-                className={`rounded-2xl border p-4 text-left transition-all ${newCurrency === curr ? "border-primary bg-primary/5 shadow-sm" : "border-border/60 bg-card hover:border-border"}`}
-              >
-                <CurrencyBadge currency={curr} />
-                <p className="font-semibold text-sm text-foreground mt-2">
-                  {curr === "USD" ? "USD Card" : "NGN Card"}
-                </p>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {curr === "USD" ? "For global online payments" : "For local Nigerian payments"}
-                </p>
-              </button>
-            ))}
+            {(["USD", "NGN"] as const).map((curr) => {
+              const alreadyHeld = liveCards.some((c) => (c.currency ?? "").toUpperCase() === curr);
+              const selected = newCurrency === curr;
+              return (
+                <button
+                  key={curr}
+                  onClick={() => !alreadyHeld && setNewCurrency(curr)}
+                  disabled={alreadyHeld}
+                  aria-disabled={alreadyHeld}
+                  className={`rounded-2xl border p-4 text-left transition-all ${
+                    alreadyHeld
+                      ? "border-border/40 bg-muted/40 opacity-60 cursor-not-allowed"
+                      : selected
+                        ? "border-primary bg-primary/5 shadow-sm"
+                        : "border-border/60 bg-card hover:border-border"
+                  }`}
+                  data-testid={`button-currency-${curr}`}
+                >
+                  <CurrencyBadge currency={curr} />
+                  <p className="font-semibold text-sm text-foreground mt-2">
+                    {curr === "USD" ? "USD Card" : "NGN Card"}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {alreadyHeld
+                      ? "You already have one — terminate it to create another"
+                      : curr === "USD"
+                        ? "For global online payments"
+                        : "For local Nigerian payments"}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/*
+            Creating a card is a real, immediate wallet debit. The price is quoted
+            by the server (which owns the FX rate the USD price converts at) and
+            shown before the customer commits — the button is disabled until it
+            has loaded, so nobody is ever charged a figure they were not shown.
+          */}
+          <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/50">
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <span className="text-sm text-muted-foreground">One-off issuance fee</span>
+              <span className="font-semibold text-sm" data-testid="text-issuance-fee">
+                {pricingLoading
+                  ? "…"
+                  : issuanceFeeNgn === null
+                    ? "Unavailable"
+                    : newCurrency === "USD"
+                      ? <>{issuancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
+                      : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <span className="text-sm text-muted-foreground">
+                Maintenance{maintenanceEveryDays ? ` (every ${maintenanceEveryDays} days)` : ""}
+              </span>
+              <span className="font-semibold text-sm">
+                {pricingLoading
+                  ? "…"
+                  : maintenanceFeeNgn === null
+                    ? "Unavailable"
+                    : maintenanceFeeNgn === 0
+                      ? "Free"
+                      : newCurrency === "USD"
+                        ? <>{maintenancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
+                        : `₦${maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </span>
+            </div>
           </div>
 
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
             {newCurrency === "USD"
-              ? "USD cards are powered by Allawee and funded from your wallet at the current NGN/USD rate plus our FX spread."
-              : "NGN cards are funded directly from your wallet in Naira with no FX conversion."}
+              /* Issuer not named: which licensed partner issues the card is our
+                 arrangement, and the customer's relationship is with PulsePay. */
+              ? `USD cards are issued by our licensed card partner and funded from your wallet at the current NGN/USD rate${pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString("en-NG")}/$1)` : ""} plus our FX spread.${
+                  pricing ? ` The first ${pricing.maintenance.USD.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.` : ""
+                }`
+              : "NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee."}
           </div>
+
+          {pricingError && (
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive leading-relaxed">
+              We couldn't load the current card pricing. We won't create a card until
+              we can show you exactly what it costs — please try again in a moment.
+            </div>
+          )}
+
+          {/*
+            Both blocking conditions are stated here rather than left to the server
+            to reject. A disabled button with a reason beside it is a better answer
+            than an enabled button and an error toast.
+          */}
+          {selectedCurrencyHeld && (
+            <div className="rounded-xl border border-border/60 bg-muted/40 p-4 text-xs text-muted-foreground leading-relaxed">
+              You already have a live {newCurrency} card. PulsePay allows one card per
+              currency — terminate the existing one from its Card Settings first, and
+              withdraw any balance before you do.
+            </div>
+          )}
 
           <Button
             className="w-full h-11"
             onClick={() => createMutation.mutate()}
-            disabled={createMutation.isPending}
+            disabled={
+              createMutation.isPending ||
+              pricingLoading ||
+              !pricing ||
+              // Mirrors the server: below Tier 2, and one live card per currency.
+              !canCreate ||
+              selectedCurrencyHeld
+            }
             data-testid="button-confirm-create"
           >
-            {createMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
-            Create {newCurrency} Card
+            {createMutation.isPending || pricingLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
+            {pricingLoading
+              ? "Checking price…"
+              : !pricing
+                ? "Pricing unavailable"
+                : !canCreate
+                  ? "Tier 2 verification needed"
+                  : selectedCurrencyHeld
+                    ? `You already have a ${newCurrency} card`
+                    : issuanceFeeNgn === 0
+                      ? `Create ${newCurrency} Card`
+                      : newCurrency === "USD"
+                        ? `Create ${newCurrency} Card — ${issuancePriced}`
+                        : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>
@@ -1591,136 +2474,367 @@ export default function VirtualCards() {
 
   /* ── CARD LIST (HOME) ── */
 
-  // PIN gate — shown after all hooks are called (Rules of Hooks compliant)
-  if (hasPin && !pinUnlocked) {
-    return <PinGate onUnlocked={() => setPinUnlocked(true)} userId={user?.id ?? ""} />;
-  }
+  /*
+   * The second copy of the blanket PIN gate lived here and is gone too.
+   *
+   * It was unreachable — the first copy returned before this line — so it was dead
+   * code that still looked like a control. Both are replaced by the server-side
+   * gate on the two endpoints that need one; see `pinAction`.
+   */
+
+  const activeCount = safeCards.filter((c) => c.status === "active").length;
+  const frozenCount = safeCards.filter((c) => c.status === "frozen").length;
 
   return (
     <Layout>
-      <div className="max-w-md mx-auto space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Virtual Cards</h1>
-            <p className="text-muted-foreground text-sm mt-0.5">NGN & USD cards for online payments.</p>
+      <div className="max-w-md mx-auto pb-8">
+        {/*
+          ── Premium Hero / Header Section ──
+          Previously `bg-primary` (Pulse Coral) — the SAME colour as the NGN
+          card rendered a few rows below it, so a Naira-card customer saw the
+          card visually vanish into its own dashboard header. This surface and
+          the cards below it need to look like DIFFERENT objects, so the hero
+          gets its own colourway: a deep slate-navy, distinct in hue from both
+          the coral card (warm red-orange) and the graphite card (neutral
+          near-black) — it reads as premium banking chrome rather than either
+          card's colour. See the matching swap made and then reverted in the
+          card gradients themselves; this is the actual fix for that clash.
+        */}
+        <div
+          className="relative overflow-hidden rounded-b-3xl px-5 pt-6 pb-8 -mx-4 mb-6 shadow-2xl"
+          style={{ background: "linear-gradient(150deg, #232E42 0%, #161D2B 55%, #0E121C 100%)" }}
+        >
+          {/* Decorative orbs — white-on-navy highlights, not a competing brand hue */}
+          <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/[0.05] blur-3xl" />
+          <div className="absolute -left-8 bottom-0 w-32 h-32 rounded-full bg-primary/10 blur-2xl" />
+          <div className="absolute right-4 top-4 w-20 h-20 rounded-full bg-white/[0.03]" />
+
+          {/* Header row */}
+          <div className="relative flex items-center justify-between mb-5">
+            <div>
+              <h1 className="text-xl font-bold text-white tracking-tight">Your Cards</h1>
+              <p className="text-white/50 text-xs mt-0.5">Premium virtual cards</p>
+            </div>
+            {canCreate ? (
+              <Button
+                onClick={() => setView({ screen: "create" })}
+                className="rounded-full bg-white/10 hover:bg-white/20 border border-white/10 text-white shadow-lg text-xs px-4 h-9"
+                data-testid="button-create-card"
+              >
+                <Plus className="w-3.5 h-3.5 mr-1.5" /> New Card
+              </Button>
+            ) : (
+              <span className="text-xs text-white/40 flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-full">
+                <Lock className="w-3 h-3" /> KYC needed
+              </span>
+            )}
           </div>
-          {canCreate ? (
-            <Button onClick={() => setView({ screen: "create" })} className="rounded-xl shadow-sm" data-testid="button-create-card">
-              <Plus className="w-4 h-4 mr-1" /> New
-            </Button>
-          ) : (
-            <span className="text-xs text-muted-foreground flex items-center gap-1">
-              <Lock className="w-3 h-3" /> KYC needed
-            </span>
+
+          {/* Balance display */}
+          {!isLoading && safeCards.length > 0 && (() => {
+            const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+            const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
+            return (
+              <div className="relative">
+                <p className="text-white/40 text-micro uppercase tracking-[0.15em] font-medium mb-1.5">Portfolio Value</p>
+                <div className="flex items-end gap-6">
+                  <div>
+                    <p className="text-3xl font-bold text-white leading-none">₦{ngnTotal.toLocaleString()}</p>
+                    <p className="text-white/30 text-micro mt-1 uppercase tracking-wide">Nigerian Naira</p>
+                  </div>
+                  <div className="border-l border-white/10 pl-6">
+                    <p className="text-xl font-semibold text-white/90 leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                    <p className="text-white/30 text-micro mt-1 uppercase tracking-wide">US Dollar</p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Card stats pills */}
+          {!isLoading && safeCards.length > 0 && (
+            <div className="relative flex items-center gap-2 mt-5">
+              <div className="flex items-center gap-1.5 bg-white/[0.07] border border-white/10 rounded-full px-3 py-1.5">
+                <CreditCard className="w-3 h-3 text-white/50" />
+                <span className="text-caption text-white/70 font-medium">{safeCards.length} card{safeCards.length > 1 ? "s" : ""}</span>
+              </div>
+              {activeCount > 0 && (
+                <div className="flex items-center gap-1.5 bg-success/10 border border-success/20 rounded-full px-3 py-1.5">
+                  <CheckCircle2 className="w-3 h-3 text-success" />
+                  <span className="text-caption text-success font-medium">{activeCount} active</span>
+                </div>
+              )}
+              {frozenCount > 0 && (
+                <div className="flex items-center gap-1.5 bg-info/10 border border-info/20 rounded-full px-3 py-1.5">
+                  <Snowflake className="w-3 h-3 text-info" />
+                  <span className="text-caption text-info font-medium">{frozenCount} frozen</span>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Premium balance summary — combined balances across all cards */}
-        {!isLoading && safeCards.length > 0 && (() => {
-          const ngnTotal = safeCards.filter((c) => c.currency === "NGN").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
-          const usdTotal = safeCards.filter((c) => c.currency === "USD").reduce((s, c) => s + parseFloat(c.balance || "0"), 0);
-          return (
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-5 text-white shadow-lg">
-              <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/5" />
-              <div className="absolute -right-4 top-8 w-24 h-24 rounded-full bg-white/[0.04]" />
-              <div className="relative flex items-center gap-2 text-white/60 text-xs font-medium">
-                <CreditCard className="w-3.5 h-3.5" /> Total across {safeCards.length} card{safeCards.length > 1 ? "s" : ""}
+        {/* ── Quick Actions ── */}
+        {!isLoading && safeCards.length > 0 && canCreate && (
+          <div className="flex items-center gap-3 mb-6 px-1">
+            <button
+              onClick={() => setView({ screen: "create" })}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center">
+                <Plus className="w-4 h-4 text-primary" />
               </div>
-              <div className="relative mt-3 flex items-end gap-8">
-                <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Naira</p>
-                  <p className="text-2xl font-bold leading-none">₦{ngnTotal.toLocaleString()}</p>
-                </div>
-                <div>
-                  <p className="text-[11px] uppercase tracking-wider text-white/50 mb-0.5">Dollar</p>
-                  <p className="text-2xl font-bold leading-none">${usdTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                </div>
+              <span className="text-caption font-medium text-muted-foreground">Create</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-success/10 flex items-center justify-center">
+                <ArrowDownLeft className="w-4 h-4 text-success" />
               </div>
-            </div>
-          );
-        })()}
+              <span className="text-caption font-medium text-muted-foreground">Fund</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-info/10 flex items-center justify-center">
+                <Snowflake className="w-4 h-4 text-info" />
+              </div>
+              <span className="text-caption font-medium text-muted-foreground">Freeze</span>
+            </button>
+            <button
+              onClick={() => {
+                if (safeCards[activeCardIdx]) setView({ screen: "detail", card: safeCards[activeCardIdx] });
+              }}
+              className="flex flex-col items-center gap-1.5 flex-1 py-3 rounded-2xl bg-card border border-border/60 hover:border-primary/30 hover:bg-primary/5 transition-all duration-200"
+            >
+              <div className="w-9 h-9 rounded-xl bg-warning/10 flex items-center justify-center">
+                <Settings className="w-4 h-4 text-warning" />
+              </div>
+              <span className="text-caption font-medium text-muted-foreground">Manage</span>
+            </button>
+          </div>
+        )}
 
+        {/* ── KYC Warning ── */}
         {!canCreate && (
-          <div className="flex gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-            <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-800 dark:text-amber-300">
-              Complete your BVN verification to create virtual cards. <a href="/kyc" className="underline font-semibold">Verify now →</a>
+          <div className="flex gap-2.5 p-4 rounded-2xl bg-warning-surface border border-warning/20 mb-6 mx-1">
+            <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+            {/*
+              Names the tier the server actually requires. This said "Complete your
+              BVN verification", which is Tier 1 — so a customer who had done
+              exactly that came back, found the message still showing, and had no
+              way to know that what was really wanted was the Tier 2 NIN check.
+            */}
+            <p className="text-xs text-warning leading-relaxed">
+              {kycTier >= 1
+                ? "Virtual cards need Tier 2 verification (your NIN). Your BVN is already verified."
+                : "Virtual cards need Tier 2 verification. Start with your BVN, then your NIN."}{" "}
+              {/* wouter Link, not a raw anchor: a bare href reloaded the whole
+                  SPA and threw away the customer's session state. */}
+              <Link href="/kyc" className="underline font-semibold">Verify now →</Link>
             </p>
           </div>
         )}
 
+        {/* ── Card Content ── */}
         {isLoading ? (
-          <div className="space-y-4">
-            {[1, 2].map((i) => <Skeleton key={i} className="rounded-2xl aspect-[1.586/1] w-full" />)}
+          <div className="space-y-4 px-1">
+            <Skeleton className="rounded-2xl h-12 w-full" />
+            <Skeleton className="rounded-2xl aspect-[1.586/1] w-full" />
+            <Skeleton className="rounded-2xl h-20 w-full" />
           </div>
         ) : safeCards.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-gradient-to-b from-card to-muted/30 p-10 flex flex-col items-center text-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <CreditCard className="w-7 h-7 text-primary" />
+          /* ── Premium Empty State ── */
+          <div className="mx-1 rounded-3xl border border-dashed border-border/80 bg-card p-10 flex flex-col items-center text-center gap-5">
+            <div className="relative">
+              <div className="w-20 h-20 rounded-3xl bg-primary-surface flex items-center justify-center shadow-lg">
+                <CreditCard className="w-9 h-9 text-primary" />
+              </div>
+              <div className="absolute -right-1 -bottom-1 w-6 h-6 rounded-full bg-success/20 flex items-center justify-center">
+                <Plus className="w-3 h-3 text-success" />
+              </div>
             </div>
             <div>
-              <p className="font-semibold text-base">No cards yet</p>
-              <p className="text-xs text-muted-foreground mt-1 max-w-[16rem]">Create a premium USD or NGN virtual card to shop and pay online securely.</p>
+              <p className="font-bold text-lg">Get your first card</p>
+              <p className="text-xs text-muted-foreground mt-2 max-w-[18rem] leading-relaxed">
+                Create a premium USD or NGN virtual card for secure online shopping, subscriptions, and international payments.
+              </p>
+            </div>
+            <div className="flex items-center gap-4 text-micro text-muted-foreground/70 mt-1">
+              <span className="flex items-center gap-1"><Globe className="w-3 h-3" /> International</span>
+              <span className="flex items-center gap-1"><ShieldCheck className="w-3 h-3" /> Secure</span>
+              <span className="flex items-center gap-1"><Wifi className="w-3 h-3" /> Instant</span>
             </div>
             {canCreate && (
-              <Button onClick={() => setView({ screen: "create" })} className="rounded-xl mt-1" data-testid="button-create-first-card">
-                <Plus className="w-4 h-4 mr-1" /> Create your first card
+              <Button
+                onClick={() => setView({ screen: "create" })}
+                className="rounded-full mt-2 px-6 h-11 shadow-lg"
+                data-testid="button-create-first-card"
+              >
+                <Plus className="w-4 h-4 mr-2" /> Create your first card
               </Button>
             )}
           </div>
         ) : (
-          <div className="space-y-2">
-            {/* Swipeable card carousel */}
-            <div
-              ref={carouselRef}
-              className="flex overflow-x-auto snap-x snap-mandatory scrollbar-hide"
-              style={{ scrollbarWidth: "none" } as any}
-              onScroll={handleCarouselScroll}
-            >
-              {safeCards.map((card) => (
-                <div
-                  key={card.id}
-                  className="snap-start shrink-0 w-full"
-                  data-testid={`card-slide-${card.id}`}
-                >
+          <div className="space-y-5 px-1">
+            {/* ── Enhanced Card Carousel ── */}
+            <div>
+              <div
+                ref={carouselRef}
+                className="flex overflow-x-auto snap-x snap-mandatory scrollbar-hide gap-0"
+                style={{ scrollbarWidth: "none" } as React.CSSProperties}
+                onScroll={handleCarouselScroll}
+              >
+                {safeCards.map((card) => (
                   <div
-                    className="cursor-pointer"
-                    onClick={() => setView({ screen: "detail", card })}
+                    key={card.id}
+                    className="snap-start shrink-0 w-full"
+                    data-testid={`card-slide-${card.id}`}
                   >
-                    <CardVisual card={card} showDetails={false} />
-                    <div className="mt-3 flex items-center justify-between px-1">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm">{card.cardType} Card</p>
-                          <CurrencyBadge currency={card.currency} />
-                        </div>
-                        <p className="text-xs text-muted-foreground font-mono mt-0.5">{card.maskedNumber || "•••• •••• •••• ••••"}</p>
+                    <div
+                      className="cursor-pointer group transition-transform duration-200 hover:scale-[1.01]"
+                      onClick={() => setView({ screen: "detail", card })}
+                    >
+                      <div className="rounded-2xl shadow-xl shadow-black/10 dark:shadow-black/40 dark:ring-1 dark:ring-white/[0.06] overflow-hidden">
+                        <CardVisual card={card} showDetails={false} />
                       </div>
-                      <div className="text-right">
-                        <p className="font-bold text-base">
-                          {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
-                        </p>
-                        <StatusBadge status={card.status} />
+                      {/* Card info row below */}
+                      <div className="mt-4 flex items-center justify-between px-0.5">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-sm">{card.cardType} Card</p>
+                            <CurrencyBadge currency={card.currency} />
+                          </div>
+                          <p className="text-xs text-muted-foreground font-mono mt-0.5">{card.maskedNumber || "\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022"}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-bold text-base">
+                            {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
+                          </p>
+                          <StatusBadge status={card.status} />
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Dot indicators */}
-            {safeCards.length > 1 && (
-              <div className="flex justify-center gap-1.5 pt-1">
-                {safeCards.map((_, i) => (
-                  <button
-                    key={i}
-                    onClick={() => scrollToCard(i)}
-                    className={`rounded-full transition-all duration-200 ${i === activeCardIdx ? "w-5 h-1.5 bg-primary" : "w-1.5 h-1.5 bg-muted-foreground/30"}`}
-                    data-testid={`card-dot-${i}`}
-                  />
                 ))}
               </div>
+
+              {/*
+                Carousel dot indicators.
+                Previously `bg-primary` (Pulse Coral) for the active dot — the
+                exact hue one of the two card colourways now uses, so the active
+                dot visually merged into a coral card sitting right above it and
+                nearly vanished. These indicators are page chrome, not brand
+                identity, so they deliberately step outside the one-hue rule:
+                a warm gold that exists nowhere in either card colourway
+                (graphite black or coral/espresso) and reads clearly against
+                both the dark and light page canvas.
+              */}
+              {safeCards.length > 1 && (
+                <div className="flex justify-center gap-1.5 pt-3">
+                  {safeCards.map((_, i) => (
+                    <button
+                      key={i}
+                      onClick={() => scrollToCard(i)}
+                      className={`rounded-full transition-all duration-300 ${i === activeCardIdx ? "w-6 h-2 shadow-sm" : "w-2 h-2 hover:opacity-70"}`}
+                      style={{
+                        backgroundColor: i === activeCardIdx ? "#F0B429" : "rgba(150,150,150,0.35)",
+                      }}
+                      data-testid={`card-dot-${i}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/*
+              ── Previous cards ──
+              Terminated cards, kept out of the active carousel. They are shown as
+              flat rows, never as usable card art, and offer no payment actions —
+              only history and "remove from list" (archive). The record itself is
+              retained server-side for reconciliation and disputes.
+            */}
+            {terminatedCards.length > 0 && (
+              <section className="space-y-2" data-testid="section-previous-cards">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-overline text-muted-foreground">Previous cards</h2>
+                  <span className="text-caption text-muted-foreground">{terminatedCards.length}</span>
+                </div>
+                <div className="rounded-2xl border border-border bg-card divide-y divide-border overflow-hidden">
+                  {terminatedCards.map((card) => (
+                    <div
+                      key={card.id}
+                      className="flex items-center gap-3 px-4 py-3.5"
+                      data-testid={`terminated-card-${card.id}`}
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                        <CreditCard className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="text-body-strong text-foreground truncate">
+                            {card.cardType} {card.currency}
+                          </p>
+                          <StatusBadge status={card.status} />
+                        </div>
+                        <p className="mt-0.5 font-mono text-caption text-muted-foreground truncate">
+                          {card.maskedNumber || "•••• •••• •••• ••••"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setView({ screen: "detail", card })}
+                          data-testid={`button-view-terminated-${card.id}`}
+                        >
+                          <History className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={archiveMutation.isPending}
+                          onClick={() => archiveMutation.mutate(card.cardId)}
+                          data-testid={`button-archive-${card.id}`}
+                        >
+                          <Archive className="mr-1.5 h-4 w-4" />
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="px-1 text-caption text-muted-foreground">
+                  Removing a card only hides it here. Its transactions stay on record for disputes and statements.
+                </p>
+              </section>
             )}
+
+            {/* ── Security Badge ── */}
+            <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-success/5 border border-success/10">
+              <div className="w-8 h-8 rounded-xl bg-success/10 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-success" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-semibold text-foreground">Cards Protected</p>
+                <p className="text-micro text-muted-foreground mt-0.5">Your cards are secured with PIN, 3D Secure, and real-time fraud monitoring.</p>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+            </div>
+
+            {/* ── Tap to manage hint ── */}
+            <div className="text-center pt-1">
+              <p className="text-caption text-muted-foreground/60 flex items-center justify-center gap-1.5">
+                <ChevronRight className="w-3 h-3" /> Tap a card to fund, manage, or view details
+              </p>
+            </div>
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import {
+  Alert,
   FlatList,
-  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -10,33 +10,113 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { toUserMessage } from '@/lib/errors';
+import {
+  ONBOARDING_STATUS_KEY,
+  VIRTUAL_ACCOUNT_KEY,
+  useAccountNumber,
+  type VirtualAccountInfo,
+} from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
+import { PromoBanner } from '@/components/PromoBanner';
+import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
+import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
+import { initials } from '@/lib/profileLogic';
+import {
+  HOME_RECENT_TX_COUNT,
+  hasHiddenQuickActions,
+  hiddenQuickActionCount,
+  visibleQuickActions,
+} from '@/lib/homeActions';
 import type { Transaction, Wallet } from '@/lib/types';
 
-interface QuickAction {
-  icon: keyof typeof Feather.glyphMap;
-  label: string;
-  route: string;
-  color: string;
-}
+/*
+ * The quick-action list, the collapsed count and the recent-activity limit all live in
+ * `lib/homeActions.ts`.
+ *
+ * They moved out of this file for two reasons. Services is now defined as "what Home does
+ * not already offer", and a rule spanning two screens cannot live inside one of them. And
+ * nothing in this file is testable — every test in this app imports pure modules, because
+ * React Native's Flow-typed source defeats the test transform — so the behaviour of "first
+ * four, then View more" would have had no coverage at all while it sat here.
+ *
+ * ## Why four, and why an expander at all
+ *
+ * The previous eight-tile grid was justified in a comment here on the grounds that a
+ * mobile screen has less competing content than web's dashboard, so progressive disclosure
+ * was unnecessary. That was wrong in the direction that matters: eight tiles is two full
+ * rows above the fold, which pushed the balance and the recent payments down far enough
+ * that the screen answered nobody's first question. Four is one row.
+ */
 
 export default function HomeScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
+  const { topPad, tabBarClearance } = useScreenLayout();
   const { user } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
+  /*
+   * Collapsed on every visit, deliberately not remembered.
+   *
+   * Persisting it would mean the screen a customer opens tomorrow depends on a tap they
+   * made last week and have forgotten, and the four-tile layout is the one the rest of
+   * the screen is designed around.
+   */
+  const [actionsExpanded, setActionsExpanded] = useState(false);
 
   const walletQ = useQuery({
     queryKey: ['wallet'],
     queryFn: () => api.get<Wallet>('/api/wallet'),
     retry: 1,
+  });
+
+  /*
+   * The account number comes from `virtual_accounts` via `GET /api/virtual-account`,
+   * NOT from the wallet row and not from the user record. This screen used to read
+   * `walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber` — two fields
+   * that do not exist in the API response or the database — so the balance card was
+   * handed `undefined` for every customer and always rendered the "Verify" pill.
+   * See hooks/useAccountNumber.ts for the full account of that bug.
+   */
+  const account = useAccountNumber();
+  const queryClient = useQueryClient();
+
+  /*
+   * Provisioning is user-initiated by design: the automatic attempt after identity
+   * verification happens outside that transaction, so it can fail without
+   * un-verifying anyone, and nothing retries it in the background. Web has offered
+   * this button for a while; mobile had no way to trigger it except by wandering
+   * into Add Money, which called the endpoint as a silent side effect.
+   */
+  const resolveAccount = useMutation({
+    mutationFn: () => api.post<VirtualAccountInfo>('/api/virtual-account/create', {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ONBOARDING_STATUS_KEY });
+      queryClient.invalidateQueries({ queryKey: VIRTUAL_ACCOUNT_KEY });
+    },
+    onError: (err: unknown) => {
+      /*
+       * Route on the code rather than echoing a sentence with nothing to press.
+       * KYC_TIER_REQUIRED and ONBOARDING_INCOMPLETE are both "go and finish
+       * something", and the destination differs.
+       */
+      const code = err instanceof ApiError ? err.code : undefined;
+      if (code === 'KYC_TIER_REQUIRED' || code === 'BVN_MISSING') {
+        router.push('/kyc');
+        return;
+      }
+      if (code === 'ONBOARDING_INCOMPLETE') {
+        router.push('/onboarding/profile');
+        return;
+      }
+      Alert.alert('Could not create your account number', toUserMessage(err, 'generic'));
+    },
   });
 
   const txQ = useQuery({
@@ -45,20 +125,30 @@ export default function HomeScreen() {
     retry: 1,
   });
 
+  /*
+   * Drives the unread badge on the bell — and nothing else on this screen.
+   *
+   * This used to fetch the full notification list (fifty rows, every body) purely to count
+   * the unread ones, because the backend had no count endpoint. It does now. That is fifty
+   * rows of JSON off the cold-launch path, on a screen that renders the result as a single
+   * digit.
+   *
+   * The count is also more CORRECT than counting the page was: with more than fifty unread
+   * items the old badge silently capped at the page size.
+   */
+  const notifQ = useQuery({
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => api.get<{ count: number }>('/api/notifications/unread-count'),
+    retry: 1,
+    staleTime: 30_000,
+  });
+  const unread = notifQ.data?.count ?? 0;
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await Promise.all([walletQ.refetch(), txQ.refetch()]);
     setRefreshing(false);
   }, [walletQ, txQ]);
-
-  const quickActions: QuickAction[] = [
-    { icon: 'plus-circle', label: 'Add Money', route: '/add-money', color: colors.success },
-    { icon: 'send', label: 'Send', route: '/send-internal', color: colors.primary },
-    { icon: 'zap', label: 'Bills', route: '/(tabs)/bills', color: '#F59E0B' },
-    { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards', color: '#7C3AED' },
-  ];
-
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
   return (
     <ScrollView
@@ -69,22 +159,57 @@ export default function HomeScreen() {
       }
       showsVerticalScrollIndicator={false}
     >
-      {/* Header */}
+      {/*
+        Header — mirrors web's Layout.tsx home header exactly (avatar LEFT →
+        greeting, Support + Bell RIGHT). Previously: no avatar at all, and the
+        right side had Fin(zap)/Bell/Settings-gear — none of which is web's
+        pattern. Web's header never shows a Settings gear anywhere (on any
+        page); Settings is reached via the avatar -> /account hub ->
+        Preferences -> "App preferences". Fin is not a header icon on web
+        either — it's reached via the Money tab (see navigation.ts's
+        TAB_OWNERSHIP comment "Fin belongs to Money").
+      */}
       <View style={styles.header}>
-        <View>
+        <TouchableOpacity
+          onPress={() => router.push('/account')}
+          accessibilityRole="button"
+          accessibilityLabel="My account"
+        >
+          <Avatar url={user?.profileImageUrl} size={40} fallback={initials(user ?? {})} radius={12} />
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
           <Text style={[styles.greeting, { color: colors.mutedForeground }]}>
             {getGreeting()}
           </Text>
-          <Text style={[styles.name, { color: colors.foreground }]}>
-            {user?.firstName} {user?.lastName}
+          <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+            {user?.firstName || 'Welcome'}
           </Text>
         </View>
-        <TouchableOpacity
-          style={[styles.notifBtn, { backgroundColor: colors.muted, borderRadius: 12 }]}
-          onPress={() => router.push('/settings')}
-        >
-          <Feather name="settings" size={20} color={colors.mutedForeground} />
-        </TouchableOpacity>
+        <View style={styles.headerBtns}>
+          <TouchableOpacity
+            style={styles.notifBtn}
+            onPress={() => router.push('/support')}
+            accessibilityRole="button"
+            accessibilityLabel="PulsePay Support"
+          >
+            <Feather name="headphones" size={20} color={colors.mutedForeground} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.notifBtn}
+            onPress={() => router.push('/notifications')}
+            accessibilityRole="button"
+            accessibilityLabel={
+              unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
+            }
+          >
+            <Feather name="bell" size={20} color={colors.mutedForeground} />
+            {unread > 0 && (
+              <View style={[styles.badge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
+                <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Balance card */}
@@ -93,41 +218,120 @@ export default function HomeScreen() {
       ) : (
         <BalanceCard
           balance={walletQ.data?.balance ?? 0}
-          name={`${user?.firstName ?? ''} ${user?.lastName ?? ''}`}
-          accountNumber={
-            walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber
-          }
+          accountNumber={account.accountNumber}
+          bankName={account.bankName}
+          nextAction={account.nextAction}
+          onResolveAccount={() => resolveAccount.mutate()}
+          resolvingAccount={resolveAccount.isPending}
         />
       )}
 
-      {/* Quick actions */}
+      {/* Admin-posted promo banners. Renders nothing when there are none, so
+          this adds no empty space on a dashboard with no active campaign. */}
+      <PromoBanner />
+
+      {/* Quick actions — one row of four, expanding to all eight on request. */}
       <View style={styles.actions}>
-        {quickActions.map((a) => (
+        {visibleQuickActions(actionsExpanded).map((a) => (
           <TouchableOpacity
             key={a.label}
             style={styles.actionItem}
             onPress={() => router.push(a.route as any)}
             activeOpacity={0.75}
           >
-            <View style={[styles.actionIcon, { backgroundColor: `${a.color}18`, borderRadius: 14 }]}>
-              <Feather name={a.icon} size={22} color={a.color} />
+            <View style={[styles.actionIcon, { backgroundColor: `${colors.primary}18`, borderRadius: 14 }]}>
+              <Feather name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
             </View>
-            <Text style={[styles.actionLabel, { color: colors.foreground }]}>{a.label}</Text>
+            {/*
+              Two lines allowed, with the space for both always reserved.
+              At `width: '25%'` a 12pt label has roughly 11 characters before it
+              truncates, so "Subscriptions" would have rendered as
+              "Subscription…". Reserving the second line on EVERY tile is what
+              keeps the two rows aligned — letting only the long one grow would
+              push its neighbours' labels out of line.
+            */}
+            {/*
+              `maxFontSizeMultiplier` is what stops the system font setting undoing
+              the fix above.
+
+              `allowFontScaling` defaults to TRUE, and Android offers font scales well
+              past 1.3x. At 1.3x an 11pt label renders at 14.3pt — WIDER than the 12pt
+              that produced the original orphaned "s" — so a customer who had enlarged
+              their system font silently got the bug back, and they are precisely the
+              customers most likely to be affected by it.
+
+              1.15 is measured, not chosen by eye: it is the largest cap at which every
+              label still fits one line in a 25%-width tile on a 360dp screen. See
+              lib/__tests__/quickActionLabels.test.ts, which computes the advance widths
+              from the shipped TTF.
+
+              Capping is a real accessibility cost and the lesser one: the label stops
+              growing, but it stays a word. Each tile also carries an icon, and body
+              text elsewhere in the app is untouched.
+            */}
+            <Text
+              style={[styles.actionLabel, { color: colors.foreground }]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.15}
+            >
+              {a.label}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
+
+      {/*
+        View more / View less.
+        
+        A full-width row under the grid rather than a ninth tile in it: a tile that is not
+        an action, sitting in a grid of actions, is read as one — and it would have taken
+        the slot of something a customer was looking for.
+
+        The count is in the label because "View more" alone does not say whether it is
+        worth the tap.
+      */}
+      {hasHiddenQuickActions() && (
+        <TouchableOpacity
+          style={styles.actionsToggle}
+          onPress={() => setActionsExpanded((v) => !v)}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: actionsExpanded }}
+          accessibilityLabel={actionsExpanded ? 'Show fewer quick actions' : 'Show all quick actions'}
+        >
+          <Text style={[styles.actionsToggleText, { color: colors.primary }]}>
+            {actionsExpanded ? 'View less' : `View more (${hiddenQuickActionCount()})`}
+          </Text>
+          <Feather
+            name={actionsExpanded ? 'chevron-up' : 'chevron-down'}
+            size={16}
+            color={colors.primary}
+          />
+        </TouchableOpacity>
+      )}
+
+      {/*
+        No referral card here.
+        
+        One was added on the reasoning that the code was otherwise buried in Services →
+        Referrals. But the home screen is where somebody goes to check a balance or make
+        a payment, and a promotional card between the quick actions and the recent
+        activity pushes the thing they came for further down the page. The code lives on
+        its own screen, reachable from Services, which is where a customer looks when
+        they are actually trying to refer somebody.
+      */}
 
       {/* Transactions */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Recent activity</Text>
-          <TouchableOpacity onPress={() => {}}>
+          <TouchableOpacity onPress={() => router.push('/transactions')}>
             <Text style={[styles.seeAll, { color: colors.primary }]}>See all</Text>
           </TouchableOpacity>
         </View>
 
         {txQ.isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => (
+          Array.from({ length: HOME_RECENT_TX_COUNT }).map((_, i) => (
             <View key={i} style={[styles.txSkeleton, { backgroundColor: colors.muted, borderRadius: 8 }]} />
           ))
         ) : txQ.data?.length === 0 ? (
@@ -138,13 +342,20 @@ export default function HomeScreen() {
             </Text>
           </View>
         ) : (
-          (txQ.data ?? []).slice(0, 10).map((tx) => (
-            <TransactionItem key={tx.id} tx={tx} />
+          (txQ.data ?? []).slice(0, HOME_RECENT_TX_COUNT).map((tx) => (
+            <TransactionItem
+              key={tx.id}
+              tx={tx}
+              myWalletId={walletQ.data?.id ?? null}
+              onPress={() =>
+                router.push({ pathname: '/transaction-detail', params: { id: String(tx.id) } })
+              }
+            />
           ))
         )}
       </View>
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }
@@ -159,15 +370,89 @@ function getGreeting() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 20 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatarFallback: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
   greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   name: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.3 },
-  notifBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  headerBtns: { flexDirection: 'row', gap: 4 },
+  notifBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
-  actions: { flexDirection: 'row', justifyContent: 'space-between' },
-  actionItem: { alignItems: 'center', gap: 8 },
-  actionIcon: { width: 60, height: 60, alignItems: 'center', justifyContent: 'center' },
-  actionLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
+  actionsToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 10,
+    marginTop: 4,
+  },
+  actionsToggleText: {
+    fontSize: 13,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+  },
+  /*
+   * No horizontal padding, which buys 4px of label width per tile.
+   *
+   * The padding was not creating the visual gap between neighbouring labels — the text
+   * is centre-aligned, so that gap is `tileWidth - textWidth` either way. All the
+   * padding did was shrink the box the label had to wrap inside, which is the thing in
+   * short supply. Removing it takes the usable width at 360dp from 76px to 80px and
+   * changes nothing about the appearance of the grid.
+   */
+  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
+  actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
+  actionLabel: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    /*
+     * 10pt, down from 12, so the longest label fits on ONE line — including when the
+     * customer has enlarged their system font.
+     *
+     * "Subscriptions" is thirteen characters and a single word, so it cannot break at a
+     * sensible point: at 12pt in a 25%-width tile it wrapped to "Subscription" + a lone
+     * "s" on the second line, which reads as a rendering fault rather than a label. A
+     * single word cannot be hyphenated by React Native, and shortening it would change
+     * the product's wording, so the text is made to fit instead.
+     *
+     * These numbers are MEASURED, not judged by eye. The first attempt at this fix used
+     * 11pt with a comment claiming it "buys about two characters, which is enough" —
+     * which was true at the default font scale and false as soon as the system font
+     * multiplier was taken into account. `lib/__tests__/quickActionLabels.test.ts`
+     * computes every label's advance width from the shipped TTF, and at 360dp:
+     *
+     *   11pt uncapped   → 71.7px in 80px. Fits, but any scaling breaks it.
+     *   11pt at 1.15x   → 82.6px in 80px. WRAPS.
+     *   10pt at 1.15x   → 75.0px in 80px. Fits, with 5px of margin.
+     *
+     * So 10pt is what allows the label to survive accessibility scaling at all. Two
+     * points smaller than the original is a real cost, paid to keep a word intact and
+     * still scalable; the icon above each label carries the meaning too.
+     *
+     * The two-line reservation stays: it keeps the rows aligned and is the fallback if a
+     * longer label is ever added. It is no longer the expected rendering.
+     */
+    fontSize: 10,
+    // Slightly tighter tracking, for the same reason and worth roughly another character.
+    letterSpacing: -0.1,
+    textAlign: 'center',
+    lineHeight: 14,
+    // Room for two lines on every tile, so a long label does not knock its
+    // neighbours out of alignment. See the comment at the call site.
+    height: 28,
+  },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },

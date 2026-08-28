@@ -1,8 +1,8 @@
-import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 export * from "./models/auth";
 export * from "./models/chat";
@@ -16,6 +16,17 @@ export const wallets = pgTable("wallets", {
 });
 
 // ── Transactions ─────────────────────────────────────────────────────────────
+// ── PERFORMANCE NOTE for the indexes at the bottom of this table ──────────────
+//
+// `transactions` is the largest table in the system and sits on the two hottest
+// customer read paths (history, and the money summary). It declared NO index of any
+// kind beyond the primary key and a unique on `wallet_transaction_reference`.
+//
+// Every read of a customer's ledger is `WHERE from_wallet_id = $1 OR to_wallet_id = $1`
+// followed by `ORDER BY created_at DESC` (see `walletStatementScope` in storage.ts), so
+// without an index that is a sequential scan of the whole table plus an in-memory sort —
+// on every request, for every customer, and the web client was polling it every 8
+// seconds.
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   // Immutable public reference for every ledger row (audit + reconciliation).
@@ -40,9 +51,49 @@ export const transactions = pgTable("transactions", {
   createdAt: timestamp("created_at").defaultNow(),
   assignedAdminId: text("assigned_admin_id"),
   transferNote: text("transfer_note"),
-});
+}, (t) => ({
+  /**
+   * The customer's ledger, in the order it is always read.
+   *
+   * TWO indexes rather than one composite, because the predicate is an OR over two
+   * different columns (`from_wallet_id = $1 OR to_wallet_id = $1`). No single index can
+   * serve both sides of an OR; PostgreSQL combines two with a BitmapOr instead. One
+   * index on `(from, to, created_at)` would serve only the leading column.
+   *
+   * `created_at DESC` is part of each index so the sort is satisfied by the scan. Without
+   * it the planner still has to sort the matched rows, which for an account with a long
+   * history is most of the cost.
+   */
+  walletHistoryOutgoing: index("transactions_from_wallet_created_idx")
+    .on(t.fromWalletId, t.createdAt.desc()),
+  walletHistoryIncoming: index("transactions_to_wallet_created_idx")
+    .on(t.toWalletId, t.createdAt.desc()),
+  /**
+   * The reconciliation sweeps: "pending rows older than X".
+   *
+   * `psb-bills.ts` and the pending-transfer cron both scan for stale rows by status and
+   * age. They run on a timer over the whole table, so without this they were the most
+   * expensive queries in the system despite touching almost no rows.
+   */
+  statusAge: index("transactions_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
+/*
+ * A standing instruction to debit a wallet on a cycle.
+ *
+ * The billing columns below exist because `nextPaymentDate` was previously the
+ * only piece of state the biller had. That made three things impossible:
+ *
+ *   • Distinguishing "not due yet" from "due, tried, and the wallet was empty".
+ *     An underfunded subscription was retried on every hourly pass, silently and
+ *     for ever, with nothing recorded and nothing told to the customer.
+ *   • Knowing whether a cycle had already been charged, other than by inferring
+ *     it from the date having moved. A crash between the debit and the date
+ *     advance would have re-charged the customer.
+ *   • Giving up. There was no terminal state, so a subscription against a wallet
+ *     that would never be funded stayed in the due set indefinitely.
+ */
 export const subscriptions = pgTable("subscriptions", {
   id: serial("id").primaryKey(),
   walletId: integer("wallet_id").notNull().references(() => wallets.id),
@@ -52,9 +103,117 @@ export const subscriptions = pgTable("subscriptions", {
   nextPaymentDate: timestamp("next_payment_date").notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
+
+  /**
+   * Lifecycle state, independent of `isActive`.
+   *
+   * ACTIVE      — billing normally.
+   * PAST_DUE    — a charge failed for want of funds; retries are scheduled.
+   * SUSPENDED   — retries exhausted. Billing stops; the customer can resume it.
+   * CANCELLED   — ended by the customer.
+   *
+   * `isActive` is kept in step (false for SUSPENDED and CANCELLED) because
+   * existing queries and the cancel route read it, and a second source of truth
+   * that could disagree with this one would be worse than the duplication.
+   */
+  status: text("status").default("ACTIVE").notNull(),
+  /** Consecutive failed charges for the CURRENT cycle. Reset on success. */
+  retryCount: integer("retry_count").default(0).notNull(),
+  /** When the next dunning attempt becomes eligible. Null when not in dunning. */
+  nextRetryAt: timestamp("next_retry_at"),
+  /** Last time any charge was attempted, successful or not. */
+  lastAttemptAt: timestamp("last_attempt_at"),
+  /** Last time a charge succeeded. */
+  lastChargedAt: timestamp("last_charged_at"),
+  /** Machine-readable reason the last attempt failed, for support and metrics. */
+  lastFailureReason: text("last_failure_reason"),
+  /**
+   * The cycle currently being billed, as `YYYY-MM-DD` of its due date.
+   *
+   * This is the idempotency token. A successful charge writes one
+   * `subscription_billing_attempts` row with outcome CHARGED for this key, and a
+   * partial unique index makes a second one impossible — so a cycle cannot be
+   * charged twice even if the date advance is lost to a crash.
+   */
+  currentCycleKey: text("current_cycle_key"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+/**
+ * Every automated billing attempt, successful or not — append-only.
+ *
+ * The ledger records money that moved. This records the decision to try, which is
+ * the thing support and finance actually need when a customer asks why their
+ * subscription lapsed: an empty `transactions` table for a cycle is
+ * indistinguishable from a biller that never ran.
+ *
+ * `transactionId` links a CHARGED row to the ledger entry it produced, so the two
+ * views reconcile without inference.
+ */
+export const subscriptionBillingAttempts = pgTable(
+  "subscription_billing_attempts",
+  {
+    id: serial("id").primaryKey(),
+    subscriptionId: integer("subscription_id").notNull(),
+    walletId: integer("wallet_id").notNull(),
+    /** `YYYY-MM-DD` of the cycle's due date — see subscriptions.currentCycleKey. */
+    cycleKey: text("cycle_key").notNull(),
+    /** 1 for the first try of this cycle, incrementing for each dunning retry. */
+    attemptNumber: integer("attempt_number").notNull(),
+    /** CHARGED | INSUFFICIENT_FUNDS | ABANDONED | ERROR | INVALID_AMOUNT */
+    outcome: text("outcome").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    /** Wallet balance observed under lock at the moment of the attempt. */
+    balanceAtAttempt: numeric("balance_at_attempt", { precision: 12, scale: 2 }),
+    /** Set only when outcome is CHARGED. */
+    transactionId: integer("transaction_id"),
+    /** Operator-facing detail. Never customer copy. */
+    detail: text("detail"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("subscription_billing_attempts_sub_idx").on(table.subscriptionId, table.createdAt),
+    index("subscription_billing_attempts_outcome_idx").on(table.outcome, table.createdAt),
+  ],
+);
+
+// ── Durable identity verification sessions ──────────────────────────────────
+// One recoverable BVN verification state per user. Sensitive identity inputs are
+// encrypted before storage; OTP values are never stored.
+export const identityVerificationSessions = pgTable("identity_verification_sessions", {
+  userId: varchar("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  transactionRef: text("transaction_ref").notNull().unique(),
+  providerTransactionRef: text("provider_transaction_ref"),
+  attemptVersion: integer("attempt_version").default(1).notNull(),
+  status: varchar("status").default("INITIATING").notNull(), // INITIATING | RECOVERING | PENDING_OTP | VERIFIED | FAILED | EXPIRED
+  bvnEncrypted: text("bvn_encrypted"),
+  dateOfBirthEncrypted: text("date_of_birth_encrypted"),
+  phoneEncrypted: text("phone_encrypted"),
+  gender: varchar("gender"),
+  maskedPhone: varchar("masked_phone"),
+  expiresAt: timestamp("expires_at").notNull(),
+  retryAfter: timestamp("retry_after"),
+  lastErrorCode: varchar("last_error_code"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 // ── Virtual Accounts (dedicated NUBAN per user — provisioned via 9PSB) ──────
+//
+// WHICH PROVIDER OPENED THIS ACCOUNT IS AN EXPLICIT COLUMN. It used not to be, and
+// that omission was the root cause of a financial-data isolation defect: customers
+// who had migrated to 9PSB were still shown a Wema Bank NUBAN left behind by the
+// retired Monnify integration, and two different customers were shown the SAME
+// number. Monnify issued *collection* accounts — shared across customers by design,
+// with the payer identified by a transaction reference rather than by the account
+// number — so a leftover row is not merely stale, it is not addressable to one
+// person at all.
+//
+// With no provider column the only way to tell a 9PSB row from a Monnify row was to
+// regex the `bank_name` string. That is a display field: it is provider-supplied,
+// environment-decorated ("Wema Bank (Dev)"), and several code paths defaulted it to
+// `?? "9PSB"` when the provider omitted it — which would stamp the approved
+// provider's name onto a record the approved provider never opened.
 export const virtualAccounts = pgTable("virtual_accounts", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
@@ -64,13 +223,85 @@ export const virtualAccounts = pgTable("virtual_accounts", {
   accountNumber: text("account_number").notNull(),
   bankName: text("bank_name").notNull(),
   bankCode: text("bank_code"),
+  /**
+   * The integration that opened this account. Authoritative.
+   *
+   * Values: "psb" (the only provisioner today) or "legacy" (a retired integration —
+   * Monnify/Wema). Compare against `VIRTUAL_ACCOUNT_PROVIDER_PSB` below rather than
+   * writing the literal, and never infer the provider from `bank_name`.
+   *
+   * The default is deliberately `"legacy"`, not `"psb"`. An insert that forgets to
+   * state its provider produces a row that will NOT be served to a customer, which
+   * is the safe direction: a missing account is recoverable (they are offered one),
+   * a wrongly-attributed account number is money sent somewhere it cannot arrive.
+   * `migrate_virtual_account_provider.ts` backfills existing rows.
+   */
+  provider: text("provider").notNull().default("legacy"),
   // All accounts JSON (for showing all bank options)
+  //
+  // Monnify-era semantics: it held the several collection banks that one reference
+  // could be funded through. 9PSB returns exactly one wallet, so provisioning now
+  // writes a single-element array. Treat any multi-element value as legacy data.
   allAccounts: text("all_accounts"), // JSON string
+  // Monnify-only concept; 9PSB has no contract code and provisioning writes null.
+  // A non-null value is therefore evidence of a legacy row.
   contractCode: text("contract_code"),
   currencyCode: text("currency_code").default("NGN"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * No two ACTIVE accounts may share a NUBAN.
+   *
+   * `account_number` had no constraint of any kind — only `account_reference` was
+   * unique — so nothing at the database level objected to two live customers holding
+   * one number, which is exactly what the Monnify collection accounts produced.
+   *
+   * Partial (active rows only) on purpose: retired rows are kept as financial
+   * evidence and must be allowed to duplicate a number that has since been reissued.
+   */
+  uniqueActiveAccountNumber: uniqueIndex("virtual_accounts_active_account_number_idx")
+    .on(t.accountNumber)
+    .where(sql`${t.isActive}`),
+
+  /**
+   * One person, one active funding account.
+   *
+   * The sibling index above stops two customers sharing a NUBAN. This one stops the
+   * mirror-image defect: one customer accumulating several live account numbers.
+   *
+   * That is not hypothetical here. Provisioning retries, an adopted 9PSB wallet found
+   * by BVN after a duplicate error, and the admin repair tool all insert into this
+   * table, and none of them could be stopped by the account-number index because each
+   * attempt legitimately carries a DIFFERENT number. Without this index a customer can
+   * end up with two live rows, `getVirtualAccount` returns whichever the planner emits
+   * first, and the number on their screen can change between two page loads while money
+   * sent to yesterday's number lands against a row nothing reads.
+   *
+   * Partial on `is_active` for the same reason as above: a customer whose account is
+   * legitimately replaced keeps the old row as evidence.
+   */
+  uniqueActiveUser: uniqueIndex("virtual_accounts_active_user_idx")
+    .on(t.userId)
+    .where(sql`${t.isActive}`),
+}));
+
+/**
+ * The provider identifier for accounts opened by 9PSB — the only approved
+ * virtual-account provisioner.
+ *
+ * Exported so the schema is the single place this string is written. Every read path
+ * that decides "is this the customer's real funding account?" compares against this.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_PSB = "psb" as const;
+
+/**
+ * Marks an account opened by an integration that has been retired (Monnify/Wema).
+ *
+ * Rows carrying this are kept for reconciliation, audit and regulatory history, and
+ * must never be presented to a customer or used to attribute money.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_LEGACY = "legacy" as const;
 
 // ── Bank Transfers (external disbursements via 9PSB) ───────────────────────
 export const bankTransfers = pgTable("bank_transfers", {
@@ -96,7 +327,12 @@ export const bankTransfers = pgTable("bank_transfers", {
   refundActionedBy: varchar("refund_actioned_by"),
   refundActionedAt: timestamp("refund_actioned_at"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** The customer's transfer history — unindexed and unbounded before this. */
+  byUser: index("bank_transfers_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /** The stale-pending reconciliation sweep, which runs on a timer over the whole table. */
+  statusAge: index("bank_transfers_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
 export const virtualCards = pgTable("virtual_cards", {
@@ -110,12 +346,66 @@ export const virtualCards = pgTable("virtual_cards", {
   currency: text("currency").default("USD"),
   balance: numeric("balance", { precision: 10, scale: 2 }).default("0.00").notNull(),
   nameOnCard: text("name_on_card"),
-  status: text("status").default("active").notNull(), // active | frozen | terminated
+  /*
+   * PulsePay's view of the card.
+   *
+   * Settled: active | frozen | terminated
+   * Pending: freeze_pending | unfreeze_pending | termination_pending
+   *
+   * The pending states exist because a card action is NOT complete when this
+   * column changes — it is complete when Allawee agrees. Without them, PulsePay
+   * recorded a card as frozen while it was still unblocked at the issuer, and told
+   * the customer they were protected when they were not.
+   *
+   * `isUsable()` in api-server/src/cards/status.ts treats every pending state as
+   * unusable, on purpose.
+   */
+  status: text("status").default("active").notNull(),
+  /**
+   * Confidence that `status` matches Allawee: CONFIRMED | PENDING | FAILED | UNKNOWN.
+   * A divergence must never be hidden, so this is a first-class column rather
+   * than something inferred from timestamps.
+   */
+  syncStatus: text("sync_status").default("CONFIRMED").notNull(),
+  /** Attempts made to settle the current pending operation. Drives backoff. */
+  syncAttempts: integer("sync_attempts").default(0).notNull(),
+  /** Last provider error, so an admin can see WHY sync failed. */
+  syncLastError: text("sync_last_error"),
+  /** Earliest time the reconciler should retry. */
+  syncNextRetryAt: timestamp("sync_next_retry_at"),
+  /** Which Allawee operation is outstanding, e.g. "POST /cards/{id}/block". */
+  pendingOperation: text("pending_operation"),
+  /**
+   * Why the card is not active — CUSTOMER | ADMIN_RISK | FRAUD_ENGINE | NSF |
+   * PIN_LOCKOUT | DEVICE_COMPROMISE | ISSUER. Decides whether the customer may
+   * lift the freeze themselves: a card frozen for suspected fraud must not be
+   * unfreezable by the same session that triggered the suspicion.
+   */
+  freezeReason: text("freeze_reason"),
+  /** userId or adminId that caused the current non-active state. */
+  frozenBy: text("frozen_by"),
+  frozenAt: timestamp("frozen_at"),
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
   lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
-  fullCardNumber: text("full_card_number"), // full PAN — only stored for mock cards; never returned by list/detail endpoints
-  cardCvv: text("card_cvv"), // 3-digit CVV — only stored for mock cards; returned only by /reveal endpoint
+  /*
+   * ── Card credentials at rest ───────────────────────────────────────────────
+   *
+   * PAN is stored ENCRYPTED (AES-256-GCM, key from KYC_ENCRYPTION_KEY in the
+   * environment — never in this database and never sent to the browser). It is
+   * decrypted only inside the owner-only, rate-limited /reveal handler.
+   *
+   * CVV IS NOT STORED AT ALL. PCI DSS forbids retaining the card verification
+   * value after authorisation, so encrypting it would still be wrong — the
+   * correct fix is not to keep it. `card_cvv` is retained below only as a
+   * tombstone: the PCI migration nulls it for every row and nothing writes to it.
+   * Do not reintroduce CVV persistence.
+   */
+  fullCardNumberEncrypted: text("full_card_number_encrypted"),
+  /** @deprecated plaintext PAN — migrated to fullCardNumberEncrypted and nulled. Do not read or write. */
+  fullCardNumber: text("full_card_number"),
+  /** @deprecated CVV must never be stored (PCI DSS). Nulled by migration; do not write. */
+  cardCvv: text("card_cvv"),
   // ── Card security controls ──────────────────────────────────────────────────
   cardPinHash: text("card_pin_hash"),           // bcrypt hash of 4-digit card PIN for POS/ATM
   onlinePaymentsEnabled: boolean("online_payments_enabled").default(true).notNull(), // toggle online/e-commerce payments
@@ -123,7 +413,24 @@ export const virtualCards = pgTable("virtual_cards", {
   spendingLimitUsd: numeric("spending_limit_usd", { precision: 10, scale: 2 }),     // per-transaction USD limit (null = no limit)
   cardPinAttempts: integer("card_pin_attempts").default(0).notNull(),               // wrong PIN counter (max 3 → freeze)
   createdAt: timestamp("created_at").defaultNow(),
-});
+  // ── Lifecycle ───────────────────────────────────────────────────────────────
+  // Allawee exposes no "delete my record" concept: termination is DELETE /cards/{id}
+  // at the issuer, after which the card can never transact again. We must still
+  // keep the row for reconciliation, chargebacks and audit, so "remove from my
+  // cards" is expressed as an archive flag rather than a row deletion.
+  //
+  // archivedAt is ONLY ever set on an already-terminated card — it hides the card
+  // from the customer's active list. It is deliberately NOT a soft-delete of the
+  // card itself: it says nothing to the provider and must never be used to imply
+  // the issuer forgot the card.
+  archivedAt: timestamp("archived_at"),
+  providerStatus: text("provider_status"), // last status string the provider reported, verbatim
+  statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (t) => ({
+  /** GET /api/cards — one query per card screen, previously a full scan. */
+  byUser: index("virtual_cards_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
@@ -159,7 +466,10 @@ export const platformRevenue = pgTable("platform_revenue", {
   referenceId: text("reference_id"),
   description: text("description"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** Revenue reporting, and the per-day loop in the admin analytics view. */
+  typeAge: index("platform_revenue_type_created_idx").on(t.type, t.createdAt),
+}));
 
 // ── Live Chat ────────────────────────────────────────────────────────────────
 export const chatRooms = pgTable("chat_rooms", {
@@ -243,7 +553,44 @@ export const cardTransactions = pgTable("card_transactions", {
   status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
   description: text("description"),
   providerRef: text("provider_ref"),
+  /*
+   * FX SNAPSHOT — the rate this conversion actually happened at.
+   *
+   * Stored on the row rather than derived at read time. Without it, every past
+   * conversion silently re-prices itself in the admin ledger the moment the
+   * operator changes the rate, so the FX revenue figure cannot be reconciled
+   * against anything and a reversal hands back a different amount of naira than
+   * the customer originally paid.
+   *
+   * Nullable because rows written before this existed have no snapshot. Readers
+   * must treat null as "unknown", never as zero — see the reversal route, which
+   * falls back to the current wholesale rate only when the snapshot is absent.
+   *
+   * `amount` above is the USD credited; `sourceAmountNgn` is what the customer
+   * paid. Both are needed: the pair is the conversion, and neither can be
+   * recomputed from the other once the rate moves.
+   */
+  sourceAmountNgn: numeric("source_amount_ngn", { precision: 14, scale: 2 }),
+  /** The effective customer rate: baseRate × (1 + markupRate). */
+  fxRate: numeric("fx_rate", { precision: 14, scale: 4 }),
+  /** The wholesale rate, for margin reconciliation and reversals. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  /** The spread as a fraction at the time, e.g. 0.015000. */
+  fxMarkupRate: numeric("fx_markup_rate", { precision: 10, scale: 6 }),
+  /** Our margin on this conversion, in naira. */
+  fxSpreadNgn: numeric("fx_spread_ngn", { precision: 14, scale: 2 }),
   createdAt: timestamp("created_at").defaultNow(),
+  /**
+   * The atomic claim for the admin reversal route.
+   *
+   * Set exactly once, inside the same transaction as the wallet credit, by a
+   * conditional UPDATE guarded on this column being NULL — so two concurrent
+   * reversal attempts for the same transaction cannot both succeed. See
+   * migrate_card_fx.ts for why this exists.
+   */
+  reversedAt: timestamp("reversed_at"),
+  /** Admin user id who performed the reversal, for the audit trail. */
+  reversedBy: text("reversed_by"),
 });
 
 // ── Card Chargeback Disputes ──────────────────────────────────────────────────
@@ -382,6 +729,167 @@ export const webhookLogs = pgTable("webhook_logs", {
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
 
+// ── Inbound Credit Quarantine (suspense account) ───────────────────────────────
+//
+// Real money that arrived and CANNOT be attributed to exactly one customer.
+//
+// WHY THIS EXISTS
+// ─────────────────────────────────────────────────────────────────────────────
+// Attribution deliberately refuses to guess. `resolveAccountOwner` returns null when
+// a NUBAN maps to zero active current-provider accounts, or to more than one — the
+// latter being exactly what the retired provider's shared collection accounts
+// produced. Refusing is right: crediting an arbitrary customer with someone else's
+// deposit has to be clawed back from somebody who did nothing wrong.
+//
+// But refusing was where it stopped. The handler marked the webhook row `failed`
+// with the reason "unattributable", trimmed the queue payload, and returned. The
+// money was real, it had left the sender's account, and the only trace on our side
+// was a log line and a renamed `released:<ts>:<ref>` row. Nobody was told, and
+// nothing listed what was outstanding — so a customer's deposit could sit lost with
+// no one able to answer "where is my money?".
+//
+// This table is the suspense account: an explicit, queryable, alertable record of
+// every credit being held, with enough detail to reconcile it against the provider's
+// statement and hand it to the right person.
+//
+// WHAT IT IS NOT
+// ─────────────────────────────────────────────────────────────────────────────
+// It is not a ledger and it is NOT a balance. Nothing here has been credited to any
+// wallet. Resolving a row is a human decision recorded here; the money movement
+// still happens through the normal credit path so that it is a real transaction with
+// real idempotency.
+export const inboundCreditQuarantine = pgTable("inbound_credit_quarantine", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),
+  /** The provider's stable reference for the credit. The key to reconcile against. */
+  providerRef: text("provider_ref").notNull(),
+  eventKind: text("event_kind"),
+  /**
+   * The PROVIDER-CONFIRMED amount, never the webhook-stated one.
+   *
+   * The handler only reaches quarantine after a server-to-server confirmation, so
+   * this figure is the provider's. A webhook-stated amount is attacker-nameable and
+   * must not be recorded here as though it were fact.
+   */
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  /** The destination NUBAN the sender paid into — the thing that could not be resolved. */
+  accountNumber: text("account_number"),
+  /**
+   * Why it could not be attributed. Drives the operator's next step:
+   *   "no_active_account"  — the NUBAN matches no active current-provider row
+   *   "ambiguous_account"  — more than one active row holds it; a human must decide
+   *   "no_beneficiary"     — a card credit with no provider-verified beneficiary
+   */
+  reason: text("reason").notNull(),
+  /**
+   * Sender details, kept ONLY on this table and ONLY while a credit is outstanding.
+   *
+   * This is third-party PII, which is why the durable webhook queue stopped storing
+   * the raw body. It is retained here because it is the single most useful thing for
+   * identifying who a stranded payment belongs to, and because a sender who has lost
+   * money is entitled to have it traced.
+   */
+  senderName: text("sender_name"),
+  senderAccountNumber: text("sender_account_number"),
+  senderBank: text("sender_bank"),
+  /** open → resolved (credited to a customer) | returned (sent back) | rejected (not ours) */
+  status: text("status").notNull().default("open"),
+  /**
+   * How many times the provider has redelivered this credit while it stayed stuck.
+   *
+   * A failed event releases its mutex ref on purpose so provider retries remain a
+   * working recovery path — which means an unattributable credit arrives again and
+   * again. Counting the redeliveries on ONE row, rather than inserting a new row each
+   * time, is what keeps the queue readable.
+   */
+  attempts: integer("attempts").notNull().default(1),
+  lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+  /** Set when an operator closes the row. Free text: what was done and why. */
+  resolutionNote: text("resolution_note"),
+  /**
+   * The admin who closed it, and the customer it was ultimately credited to.
+   *
+   * Deliberately NOT foreign keys, which is a departure from the rest of this schema and
+   * is the point. This row records that a decision was taken about somebody else's money,
+   * and it has to survive both parties' accounts being deleted — a resolved quarantine
+   * entry is reconciliation evidence, and the value of "who authorised this" does not
+   * expire when that person leaves.
+   *
+   * A foreign key would force one of two bad outcomes when an account is hard-deleted
+   * (`POST /api/admin/users/bulk-delete` does exactly that, walking an explicit table
+   * list): either the delete fails on a table it has never heard of, or the reference is
+   * cascaded away and the audit trail quietly loses its author. Storing the id plainly
+   * keeps the record intact and leaves it to the reader to notice the account is gone.
+   */
+  resolvedBy: varchar("resolved_by"),
+  creditedUserId: varchar("credited_user_id"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * One row per stuck credit, for ever.
+   *
+   * Total, not partial on `status`: once a credit has been quarantined and resolved, a
+   * later redelivery of the same reference must NOT open a second quarantine row —
+   * that would invite an operator to credit the same money twice. The redelivery
+   * increments `attempts` on the closed row instead, where the resolution note is
+   * visible.
+   */
+  uniqueProviderRef: uniqueIndex("inbound_credit_quarantine_provider_ref_idx")
+    .on(t.provider, t.providerRef),
+}));
+export type InboundCreditQuarantine = typeof inboundCreditQuarantine.$inferSelect;
+
+/** An unattributable credit still waiting on a human. */
+export const QUARANTINE_STATUS_OPEN = "open" as const;
+
+// ── Outbound Request Idempotency ──────────────────────────────────────────────
+//
+// webhook_logs above makes INBOUND provider events idempotent. This table does
+// the same for OUTBOUND money movement initiated by a customer, which previously
+// had no database-level protection at all.
+//
+// What it replaces: three `checkDuplicate*` helpers that ran an unlocked SELECT
+// over "same amount + same counterparty in the last 120 seconds". That predicate
+// was wrong in both directions. It rejected legitimate repeat payments (paying
+// the same person twice in two minutes is a normal thing to do), and because the
+// SELECT ran outside the transaction that performed the debit, two concurrent
+// submissions could both observe "no duplicate" and both pay. A time window
+// cannot express intent; only the client can say "this is a retry of that
+// request, not a new one", and that is what an idempotency key is.
+//
+// The UNIQUE index is the actual mutex. Everything else here is bookkeeping so a
+// retry can be answered with the original outcome instead of a second payment.
+export const idempotencyKeys = pgTable("idempotency_keys", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  // Route-level namespace, e.g. "transfer.external". Keeps a key reused across
+  // two different operations from colliding.
+  scope: text("scope").notNull(),
+  // Client-supplied Idempotency-Key, or a server-derived "auto:<hash>" when the
+  // caller did not send one.
+  requestKey: text("request_key").notNull(),
+  // Hash of the semantic request fields. Guards against a client reusing one key
+  // for two genuinely different payments, which must be an error rather than a
+  // silent replay of the wrong response.
+  fingerprint: text("fingerprint").notNull(),
+  // in_progress   — claimed, handler still running. A concurrent retry must wait.
+  // completed     — handler finished; response_status/body replay verbatim.
+  // indeterminate — the provider call may or may not have moved money (timeout).
+  //                 The key is deliberately NOT released: re-running is how you
+  //                 pay twice. Requires reconciliation, not a retry.
+  state: text("state").notNull().default("in_progress"),
+  responseStatus: integer("response_status"),
+  responseBody: text("response_body"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  settledAt: timestamp("settled_at"),
+}, (t) => ({
+  uniqueUserScopeKey: uniqueIndex("idempotency_keys_user_scope_key_idx").on(
+    t.userId, t.scope, t.requestKey,
+  ),
+}));
+export type IdempotencyKey = typeof idempotencyKeys.$inferSelect;
+
 // ── Admin Invites ─────────────────────────────────────────────────────────────
 export const adminInvites = pgTable("admin_invites", {
   id: serial("id").primaryKey(),
@@ -421,7 +929,19 @@ export const securityEvents = pgTable("security_events", {
   endpoint: text("endpoint"),
   details: text("details"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * The fastest-growing table in the system — `logSecurityEvent` writes to it from the
+   * authentication paths — and it had the worst index coverage: none.
+   *
+   * The admin security view orders by recency and optionally filters by severity or type,
+   * so all three shapes are covered. Writes stay cheap because these are narrow b-trees
+   * on an append-only table.
+   */
+  recent: index("security_events_created_idx").on(t.createdAt.desc()),
+  bySeverity: index("security_events_severity_created_idx").on(t.severity, t.createdAt.desc()),
+  byType: index("security_events_type_created_idx").on(t.type, t.createdAt.desc()),
+}));
 export type SecurityEvent = typeof securityEvents.$inferSelect;
 
 // ── Active Sessions (user device tracker) ────────────────────────────────────
@@ -433,7 +953,10 @@ export const activeSessions = pgTable("active_sessions", {
   ipAddress: text("ip_address"),
   lastActive: timestamp("last_active").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** "My devices", and the revoke-all-others path. Only session_token was indexed. */
+  byUser: index("active_sessions_user_idx").on(t.userId),
+}));
 export type ActiveSession = typeof activeSessions.$inferSelect;
 
 // ── User Notifications ────────────────────────────────────────────────────────
@@ -445,7 +968,17 @@ export const notifications = pgTable("notifications", {
   type: text("type").notNull().default("info"),
   isRead: boolean("is_read").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (t) => ({
+  /**
+   * A customer's notification list, in the order it is read.
+   *
+   * `user_id` had no index — the `.references()` foreign key does NOT create one in
+   * PostgreSQL, which is the trap here. There are seven distinct query sites filtering on
+   * it, including the unread-count fetch both clients make on every app open, so this was
+   * a sequential scan of the global notifications table on a screen that renders on launch.
+   */
+  byUser: index("notifications_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 export type Notification = typeof notifications.$inferSelect;
 export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
 export type InsertNotification = typeof notifications.$inferInsert;
@@ -471,16 +1004,389 @@ export type Dispute = typeof disputes.$inferSelect;
 export type InsertDispute = typeof disputes.$inferInsert;
 export const insertDisputeSchema = createInsertSchema(disputes).omit({ id: true, createdAt: true, updatedAt: true });
 
-// ── Push Subscriptions (Web Push API) ─────────────────────────────────────────
-export const pushSubscriptions = pgTable("push_subscriptions", {
-  id: serial("id").primaryKey(),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  endpoint: text("endpoint").notNull(),
-  p256dh: text("p256dh").notNull(),
-  auth: text("auth").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-});
-export type PushSubscription = typeof pushSubscriptions.$inferSelect;
+/* ────────────────────────────────────────────────────────────────────────────
+ * SUPPORT TICKETS — the single support case record
+ *
+ * Support used to be four unrelated systems: `support_messages` (public form),
+ * `chat_rooms`/`chat_messages` (live chat, which the admin UI already called
+ * "tickets"), `guest_support_messages` (landing page, read-only in admin, replied
+ * to by mailto), and `disputes` (transaction complaints, admin-created only,
+ * uppercase status vocabulary of its own). Four inboxes, three status
+ * vocabularies, no reference number a customer could quote, and no way to see a
+ * complaint and its conversation in one place.
+ *
+ * These three tables replace all four. The ticket is the primary object; AI and
+ * human agents are service layers that act on it. Chat rooms remain for the live
+ * transport only — see migrate_support_tickets.ts for how existing records were
+ * carried across rather than discarded.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: serial("id").primaryKey(),
+    /** Customer-quotable reference, e.g. PP-102394. Unique, never reused. */
+    reference: text("reference").notNull().unique(),
+    /**
+     * Null for a public/landing-page complaint: the submitter has no account yet.
+     * Staff can associate one later, which is why this is nullable rather than a
+     * placeholder user.
+     */
+    userId: varchar("user_id").references(() => users.id),
+    /** Where the ticket came from: app | transaction | public. */
+    source: text("source").notNull().default("app"),
+    category: text("category").notNull(),
+    issueType: text("issue_type").notNull(),
+    subject: text("subject").notNull(),
+    description: text("description").notNull(),
+    /**
+     * SUBMITTED | RECEIVED | UNDER_REVIEW | ACTION_REQUIRED | ESCALATED
+     * | RESOLVED | CLOSED. Uppercase to match the disputes convention it
+     * absorbs; the customer-facing label is derived, never stored.
+     */
+    status: text("status").notNull().default("SUBMITTED"),
+    priority: text("priority").notNull().default("normal"), // low | normal | high | urgent
+    assignedToAdminId: varchar("assigned_to_admin_id").references(() => users.id),
+
+    // ── Contact details for a public complaint ─────────────────────────────
+    contactName: text("contact_name"),
+    contactEmail: text("contact_email"),
+    contactPhone: text("contact_phone"),
+
+    // ── Attached transaction context ──────────────────────────────────────
+    // Denormalised on purpose. A ticket is a historical record of what the
+    // customer was looking at when they complained; if the transaction is later
+    // amended or the row is archived, the case must still show what was reported.
+    transactionId: integer("transaction_id"),
+    transactionReference: text("transaction_reference"),
+    transactionType: text("transaction_type"),
+    transactionAmount: numeric("transaction_amount", { precision: 12, scale: 2 }),
+    transactionStatus: text("transaction_status"),
+    transactionDate: timestamp("transaction_date"),
+    transactionCounterparty: text("transaction_counterparty"),
+    transactionProviderRef: text("transaction_provider_ref"),
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────
+    resolution: text("resolution"),
+    resolvedAt: timestamp("resolved_at"),
+    closedAt: timestamp("closed_at"),
+    escalatedAt: timestamp("escalated_at"),
+    /** Bounded to stop a resolved case being reopened indefinitely. */
+    reopenCount: integer("reopen_count").notNull().default(0),
+    /** Set when the customer confirms the resolution was correct. */
+    resolutionConfirmedAt: timestamp("resolution_confirmed_at"),
+    lastCustomerReplyAt: timestamp("last_customer_reply_at"),
+    lastAgentReplyAt: timestamp("last_agent_reply_at"),
+    /** True once PulseAssist has answered on this ticket. */
+    aiAssisted: boolean("ai_assisted").notNull().default(false),
+    /*
+     * ── Service levels ──────────────────────────────────────────────────────
+     *
+     * There was no SLA concept anywhere: no first-response target, no resolution
+     * target, no breach flag, no report. The only commitments were prose in email
+     * copy ("24–72 hours" on a dispute email) with nothing measuring them. So a
+     * customer could not see when to expect a reply, and nobody could answer "how
+     * many cases are overdue right now" — the first question a complaint-handling
+     * function is judged on.
+     *
+     * Deadlines are computed at creation and STORED rather than derived on read,
+     * so the overdue queue is a WHERE clause instead of a full scan, and a case
+     * opened under one promise is not retroactively judged against a later one.
+     */
+    firstResponseDueAt: timestamp("first_response_due_at"),
+    resolutionDueAt: timestamp("resolution_due_at"),
+    /**
+     * When a HUMAN agent first replied. An AI reply deliberately does not set
+     * this: an automated answer is useful but it is not the platform taking
+     * responsibility, and counting it would let the SLA read green while nobody
+     * had actually looked at the case.
+     */
+    firstRespondedAt: timestamp("first_responded_at"),
+    /** Set once a deadline passes unmet, so breaches stay countable afterwards. */
+    slaBreachedAt: timestamp("sla_breached_at"),
+    /*
+     * ── Structured outcome ──────────────────────────────────────────────────
+     *
+     * `resolution` is free text and stays — it is what the customer reads. A code
+     * is recorded alongside it so the same facts are countable: how many disputes
+     * ended in a refund, provider fault vs customer error, and whether one root
+     * cause is generating many cases. See support/resolution.ts.
+     */
+    resolutionCode: text("resolution_code"),
+    /**
+     * Whether money went back to the customer. A flag, not something inferred
+     * from prose — it is the most consequential fact about a payment complaint and
+     * has to be reconcilable against the actual credits.
+     */
+    refundIssued: boolean("refund_issued").notNull().default(false),
+    refundAmount: numeric("refund_amount", { precision: 12, scale: 2 }),
+    /**
+     * Links a case to the card chargeback raised from it. `card_chargebacks` was
+     * admin-only and entirely disconnected from the ticket the customer filed, so
+     * nothing tied "customer reported an unauthorised charge" to "we raised a
+     * chargeback with the issuer".
+     */
+    chargebackId: integer("chargeback_id"),
+    /**
+     * The case this one continues. CLOSED is terminal by design — a closed case is
+     * reopened by creating a linked ticket rather than rewriting history — but
+     * there was no column to record the link, so that design was aspirational.
+     */
+    linkedTicketId: integer("linked_ticket_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_support_tickets_user").on(t.userId),
+    index("idx_support_tickets_status").on(t.status),
+    index("idx_support_tickets_assigned").on(t.assignedToAdminId),
+    index("idx_support_tickets_created").on(t.createdAt),
+  ],
+);
+
+export const supportTicketMessages = pgTable(
+  "support_ticket_messages",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    /** customer | agent | ai | system */
+    authorType: text("author_type").notNull(),
+    authorId: varchar("author_id"),
+    authorName: text("author_name").notNull(),
+    body: text("body").notNull(),
+    /**
+     * Internal notes are for staff only and are filtered out of every
+     * customer-facing read. Kept in the same table so the agent sees one
+     * chronological thread instead of reconciling two.
+     */
+    isInternalNote: boolean("is_internal_note").notNull().default(false),
+
+    /**
+     * ── Email-channel metadata ───────────────────────────────────────────────
+     *
+     * Deliberately provider-NEUTRAL. These three columns describe "this message
+     * travelled over email", not "this message travelled over Resend". Switching
+     * EMAIL_PROVIDER therefore needs no migration and no backfill: historic rows
+     * keep the name of the provider that actually carried them, which is what
+     * makes an old thread still auditable after a switch.
+     *
+     * `channel` is how the message reached us. Anything created in the app or the
+     * admin console stays "app"; only the inbound-email pipeline and outbound
+     * email sends set "email".
+     */
+    channel: text("channel").notNull().default("app"),
+
+    /**
+     * The provider's own id for the underlying email — RFC-5322 Message-ID for
+     * inbound, whatever the provider returns at send time for outbound.
+     *
+     * This is what lets a reply that quotes no reference still land on the right
+     * case: an inbound In-Reply-To/References header is matched against the
+     * providerMessageId we stored when we sent the message being replied to.
+     */
+    providerMessageId: text("provider_message_id"),
+
+    /**
+     * Which provider carried it. Diagnostic only — no business logic may branch
+     * on this value, or the abstraction is worthless.
+     */
+    emailProvider: text("email_provider"),
+
+    /**
+     * The provider's unique id for the inbound webhook event, for inbound rows
+     * only.
+     *
+     * The unique index below is the real idempotency guarantee. Postgres permits
+     * unlimited NULLs in a unique index, so app-authored messages are unaffected
+     * while a replayed webhook cannot insert a second copy even if two workers
+     * process it simultaneously — the second insert raises 23505 rather than
+     * duplicating a customer's reply in the thread.
+     */
+    inboundProviderEventId: text("inbound_provider_event_id"),
+
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_support_ticket_messages_ticket").on(t.ticketId),
+    uniqueIndex("support_ticket_messages_inbound_event_idx").on(t.inboundProviderEventId),
+    index("idx_support_ticket_messages_provider_msg").on(t.providerMessageId),
+  ],
+);
+
+/**
+ * Inbound email attachments — metadata only, deliberately.
+ *
+ * The bytes are NOT copied here or onto local disk. Two reasons:
+ *
+ *   1. Railway's filesystem is ephemeral. KYC uploads already prove what that
+ *      costs: documents written to local disk vanish on the next redeploy. There
+ *      is no object store configured yet, so persisting attachment bytes would
+ *      manufacture a second silent data-loss bug rather than a feature.
+ *   2. Providers already host the content behind an expiring signed URL and none
+ *      of them guarantee that URL is durable, so the URL itself must not be
+ *      treated as storage either. It is fetched on demand through the provider
+ *      adapter when an agent actually opens the file.
+ *
+ * `providerAttachmentId` + the message's provider ids are enough to re-request
+ * the content at any time, which is why nothing here is provider-specific beyond
+ * the recorded provider name.
+ */
+export const supportTicketAttachments = pgTable(
+  "support_ticket_attachments",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    messageId: integer("message_id")
+      .notNull()
+      .references(() => supportTicketMessages.id, { onDelete: "cascade" }),
+    filename: text("filename").notNull(),
+    contentType: text("content_type"),
+    sizeBytes: integer("size_bytes"),
+    /** "inline" | "attachment" — inline images are part of the body, not a document. */
+    contentDisposition: text("content_disposition"),
+    /** The provider's id for this attachment, used to re-request the content. */
+    providerAttachmentId: text("provider_attachment_id"),
+    /** The provider's id for the email carrying it. */
+    providerEmailId: text("provider_email_id"),
+    emailProvider: text("email_provider"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_support_ticket_attachments_ticket").on(t.ticketId),
+    index("idx_support_ticket_attachments_message").on(t.messageId),
+  ],
+);
+
+export const supportTicketEvents = pgTable(
+  "support_ticket_events",
+  {
+    id: serial("id").primaryKey(),
+    ticketId: integer("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    /** created | status_changed | assigned | escalated | resolved | closed | reopened | confirmed */
+    type: text("type").notNull(),
+    fromStatus: text("from_status"),
+    toStatus: text("to_status"),
+    /** customer | agent | ai | system */
+    actorType: text("actor_type").notNull(),
+    actorId: varchar("actor_id"),
+    actorName: text("actor_name"),
+    detail: text("detail"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_support_ticket_events_ticket").on(t.ticketId)],
+);
+
+export type SupportTicket = typeof supportTickets.$inferSelect;
+export type InsertSupportTicket = typeof supportTickets.$inferInsert;
+export type SupportTicketMessage = typeof supportTicketMessages.$inferSelect;
+export type SupportTicketEvent = typeof supportTicketEvents.$inferSelect;
+export type SupportTicketAttachment = typeof supportTicketAttachments.$inferSelect;
+
+/*
+ * ── Push notifications (Expo) ────────────────────────────────────────────────
+ *
+ * Replaces `push_subscriptions`, which stored the browser Web Push shape
+ * `{ endpoint, p256dh, auth }` and could not hold a device token at all. That
+ * table is dropped by migrate_push_devices.ts.
+ *
+ * Three tables rather than one, because sending is asynchronous in two stages and
+ * each stage has to survive a restart:
+ *
+ *   push_devices   who we can reach
+ *   push_outbox    what we intend to say, and whether we have said it
+ *   push_receipts  tickets we are waiting to hear the outcome of
+ */
+
+export const pushDevices = pgTable(
+  "push_devices",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** An Expo push token, `ExponentPushToken[...]`. */
+    token: text("token").notNull(),
+    /** "ios" | "android". Kept for diagnostics and per-platform payload limits. */
+    platform: varchar("platform", { length: 16 }).notNull(),
+    /** The client's install id. Diagnostics only — a token identifies the install. */
+    deviceId: text("device_id"),
+    /**
+     * Set when Expo reports the token is dead, rather than deleting the row.
+     *
+     * "Was this customer notified?" is asked after disputes, and a deleted row
+     * cannot answer it. A device that comes back is issued a new token anyway, and
+     * re-registering a disabled token clears this.
+     */
+    disabledAt: timestamp("disabled_at"),
+    disabledReason: varchar("disabled_reason", { length: 48 }),
+    lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    /*
+     * UNIQUE on the token alone, deliberately not on (user_id, token).
+     *
+     * An Expo token identifies one app install, globally. Sign user A out and user
+     * B in on the same handset and Expo issues the SAME token, so registration has
+     * to reassign it. Keyed per user, A's row would survive and B's phone would
+     * receive A's transaction alerts — a data leak, not an annoyance.
+     */
+    uniqueIndex("idx_push_devices_token").on(table.token),
+    index("idx_push_devices_user").on(table.userId),
+  ],
+);
+export type PushDevice = typeof pushDevices.$inferSelect;
+
+export const pushOutbox = pgTable(
+  "push_outbox",
+  {
+    id: serial("id").primaryKey(),
+    /**
+     * Identifies the logical event, not the row.
+     *
+     * UNIQUE, so a replayed webhook or a re-invoked handler cannot enqueue the same
+     * notification twice. This is the only duplicate protection that does not depend
+     * on a caller remembering to check.
+     */
+    dedupeKey: text("dedupe_key").notNull(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    /** Client-side routing hints, e.g. `{ url: "/cards" }`. */
+    data: jsonb("data").notNull().default({}),
+    /** Android channel id. See notificationsLogic.ts in the mobile app. */
+    channelId: varchar("channel_id", { length: 32 }).default("general").notNull(),
+    /** pending | sent | abandoned */
+    status: varchar("status", { length: 16 }).default("pending").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_push_outbox_dedupe").on(table.dedupeKey),
+    index("idx_push_outbox_due").on(table.nextAttemptAt),
+  ],
+);
+export type PushOutboxRow = typeof pushOutbox.$inferSelect;
+
+export const pushReceipts = pgTable(
+  "push_receipts",
+  {
+    /** Expo's ticket id, which the receipts endpoint is queried with. */
+    ticketId: text("ticket_id").primaryKey(),
+    outboxId: integer("outbox_id").notNull().references(() => pushOutbox.id, { onDelete: "cascade" }),
+    /** Denormalised so a DeviceNotRegistered receipt can disable the right token. */
+    token: text("token").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("idx_push_receipts_created").on(table.createdAt)],
+);
+export type PushReceiptRow = typeof pushReceipts.$inferSelect;
 
 // ── Temporary Invite Links ───────────────────────────────────────────────────
 export const temporaryInvites = pgTable("temporary_invites", {
@@ -498,6 +1404,7 @@ export type TemporaryInvite = typeof temporaryInvites.$inferSelect;
 export type Wallet = typeof wallets.$inferSelect;
 export type Transaction = typeof transactions.$inferSelect;
 export type Subscription = typeof subscriptions.$inferSelect;
+export type SubscriptionBillingAttempt = typeof subscriptionBillingAttempts.$inferSelect;
 export type VirtualAccount = typeof virtualAccounts.$inferSelect;
 export type BankTransfer = typeof bankTransfers.$inferSelect;
 export type VirtualCard = typeof virtualCards.$inferSelect;
@@ -521,7 +1428,13 @@ export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
 export type InsertSupportMessage = z.infer<typeof insertSupportMessageSchema>;
 export type InsertVault = z.infer<typeof insertVaultSchema>;
 
-// ── OTP Verifications (email verification on signup) ─────────────────────────
+/**
+ * LEGACY email-OTP storage. Superseded by `contactVerifications` below.
+ *
+ * Retained only so signups that were mid-flight when that table shipped can still
+ * complete: `/api/auth/verify-otp` reads the new table first and falls back to
+ * this one. Nothing writes here any more. Safe to drop once no rows remain.
+ */
 export const otpVerifications = pgTable(
   "otp_verifications",
   {
@@ -532,6 +1445,48 @@ export const otpVerifications = pgTable(
     expiresAt: timestamp("expires_at").notNull(),
   },
   (t) => [index("idx_otp_verifications_email").on(t.email)]
+);
+
+/**
+ * Contact-verification codes for email and phone.
+ *
+ * ## What was wrong with `otp_verifications`
+ *
+ * - **Codes were stored in plain text.** A database read — a backup, a support
+ *   query, an injection — handed over live credentials for any pending account.
+ * - **No attempt counter.** A wrong code returned 400 and left the row intact, so
+ *   a code could be guessed indefinitely within its 5-minute life. The only brake
+ *   was a 10-request/15-min limit scoped to the IP, not to the account.
+ * - **Keyed by email string, not user id**, so it could not express a phone code
+ *   at all, and could not be joined or cascaded.
+ *
+ * The pattern here is the one already used for the CBN device-reactivation OTP on
+ * `users` (bcrypt hash + an attempts column) — applied properly and per channel.
+ */
+export const contactVerifications = pgTable(
+  "contact_verifications",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull(),
+    /** EMAIL | PHONE — one live code per channel per user. */
+    channel: varchar("channel").notNull(),
+    /**
+     * The address the code went to, kept so the UI can say "sent to 08•••1234"
+     * and so a code is invalidated if the customer corrects a typo'd number.
+     */
+    destination: varchar("destination").notNull(),
+    /** bcrypt hash. The plaintext code exists only in the email/SMS. */
+    codeHash: varchar("code_hash").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    /** Set when the code is successfully used. A consumed code cannot be replayed. */
+    consumedAt: timestamp("consumed_at"),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [
+    index("idx_contact_verifications_user_channel").on(t.userId, t.channel),
+    index("idx_contact_verifications_expires").on(t.expiresAt),
+  ]
 );
 
 // ── Admin Audit Log ──────────────────────────────────────────────────────────
@@ -576,8 +1531,25 @@ export type AdminPricingTier = typeof adminPricingTiers.$inferSelect;
 export type InsertAdminPricingTier = typeof adminPricingTiers.$inferInsert;
 
 // ── Referrals ─────────────────────────────────────────────────────────────────
-// Tracks referrer → referee relationships.
-// status: pending → completed once referee meets both milestone conditions.
+// Tracks referrer → referee relationships and the CASH reward owed to each side.
+//
+// Lifecycle (see artifacts/api-server/src/referral.ts for the state machine):
+//
+//   pending  → relationship logged at signup, milestone not yet met.
+//   earned   → milestone met (BVN verified AND a completed credit ≥ threshold).
+//              The amount owed to each side is FROZEN onto the row here, and
+//              NO money has moved. This is the first half of the two-step payout.
+//   paid     → both wallets credited, one ledger row written per side.
+//   rejected → an operator declined it; nothing was paid, reason recorded.
+//
+//   completed → LEGACY TERMINAL STATUS. Rows carrying it were settled under the
+//              old scheme, which awarded `tokens_awarded` free-transfer tokens to
+//              the referrer only and paid no cash at all. They are deliberately
+//              NOT migrated to `earned`: those referrers already received the
+//              reward that was promised at the time, and rewriting them would
+//              retroactively owe every historical referral ₦500 of real money.
+//              The engine treats `completed` as settled and never writes it again.
+//
 // Unique constraint on referee_id ensures one referral per user (cannot be referred twice).
 export const referrals = pgTable(
   "referrals",
@@ -585,10 +1557,35 @@ export const referrals = pgTable(
     id: serial("id").primaryKey(),
     referrerId: text("referrer_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     refereeId: text("referee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    status: text("status").default("pending").notNull(),  // pending | completed
+    status: text("status").default("pending").notNull(),  // pending | earned | paid | rejected | completed (legacy)
+    // Set when the milestone was met, under either scheme.
     completedAt: timestamp("completed_at"),
+    // Legacy token award. Retained so historical rows stay auditable and so the
+    // separate free-transfer-token feature (pricing.ts) is untouched; the cash
+    // reward path never writes it.
     tokensAwarded: integer("tokens_awarded").default(0).notNull(),
     createdAt: timestamp("created_at").defaultNow(),
+
+    // ── Cash reward accounting (per side) ────────────────────────────────────
+    // Frozen at `earned` time from the operator-configured control, so that
+    // changing the control later never silently re-prices a reward that has
+    // already been promised, and so the payout amount can never come from a
+    // client request.
+    referrerRewardNgn: numeric("referrer_reward_ngn", { precision: 12, scale: 2 }).default("0.00").notNull(),
+    refereeRewardNgn: numeric("referee_reward_ngn", { precision: 12, scale: 2 }).default("0.00").notNull(),
+    earnedAt: timestamp("earned_at"),
+
+    // ── Two-step payout audit ───────────────────────────────────────────────
+    approvedAt: timestamp("approved_at"),
+    approvedBy: text("approved_by"),        // admin user id, or "system:auto_payout"
+    paidAt: timestamp("paid_at"),
+    rejectedAt: timestamp("rejected_at"),
+    rejectedBy: text("rejected_by"),
+    rejectionReason: text("rejection_reason"),
+    // The ledger rows written for each side, so a payout can be traced to the
+    // customer's statement without guessing.
+    referrerTransactionId: integer("referrer_transaction_id"),
+    refereeTransactionId: integer("referee_transaction_id"),
   },
   (t) => [uniqueIndex("referrals_referee_unique").on(t.refereeId)]
 );
@@ -611,9 +1608,21 @@ export const guestSupportMessages = pgTable("guest_support_messages", {
 
 export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
 
-// ── Compliance Audit Logs (immutable — Postgres DENY_AUDIT_MUTATION rule applied at boot) ──
+// ── Compliance Audit Logs (append-only, enforced in the database) ────────────
 // Every webhook event, manual override, and limit trigger writes a row here.
-// The immutable rule is created in registerRoutes() auto-migration on first boot.
+//
+// This comment used to claim a "Postgres DENY_AUDIT_MUTATION rule applied at
+// boot", and compliance.ts claimed the table was "immutable — Postgres rule
+// blocks mutations". Neither was true: `DENY_AUDIT_MUTATION` appeared nowhere in
+// the codebase except that comment, no rule or trigger was ever created, and the
+// table was freely UPDATE-able and DELETE-able. A regulatory audit log that only
+// claims to be tamper-evident is worse than one that makes no claim, because it
+// is trusted.
+//
+// Immutability is now actually enforced by a BEFORE UPDATE OR DELETE trigger
+// installed by runFraudMigration() (server/migrate_fraud.ts), which raises an
+// exception. Triggers are used rather than rules because rules rewrite queries in
+// ways that are easy to get subtly wrong.
 export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   id: serial("id").primaryKey(),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
@@ -624,6 +1633,167 @@ export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   severity: text("severity").notNull().default("INFO"), // INFO | WARNING | CRITICAL
 });
 export type ComplianceAuditLog = typeof complianceAuditLogs.$inferSelect;
+
+// ── Fraud / transaction-risk alerts (append-only) ────────────────────────────
+//
+// One row per assessed money movement that scored at or above the review
+// threshold. This is the DETECTION record and is never modified: what the engine
+// saw at the moment of the decision is exactly what an investigator or regulator
+// must be able to read back later. Admin decisions are separate rows in
+// fraud_alert_reviews, so the current state of an alert is derived from its
+// latest review rather than by overwriting the detection.
+//
+// Enforced append-only by a database trigger, not by convention.
+export const fraudAlerts = pgTable("fraud_alerts", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  walletId: integer("wallet_id"),
+  /** What the customer was trying to do, e.g. transfer.external, card.fund. */
+  action: text("action").notNull(),
+  amount: numeric("amount", { precision: 12, scale: 2 }),
+  /** Masked destination (account number / recipient), never a full PAN. */
+  counterparty: text("counterparty"),
+  /** JSON array of rule codes that fired. */
+  ruleCodes: text("rule_codes").notNull(),
+  /** 0–100. Higher is riskier. */
+  score: integer("score").notNull(),
+  /** ALLOW | REVIEW | BLOCK — what the engine decided at the time. */
+  decision: text("decision").notNull(),
+  /**
+   * JSON of the computed signal values behind the score. This is the evidence:
+   * without it an alert is an unfalsifiable accusation, and a reviewer cannot
+   * tell a real pattern from a threshold that was simply too low.
+   */
+  signals: text("signals").notNull(),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index("fraud_alerts_user_idx").on(t.userId),
+  createdIdx: index("fraud_alerts_created_idx").on(t.createdAt),
+  decisionIdx: index("fraud_alerts_decision_idx").on(t.decision),
+}));
+export type FraudAlert = typeof fraudAlerts.$inferSelect;
+
+// ── Fraud alert reviews (append-only) ────────────────────────────────────────
+// An admin's decision about an alert. Append-only for the same reason as the
+// alert itself: "who cleared this, when, and on what basis" must survive a
+// later change of mind. The newest row for an alert is its current disposition.
+export const fraudAlertReviews = pgTable("fraud_alert_reviews", {
+  id: serial("id").primaryKey(),
+  alertId: integer("alert_id").notNull(),
+  adminId: text("admin_id").notNull(),
+  /** CONFIRMED_FRAUD | FALSE_POSITIVE | ESCALATED | MONITORING */
+  outcome: text("outcome").notNull(),
+  /** NONE | BLOCK_USER | UNBLOCK_USER | RESTRICT | CONTACT_CUSTOMER */
+  actionTaken: text("action_taken").notNull().default("NONE"),
+  note: text("note"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  alertIdx: index("fraud_alert_reviews_alert_idx").on(t.alertId),
+}));
+export type FraudAlertReview = typeof fraudAlertReviews.$inferSelect;
+
+// ── Business (KYB) verification ──────────────────────────────────────────────
+//
+// A business account has no PulsePay balance or spend ceiling, which makes the
+// approval decision the most consequential one in the product. The shape here
+// follows from that:
+//
+//   - The customer's submission creates a PENDING row and grants NOTHING. It does
+//     not touch users.account_type. Claiming to be a business must not lift a
+//     single limit, or the whole tier system is opt-out.
+//   - Approval is a separate admin action, recorded with the reviewer's id.
+//   - `status` is the only mutable column, so an approval decision is traceable
+//     to a row that still shows what was submitted.
+//
+// 9PSB WaaS v3.1 exposes corporate endpoints (/corporates/submit,
+// /corporates/status?tin=, /corporates/update) which are NOT yet wired up:
+// provider corporate onboarding needs credentials and a sandbox corporate record.
+// `providerRef` and `providerStatus` exist to hold that state once available, so
+// adopting it later is not a schema change.
+export const businessVerifications = pgTable("business_verifications", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** Registered business name, as it appears on the CAC certificate. */
+  businessName: text("business_name").notNull(),
+  /** CAC registration number (RC/BN). */
+  registrationNumber: text("registration_number").notNull(),
+  /** Tax Identification Number — 9PSB keys corporate status lookups on this. */
+  tin: text("tin"),
+  businessType: text("business_type"),          // LTD | BN | NGO | PLC | OTHER
+  incorporationDate: text("incorporation_date"),
+  businessAddress: text("business_address"),
+  /** JSON array of directors: name, BVN reference, role. Never raw BVNs. */
+  directors: text("directors"),
+  /** JSON array of uploaded document references. */
+  documents: text("documents"),
+  /** PENDING | UNDER_REVIEW | APPROVED | REJECTED */
+  status: text("status").default("PENDING").notNull(),
+  /** Why a rejection happened, so the customer can fix and resubmit. */
+  reviewNote: text("review_note"),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  /** 9PSB corporate reference, once corporate onboarding is live. */
+  providerRef: text("provider_ref"),
+  providerStatus: text("provider_status"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index("business_verifications_user_idx").on(t.userId),
+  statusIdx: index("business_verifications_status_idx").on(t.status),
+}));
+export type BusinessVerification = typeof businessVerifications.$inferSelect;
+
+// ── Card lifecycle events (append-only) ──────────────────────────────────────
+//
+// One row per attempted card state change, whoever initiated it — customer,
+// admin, fraud engine, maintenance cron, or the issuer via webhook.
+//
+// This exists because "we froze the card" was previously unprovable. A card could
+// be frozen locally with no provider call (the PIN-lockout path did exactly that),
+// or frozen at the provider while the local write failed, and afterwards there was
+// no record of who asked, what was sent, or what came back. For a control that
+// customers are told protects their money, and that a regulator may ask about,
+// that is not good enough.
+//
+// Append-only, enforced by a database trigger: the whole point is that the trail
+// survives someone later deciding it looks bad.
+export const cardLifecycleEvents = pgTable("card_lifecycle_events", {
+  id: serial("id").primaryKey(),
+  /** Allawee card id. Not a FK: the row must outlive the card record. */
+  cardId: text("card_id").notNull(),
+  /** Card owner, for investigation joins. */
+  userId: varchar("user_id").notNull(),
+  /** FREEZE | UNFREEZE | TERMINATE | RECONCILE */
+  action: text("action").notNull(),
+  /** CUSTOMER | ADMIN | FRAUD_ENGINE | SYSTEM | ISSUER_WEBHOOK */
+  actorType: text("actor_type").notNull(),
+  /** userId / adminId / "SYSTEM". Never null — someone or something did this. */
+  actorId: text("actor_id").notNull(),
+  /** Why. Mandatory for admin actions so there are no silent changes. */
+  reason: text("reason"),
+  /** Free-text investigation note. */
+  note: text("note"),
+  previousStatus: text("previous_status").notNull(),
+  newStatus: text("new_status").notNull(),
+  /** The exact Allawee operation attempted, e.g. "POST /cards/{id}/block". */
+  providerOperation: text("provider_operation"),
+  /** SUCCESS | FAILED | SKIPPED | UNKNOWN — SKIPPED covers mock/local-only cards. */
+  providerOutcome: text("provider_outcome"),
+  /** Verbatim provider response or error, truncated. The evidence. */
+  providerResponse: text("provider_response"),
+  /** Sync status after this event. */
+  syncStatus: text("sync_status").notNull(),
+  /** Links a protective freeze back to the alert that caused it. */
+  fraudAlertId: integer("fraud_alert_id"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  cardIdx: index("card_lifecycle_events_card_idx").on(t.cardId),
+  userIdx: index("card_lifecycle_events_user_idx").on(t.userId),
+  createdIdx: index("card_lifecycle_events_created_idx").on(t.createdAt),
+}));
+export type CardLifecycleEvent = typeof cardLifecycleEvents.$inferSelect;
 
 // ── Compliance Document Vault (metadata only — files referenced by URL) ──────
 export const complianceDocuments = pgTable("compliance_documents", {
@@ -639,3 +1809,97 @@ export const complianceDocuments = pgTable("compliance_documents", {
 });
 export type ComplianceDocument = typeof complianceDocuments.$inferSelect;
 
+
+
+// ── Dual control (four eyes) ─────────────────────────────────────────────────
+//
+// A draft of an administrative action that will not take effect until a SECOND
+// administrator approves it. See artifacts/api-server/src/fourEyes.ts for the
+// enforcement and for why each column exists.
+//
+// Deliberately NOT in APPEND_ONLY_TABLES. This is a workflow record, not a log:
+// its state column has to change — PENDING to APPROVED to EXECUTED — and an
+// append-only trigger would make the feature impossible rather than tamper-proof.
+// The tamper-evident copy lives in admin_audit_logs, which IS append-only and
+// which records every approve and reject call as it happens.
+export const adminPendingActions = pgTable("admin_pending_actions", {
+  id: serial("id").primaryKey(),
+  // Stable identifier for the KIND of action, e.g. USER_BALANCE_ADJUST. Named
+  // separately from the path so a route rename does not orphan history.
+  actionKey: text("action_key").notNull(),
+  method: text("method").notNull(),
+  path: text("path").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  // The exact request body, and a fingerprint of it. The fingerprint is what makes
+  // an approval specific: without it, approving "credit ₦100" would license
+  // executing "credit ₦10,000,000" with the same token.
+  payload: text("payload").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  // Why. A dual-control record with no stated reason cannot be reviewed later, only
+  // counted.
+  reason: text("reason"),
+  requestedBy: text("requested_by").notNull(),
+  requestedByEmail: text("requested_by_email"),
+  requestedAt: timestamp("requested_at").defaultNow().notNull(),
+  // PENDING | APPROVED | REJECTED | EXECUTED | EXPIRED
+  state: text("state").notNull().default("PENDING"),
+  approvedBy: text("approved_by"),
+  approvedByEmail: text("approved_by_email"),
+  approvedAt: timestamp("approved_at"),
+  rejectedBy: text("rejected_by"),
+  rejectionReason: text("rejection_reason"),
+  decidedAt: timestamp("decided_at"),
+  executedAt: timestamp("executed_at"),
+  // A draft is not an open-ended licence; an approval granted last month must not
+  // still be spendable today.
+  expiresAt: timestamp("expires_at").notNull(),
+  requestIp: text("request_ip"),
+});
+
+export type AdminPendingAction = typeof adminPendingActions.$inferSelect;
+export type InsertAdminPendingAction = typeof adminPendingActions.$inferInsert;
+
+
+// ── Admin WebAuthn / FIDO2 ───────────────────────────────────────────────────
+//
+// Separate from the webauthn_* columns on `users`, which hold exactly one
+// customer credential and are overwritten on re-registration. An administrator
+// needs several — a security key and a laptop, so that losing one is an
+// inconvenience rather than a lockout — and that cannot be expressed in columns
+// on the user row. See artifacts/api-server/src/adminWebauthn.ts.
+export const adminWebauthnCredentials = pgTable("admin_webauthn_credentials", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  // Base64url, as the browser reports it. Unique across the table: the same
+  // authenticator must not appear twice, or the older row's stale counter makes
+  // every later assertion look like a clone.
+  credentialId: text("credential_id").notNull().unique(),
+  publicKey: text("public_key").notNull(),
+  counter: integer("counter").notNull().default(0),
+  deviceLabel: text("device_label"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  // Soft delete: which key was removed, and when, is part of the security history
+  // of an administrator's account.
+  revokedAt: timestamp("revoked_at"),
+});
+
+export type AdminWebauthnCredential = typeof adminWebauthnCredentials.$inferSelect;
+
+// The WebAuthn challenge, stored rather than kept in the session.
+//
+// At LOGIN there is no admin session to hold it, the API runs more than one
+// replica, and a challenge is the whole replay defence — so it has to survive a
+// different process, survive a restart, and be usable exactly once.
+export const adminWebauthnChallenges = pgTable("admin_webauthn_challenges", {
+  id: serial("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  purpose: text("purpose").notNull(), // register | authenticate
+  challenge: text("challenge").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  consumedAt: timestamp("consumed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export type AdminWebauthnChallenge = typeof adminWebauthnChallenges.$inferSelect;

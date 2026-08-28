@@ -1,19 +1,24 @@
 import React from 'react';
-import { Platform, StyleSheet, useColorScheme, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
+import { useThemePreference } from '@/context/ThemeContext';
 import { Feather } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 
 export default function TabLayout() {
   const colors = useColors();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  // The blur tint must follow the customer's CHOSEN appearance, not the raw OS
+  // scheme — otherwise picking "Light" while the phone itself is in dark mode
+  // would still blur the tab bar dark, the one visual element that ignored the
+  // preference everything else in the app now respects.
+  const { effective } = useThemePreference();
+  const isDark = effective === 'dark';
   const isIOS = Platform.OS === 'ios';
   const isWeb = Platform.OS === 'web';
-  const insets = useSafeAreaInsets();
+  const { tabBarHeight, bottomPad } = useScreenLayout();
 
   return (
     <Tabs
@@ -27,8 +32,11 @@ export default function TabLayout() {
           borderTopWidth: isWeb ? StyleSheet.hairlineWidth : 0,
           borderTopColor: colors.border,
           elevation: 0,
-          paddingBottom: isWeb ? 4 : insets.bottom,
-          height: isWeb ? 56 : 83,
+          // `height` is the whole bar and `paddingBottom` is reserved inside it,
+          // so the icons sit in `tabBarHeight - bottomPad` — the content row —
+          // and the inset stays clear for the home indicator or nav bar.
+          paddingBottom: isWeb ? 4 : bottomPad,
+          height: tabBarHeight,
         },
         tabBarLabelStyle: {
           fontFamily: 'PlusJakartaSans_500Medium',
@@ -59,10 +67,31 @@ export default function TabLayout() {
             ),
         }}
       />
+      {/*
+        Money — "where did my money go". This is the tab mobile was missing
+        entirely, while spending a slot on "Bills" (see below).
+      */}
+      <Tabs.Screen
+        name="money"
+        options={{
+          title: 'Money',
+          tabBarIcon: ({ color, size }) =>
+            isIOS ? (
+              <SymbolView name="banknote" tintColor={color} size={size ?? 24} />
+            ) : (
+              <Feather name="dollar-sign" size={22} color={color} />
+            ),
+        }}
+      />
+      {/*
+        Pay. The file is still `transfer.tsx` so existing deep links and the
+        notification route map keep resolving; only the customer-facing label
+        changed, to match web's "Pay" tab.
+      */}
       <Tabs.Screen
         name="transfer"
         options={{
-          title: 'Transfer',
+          title: 'Pay',
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="arrow.right.arrow.left" tintColor={color} size={size ?? 22} />
@@ -71,18 +100,16 @@ export default function TabLayout() {
             ),
         }}
       />
-      <Tabs.Screen
-        name="bills"
-        options={{
-          title: 'Bills',
-          tabBarIcon: ({ color, size }) =>
-            isIOS ? (
-              <SymbolView name="bolt" tintColor={color} size={size ?? 24} />
-            ) : (
-              <Feather name="zap" size={22} color={color} />
-            ),
-        }}
-      />
+      {/*
+        Bills is REACHABLE but no longer a tab.
+        `href: null` keeps the route registered — `lib/notificationsLogic.ts`
+        maps airtime/data/electricity/cable/bill notifications to
+        `/(tabs)/bills`, so deleting it would break those deep links — while
+        taking it out of the bar, where it was a duplicate: its four options are
+        already the first four Quick Actions on Home, and it is also listed
+        under Services.
+      */}
+      <Tabs.Screen name="bills" options={{ href: null }} />
       <Tabs.Screen
         name="cards"
         options={{
@@ -95,10 +122,15 @@ export default function TabLayout() {
             ),
         }}
       />
+      {/*
+        Services. File stays `more.tsx` for the same deep-link reason as
+        `bills` above (notificationsLogic maps /vaults and subscription
+        notifications to `/(tabs)/more`); the label matches web's "Services".
+      */}
       <Tabs.Screen
         name="more"
         options={{
-          title: 'More',
+          title: 'Services',
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="square.grid.2x2" tintColor={color} size={size ?? 22} />

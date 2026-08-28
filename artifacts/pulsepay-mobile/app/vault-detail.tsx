@@ -37,8 +37,11 @@ export default function VaultDetailScreen() {
   const vault = vaultQ.data;
 
   const handleDeposit = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
+    const pinCheck = await verifyPin(pin);
+    if (!pinCheck.valid) {
+      setPinError(pinCheck.message ?? 'Incorrect PIN');
+      return;
+    }
     setLoading(true);
     try {
       await api.post(`/api/vault/${params.id}/deposit`, { amount: parseFloat(depositAmount), pin });
@@ -54,8 +57,11 @@ export default function VaultDetailScreen() {
   };
 
   const handleWithdraw = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
+    const pinCheck = await verifyPin(pin);
+    if (!pinCheck.valid) {
+      setPinError(pinCheck.message ?? 'Incorrect PIN');
+      return;
+    }
     setLoading(true);
     try {
       await api.post(`/api/vault/${params.id}/withdraw`, { amount: parseFloat(withdrawAmount), pin });

@@ -11,16 +11,14 @@ import rateLimit from "express-rate-limit";
 import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
-import { db } from "./db";
-import { transactions, bankTransfers } from "@workspace/db";
-import { and, eq, gte, sql } from "drizzle-orm";
-
-const DUPLICATE_WINDOW_MS = 120_000; // 120 seconds
+import { sharedRateLimitStore } from "./rateLimitStore.js";
+import { verifyAdminChallengeToken } from "./admin-token.js";
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 
 /** General API guard — 120 requests / minute per IP */
 export const generalApiLimiter = rateLimit({
+  store: sharedRateLimitStore("general"),
   windowMs: 60_000,
   max: 120,
   standardHeaders: true,
@@ -33,6 +31,7 @@ export const generalApiLimiter = rateLimit({
  * Applies to: airtime, data, cable, electricity, all transfers.
  */
 export const financialLimiter = rateLimit({
+  store: sharedRateLimitStore("financial"),
   windowMs: 60_000,
   max: 10,
   standardHeaders: true,
@@ -48,6 +47,7 @@ export const financialLimiter = rateLimit({
 
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
+  store: sharedRateLimitStore("auth"),
   windowMs: 15 * 60_000,
   max: 10,
   standardHeaders: true,
@@ -57,97 +57,53 @@ export const authLimiter = rateLimit({
   },
 });
 
+/**
+ * Account-resolution guard — 20 lookups / 5 minutes per authenticated user.
+ *
+ * Applies to `/api/users/by-account` and `/api/transfers/resolve-account`: both
+ * take an account number and hand back the holder's name (and, on the older
+ * route, historically their email — see the fix in the same change that added
+ * this limiter). A legitimate transfer resolves one account, occasionally
+ * retyped; the blanket 120/minute general limiter was never tuned for a
+ * PII-disclosing lookup specifically, and left an attacker with a list of
+ * account numbers from elsewhere free to resolve names against all of them at
+ * up to 120 attempts per minute per IP with no additional friction.
+ *
+ * Keyed per authenticated user, not per IP — both routes already require a
+ * session, and a per-IP key would let an attacker spread the same scrape
+ * across several accounts (or several NAT'd customers behind one IP) to reset
+ * the window.
+ */
+export const accountLookupLimiter = rateLimit({
+  store: sharedRateLimitStore("account-lookup"),
+  windowMs: 5 * 60_000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? "unauthenticated",
+  message: {
+    message: "Too many account lookups. Please wait a few minutes before trying again.",
+  },
+});
+
 // ── Duplicate Transaction Prevention ─────────────────────────────────────────
-
-export const DUPLICATE_RESPONSE = {
-  code: "DUPLICATE_TRANSACTION",
-  message:
-    "An identical transaction was detected within the last 2 minutes. " +
-    "To prevent accidental double-debits, this request has been blocked. " +
-    "Please wait 2 minutes or check your transaction history to confirm the first payment went through.",
-  waitSeconds: 120,
-};
-
-/**
- * Detect a duplicate utility debit (airtime / data / cable TV / electricity).
- * Returns true when the same wallet debited the same amount for the same
- * recipient identifier (phone / meter / smartcard number) in the last 120 s.
- */
-export async function checkDuplicateUtilityTx(
-  walletId: number,
-  amount: number,
-  recipientId: string,
-  type: string,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.fromWalletId, walletId),
-        eq(transactions.type, type),
-        gte(transactions.createdAt, windowStart),
-        sql`CAST(${transactions.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-        sql`${transactions.note} ILIKE ${`%${recipientId}%`}`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/**
- * Detect a duplicate external bank transfer.
- * Returns true when the same user sent the same amount to the same account
- * number within the last 120 s.
- */
-export async function checkDuplicateExternalTransfer(
-  userId: string,
-  amount: number,
-  accountNumber: string,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: bankTransfers.id })
-    .from(bankTransfers)
-    .where(
-      and(
-        eq(bankTransfers.userId, userId),
-        eq(bankTransfers.recipientAccountNumber, accountNumber),
-        gte(bankTransfers.createdAt, windowStart),
-        sql`CAST(${bankTransfers.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/**
- * Detect a duplicate internal wallet-to-wallet transfer.
- * Returns true when the same sender sent the same amount to the same recipient
- * wallet within the last 120 s.
- */
-export async function checkDuplicateInternalTransfer(
-  fromWalletId: number,
-  toWalletId: number,
-  amount: number,
-): Promise<boolean> {
-  const windowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS);
-  const rows = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(
-      and(
-        eq(transactions.fromWalletId, fromWalletId),
-        eq(transactions.toWalletId, toWalletId),
-        eq(transactions.type, "transfer_out"),
-        gte(transactions.createdAt, windowStart),
-        sql`CAST(${transactions.amount} AS numeric) = CAST(${amount.toFixed(2)} AS numeric)`,
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
+//
+// REMOVED 2026-08-12. Three helpers lived here — checkDuplicateUtilityTx,
+// checkDuplicateExternalTransfer, checkDuplicateInternalTransfer — each running
+// an unlocked SELECT for "same amount to the same counterparty in the last 120
+// seconds" and answering 429 DUPLICATE_TRANSACTION.
+//
+// They were wrong in both directions. A customer who genuinely meant to send the
+// same amount to the same person twice was refused, and because the SELECT ran
+// on the top-level `db` handle rather than inside the transaction that performed
+// the debit, two simultaneous submissions could both observe "no duplicate" and
+// both pay. With no unique constraint anywhere on the transactions table, nothing
+// downstream caught it. The window made double-payment unlikely, not impossible.
+//
+// Replaced by idempotency.ts, which lets the client state whether a request is a
+// retry or a new payment, and enforces it with a UNIQUE index instead of a
+// timing heuristic. See the header of that file for the full reasoning.
 
 // ── Webhook source-IP allowlist (generic, opt-in) ─────────────────────────────
 //
@@ -177,18 +133,39 @@ export function webhookIpAllowlist(req: Request, res: Response, next: NextFuncti
       .map((ip) => ip.trim())
       .filter(Boolean),
   );
-  // Fail OPEN when no list is configured — an empty allowlist would otherwise
-  // reject every webhook and silently stop all inbound settlement processing.
+  // Fail CLOSED. This previously failed open, reasoning that an empty allowlist
+  // would reject every webhook and stop inbound settlement. That turned a
+  // misconfiguration into a silent removal of the control: an operator who set
+  // WEBHOOK_IP_ALLOWLIST_ENABLED=true believed IP filtering was active while it
+  // was doing nothing, and the only signal was one warning line in the logs.
+  //
+  // A security control that disables itself when misconfigured is worse than one
+  // that is switched off deliberately, because it misrepresents the deployment's
+  // posture. Enabling the flag without a list is now a hard 503, which is loud,
+  // immediate, and fixed by either supplying the list or unsetting the flag.
+  // Inbound credits are not lost: 9PSB and Flutterwave both retry on 5xx.
   if (allowed.size === 0) {
-    console.warn(
-      "[Webhook] WEBHOOK_IP_ALLOWLIST_ENABLED=true but WEBHOOK_ALLOWED_IPS is empty — allowlist skipped",
+    console.error(
+      "[Webhook] WEBHOOK_IP_ALLOWLIST_ENABLED=true but WEBHOOK_ALLOWED_IPS is empty — " +
+        "rejecting webhooks rather than silently disabling the allowlist. " +
+        "Set WEBHOOK_ALLOWED_IPS, or unset WEBHOOK_IP_ALLOWLIST_ENABLED.",
     );
-    return next();
+    res.status(503).json({ message: "Webhook allowlist misconfigured" });
+    return;
   }
 
-  // Honour X-Forwarded-For when running behind a reverse proxy.
-  const forwardedFor = req.headers["x-forwarded-for"] as string | undefined;
-  const clientIp = forwardedFor?.split(",")[0]?.trim() ?? req.ip ?? "";
+  /*
+   * Use Express's own resolved client IP, not the raw header.
+   *
+   * This read the LEFT-MOST `X-Forwarded-For` entry directly. That entry is
+   * whatever the client chose to send — the proxy appends, it does not replace —
+   * so any caller could put an allowlisted provider IP in the header and walk
+   * straight through the allowlist. `req.ip` is derived by Express using the
+   * configured `trust proxy` depth (1 hop, set in app.ts), which is the whole
+   * point of that setting: it counts back from the right, past only the hops we
+   * actually trust, so a spoofed left-most value is ignored.
+   */
+  const clientIp = req.ip ?? "";
   if (!allowed.has(clientIp)) {
     console.warn(`[Webhook] IP not in allowlist — blocked: ${clientIp}`);
     res.status(403).json({ message: "Forbidden" });
@@ -199,6 +176,7 @@ export function webhookIpAllowlist(req: Request, res: Response, next: NextFuncti
 
 /** OTP / verification code guard — 5 requests per 10 minutes per IP */
 export const otpLimiter = rateLimit({
+  store: sharedRateLimitStore("otp"),
   windowMs: 10 * 60_000,
   max: 5,
   standardHeaders: true,
@@ -206,8 +184,80 @@ export const otpLimiter = rateLimit({
   message: { message: "Too many OTP requests. Please wait 10 minutes before trying again." },
 });
 
+/**
+ * Public complaint guard — 5 submissions per hour per IP.
+ *
+ * `POST /api/support/contact` is deliberately unauthenticated: a visitor who
+ * cannot log in still needs to reach a human. But it had no rate limit at all, and
+ * every call creates a real ticket in the same queue an agent works AND sends
+ * notification mail. Ten requests in a row all returned 201 on the live
+ * deployment.
+ *
+ * That is three things at once: a way to bury genuine customer complaints under
+ * noise, unbounded attacker-controlled rows in the database, and an
+ * email-amplification vector aimed at the platform's own support inbox — which is
+ * also the address that receives critical security alerts.
+ *
+ * Five an hour is more than any real person needs and low enough that flooding
+ * requires a botnet rather than a shell loop.
+ */
+export const publicSupportLimiter = rateLimit({
+  store: sharedRateLimitStore("public-support"),
+  windowMs: 60 * 60_000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message:
+      "You have submitted several messages already. Our team will respond to the ones we have — " +
+      "please wait before sending another.",
+  },
+});
+
+/**
+ * Authenticated support chat guard — 20 messages per minute per IP.
+ *
+ * `POST /api/support/chat` is behind `isAuthenticated` but every call triggers
+ * an OpenAI request and potentially creates a ticket + escalation. Without a
+ * throttle, a motivated user with a valid token could drive unbounded AI cost
+ * and fill the ticket queue. Twenty per minute is generous for real conversation
+ * (no one types faster than ~3 messages per minute) and blocks scripted abuse.
+ */
+export const supportChatLimiter = rateLimit({
+  store: sharedRateLimitStore("support-chat"),
+  windowMs: 60_000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { reply: "Too many requests. Please wait a moment before sending another message." },
+});
+
+/**
+ * Statement verification guard — 30 lookups per 10 minutes per IP.
+ *
+ * `GET /api/statements/verify/:reference` is unauthenticated by necessity: the
+ * person checking a statement is a landlord or an employer, who has no PulsePay
+ * account. The reference is 16 CSPRNG characters from a 31-symbol alphabet, so
+ * guessing one is not a practical attack — but an unauthenticated endpoint that
+ * returns a balance should not be enumerable at 120 requests a minute either.
+ *
+ * Thirty is generous for the real use (one person, one code, perhaps mistyped once
+ * or twice) and useless for a search.
+ */
+export const statementVerifyLimiter = rateLimit({
+  store: sharedRateLimitStore("statement-verify"),
+  windowMs: 10 * 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: "Too many verification attempts. Please wait a few minutes and try again.",
+  },
+});
+
 /** Registration guard — 5 new accounts per hour per IP */
 export const registrationLimiter = rateLimit({
+  store: sharedRateLimitStore("registration"),
   windowMs: 60 * 60_000,
   max: 5,
   standardHeaders: true,
@@ -223,7 +273,20 @@ export const registrationLimiter = rateLimit({
  * In production these are omitted for a stricter baseline.
  */
 function buildCsp(): string {
-  const isDev = process.env.NODE_ENV !== "production";
+  /*
+   * `isProductionEnv`, not a raw NODE_ENV comparison.
+   *
+   * This read `process.env.NODE_ENV !== "production"` while the HSTS header a few
+   * lines below used the normalised `isProductionEnv`. The live deployment has run
+   * with NODE_ENV set to "production " — with a trailing space; see the comments in
+   * env.ts and app.ts — and under that value the two disagree: HSTS was sent, and
+   * this function took the DEVELOPMENT branch and shipped
+   * `script-src 'self' 'unsafe-inline' 'unsafe-eval'` plus `connect-src https:`.
+   *
+   * The strongest XSS mitigation in the application, disabled in production by one
+   * whitespace character, in the last place still reading the raw value.
+   */
+  const isDev = !isProductionEnv;
   const scriptSrc = isDev
     ? "'self' 'unsafe-inline' 'unsafe-eval'"
     : "'self'";
@@ -270,13 +333,87 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 }
 
 // ── User Inactivity Session Expiry ────────────────────────────────────────────
-const USER_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — app-lock handles security on the frontend
 
 /**
- * Tracks last-activity timestamp on every authenticated request.
- * If the session has been idle for more than 15 minutes, it is destroyed
- * and the client receives a 401 with code SESSION_IDLE_EXPIRED.
- * Mount this AFTER session middleware, BEFORE route handlers.
+ * How long an authenticated session may sit unused before the server ends it.
+ *
+ * This was 7 days, justified in a comment by "app-lock handles security on the
+ * frontend" — and the middleware below was never actually mounted, so there was
+ * no server-side idle expiry at all. The app-lock it deferred to lives entirely
+ * in `localStorage`/`sessionStorage`: clearing browser storage unlocks the UI, and
+ * the session cookie stays valid throughout regardless, so any direct API call
+ * still worked while the app appeared locked.
+ *
+ * 24 hours: a customer who opens the app daily never sees it, while a session
+ * abandoned on a shared or lost device dies within a day instead of surviving a
+ * week of rolling renewals. It is deliberately not minutes — that would log
+ * people out mid-task for no security gain, given that the control which actually
+ * protects money is the transaction-PIN gate on every debit (see pinGate.ts), not
+ * session length.
+ */
+const USER_INACTIVITY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The idle window for the native apps: 30 days, the absolute session lifetime.
+ *
+ * ## Why the phone gets a different answer from the browser
+ *
+ * 24 hours is right for a browser. The reasoning above — that the app lock it would
+ * otherwise defer to "lives entirely in localStorage" — is specifically a statement
+ * about the WEB client, and it is true: clearing browser storage unlocks that UI
+ * while the cookie stays valid, so the lock is not a boundary and the session length
+ * has to be one.
+ *
+ * On the native app none of that holds:
+ *
+ *   - the session cookie lives in the iOS Keychain / Android Keystore, not in a
+ *     store any app or user can clear into an unlocked state;
+ *   - the lock is enforced by the OPERATING SYSTEM. `AppLockGate` will not release
+ *     without either a biometric the platform verifies or the account password, and
+ *     the value that quick sign-in needs is itself stored with
+ *     `requireAuthentication: true`, so the OS refuses to hand it over unauthenticated;
+ *   - the session is bound to a device id, and a login from another device kills it.
+ *
+ * So on a handset the 24-hour window was not buying security, it was making the
+ * customer retype their password every day for nothing — the complaint that this
+ * change answers. What still protects money is unchanged and is not session length:
+ * the transaction PIN on every debit (pinGate.ts) and the five-minute step-up below.
+ *
+ * 30 days rather than "never", because `ABSOLUTE_SESSION_LIFETIME_MS` caps every
+ * session at 30 days regardless of activity. Matching it means the idle rule never
+ * fires first on a device that is being used, and the absolute cap remains the one
+ * boundary — a lost handset stops working within a month whatever it does.
+ */
+const DEVICE_BOUND_INACTIVITY_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** What kind of client a session belongs to. Decides the idle window, nothing else. */
+export type SessionClientKind = "mobile" | "web";
+
+/**
+ * Read the client kind off a request.
+ *
+ * The native app sends `X-Pulse-Client: mobile-ios` / `mobile-android`. Anything
+ * else — including a missing header, which is every browser and every app build
+ * predating this — is treated as `web` and keeps the short window. Fails to the
+ * stricter answer, which is the direction a default should fail in.
+ */
+export function clientKindFromHeaders(headers: Request["headers"]): SessionClientKind {
+  const raw = headers["x-pulse-client"];
+  const value = (Array.isArray(raw) ? raw[0] : raw) ?? "";
+  return String(value).toLowerCase().startsWith("mobile") ? "mobile" : "web";
+}
+
+/** The idle window a session of this kind gets. */
+export function idleWindowFor(kind: SessionClientKind): number {
+  return kind === "mobile" ? DEVICE_BOUND_INACTIVITY_MS : USER_INACTIVITY_MS;
+}
+
+/**
+ * Tracks a last-activity timestamp on every authenticated request and destroys
+ * the session once it has been idle past its window, answering 401 with
+ * code SESSION_IDLE_EXPIRED.
+ *
+ * Mount AFTER the session middleware and BEFORE route handlers.
  */
 export function inactivityCheck(req: Request, res: Response, next: NextFunction): void {
   const sess = req.session as any;
@@ -285,15 +422,108 @@ export function inactivityCheck(req: Request, res: Response, next: NextFunction)
   const now = Date.now();
   const last = sess.lastUserActivity as number | undefined;
 
-  if (last && now - last > USER_INACTIVITY_MS) {
+  /*
+   * The client kind is recorded ONCE, on the session's first authenticated request,
+   * and never re-read afterwards.
+   *
+   * That ordering is the point. A header is client-controlled, so if it were
+   * consulted on every request anyone holding a stolen cookie could send
+   * `X-Pulse-Client: mobile` and award themselves the longer window. Stamped once, it
+   * is set by the real client's first call — `/api/auth/me`, immediately after login —
+   * and is thereafter a property of the session that the holder cannot change.
+   *
+   * Worth being plain about the residual: this affects only how long an ABANDONED
+   * session survives. It grants no capability. Whoever holds a live session already
+   * has everything the session can do, and moving money still needs the transaction
+   * PIN, which is never in the session.
+   */
+  if (sess.clientKind !== "mobile" && sess.clientKind !== "web") {
+    sess.clientKind = clientKindFromHeaders(req.headers);
+  }
+  const idleWindow = idleWindowFor(sess.clientKind as SessionClientKind);
+
+  if (last && now - last > idleWindow) {
     req.session.destroy(() => {
+      // Both names: the customer session was renamed from connect.sid.
+      res.clearCookie("pulse_user_session");
       res.clearCookie("connect.sid");
     });
     res.status(401).json({ message: "Session expired due to inactivity.", code: "SESSION_IDLE_EXPIRED" });
     return;
   }
 
+  /*
+   * Remember the PREVIOUS activity time before overwriting it.
+   *
+   * `requireRecentActivity` below needs to know how long the session had been idle
+   * when this request arrived. Once `lastUserActivity` is stamped to now, that
+   * information is gone — and a middleware that reads it after this point would
+   * always see a zero-length gap, which is how an idle check ends up permanently
+   * passing.
+   */
+  sess.previousActivityAt = last ?? now;
   sess.lastUserActivity = now;
+  next();
+}
+
+/**
+ * How long a session may be idle before a payment needs the PIN re-entered.
+ *
+ * Five minutes, the upper end of the range in the security brief.
+ *
+ * This is deliberately NOT the session lifetime. Destroying a session after five
+ * minutes would sign customers out constantly — mid-form, mid-statement, every time
+ * they answer a phone call — and the honest consequence of that is people leaving
+ * the app open on their PIN screen and pasting their password into whatever prompt
+ * appears. The brief asks that app access be re-authenticated after a few minutes of
+ * inactivity, and the meaningful version of that is: browsing stays available, and
+ * anything irreversible needs the PIN again.
+ *
+ * The client-side app lock (features/security/lockPolicy.ts) already blanks the UI on
+ * the same principle. That lock is a privacy gate over an already-authenticated
+ * session and its own module says so — it lives in browser storage and cannot bind an
+ * API call. This is the server-side half, and it is the half that actually holds.
+ */
+export const STEP_UP_IDLE_MS = 5 * 60 * 1000;
+
+/**
+ * Require a recently-active session for money-out routes.
+ *
+ * Answers 401 `STEP_UP_REQUIRED` when the session has been idle longer than
+ * STEP_UP_IDLE_MS, which the client turns into a PIN (or device biometric) prompt
+ * before retrying. The session itself is left intact — the customer is still signed
+ * in, they simply have to re-authorise this payment.
+ *
+ * Mount AFTER `inactivityCheck`, which is what maintains the timestamp this reads.
+ */
+export function requireRecentActivity(req: Request, res: Response, next: NextFunction): void {
+  const sess = req.session as any;
+  if (!sess?.userId) return next(); // Unauthenticated requests are somebody else's problem.
+
+  const previous = sess.previousActivityAt as number | undefined;
+  /*
+   * A session with no recorded previous activity has just been created — the login
+   * that made it IS the authentication, so it is as fresh as it gets.
+   */
+  if (previous === undefined) return next();
+
+  const idleFor = Date.now() - previous;
+  if (idleFor > STEP_UP_IDLE_MS) {
+    /*
+     * `stepUpVerifiedAt` is written by the PIN gate on a successful verification, so
+     * a customer who has just entered their PIN is not asked for it twice by this
+     * check and their retry succeeds.
+     */
+    const verifiedAt = sess.stepUpVerifiedAt as number | undefined;
+    if (!verifiedAt || Date.now() - verifiedAt > STEP_UP_IDLE_MS) {
+      res.status(401).json({
+        code: "STEP_UP_REQUIRED",
+        message: "For your security, confirm your PIN to continue after being away.",
+        idleSeconds: Math.floor(idleFor / 1000),
+      });
+      return;
+    }
+  }
   next();
 }
 
@@ -398,6 +628,7 @@ export function verifyPsbWebhookBasicAuth(authHeader: string | undefined): boole
  * After 3 attempts the IP is blocked for 15 min — bot scanning will stop immediately.
  */
 export const adminAuthLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-auth"),
   windowMs: 15 * 60_000,
   max: 3,
   standardHeaders: true,
@@ -407,43 +638,75 @@ export const adminAuthLimiter = rateLimit({
 });
 
 /**
- * LAYER 2 — Admin OTP strict limiter.
- * 3 OTP attempts per 10 minutes per IP. Prevents automated OTP brute-force.
+ * LAYER 2 — Admin OTP limiter, keyed on the TARGET ADMIN, not the source IP.
+ *
+ * This was 3 attempts per 10 minutes per IP, which is the wrong unit for this
+ * control. The thing being guessed is a 6-digit code belonging to one specific
+ * administrator, so the budget has to belong to that administrator too. Keyed by
+ * IP, an attacker with N source addresses gets 3N attempts — and a NAT pool is
+ * enough to demonstrate it: probing this platform from a sandbox produced separate
+ * counters for 152.233.47.65 through .68 without any effort to distribute.
+ *
+ * The in-memory 5-attempt counter beside the stored OTP does not close the gap
+ * either: it lives in one process's memory, so it is multiplied by the replica
+ * count and reset by every deploy, and requesting a fresh OTP resets it outright.
+ *
+ * Keying on the subject makes 3 attempts per 10 minutes mean exactly that, no
+ * matter how many addresses the attempts arrive from. The IP is retained as the
+ * key only when no subject can be resolved, so an unauthenticated prober is still
+ * bounded and cannot exhaust a real admin's budget on their behalf.
  */
 export const adminOtpLimiter = rateLimit({
+  store: sharedRateLimitStore("admin-otp"),
   windowMs: 10 * 60_000,
   max: 3,
   standardHeaders: true,
   legacyHeaders: false,
   skipSuccessfulRequests: true,
+  keyGenerator: (req: Request): string => {
+    /*
+     * Prefer the account the request is about.
+     *
+     * Read from the session or the signed password-step challenge — never from an
+     * unauthenticated `userId` in the body, which the caller controls and could
+     * vary per request to mint a fresh budget each time.
+     */
+    const sessionUserId = (req as any).session?.userId;
+    if (typeof sessionUserId === "string" && sessionUserId) return `subject:${sessionUserId}`;
+
+    const header = (req.headers["x-admin-challenge"] as string | undefined)?.trim();
+    const body = (req as any).body;
+    const bodyToken = typeof body?.challengeToken === "string" ? body.challengeToken.trim() : undefined;
+    const claim = verifyAdminChallengeToken(header || bodyToken);
+    if (claim?.userId) return `subject:${claim.userId}`;
+
+    const forwarded = req.ip ?? "unknown";
+    return `ip:${forwarded}`;
+  },
   message: { message: "Too many OTP attempts. Please wait 10 minutes." },
 });
 
-/**
- * LAYER 3 — Admin portal secret key middleware.
- * Every request to /admin or /api/admin/* must carry the correct
- * X-Admin-Key header. Without it the server returns 404 — NOT 403.
- * This is the honeypot technique: attackers see "not found" and assume
- * the admin portal doesn't exist at this path, so they stop probing.
+/*
+ * LAYER 3 — REMOVED: adminPortalKeyGuard / ADMIN_PORTAL_KEY.
  *
- * Set ADMIN_PORTAL_KEY in Railway environment variables to a strong random string.
- * Example: openssl rand -hex 32
- * If not set in prod, the middleware is skipped (dev mode stays open).
+ * It required an `X-Admin-Key` header on /admin and /api/admin/*, answering 404
+ * without it — the honeypot idea, and a good one. It was imported in app.ts and
+ * NEVER MOUNTED, which /api/diag/readiness reported in as many words:
+ * "ADMIN_PORTAL_KEY is set but has NO effect — adminPortalKeyGuard is never mounted."
+ *
+ * The client shipped the header anyway, from `VITE_ADMIN_KEY`, baked into a public
+ * JavaScript bundle. So the arrangement was: a secret anyone could read, checked by
+ * nothing, while the readiness endpoint counted it as configured.
+ *
+ * The two controls that replace it both actually run:
+ *   - `adminHostGuard` (admin-isolation.ts) — serves the admin surface only on
+ *     ADMIN_HOST, and returns 404 for it everywhere else.
+ *   - the `pulse_admin_session` cookie — required by every admin route, scoped to
+ *     Path=/api/admin so no consumer route ever receives it.
+ *
+ * The 404-rather-than-403 reasoning this guard was written for now lives in
+ * isAdminMiddleware, where it applies to every admin route.
  */
-const ADMIN_PORTAL_KEY = process.env.ADMIN_PORTAL_KEY ?? "";
-
-export function adminPortalKeyGuard(req: Request, res: Response, next: NextFunction): void {
-  // Only enforce in production and only if key is configured
-  if (process.env.NODE_ENV !== "production" || !ADMIN_PORTAL_KEY) {
-    return next();
-  }
-  const provided = req.headers["x-admin-key"] as string | undefined;
-  if (provided === ADMIN_PORTAL_KEY) {
-    return next();
-  }
-  // Return 404 — not 401/403. Attacker sees "not found" and gives up.
-  res.status(404).json({ message: "Not found" });
-}
 
 /**
  * LAYER 4 — Admin IP suspicious activity tracker.
@@ -464,10 +727,47 @@ interface AdminAttempt {
 
 const adminAttemptMap = new Map<string, AdminAttempt>();
 
+/**
+ * Ceiling on tracked source addresses.
+ *
+ * This map is keyed by IP — the one piece of request state an attacker chooses freely. It
+ * grew without bound and was only ever pruned on a subsequent request from the SAME
+ * address, so a spray of failed admin logins from rotating addresses added an entry each
+ * and never removed any. That turns a brute-force control into a memory-exhaustion
+ * vector: the defence itself becomes the denial of service.
+ *
+ * Sized generously — a real deployment sees a handful of admin addresses, so reaching
+ * this at all means something abnormal is happening.
+ */
+const ADMIN_ATTEMPT_MAX_KEYS = 10_000;
+
+/**
+ * Drop entries whose window has expired, oldest first.
+ *
+ * Called only when the map is at its cap, so the normal path stays O(1). Expired entries
+ * go first because they carry no information — an address outside the block window is
+ * indistinguishable from one never seen. Only if every entry is still live does it evict
+ * the oldest, and losing the oldest live entry is the mildest possible failure: that
+ * address gets a fresh attempt budget, which is what it would have got a few minutes
+ * later anyway.
+ */
+function pruneAdminAttempts(now: number): void {
+  for (const [ip, record] of adminAttemptMap) {
+    if (now - record.firstAttempt > ADMIN_BLOCK_WINDOW_MS) adminAttemptMap.delete(ip);
+  }
+  if (adminAttemptMap.size < ADMIN_ATTEMPT_MAX_KEYS) return;
+  // Map preserves insertion order, so the first key is the oldest.
+  const oldest = adminAttemptMap.keys().next().value;
+  if (oldest !== undefined) adminAttemptMap.delete(oldest);
+}
+
 export function recordAdminFailedAttempt(ip: string): void {
   const now = Date.now();
   const existing = adminAttemptMap.get(ip);
   if (!existing || now - existing.firstAttempt > ADMIN_BLOCK_WINDOW_MS) {
+    // Bound checked only when inserting a NEW key — an address already being tracked
+    // cannot grow the map.
+    if (!existing && adminAttemptMap.size >= ADMIN_ATTEMPT_MAX_KEYS) pruneAdminAttempts(now);
     adminAttemptMap.set(ip, { count: 1, firstAttempt: now, blocked: false });
     return;
   }
@@ -479,7 +779,17 @@ export function recordAdminFailedAttempt(ip: string): void {
 }
 
 export function adminIpBlockCheck(req: Request, res: Response, next: NextFunction): void {
-  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+  /*
+   * `req.ip`, not the left-most X-Forwarded-For entry.
+   *
+   * This block is keyed by address, and the key used to come from a header the caller
+   * writes — the proxy appends to X-Forwarded-For rather than replacing it, so the
+   * first element is attacker-chosen. An attacker could therefore present a new key on
+   * every attempt and never accumulate a count, while a legitimate admin behind a
+   * proxy that forwards someone else's value could be blocked for a stranger's
+   * failures. `req.ip` respects the `trust proxy` depth set in app.ts.
+   */
+  const ip = req.ip ?? "unknown";
   const record = adminAttemptMap.get(ip);
   if (!record) return next();
   const now = Date.now();

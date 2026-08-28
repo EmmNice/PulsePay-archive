@@ -49,6 +49,35 @@ export interface VirtualAccountDTO {
 
 export type BvnMatchStatus = "FULL_MATCH" | "PARTIAL_MATCH" | "NO_MATCH";
 
+/**
+ * The identity record a provider resolves once verification is fully proven.
+ *
+ * Modelled explicitly rather than left as `unknown` because callers legitimately
+ * need to read it: `gender` in particular is mandatory for 9PSB wallet opening
+ * and this record is the only authoritative source for it (it comes from the
+ * BVN/NIN record, which is what wallet opening validates against). Typing it as
+ * `unknown` meant that fact could only be reached through a cast.
+ *
+ * Field formats vary per provider and per identity type — 9PSB returns
+ * `dateOfBirth` as "1997-05-05" for a BVN but "09-04-1989" for a NIN, and
+ * `gender` as "Male" vs "m" — so values are carried through as reported and
+ * normalised at the point of use, never assumed here.
+ */
+export interface VerifiedIdentityDTO {
+  validated: boolean;
+  identityNo?: string;
+  type?: "BVN" | "NIN";
+  firstName?: string;
+  lastName?: string;
+  middleName?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  phoneNumber?: string;
+  email?: string;
+  address?: string;
+  message?: string;
+}
+
 export interface BvnVerificationDTO {
   bvn: string;           // Masked: "****1234"
   /** Provider-reported identity fields, when the lookup resolved synchronously. */

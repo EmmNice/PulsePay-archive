@@ -9,7 +9,7 @@
  *
  * §9  Ack contract: we MUST respond with
  *       { "success": true, "code": "00", "status": "SUCCESS", "message": "Acknowledged" }
- *     Anything else is treated as unsuccessful and retried up to 5 times.
+ *     Anything else is treated as unsuccessful and retried up to 10 times (v3.1 §9).
  *
  * §9a Auth: "This webhook should be protected only using BASIC AUTH i.e.
  *     username and password" → `Authorization: Basic base64(username:password)`.
@@ -232,8 +232,30 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       // "the upgrade was approved". A decline is a real, confirmed outcome that
       // must be recorded; treating it as unconfirmed would silently drop it and
       // leave the user's KYC state stale forever.
+
+      /*
+       * The upgrade OUTCOME lives in `data.message`, not `data.status`.
+       *
+       * `data.status` describes the status REQUEST, and it reads "Successful" even
+       * while the upgrade itself is pending. Real sandbox response for an account
+       * with an unreviewed upgrade (2026-08-18, account 11000901xx):
+       *
+       *   { "status": "SUCCESS", "message": "Status request successful",
+       *     "data": { "message": "Pending", "status": "Successful" } }
+       *
+       * This used to read `data.status` first, yielding "Successful" — and
+       * `applyAccountUpgrade` counts "SUCCESSFUL" as an approval. So a webhook for a
+       * still-pending upgrade granted Tier 2, set ninVerified and re-rated the
+       * customer's compliance risk, while 9PSB had approved nothing. `data.message`
+       * is the field that actually carries Pending / Completed / Declined — the same
+       * field a failed status query uses to say "Previous status is: Completed".
+       *
+       * `data.status` is deliberately NOT consulted as a fallback: it can only
+       * contribute the envelope's own success wording, which is exactly the value
+       * that caused the false approval.
+       */
       const reported =
-        str((res as any)?.data?.status) ?? str((res as any)?.data?.upgradeStatus) ?? undefined;
+        str((res as any)?.data?.upgradeStatus) ?? str((res as any)?.data?.message) ?? undefined;
       return {
         confirmed: envelopeOk,
         // Prefer the status from 9PSB's status API over the webhook body, which
@@ -262,13 +284,63 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
     const status = String(res?.status ?? "").toUpperCase();
     const code = String(res?.responseCode ?? (res as any)?.data?.responseCode ?? "");
     const d: any = (res as any)?.data ?? {};
+    const envelopeOk = code === "00" || status === "SUCCESS";
 
-    const confirmed = code === "00" || status === "SUCCESS";
+    const amount = str(d.amount) ?? str(d.amountpaid) ?? str(d.transactionAmount);
+
+    /*
+     * An envelope is not a confirmation.
+     *
+     * `confirmed` used to be `code === "00" || status === "SUCCESS"` and nothing
+     * else — so a success envelope carrying an empty `data`, or describing some
+     * other transfer entirely, confirmed the credit. Nothing required the response
+     * to be ABOUT the event we are crediting. Flutterwave's provider does require
+     * that (it refuses a body pairing one transaction's id with another's tx_ref);
+     * this one did not.
+     *
+     * Two additions, both fail-closed:
+     *
+     *   1. The response must actually price the transfer. Without an amount there
+     *      is nothing to credit — and the generic handler used to fall back to the
+     *      webhook body's figure at that point, which is how a caller holding the
+     *      Basic Auth credential could name their own amount.
+     *
+     *   2. Where 9PSB echoes a session id or destination account, it must match the
+     *      one we asked about. When it echoes neither we cannot cross-check, so the
+     *      amount requirement above is what carries the weight.
+     */
+    const echoedSession =
+      str(d.sessionId) ?? str(d.sessionID) ?? str(d.nipsessionid) ??
+      str(d.transactionref) ?? str(d.externalreference) ?? str(d.externalReference);
+    const echoedAccount =
+      str(d.accountNumber) ?? str(d.accountnumber) ?? str(d.accountnumbser);
+
+    if (echoedSession && evt.providerRef && echoedSession !== evt.providerRef) {
+      return {
+        confirmed: false,
+        message: `requery describes session ${echoedSession}, not ${evt.providerRef}`,
+        raw: res,
+      };
+    }
+    if (echoedAccount && evt.accountNumber && echoedAccount !== evt.accountNumber) {
+      return {
+        confirmed: false,
+        message: `requery describes account ${echoedAccount}, not ${evt.accountNumber}`,
+        raw: res,
+      };
+    }
+    if (envelopeOk && !amount) {
+      return {
+        confirmed: false,
+        message: "requery returned a success envelope with no amount — cannot price this inflow",
+        raw: res,
+      };
+    }
 
     return {
-      confirmed,
-      // Prefer a provider-stated amount so we credit THEIR number, not the webhook's.
-      amount: str(d.amount) ?? str(d.amountpaid) ?? str(d.transactionAmount),
+      confirmed: envelopeOk,
+      // The provider's number. The generic handler credits only this.
+      amount,
       message: res?.message,
       raw: res,
     };
@@ -276,7 +348,7 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
   /**
    * §9 — exact ack body. Deviating from this makes 9PSB treat the delivery as
-   * failed and retry up to 5 times.
+   * failed and retry up to 10 times (WaaS v3.1 §9 raised this from 5).
    */
   ack(): Record<string, unknown> {
     // Copied verbatim from 9PSB's integration guide, which states

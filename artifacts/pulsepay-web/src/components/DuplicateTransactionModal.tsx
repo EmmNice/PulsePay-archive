@@ -21,43 +21,51 @@ export function DuplicateTransactionModal({
 }: DuplicateTransactionModalProps) {
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-sm" data-testid="modal-duplicate-transaction">
-        <DialogHeader>
-          <div className="flex items-center gap-3 mb-1">
-            <div className="rounded-full bg-destructive/10 p-2">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
-            </div>
-            <DialogTitle className="text-base">Duplicate Transaction Detected</DialogTitle>
+      <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="modal-duplicate-transaction">
+        {/* Premium colored header */}
+        <div className="bg-warning px-6 pt-8 pb-10 text-warning-foreground text-center">
+          <div className="w-16 h-16 bg-warning-foreground/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
+            <AlertTriangle className="w-9 h-9" />
           </div>
-          <DialogDescription className="text-sm leading-relaxed">
-            An <strong>identical transaction</strong> was detected within the last{" "}
-            <strong>2 minutes</strong> — same amount, same recipient.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-muted-foreground">
-          To protect you from accidental double-debits, this request has been
-          blocked. Please wait <strong>2 minutes</strong> before trying again, or
-          check your transaction history to confirm the first payment went
-          through.
+          <DialogHeader>
+            <DialogTitle className="text-warning-foreground text-xl font-bold text-center">
+              Duplicate Transaction Detected
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-warning-foreground/80 text-sm mt-1">This looks like a repeated payment</p>
         </div>
 
-        <div className="flex gap-2 pt-1">
-          <Button
-            variant="outline"
-            className="flex-1"
-            onClick={onViewHistory}
-            data-testid="button-view-history"
-          >
-            View History
-          </Button>
-          <Button
-            className="flex-1"
-            onClick={onClose}
-            data-testid="button-close-duplicate-modal"
-          >
-            OK, Got It
-          </Button>
+        {/* Body */}
+        <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
+          <DialogDescription className="text-sm leading-relaxed text-center text-muted-foreground">
+            An <strong>identical transaction</strong> was detected within the last{" "}
+            <strong>2 minutes</strong> &mdash; same amount, same recipient.
+          </DialogDescription>
+
+          <div className="rounded-2xl border border-warning/50 bg-warning/50 dark:bg-warning/20 dark:border-warning/30 px-4 py-3 text-sm text-muted-foreground">
+            To protect you from accidental double-debits, this request has been
+            blocked. Please wait <strong>2 minutes</strong> before trying again, or
+            check your transaction history to confirm the first payment went
+            through.
+          </div>
+
+          <div className="flex gap-2 pt-1">
+            <Button
+              variant="outline"
+              className="flex-1 rounded-xl h-12"
+              onClick={onViewHistory}
+              data-testid="button-view-history"
+            >
+              View History
+            </Button>
+            <Button
+              className="flex-1 rounded-xl h-12"
+              onClick={onClose}
+              data-testid="button-close-duplicate-modal"
+            >
+              OK, Got It
+            </Button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

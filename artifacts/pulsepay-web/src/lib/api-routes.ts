@@ -81,7 +81,19 @@ export const api = {
         network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
         phoneNumber: z.string().min(10),
         planId: z.string(),
-        amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
+        /*
+         * Optional, and IGNORED by the server.
+         *
+         * It used to be required and the web client never sent it — so zod
+         * rejected every web data purchase before the handler ran. It was also
+         * the pricing hole: plan and amount were independent client values, so a
+         * caller could pick the 20GB bundle and name their own price.
+         *
+         * The price now comes from the provider's catalogue for the given number
+         * (dataPlans.ts). The field stays accepted so the mobile app, which does
+         * send it, keeps working without a coordinated release.
+         */
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },

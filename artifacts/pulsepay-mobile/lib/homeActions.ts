@@ -1,0 +1,126 @@
+/**
+ * What the Home tab shows, and what the Services tab therefore must not.
+ *
+ * ## Why these lists live here and not in the screens
+ *
+ * They were inline arrays in `app/(tabs)/index.tsx` and `app/(tabs)/more.tsx`. That was
+ * fine while both simply rendered everything, but the two screens now have a relationship:
+ * Home owns the frequent actions, and Services is defined as "the things Home does not
+ * already offer". A rule spanning two files, expressed nowhere, is a rule that quietly
+ * stops being true the next time somebody adds a row.
+ *
+ * Keeping them here also makes them testable at all. Every test in this app lives in
+ * `lib/__tests__` and imports pure modules, because React Native's Flow-typed source
+ * cannot be parsed by the test transform — so anything importing `react-native` or
+ * `expo-*` is untestable by construction. Hence `icon` is a plain string here rather than
+ * `keyof typeof Feather.glyphMap`; the screens narrow it at the point of render.
+ */
+
+export interface QuickAction {
+  /** A Feather glyph name. Narrowed to Feather's union where it is rendered. */
+  icon: string;
+  label: string;
+  route: string;
+}
+
+/**
+ * How many quick actions the Home screen shows before "View more".
+ *
+ * Four, which is exactly one row of the four-column grid — a half-filled row reads as
+ * something having gone wrong, and a number that is not a multiple of the column count
+ * would produce one.
+ */
+export const HOME_COLLAPSED_COUNT = 4;
+
+/**
+ * How many recent transactions the Home screen lists.
+ *
+ * Two. This was ten, which pushed everything else off the screen and duplicated the
+ * Transactions screen that the "See all" link goes to. Home answers "did my last payment
+ * go through?"; the full history is a different question with its own screen.
+ */
+export const HOME_RECENT_TX_COUNT = 2;
+
+/**
+ * The order is load-bearing now that only the first four are visible by default.
+ *
+ * Visible: Transfer, Airtime, Data, Cards — moving and spending money, and the four
+ * most-used actions in the app.
+ * Behind "View more": Electricity, Cable TV, Subscriptions, Vault — bills and money set
+ * aside, which are periodic rather than daily.
+ *
+ * Transfer leads because it is the single most-used action. Vault is last because
+ * creating one is a considered decision, not a shortcut somebody reaches for.
+ */
+export const QUICK_ACTIONS: QuickAction[] = [
+  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
+  { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
+  { icon: 'wifi', label: 'Data', route: '/data-plans' },
+  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
+  { icon: 'zap', label: 'Electricity', route: '/electricity' },
+  { icon: 'tv', label: 'Cable TV', route: '/cable' },
+  { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
+  { icon: 'target', label: 'Vault', route: '/vault-create' },
+];
+
+/** The quick actions to render, given whether the customer has expanded the grid. */
+export function visibleQuickActions(expanded: boolean): QuickAction[] {
+  return expanded ? QUICK_ACTIONS : QUICK_ACTIONS.slice(0, HOME_COLLAPSED_COUNT);
+}
+
+/** Whether a "View more" control is worth rendering at all. */
+export function hasHiddenQuickActions(): boolean {
+  return QUICK_ACTIONS.length > HOME_COLLAPSED_COUNT;
+}
+
+/** How many are hidden while collapsed — shown in the control's label. */
+export function hiddenQuickActionCount(): number {
+  return Math.max(0, QUICK_ACTIONS.length - HOME_COLLAPSED_COUNT);
+}
+
+export interface ServiceRow {
+  icon: string;
+  label: string;
+  route: string;
+}
+
+/**
+ * The Services tab.
+ *
+ * Airtime, Data, Electricity, Cable TV and Subscriptions used to be here as well. Five of
+ * the nine rows were the Home grid again, which made Services read as a second copy of the
+ * dashboard rather than a place to find something else — and the two screens are one tap
+ * apart, so the repetition bought nothing.
+ *
+ * What is left is what Home genuinely does not offer: the full transaction history, the
+ * assistant, referrals, and support. `Vault` is absent for a different reason — the
+ * Services screen renders a live Vault section of its own above this list.
+ *
+ * The consequence, stated so it is a choice and not an accident: Electricity, Cable TV and
+ * Subscriptions are now reachable only from Home's "View more" (and from notification
+ * deep links into `(tabs)/bills`). If that proves too deep, the fix is one row here —
+ * "Bills & top-ups" pointing at the existing `(tabs)/bills` screen — rather than putting
+ * all four tiles back.
+ */
+export const SERVICE_ROWS: ServiceRow[] = [
+  { icon: 'list', label: 'Transactions', route: '/transactions' },
+  { icon: 'cpu', label: 'Ask Fin (Money AI)', route: '/money-ai' },
+  { icon: 'gift', label: 'Referrals', route: '/referrals' },
+  { icon: 'help-circle', label: 'Help & support', route: '/support' },
+];
+
+/**
+ * The routes Home offers as tiles, collapsed or expanded.
+ *
+ * This is what the Services list is checked against — see
+ * `lib/__tests__/homeActions.test.ts`. A row appearing in both lists is the duplication
+ * that made Services look like a copy of Home.
+ *
+ * `/transactions` is NOT in here even though Home links to it, and that is deliberate: on
+ * Home it is a contextual "See all" beside two recent rows, answering "show me the rest of
+ * this". In Services it is a destination somebody navigates to in order to search their
+ * history. Same screen, two different jobs, so both entry points earn their place.
+ */
+export function homeActionRoutes(): string[] {
+  return QUICK_ACTIONS.map((a) => a.route);
+}

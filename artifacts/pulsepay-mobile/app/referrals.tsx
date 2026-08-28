@@ -1,113 +1,205 @@
 import React, { useState } from 'react';
-import { Platform, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { router } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
+import { api } from '@/lib/api';
+import {
+  howItWorksSteps,
+  paidTotalLabel,
+  payoutExplainer,
+  qualifyingCriteria,
+  referralDisplay,
+  referralShareLink,
+  referralShareMessage,
+  reviewNotice,
+  rewardHeadline,
+  type ReferralInfo,
+} from '@/lib/referralsLogic';
 
+/**
+ * Refer & Earn — the same screen the web app has.
+ *
+ * ## Why this grew back
+ *
+ * It had been reduced to a code and a Copy button, on the reasoning that reading or
+ * sending the code is the only thing a customer opens this screen to do. The product
+ * owner has since asked for parity with web, and on looking at the two side by side the
+ * argument for parity is the stronger one: web's version explains the offer, and a
+ * customer who does not know what they get for sharing a code has no reason to share it.
+ * A referral screen that only shows a code assumes the customer already knows the deal.
+ *
+ * ## Nothing here is duplicated from web
+ *
+ * Every string and figure comes from `lib/referralsLogic` — `rewardHeadline`,
+ * `qualifyingCriteria`, `paidTotalLabel`, `reviewNotice`, `payoutExplainer`,
+ * `howItWorksSteps`, `referralShareMessage` — which is the same module web's `Rewards.tsx`
+ * and `ReferralCard.tsx` use. So the two screens cannot state different reward amounts or
+ * different qualifying rules, and when an admin changes the reward on the server both
+ * follow it. That is the whole reason the logic lives there rather than in either UI.
+ *
+ * The amounts are read from the API rather than hardcoded for the same reason: the page
+ * must not promise a figure the server will not pay.
+ */
 export default function ReferralsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
   const [copied, setCopied] = useState(false);
 
-  const code = user?.referralCode ?? '';
-  const link = `https://pulsepay.com.ng/signup?ref=${code}`;
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['referral'],
+    queryFn: () => api.get<ReferralInfo>('/api/user/referral'),
+    retry: 1,
+    staleTime: 30_000,
+  });
+
+  const info = referralDisplay(data);
+  const link = referralShareLink(data, info.code);
+  const steps = howItWorksSteps(info.rewardPerSideNgn, info.fundingThresholdNgn);
+  const notice = reviewNotice(info);
 
   const handleCopy = async () => {
-    try {
-      const Clipboard = await import('expo-clipboard');
-      await Clipboard.setStringAsync(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    if (!info.code) return;
+    await Clipboard.setStringAsync(info.code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const handleShare = async () => {
+    if (!info.code) return;
     try {
       await Share.share({
-        message: `Join me on PulsePay — Nigeria's modern digital wallet! Sign up with my referral code ${code}: ${link}`,
-        title: 'Join PulsePay',
+        message: referralShareMessage(info.code, link, info.rewardPerSideNgn),
       });
-    } catch {}
+    } catch {
+      /*
+       * A dismissed share sheet throws on some Android builds. It is not an error the
+       * customer needs told about — they closed it deliberately.
+       */
+    }
   };
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back} accessibilityLabel="Close">
           <Feather name="x" size={22} color={colors.foreground} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Refer & Earn</Text>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Rewards</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 32 }]} showsVerticalScrollIndicator={false}>
-        {/* Hero */}
-        <View style={styles.hero}>
-          <View style={[styles.heroIcon, { backgroundColor: `${colors.primary}18` }]}>
-            <Feather name="gift" size={48} color={colors.primary} />
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {isLoading ? (
+          <ActivityIndicator style={{ marginTop: 24 }} color={colors.primary} />
+        ) : isError ? (
+          <View style={styles.errorBlock}>
+            <Feather name="wifi-off" size={36} color={colors.mutedForeground} />
+            <Text style={[styles.errorText, { color: colors.foreground }]}>Couldn't load your code</Text>
+            <TouchableOpacity onPress={() => refetch()} accessibilityRole="button">
+              <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
           </View>
-          <Text style={[styles.heroTitle, { color: colors.foreground }]}>Invite friends, earn rewards</Text>
-          <Text style={[styles.heroSub, { color: colors.mutedForeground }]}>
-            Share your referral code with friends. When they sign up and transact, you both earn.
-          </Text>
-        </View>
-
-        {/* Code */}
-        {code ? (
+        ) : !info.hasCode ? (
+          <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
+        ) : (
           <>
-            <View style={[styles.codeBox, { backgroundColor: `${colors.primary}10`, borderColor: colors.primary, borderRadius: colors.radius }]}>
-              <Text style={[styles.codeLabel, { color: colors.mutedForeground }]}>Your referral code</Text>
-              <Text style={[styles.code, { color: colors.primary }]}>{code}</Text>
+            {/* ── Refer & Earn card ─────────────────────────────────────────── */}
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.cardHead}>
+                <View style={[styles.giftIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="gift" size={20} color={colors.primary} />
+                </View>
+                <View style={styles.flexShrink}>
+                  <Text style={[styles.cardTitle, { color: colors.foreground }]}>Refer &amp; Earn</Text>
+                  {/*
+                    The paused state is stated where the offer is made, not buried lower
+                    down. A customer who shares a code during a pause has done the work and
+                    will not be paid for it, so this has to be visible before the Share
+                    button — and `programmeEnabled` treats an older server as ON, so this
+                    never claims a pause that is not real.
+                  */}
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                    {info.programmeEnabled
+                      ? rewardHeadline(info.rewardPerSideNgn)
+                      : 'Referral rewards are paused right now'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={[styles.codeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                <Text style={[styles.code, { color: colors.foreground }]} selectable>
+                  {info.code}
+                </Text>
+                <TouchableOpacity
+                  onPress={handleCopy}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={copied ? 'Code copied' : 'Copy referral code'}
+                >
+                  <Feather name={copied ? 'check' : 'copy'} size={18} color={colors.primary} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.paidRow}>
+                <Feather name="inbox" size={13} color={colors.mutedForeground} />
+                <Text style={[styles.paidText, { color: colors.mutedForeground }]}>
+                  {paidTotalLabel(info.paidNgn)}
+                </Text>
+              </View>
+
+              <Button title="Share My Code" onPress={handleShare} />
+
+              <Text style={[styles.criteria, { color: colors.mutedForeground }]}>
+                Invite friends · {qualifyingCriteria(info.fundingThresholdNgn)}
+              </Text>
             </View>
 
-            <View style={styles.btns}>
-              <Button
-                title={copied ? 'Copied!' : 'Copy Code'}
-                variant="outline"
-                style={styles.halfBtn}
-                icon={<Feather name={copied ? 'check' : 'copy'} size={16} color={colors.primary} />}
-                onPress={handleCopy}
-              />
-              <Button
-                title="Share"
-                style={styles.halfBtn}
-                icon={<Feather name="share-2" size={16} color="#fff" />}
-                onPress={handleShare}
-              />
-            </View>
+            {/*
+              Awaiting-review reassurance, shown only when there IS something in review.
+              `reviewNotice` returns null otherwise, so there is no empty row — a customer
+              with no pending rewards should not be told about a queue.
+            */}
+            {notice && (
+              <View style={[styles.noticeBox, { backgroundColor: `${colors.primary}12`, borderColor: `${colors.primary}33` }]}>
+                <Feather name="clock" size={14} color={colors.primary} />
+                <Text style={[styles.noticeText, { color: colors.foreground }]}>{notice}</Text>
+              </View>
+            )}
 
-            {/* Referral link */}
-            <View style={[styles.linkBox, { backgroundColor: colors.muted, borderRadius: colors.radius }]}>
-              <Text style={[styles.linkLabel, { color: colors.mutedForeground }]}>Referral link</Text>
-              <Text style={[styles.link, { color: colors.primary }]} numberOfLines={1}>{link}</Text>
+            <Text style={[styles.explainer, { color: colors.mutedForeground }]}>
+              {payoutExplainer(info.rewardPerSideNgn, info.fundingThresholdNgn)}
+            </Text>
+
+            {/* ── How it works ─────────────────────────────────────────────── */}
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>How it works</Text>
+              {steps.map((step, i) => (
+                <View key={step} style={styles.step}>
+                  <View style={[styles.stepNum, { backgroundColor: colors.primary }]}>
+                    <Text style={styles.stepNumText}>{i + 1}</Text>
+                  </View>
+                  <Text style={[styles.stepText, { color: colors.foreground }]}>{step}</Text>
+                </View>
+              ))}
             </View>
           </>
-        ) : (
-          <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
         )}
 
-        {/* How it works */}
-        <View style={styles.howSection}>
-          <Text style={[styles.howTitle, { color: colors.foreground }]}>How it works</Text>
-          {[
-            { n: '1', text: 'Share your code with friends' },
-            { n: '2', text: 'They sign up using your code' },
-            { n: '3', text: 'Rewards are credited automatically' },
-          ].map((s) => (
-            <View key={s.n} style={styles.step}>
-              <View style={[styles.stepNum, { backgroundColor: colors.primary }]}>
-                <Text style={styles.stepNumText}>{s.n}</Text>
-              </View>
-              <Text style={[styles.stepText, { color: colors.foreground }]}>{s.text}</Text>
-            </View>
-          ))}
-        </View>
-
-        <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 40 }} />
+        <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 24 }} />
       </ScrollView>
     </View>
   );
@@ -115,27 +207,55 @@ export default function ReferralsScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  flexShrink: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { paddingHorizontal: 24, gap: 24 },
-  hero: { alignItems: 'center', gap: 12 },
-  heroIcon: { width: 100, height: 100, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
-  heroTitle: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.5, textAlign: 'center' },
-  heroSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20 },
-  codeBox: { alignItems: 'center', padding: 20, borderWidth: 1.5, gap: 6 },
-  codeLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  code: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: 4 },
-  btns: { flexDirection: 'row', gap: 12 },
-  halfBtn: { flex: 1 },
-  linkBox: { padding: 12, gap: 4 },
-  linkLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  link: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
-  noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center' },
-  howSection: { gap: 12 },
-  howTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  step: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  stepNum: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 15, color: '#fff' },
-  stepText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, flex: 1 },
+  content: { padding: 20, gap: 14 },
+
+  card: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 14 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  giftIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  cardSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
+
+  codeBox: {
+    borderWidth: 1.5,
+    borderRadius: 14,
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  // Letter-spaced because the code is read aloud and typed by hand as often as it is
+  // copied, and eight unspaced characters are easy to misread.
+  code: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: 3 },
+
+  paidRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  paidText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
+  criteria: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', lineHeight: 17 },
+
+  noticeBox: { flexDirection: 'row', gap: 8, borderWidth: 1, borderRadius: 14, padding: 12 },
+  noticeText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
+
+  explainer: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 19, paddingHorizontal: 2 },
+
+  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  step: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  stepNum: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 12, color: '#FFFFFF' },
+  stepText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
+
+  noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', marginTop: 24 },
+  errorBlock: { alignItems: 'center', gap: 8, marginTop: 24 },
+  errorText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  retry: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
 });

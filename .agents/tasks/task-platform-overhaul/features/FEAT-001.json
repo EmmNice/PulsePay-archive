@@ -1,0 +1,22 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Fix the Naira symbol rendering bug across all payment pages. The literal text \\u20A6 appears in JSX content between tags instead of the actual Naira character. In Transfer.tsx the pattern is bare \\u20A6 between JSX tags (not inside a JS expression). In Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx the pattern is already wrapped in {\"\\u20A6\"} expressions (which works correctly) BUT there are a few cases in string literals (like setValidationError) that use bare \\u20A6 inside template strings which IS correct JS. Focus specifically on Transfer.tsx which has bare \\u20A6 in JSX text positions (lines 807, 813, 848, 859, 894, 899, 904, 972, 977, 982, 1002).",
+  "status": "completed",
+  "steps": [
+    "In artifacts/pulsepay-web/src/pages/Transfer.tsx, replace all bare \\u20A6 in JSX text content positions with the actual Unicode Naira character. There are 11 occurrences on lines 807, 813, 848, 859, 894, 899, 904, 972, 977, 982, 1002. The fix: replace literal text \\u20A6 between JSX tags with the actual character (copy from NAIRA constant in lib/format.ts which uses the real Unicode codepoint). Inside template literal strings like `\\u20A6${...}` the escape works correctly, so those should use {`\\u20A6${...}`} wrapping or just the actual character.",
+    "Verify that Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx use the correct {\"\\u20A6\"} JSX expression pattern. Check for any bare \\u20A6 in JSX text content (not in JS strings). The grep showed these files already use the {\"\\u20A6\"} pattern which renders correctly. However check setValidationError calls in Airtime (line 312) and Electricity (line 320) which have \\u20A6 inside JS string literals - these are correct and should be left alone.",
+    "Run typecheck to verify no type errors were introduced"
+  ],
+  "acceptance_criteria": [
+    "Transfer.tsx has no bare \\u20A6 text between JSX tags - all replaced with the actual Naira symbol character or {\"\\u20A6\"} expressions",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/pulsepay-web run build succeeds"
+  ],
+  "verification": [
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All 11 bare \\u20A6 occurrences in Transfer.tsx JSX text content replaced with actual Unicode Naira character. Typecheck and web build both pass cleanly. Other files (Airtime.tsx, DataTopup.tsx, Electricity.tsx, CableTV.tsx) already use the correct {\"\\u20A6\"} JSX expression pattern and needed no changes."
+}

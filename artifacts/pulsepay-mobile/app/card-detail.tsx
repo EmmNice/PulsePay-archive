@@ -1,44 +1,134 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
+  BackHandler,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
-import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { describePinWeakness } from '@/lib/pinPolicy';
+import { Banner } from '@/components/StateViews';
 import { CardItem } from '@/components/CardItem';
-import { PinPad } from '@/components/PinPad';
+import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
+import { PinStepUp } from '@/components/PinStepUp';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import type { Card, CardReveal } from '@/lib/types';
+import { computeFundPreview, formatCardAmount, type CardFx } from '@/lib/cardFx';
+import { toUserMessage } from '@/lib/errors';
+import { PinPad } from '@/components/PinPad';
+import type { Card, CardReveal, MerchantToken } from '@/lib/types';
 
-type Mode = 'detail' | 'fund' | 'withdraw' | 'reveal';
+/**
+ * Card detail — balance, fund, withdraw, reveal, and Card Settings.
+ *
+ * A port of web's detail screen and its settings sheet, which mobile did not have
+ * at all: freezing, the card PIN, spending controls, connected subscriptions and
+ * termination were all web-only, so the same account could do materially different
+ * things depending on which app was open.
+ *
+ * ## The funding bug this rewrite fixes
+ *
+ * The amount field and the PIN pad were on screen together, and the handler
+ * verified the PIN BEFORE it validated the amount. Two consequences, both reported:
+ *
+ *   • A customer who had not typed an amount could enter their PIN and be shown
+ *     "Enter a valid amount" directly beneath the PIN dots — which reads as
+ *     "your PIN is wrong".
+ *   • It had already spent a real attempt against the counter that pauses money-out
+ *     for 24 hours after five failures. An amount typo could cost a day of
+ *     transfers.
+ *
+ * And it did not work even when everything was right: the PIN went to
+ * `/api/pin/verify` and the funding request was then posted WITHOUT it, while the
+ * route is wrapped in `requirePinForDebit`, which reads `req.body.pin`. Every
+ * attempt was refused with `PIN_REQUIRED`.
+ *
+ * So: the amount and the FX quote are fully validated first, the PIN is asked for
+ * on its own step that states what it authorises, and the PIN travels WITH the
+ * debit so the server verifies it once.
+ */
+type Mode =
+  | 'detail'
+  | 'fund'
+  | 'fund-pin'
+  | 'withdraw'
+  | 'reveal-pin'
+  | 'settings'
+  /** Set or change the CARD PIN — the one used at ATMs, POS and online. */
+  | 'card-pin'
+  /** Online payments, contactless, per-transaction limit. */
+  | 'card-controls'
+  /** Merchants holding a stored-credential token against this card. */
+  | 'merchants'
+  /** The transaction PIN that authorises irreversible termination. */
+  | 'terminate-pin';
+
+/**
+ * Where the CARD PIN flow is up to.
+ *
+ * Three steps because two different secrets are involved and conflating them would
+ * be a real hazard — see the note on `PinStepUp`'s `title`. The customer chooses a
+ * new CARD PIN, confirms it, and then authorises the change with their
+ * TRANSACTION PIN, which is what the server requires (`pin` + `transferPin`).
+ */
+type CardPinStep = 'enter' | 'confirm' | 'authorise';
+
+/** "4514 1712 3456 5647" — grouped for reading. The raw digits are what gets copied. */
+function groupPan(pan?: string | null): string {
+  const digits = (pan ?? '').replace(/\s+/g, '');
+  return digits ? digits.replace(/(.{4})/g, '$1 ').trim() : '';
+}
 
 export default function CardDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { verifyPin } = useAuth();
-  // Receives cardId (external UUID) from cards tab
+  const queryClient = useQueryClient();
   const { cardId } = useLocalSearchParams<{ cardId: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
   const [fundAmount, setFundAmount] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [pinError, setPinError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [reveal, setReveal] = useState<CardReveal | null>(null);
+  const [actionError, setActionError] = useState('');
+  /*
+   * Dialogs are state, not a fire-and-forget call.
+   *
+   * These were ten `Alert.alert(...)` calls, which render the OS dialog — a grey
+   * Material box on Android with no relationship to anything else on screen. Holding the
+   * dialog here means it is part of what this screen is showing, so two cannot race, and
+   * a handler that navigates can run after the dialog has closed rather than behind it.
+   */
+  const [dialog, setDialog] = useState<{
+    tone?: DialogTone;
+    title: string;
+    message?: string | null;
+    actions?: DialogAction[];
+  } | null>(null);
 
-  // GET /api/cards returns the full list; find the selected card by cardId
+  // Card PIN flow
+  const [cardPinStep, setCardPinStep] = useState<CardPinStep>('enter');
+  const [newCardPin, setNewCardPin] = useState('');
+  const [cardPinError, setCardPinError] = useState('');
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  const [cardPinWarning, setCardPinWarning] = useState('');
+
+  // Card controls
+  const [limitInput, setLimitInput] = useState('');
+
   const cardsQ = useQuery({
     queryKey: ['cards'],
     queryFn: () => api.get<Card[]>('/api/cards'),
@@ -49,185 +139,1645 @@ export default function CardDetailScreen() {
     [cardsQ.data, cardId],
   );
 
-  const handleReveal = async () => {
-    setLoading(true);
-    try {
-      // GET /api/cards/:cardId/reveal
-      const r = await api.get<CardReveal>(`/api/cards/${cardId}/reveal`);
-      setReveal(r);
-      setMode('reveal');
-    } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Could not reveal card');
-    } finally {
-      setLoading(false);
-    }
+  const isUsd = card?.currency === 'USD';
+
+  /*
+   * Live rate — only for a USD card, only while funding. `staleTime: 0` matches
+   * web: an operator can change the rate at any time, so a rate cached from an
+   * earlier visit must not be presented as current.
+   */
+  const fxQ = useQuery({
+    queryKey: ['cards-fx'],
+    queryFn: () => api.get<CardFx>('/api/cards/fx'),
+    enabled: (mode === 'fund' || mode === 'fund-pin') && isUsd,
+    staleTime: 0,
+  });
+
+  const fundNgn = parseFloat(fundAmount);
+  const fundPreview = useMemo(() => computeFundPreview(fxQ.data, fundNgn), [fxQ.data, fundNgn]);
+
+  /** Everything that must be true before the PIN is worth asking for. */
+  const fundAmountValid =
+    Number.isFinite(fundNgn) && fundNgn > 0 && (!isUsd || (!!fxQ.data && !!fundPreview?.acceptable));
+
+  const refreshCard = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['cards'] });
+    await queryClient.invalidateQueries({ queryKey: ['wallet'] });
+    await queryClient.invalidateQueries({ queryKey: ['transactions'] });
   };
 
-  const handleFundPin = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
-    const amtNgn = parseFloat(fundAmount);
-    if (!amtNgn || amtNgn <= 0) { setPinError('Enter a valid amount'); return; }
-    setLoading(true);
-    try {
-      // POST /api/cards/:cardId/fund  { amountNgn }  — no pin in body
-      await api.post(`/api/cards/${cardId}/fund`, { amountNgn: amtNgn });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await cardsQ.refetch();
+  const resetPinState = () => {
+    setPinError('');
+    setAttemptsLeft(null);
+  };
+
+  /**
+   * Interpret a PIN-gate rejection, keeping the customer on the PIN step.
+   *
+   * Returns true when it was a PIN problem and has been handled. The four codes
+   * come from `pinGate.ts` and each needs different treatment — a wrong PIN is
+   * retryable with a budget, no PIN configured needs a setup trip, and a lockout is
+   * not retryable at all, so showing a keypad would be a dead end.
+   */
+  const handlePinFailure = (err: any): boolean => {
+    const code = err instanceof ApiError ? err.code : err?.code;
+    const data = err?.data ?? {};
+
+    if (code === 'WRONG_PIN') {
+      setAttemptsLeft(typeof data.attemptsLeft === 'number' ? data.attemptsLeft : null);
+      setPinError(data.message ?? 'Incorrect transaction PIN.');
+      return true;
+    }
+    if (code === 'PIN_REQUIRED') {
+      setPinError('Your transaction PIN is required.');
+      return true;
+    }
+    if (code === 'PIN_SETUP_REQUIRED') {
       setMode('detail');
+      resetPinState();
+      setDialog({
+        tone: 'info',
+        title: 'Set your transaction PIN',
+        message:
+          data.message ??
+          'Set your 4-digit transaction PIN first. Your funds are safe — this is a one-time setup.',
+        actions: [
+          { label: 'Not now', quiet: true },
+          { label: 'Set PIN', onPress: () => router.push('/security') },
+        ],
+      });
+      return true;
+    }
+    /*
+     * Termination verifies the transaction PIN with its own bcrypt comparison
+     * rather than through `checkPinForDebit`, so it answers `PIN_INVALID` and
+     * carries no attempt budget. Handled explicitly: falling through to the
+     * generic branch would show "something went wrong" for a mistyped digit.
+     */
+    if (code === 'PIN_INVALID') {
+      setAttemptsLeft(null);
+      setPinError(data.message ?? 'Incorrect transaction PIN.');
+      return true;
+    }
+    if (code === 'ACCOUNT_LOCKED') {
+      setMode('detail');
+      resetPinState();
+      setDialog({
+        tone: 'warning',
+        title: 'Money-out is paused',
+        message:
+          data.message ??
+          'Too many incorrect PIN attempts. Money-out is paused for 24 hours. You can still sign in and view your balance.',
+      });
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Fund. The PIN — or a biometric grant nonce — travels WITH the debit so the
+   * server verifies it exactly once. `biometricAuthorization` is optional and
+   * ignored server-side when absent, so this same function serves both the PIN
+   * keypad's `onComplete` and `PinStepUp`'s `onBiometricAuthorized`.
+   */
+  const submitFund = async (pin?: string, biometricAuthorization?: string) => {
+    setBusy(true);
+    setPinError('');
+    try {
+      await api.post(`/api/cards/${cardId}/fund`, {
+        amountNgn: fundNgn,
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+        ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
       setFundAmount('');
+      resetPinState();
+      setMode('detail');
     } catch (err: any) {
-      setPinError(err?.message || 'Failed to fund card');
+      if (handlePinFailure(err)) return;
+      /*
+       * The rate moved between preview and confirmation. The fix is "look at the
+       * new number", not "try again", so the customer goes back to the amount step
+       * where the new rate is displayed.
+       */
+      if (err instanceof ApiError && err.code === 'FX_RATE_CHANGED') {
+        await queryClient.invalidateQueries({ queryKey: ['cards-fx'] });
+        resetPinState();
+        setMode('fund');
+        setActionError('The rate changed. Please check the new amount and confirm again.');
+        return;
+      }
+      setPinError(toUserMessage(err, 'card'));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
-  const handleWithdrawPin = async (pin: string) => {
-    const valid = await verifyPin(pin);
-    if (!valid) { setPinError('Incorrect PIN'); return; }
-    const amt = parseFloat(withdrawAmount);
-    if (!amt || amt <= 0) { setPinError('Enter a valid amount'); return; }
-    setLoading(true);
+  /**
+   * Reveal the full PAN and CVV. PIN-gated, server-side.
+   *
+   * A full card number plus CVV is spendable anywhere online, which makes this
+   * more dangerous than a wallet transfer — and until now it was reachable with a
+   * session alone. POST rather than GET because it carries a PIN and must never be
+   * cached.
+   */
+  const submitReveal = async (pin?: string, biometricAuthorization?: string) => {
+    setBusy(true);
+    setPinError('');
     try {
-      // POST /api/cards/:cardId/withdraw  { amount }
-      await api.post(`/api/cards/${cardId}/withdraw`, { amount: amt });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await cardsQ.refetch();
+      const r = await api.post<CardReveal>(`/api/cards/${cardId}/reveal`, {
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+      });
+      setReveal(r);
+      resetPinState();
       setMode('detail');
-      setWithdrawAmount('');
     } catch (err: any) {
-      setPinError(err?.message || 'Failed to withdraw');
+      if (handlePinFailure(err)) return;
+      setPinError(toUserMessage(err, 'card'));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
+
+  /**
+   * Withdraw back to the wallet. Deliberately NO PIN.
+   *
+   * The server does not gate `/withdraw` with `requirePinForDebit`, and it is right
+   * not to: the money moves from the customer's own card to the customer's own
+   * wallet, so nothing leaves their control. The previous mobile flow asked for a
+   * PIN, verified it client-side, and then sent the request without it — a prompt
+   * that inconvenienced the customer and proved nothing to the server. Asking for a
+   * PIN that nothing checks is the security theatre this codebase rejects
+   * elsewhere; money leaving the wallet is still gated.
+   */
+  const submitWithdraw = async () => {
+    const amount = parseFloat(withdrawAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setActionError('Enter a valid amount.');
+      return;
+    }
+    setBusy(true);
+    setActionError('');
+    try {
+      await api.post(`/api/cards/${cardId}/withdraw`, isUsd ? { amountUsd: amount } : { amountNgn: amount });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
+      setWithdrawAmount('');
+      setMode('detail');
+    } catch (err: any) {
+      setActionError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Freeze / unfreeze. Never PIN-gated: a protective action must be instant.
+   *
+   * ## Why the update is optimistic
+   *
+   * Somebody freezing a card is usually reacting to something — a charge they do not
+   * recognise, a phone they have just realised is missing. In that moment the round
+   * trip to the issuer is the difference between "it worked" and "did that go
+   * through?", and a customer who is unsure taps again. So the card graphic changes
+   * IMMEDIATELY: it goes to the dark frozen colourway with a CARD FROZEN pill across
+   * it, which is a change nobody can miss.
+   *
+   * A success haptic fires alongside it — `notificationAsync`, not the lighter
+   * `impactAsync` that was here, because this is a confirmation of a security action
+   * rather than a button acknowledgement, and it needs to be felt when the phone is
+   * being looked at rather than held.
+   *
+   * If the issuer refuses, the optimistic value is rolled back explicitly. Leaving a
+   * card LOOKING frozen when it is still live is far worse than a moment's lag —
+   * that is a customer believing they are protected when they are not.
+   */
+  const toggleFreeze = async () => {
+    if (!card) return;
+    const freezing = card.status === 'active';
+    const previous = card.status;
+    const optimistic = freezing ? 'frozen' : 'active';
+
+    setBusy(true);
+    // Paint the new state now, before the network is involved.
+    queryClient.setQueryData<Card[]>(['cards'], (list) =>
+      (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: optimistic } : c)),
+    );
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+    try {
+      await api.post(`/api/cards/${cardId}/${freezing ? 'freeze' : 'unfreeze'}`, {});
+      await refreshCard();
+      setMode('detail');
+    } catch (err: any) {
+      // Roll back — a card that only LOOKS frozen is a false sense of safety.
+      queryClient.setQueryData<Card[]>(['cards'], (list) =>
+        (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: previous } : c)),
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      setDialog({
+        tone: 'error',
+        title: freezing ? 'Card is NOT frozen' : 'Card is still frozen',
+        message: `${toUserMessage(err, 'card')}\n\nYour card was not changed. Please try again, or contact support if this keeps happening.`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleAlerts = async () => {
+    setBusy(true);
+    try {
+      await api.patch(`/api/cards/${cardId}/alerts`, {});
+      await refreshCard();
+    } catch (err: any) {
+      setDialog({ tone: 'error', title: 'Could not update alerts', message: toUserMessage(err, 'card') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Set or change the CARD PIN.
+   *
+   * `pin` is the new card PIN; `transferPin` is the account's transaction PIN,
+   * which the server requires as authorisation. Two different secrets in one
+   * request — see `CardPinStep` and the note on `PinStepUp`'s `title` for why the
+   * UI keeps them visibly distinct.
+   */
+  const submitCardPin = async (transferPin: string) => {
+    setBusy(true);
+    setPinError('');
+    try {
+      await api.post(`/api/cards/${cardId}/pin/set`, { pin: newCardPin, transferPin });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
+      setNewCardPin('');
+      setCardPinStep('enter');
+      resetPinState();
+      setMode('detail');
+      setDialog({
+        tone: 'success',
+        title: 'Card PIN set',
+        message:
+          'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.',
+      });
+    } catch (err: any) {
+      if (handlePinFailure(err)) return;
+      setPinError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Terminate. Irreversible at the issuer, so it takes the transaction PIN — or a
+   * biometric grant scoped to "card_terminate", which the server's `DELETE
+   * /api/cards/:cardId` now accepts as an alternative via `checkPinForDebit`.
+   */
+  const submitTerminate = async (transferPin?: string, biometricAuthorization?: string) => {
+    setBusy(true);
+    setPinError('');
+    try {
+      await api.delete(`/api/cards/${cardId}`, {
+        ...(transferPin ? { transferPin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await refreshCard();
+      resetPinState();
+      /*
+       * Navigate from the dialog's own action rather than immediately.
+       *
+       * The native alert was fired and then `router.replace` ran on the next line, so the
+       * confirmation appeared floating over the cards list it had just navigated to.
+       */
+      setDialog({
+        tone: 'success',
+        title: 'Card terminated',
+        message: 'The card was permanently cancelled with the issuer and can no longer be used.',
+        actions: [{ label: 'Done', onPress: () => router.replace('/(tabs)/cards') }],
+      });
+    } catch (err: any) {
+      if (handlePinFailure(err)) return;
+      setPinError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Card controls. No PIN — and that is the server's position too.
+   *
+   * Every one of these is RESTRICTIVE or trivially reversible: blocking online
+   * payments, blocking contactless, capping a per-transaction amount. Making a card
+   * safer should never be harder than making it riskier, so a customer who has just
+   * spotted something wrong can clamp down immediately.
+   */
+  const updateControls = async (patch: Record<string, unknown>) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      await api.patch(`/api/cards/${cardId}/controls`, patch);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      await refreshCard();
+    } catch (err: any) {
+      setActionError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /*
+   * Merchants holding a stored credential against this card.
+   *
+   * Fetched from the ISSUER, not from our database, so it reflects what can
+   * actually charge the card rather than what we happen to have recorded.
+   */
+  const merchantsQ = useQuery({
+    queryKey: ['card-merchants', cardId],
+    queryFn: () => api.get<MerchantToken[]>(`/api/cards/${cardId}/merchant-tokens`),
+    enabled: mode === 'merchants' && !!cardId,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const revokeMerchant = async (token: MerchantToken) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await api.delete<{ merchantName: string }>(
+        `/api/cards/${cardId}/merchant-tokens/${token.id}`,
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await merchantsQ.refetch();
+      setDialog({
+        tone: 'success',
+        title: 'Access revoked',
+        message: `${result?.merchantName ?? token.merchantName} can no longer charge this card.`,
+      });
+    } catch (err: any) {
+      setActionError(toUserMessage(err, 'card'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const balance = card ? (typeof card.balance === 'string' ? parseFloat(card.balance) : card.balance) : 0;
+  const last4 = (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••';
+
+  const HEADER_TITLES: Record<Mode, string> = {
+    detail: 'Cards',
+    fund: 'Fund Card',
+    'fund-pin': 'Fund Card',
+    withdraw: 'Withdraw to Wallet',
+    'reveal-pin': 'Card Details',
+    settings: 'Card Settings',
+    'card-pin': 'Card PIN',
+    'card-controls': 'Card Controls',
+    merchants: 'Connected Subscriptions',
+    'terminate-pin': 'Terminate Card',
+  };
+  const headerTitle = HEADER_TITLES[mode];
+
+  /** Abandon the card-PIN flow outright, discarding the chosen PIN. */
+  const discardCardPin = () => {
+    setNewCardPin('');
+    setCardPinStep('enter');
+    setCardPinError('');
+    setCardPinWarning('');
+    setMode('settings');
+  };
+
+  const goBack = () => {
+    setActionError('');
+    resetPinState();
+    if (mode === 'fund-pin') { setMode('fund'); return; }
+    if (mode === 'detail') { router.back(); return; }
+    /*
+     * The card-PIN flow steps BACKWARDS through its own stages rather than
+     * abandoning the whole thing, so a mistyped confirmation does not throw away
+     * the PIN the customer already chose.
+     */
+    if (mode === 'card-pin' && cardPinStep === 'authorise') { setCardPinStep('confirm'); setCardPinError(''); return; }
+    if (mode === 'card-pin' && cardPinStep === 'confirm') { setCardPinStep('enter'); setCardPinError(''); return; }
+    if (mode === 'card-pin') {
+      /*
+       * Leaving the flow from the first step throws the chosen PIN away, and it was
+       * doing so in silence.
+       *
+       * Reported as "I can set a PIN and press the back arrow to cancel it". Nothing
+       * was ever written server-side — the request only goes out after the transaction
+       * PIN authorises it — so no data was corrupted. The problem is that the customer
+       * could not tell: they had typed a PIN twice, tapped back, and were returned to a
+       * settings row that (because of the `cardPinHash` bug fixed alongside this) still
+       * said "Set a PIN to authorise card payments". Indistinguishable from a save that
+       * silently failed.
+       *
+       * So an abandonment with digits entered is now confirmed out loud. With nothing
+       * entered there is nothing to lose, and a confirmation would just be in the way.
+       */
+      if (newCardPin.length > 0) {
+        setDialog({
+          tone: 'warning',
+          title: 'Discard this card PIN?',
+          message:
+            "You have not finished setting it, so your card PIN will not change. You'll need to start again.",
+          actions: [
+            { label: 'Keep editing', quiet: true },
+            { label: 'Discard', destructive: true, onPress: discardCardPin },
+          ],
+        });
+        return;
+      }
+      discardCardPin();
+      return;
+    }
+    // The rest are reached from Card Settings, so that is where back goes.
+    if (mode === 'card-controls' || mode === 'merchants' || mode === 'terminate-pin') {
+      setMode('settings');
+      return;
+    }
+    setMode('detail');
+  };
+
+  /*
+   * Route the Android hardware back button through `goBack` as well.
+   *
+   * This screen is registered `presentation: 'modal'` with gestures enabled, and
+   * nothing in the app intercepted hardware back — so pressing it from ANY sub-mode
+   * popped the entire route. A customer three steps into setting a card PIN, or on
+   * the funding PIN pad, lost the whole screen in one press and landed back on the
+   * card list with no explanation. The header arrow behaved correctly; the system
+   * button did something completely different.
+   *
+   * Returning true means "handled, do not pop". Only `mode === 'detail'` is allowed
+   * to fall through to the default, because there back genuinely means leave.
+   */
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (mode === 'detail') return false;
+      goBack();
+      return true;
+    });
+    return () => sub.remove();
+    // `goBack` closes over `mode`, `cardPinStep` and `newCardPin`, so the listener
+    // must be re-registered when any of them change or it will act on stale state.
+  }, [mode, cardPinStep, newCardPin]);
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => (mode === 'detail' ? router.back() : setMode('detail'))} style={styles.back}>
+      <View style={[styles.header, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={goBack} style={styles.back} hitSlop={10}>
           <Feather name={mode === 'detail' ? 'x' : 'arrow-left'} size={22} color={colors.foreground} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Card Details</Text>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>{headerTitle}</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
         {cardsQ.isLoading ? (
           <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} />
-        ) : card ? (
+        ) : !card ? (
+          <Text style={[styles.notFound, { color: colors.mutedForeground }]}>Card not found.</Text>
+        ) : (
           <>
+            {/* ── DETAIL ── */}
             {mode === 'detail' && (
               <>
-                <CardItem card={card} />
+                <CardItem card={card} reveal={reveal} />
 
-                {/* Reveal section */}
-                {reveal ? (
-                  <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-                    <Text style={[styles.revealTitle, { color: colors.foreground }]}>Card Details</Text>
-                    {/* Backend returns fullCardNumber, not pan */}
-                    <RevealRow label="Card Number" value={reveal.fullCardNumber} />
-                    <RevealRow label="CVV" value={reveal.cvv} />
-                    <RevealRow label="Expiry" value={`${reveal.expiryMonth}/${reveal.expiryYear?.slice(-2)}`} />
+                {/*
+                  Reveal / hide. Hiding DISCARDS the credentials rather than parking
+                  them in state, so re-showing goes back through the PIN-gated
+                  endpoint. Otherwise one authorisation reveals the card for the
+                  rest of the session.
+                */}
+                <TouchableOpacity
+                  style={styles.revealToggle}
+                  onPress={() => {
+                    if (reveal) { setReveal(null); return; }
+                    resetPinState();
+                    setMode('reveal-pin');
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Feather name={reveal ? 'eye-off' : 'eye'} size={16} color={colors.mutedForeground} />
+                  <Text style={[styles.revealToggleText, { color: colors.mutedForeground }]}>
+                    {reveal ? 'Hide Card Details' : 'View Card Details'}
+                  </Text>
+                </TouchableOpacity>
+
+                {reveal && (
+                  <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    <RevealRow
+                      label="Card Number"
+                      value={groupPan(reveal.fullCardNumber)}
+                      copyValue={reveal.fullCardNumber}
+                      copyable
+                    />
+                    <RevealRow label="CVV" value={reveal.cvv} copyable={!!reveal.cvv} />
+                    <RevealRow
+                      label="Expiry"
+                      value={`${reveal.expiryMonth}/${String(reveal.expiryYear).slice(-2)}`}
+                    />
+                    {reveal.cvvAvailable === false && (
+                      <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
+                        Your card issuer did not return a CVV for this card. Contact support if you
+                        need it for a payment.
+                      </Text>
+                    )}
                   </View>
-                ) : (
-                  <Button
-                    title="Reveal Card Details"
-                    variant="outline"
-                    icon={<Feather name="eye" size={16} color={colors.primary} />}
-                    onPress={handleReveal}
-                    loading={loading}
-                  />
                 )}
 
-                <View style={styles.actionRow}>
-                  <Button title="Fund Card" style={styles.halfBtn} onPress={() => { setPinError(''); setFundAmount(''); setMode('fund'); }} />
-                  <Button title="Withdraw" variant="outline" style={styles.halfBtn} onPress={() => { setPinError(''); setWithdrawAmount(''); setMode('withdraw'); }} />
+                {/* Balance */}
+                <View style={[styles.balanceCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <View>
+                    <Text style={[styles.balanceLabel, { color: colors.mutedForeground }]}>Card Balance</Text>
+                    <Text style={[styles.balanceValue, { color: colors.foreground }]}>
+                      {formatCardAmount(balance, card.currency)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.statusPill,
+                      {
+                        backgroundColor:
+                          card.status === 'active'
+                            ? `${colors.success}1F`
+                            : card.status === 'frozen'
+                              ? `${colors.warning}1F`
+                              : colors.muted,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusText,
+                        {
+                          color:
+                            card.status === 'active'
+                              ? colors.success
+                              : card.status === 'frozen'
+                                ? colors.warning
+                                : colors.mutedForeground,
+                        },
+                      ]}
+                    >
+                      {card.status.toUpperCase()}
+                    </Text>
+                  </View>
+                </View>
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+
+                {card.status !== 'terminated' && (
+                  <>
+                    <View style={styles.actionRow}>
+                      <Button
+                        title="Fund"
+                        style={styles.halfBtn}
+                        icon={<Feather name="arrow-down-left" size={15} color="#FFFFFF" />}
+                        onPress={() => { setActionError(''); setFundAmount(''); setMode('fund'); }}
+                        disabled={card.status === 'frozen'}
+                      />
+                      <Button
+                        title="Withdraw"
+                        variant="outline"
+                        style={styles.halfBtn}
+                        icon={<Feather name="arrow-up-right" size={15} color={colors.primary} />}
+                        onPress={() => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); }}
+                      />
+                    </View>
+
+                    <Button
+                      title={card.status === 'frozen' ? 'Unfreeze Card' : 'Freeze Card'}
+                      variant="secondary"
+                      loading={busy}
+                      icon={<Feather name="pause-circle" size={15} color={colors.foreground} />}
+                      onPress={toggleFreeze}
+                    />
+
+                    <TouchableOpacity
+                      style={styles.settingsLink}
+                      onPress={() => setMode('settings')}
+                      accessibilityRole="button"
+                    >
+                      <Feather name="settings" size={15} color={colors.mutedForeground} />
+                      <Text style={[styles.settingsLinkText, { color: colors.mutedForeground }]}>
+                        Card Settings
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+              </>
+            )}
+
+            {/* ── FUND: amount ── */}
+            {mode === 'fund' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Fund Card</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
+
+                <FormInput
+                  label="Amount"
+                  placeholder="e.g. 5,000"
+                  value={fundAmount}
+                  onChangeText={(t) => { setFundAmount(t.replace(/[^0-9.]/g, '')); setActionError(''); }}
+                  keyboardType="decimal-pad"
+                  leftIcon={
+                    <Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>
+                  }
+                />
+
+                {/* Quick amounts, as on web. */}
+                <View style={styles.chips}>
+                  {[2000, 5000, 10000, 20000].map((amt) => (
+                    <TouchableOpacity
+                      key={amt}
+                      style={[styles.chip, { borderColor: colors.border, backgroundColor: colors.card, borderRadius: 12 }]}
+                      onPress={() => { setFundAmount(String(amt)); setActionError(''); }}
+                      accessibilityRole="button"
+                    >
+                      <Text style={[styles.chipText, { color: colors.foreground }]}>
+                        ₦{(amt / 1000).toFixed(0)}k
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {/* FX preview — USD only, because only USD has a rate to disagree about. */}
+                {isUsd && (
+                  <View style={[styles.fxCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 14 }]}>
+                    {fxQ.isLoading ? (
+                      <View style={styles.fxRow}>
+                        <ActivityIndicator size="small" color={colors.mutedForeground} />
+                        <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>
+                          Fetching today's rate…
+                        </Text>
+                      </View>
+                    ) : fxQ.isError || !fxQ.data ? (
+                      // Never guess a rate on the client.
+                      <Text style={[styles.fxError, { color: colors.destructive }]}>
+                        Could not load the exchange rate. Please try again in a moment.
+                      </Text>
+                    ) : !fxQ.data.isActive ? (
+                      <Text style={[styles.fxError, { color: colors.destructive }]}>
+                        USD funding is temporarily unavailable.
+                      </Text>
+                    ) : (
+                      <>
+                        <View style={styles.fxLine}>
+                          <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>Rate</Text>
+                          <Text style={[styles.fxValue, { color: colors.foreground }]}>
+                            ₦{fxQ.data.effectiveRate.toLocaleString('en-NG', { maximumFractionDigits: 2 })} / $1
+                          </Text>
+                        </View>
+                        <View style={[styles.fxDivider, { backgroundColor: colors.border }]} />
+                        <View style={styles.fxLine}>
+                          <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>You'll receive</Text>
+                          <Text style={[styles.fxReceive, { color: colors.foreground }]}>
+                            {fundPreview ? `$${fundPreview.amountUsd.toFixed(2)}` : '$0.00'}
+                          </Text>
+                        </View>
+                        {fxQ.data.spreadIncluded && (
+                          <Text style={[styles.fxNote, { color: colors.mutedForeground }]}>
+                            Rate includes FX spread
+                          </Text>
+                        )}
+                        {fundPreview?.belowMin && fxQ.data.minFundNgn !== null && (
+                          <Text style={[styles.fxError, { color: colors.destructive }]}>
+                            Minimum is ₦{fxQ.data.minFundNgn.toLocaleString('en-NG')}
+                          </Text>
+                        )}
+                        {fundPreview?.aboveMax && fxQ.data.maxFundNgn !== null && (
+                          <Text style={[styles.fxError, { color: colors.destructive }]}>
+                            Maximum is ₦{fxQ.data.maxFundNgn.toLocaleString('en-NG')}
+                          </Text>
+                        )}
+                        {fundPreview?.tooSmall && (
+                          <Text style={[styles.fxError, { color: colors.destructive }]}>
+                            That's less than $0.01 at today's rate.
+                          </Text>
+                        )}
+                      </>
+                    )}
+                  </View>
+                )}
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+
+                {/*
+                  Continue to the PIN step ONLY once the amount and the rate are
+                  valid. The PIN used to be collectable before any of this, which is
+                  how an amount mistake turned into what looked like a PIN error and
+                  spent a real attempt against the 24-hour lockout.
+                */}
+                <Button
+                  title={
+                    isUsd && fundPreview?.acceptable
+                      ? `Continue — $${fundPreview.amountUsd.toFixed(2)}`
+                      : 'Continue'
+                  }
+                  size="lg"
+                  disabled={!fundAmountValid}
+                  onPress={() => { resetPinState(); setMode('fund-pin'); }}
+                />
+              </>
+            )}
+
+            {/* ── FUND: PIN ── */}
+            {mode === 'fund-pin' && (
+              <PinStepUp
+                summary={
+                  isUsd && fundPreview
+                    ? `Fund your card with ₦${fundNgn.toLocaleString('en-NG')} — $${fundPreview.amountUsd.toFixed(2)} at ₦${fxQ.data?.effectiveRate.toFixed(2)}/$1.`
+                    : `Fund your card with ₦${fundNgn.toLocaleString('en-NG')}.`
+                }
+                note="The money moves from your PulsePay wallet to this card."
+                onComplete={(pin) => submitFund(pin)}
+                biometricScope="card_fund"
+                onBiometricAuthorized={(nonce) => submitFund(undefined, nonce)}
+                error={pinError}
+                loading={busy}
+                attemptsLeft={attemptsLeft}
+              />
+            )}
+
+            {/* ── REVEAL: PIN ── */}
+            {mode === 'reveal-pin' && (
+              <PinStepUp
+                summary={`Show the full number, expiry and CVV for your card ending ${last4}.`}
+                note="Your card details are shown once and are not stored on this device."
+                onComplete={(pin) => submitReveal(pin)}
+                biometricScope="card_reveal"
+                onBiometricAuthorized={(nonce) => submitReveal(undefined, nonce)}
+                error={pinError}
+                loading={busy}
+                attemptsLeft={attemptsLeft}
+              />
+            )}
+
+            {/* ── WITHDRAW ── */}
+            {mode === 'withdraw' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Withdraw to Wallet</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>
+                  Available: {formatCardAmount(balance, card.currency)}
+                </Text>
+
+                <FormInput
+                  label={isUsd ? 'Amount ($)' : 'Amount (₦)'}
+                  placeholder="0.00"
+                  value={withdrawAmount}
+                  onChangeText={(t) => { setWithdrawAmount(t.replace(/[^0-9.]/g, '')); setActionError(''); }}
+                  keyboardType="decimal-pad"
+                />
+
+                {isUsd && (
+                  <Text style={[styles.fxNote, { color: colors.mutedForeground }]}>
+                    Converted to ₦ at the current spot rate.
+                  </Text>
+                )}
+
+                {/*
+                  No PIN. The money returns to the customer's own wallet and the
+                  server does not gate this route — a prompt here would be a check
+                  nothing verifies.
+                */}
+                <Text style={[styles.fxNote, { color: colors.mutedForeground }]}>
+                  This moves money from your card back to your PulsePay wallet.
+                </Text>
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+
+                <Button
+                  title="Withdraw to Wallet"
+                  variant="outline"
+                  size="lg"
+                  loading={busy}
+                  onPress={submitWithdraw}
+                />
+              </>
+            )}
+
+            {/* ── CARD SETTINGS ── */}
+            {mode === 'settings' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Card Settings</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>
+                  •••• {last4} · {(card.currency ?? 'USD').toUpperCase()}
+                </Text>
+
+                <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <SettingsRow
+                    icon="pause-circle"
+                    label={card.status === 'frozen' ? 'Unfreeze Card' : 'Freeze Card'}
+                    hint={
+                      card.status === 'frozen'
+                        ? 'Re-enable your card for transactions'
+                        : 'Temporarily block all transactions on this card'
+                    }
+                    onPress={toggleFreeze}
+                    disabled={busy}
+                  />
+                  <SettingsRow
+                    icon="bell"
+                    label="Transaction Alerts"
+                    hint={
+                      card.alertsEnabled
+                        ? "You'll see alerts for fund, withdrawal & status changes on this card"
+                        : 'Alerts are off — activity is still logged in your card history'
+                    }
+                    badge={card.alertsEnabled ? 'ACTIVE' : 'OFF'}
+                    badgeTone={card.alertsEnabled ? 'success' : 'muted'}
+                    onPress={toggleAlerts}
+                    disabled={busy}
+                  />
+                  <SettingsRow
+                    icon="key"
+                    label="Card PIN"
+                    hint={
+                      card.hasCardPin
+                        ? 'Change your card PIN for POS & ATM'
+                        : 'Set a PIN to authorise card payments'
+                    }
+                    onPress={() => {
+                      setNewCardPin('');
+                      setCardPinStep('enter');
+                      setCardPinError('');
+                      resetPinState();
+                      setMode('card-pin');
+                    }}
+                  />
+                  <SettingsRow
+                    icon="sliders"
+                    label="Card Controls"
+                    hint="Online payments, contactless & spending limits"
+                    onPress={() => {
+                      // Seed the input from the card's current limit, so opening the
+                      // screen and saving cannot silently clear a limit already set.
+                      setLimitInput(
+                        card.spendingLimitUsd === null || card.spendingLimitUsd === undefined
+                          ? ''
+                          : String(card.spendingLimitUsd),
+                      );
+                      setActionError('');
+                      setMode('card-controls');
+                    }}
+                  />
+                  <SettingsRow
+                    icon="link-2"
+                    label="Connected Subscriptions"
+                    hint="Manage & revoke merchant billing access"
+                    onPress={() => { setActionError(''); setMode('merchants'); }}
+                  />
+                  <SettingsRow
+                    icon="help-circle"
+                    label="Card Support"
+                    hint="Get help with disputes, limits, and more"
+                    onPress={() => router.push('/support')}
+                  />
+                  <SettingsRow
+                    icon="trash-2"
+                    label="Delete Card"
+                    hint="Permanently remove this card — cannot be undone"
+                    destructive
+                    /*
+                     * Names the card, states the balance, and says what happens to it.
+                     *
+                     * IMPORTANT correction to how this is often described: terminating
+                     * does NOT sweep the balance back to the wallet. The card is
+                     * cancelled at the issuer and the money is stranded until support
+                     * recovers it. Telling a customer their balance "will stay in your
+                     * main wallet" would be a false assurance that costs them real
+                     * money, so this says the opposite, in the imperative, and blocks
+                     * the action while there is anything left on the card.
+                     */
+                    onPress={() => {
+                      const label = `${card.cardType?.trim() || 'Card'} ending ${last4}`;
+                      if (balance > 0) {
+                        setDialog({
+                          tone: 'warning',
+                          title: 'Withdraw your balance first',
+                          message:
+                            `${label} still holds ${formatCardAmount(balance, card.currency)}.\n\n` +
+                            'Terminating does NOT move this money for you. The card is cancelled at ' +
+                            'the issuer and the balance can only be recovered by contacting support.\n\n' +
+                            'Withdraw it to your PulsePay wallet, then terminate.',
+                          actions: [
+                            { label: 'Cancel', quiet: true },
+                            {
+                              label: 'Withdraw now',
+                              onPress: () => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); },
+                            },
+                          ],
+                        });
+                        return;
+                      }
+                      setDialog({
+                        tone: 'warning',
+                        title: 'Terminate this card?',
+                        message:
+                          `${label}\nBalance: ${formatCardAmount(balance, card.currency)}\n\n` +
+                          'It will be cancelled with our card issuer and stop working immediately — ' +
+                          'including for any merchant that bills it on a subscription.\n\n' +
+                          'This cannot be undone. A terminated card can never be reactivated, and you ' +
+                          'will need to create a new one.',
+                        actions: [
+                          { label: 'Cancel', quiet: true },
+                          {
+                            label: 'Terminate',
+                            destructive: true,
+                            onPress: () => { resetPinState(); setMode('terminate-pin'); },
+                          },
+                        ],
+                      });
+                    }}
+                    last
+                  />
                 </View>
               </>
             )}
 
-            {mode === 'fund' && (
+            {/* ── CARD PIN ── */}
+            {mode === 'card-pin' && (
               <>
-                <FormInput
-                  label="Amount to fund (₦)"
-                  placeholder="0.00"
-                  value={fundAmount}
-                  onChangeText={(t) => setFundAmount(t.replace(/[^0-9.]/g, ''))}
-                  keyboardType="decimal-pad"
-                  leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
-                />
-                <PinPad
-                  label="Enter PIN to confirm"
-                  onComplete={handleFundPin}
-                  error={pinError}
-                  loading={loading}
-                />
+                {/*
+                  THE TWO PINS, stated before anything is typed.
+
+                  PulsePay has two four-digit secrets and they authorise different
+                  things. Somebody who types their transaction PIN here would set
+                  their wallet PIN as their card PIN — handing the secret that moves
+                  their money to every POS terminal they ever use. So the difference
+                  is spelled out on the screen rather than left to be inferred from
+                  a heading.
+                */}
+                <View
+                  style={[
+                    styles.pinExplain,
+                    { backgroundColor: `${colors.primary}0F`, borderColor: `${colors.primary}2E`, borderRadius: 14 },
+                  ]}
+                >
+                  <Feather name="key" size={17} color={colors.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.pinExplainTitle, { color: colors.foreground }]}>
+                      This is your CARD PIN
+                    </Text>
+                    <Text style={[styles.pinExplainBody, { color: colors.mutedForeground }]}>
+                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text> is
+                      for shop, POS and ATM payments.{'\n'}
+                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Transaction PIN</Text>{' '}
+                      is the master code for moving money — transfers, funding this card, and
+                      withdrawals.
+                    </Text>
+                    {/*
+                      Shown EVERY time, not once.
+
+                      A first-run tooltip is the right pattern for teaching a gesture, and the
+                      wrong one for distinguishing two secrets: the cost of forgetting is that a
+                      customer types the code that moves their money into a prompt that stores it
+                      as their POS PIN. That mistake is silent, and somebody who sets a card PIN
+                      twice a year will have forgotten by the second time. Two lines of standing
+                      copy is a small price for never having to rely on them remembering.
+                    */}
+                  </View>
+                </View>
+
+                {/* Weak-PIN advisory for the card PIN they just chose. Warns, never blocks. */}
+                {cardPinWarning && cardPinStep !== 'enter' ? (
+                  <Banner tone="warning" message={cardPinWarning} />
+                ) : null}
+
+                {cardPinStep === 'authorise' ? (
+                  /*
+                   * The last step switches to the TRANSACTION PIN, which is what the
+                   * server requires as authorisation for changing a card PIN
+                   * (`{ pin, transferPin }`). Its own heading names it explicitly so
+                   * the switch between the two secrets is unmistakable.
+                   */
+                  <PinStepUp
+                    title="Now confirm with your transaction PIN"
+                    summary={`Set the card PIN for your card ending ${last4}.`}
+                    note="Your transaction PIN authorises the change. The card PIN you just chose is what you'll use at ATMs and POS."
+                    onComplete={submitCardPin}
+                    error={pinError}
+                    loading={busy}
+                    attemptsLeft={attemptsLeft}
+                  />
+                ) : (
+                  <PinPad
+                    key={cardPinStep}
+                    label={
+                      cardPinStep === 'enter'
+                        ? card.hasCardPin
+                          ? 'Enter your new card PIN'
+                          : 'Choose your card PIN'
+                        : 'Re-enter your card PIN'
+                    }
+                    error={cardPinError}
+                    loading={busy}
+                    onComplete={(pin) => {
+                      if (cardPinStep === 'enter') {
+                        setNewCardPin(pin);
+                        /*
+                         * Advisory only, and shown here rather than after submitting.
+                         *
+                         * The transaction-PIN flow has warned about 0000 / 1234 /
+                         * 1212 / birth years since it was written; the card PIN — the
+                         * one typed into ATMs and shop terminals — had no such check
+                         * at all. Same words, from the shared policy module, so the
+                         * warning the server would give and the warning shown here
+                         * cannot diverge.
+                         *
+                         * It does not block: the server does not refuse a weak PIN
+                         * either, and a client-only rule would mean a PIN that can be
+                         * set on web but not here.
+                         */
+                        setCardPinWarning(describePinWeakness(pin) ?? '');
+                        setCardPinError('');
+                        setCardPinStep('confirm');
+                        return;
+                      }
+                      if (pin !== newCardPin) {
+                        /*
+                         * Mismatch returns to the FIRST step, not the second. Asking
+                         * them to re-confirm against a PIN they may have mistyped
+                         * originally would loop them against the wrong target.
+                         */
+                        setCardPinError('Those PINs do not match. Start again.');
+                        setNewCardPin('');
+                        setCardPinWarning('');
+                        setCardPinStep('enter');
+                        return;
+                      }
+                      setCardPinError('');
+                      resetPinState();
+                      setCardPinStep('authorise');
+                    }}
+                  />
+                )}
               </>
             )}
 
-            {mode === 'withdraw' && (
+            {/* ── CARD CONTROLS ── */}
+            {mode === 'card-controls' && (
               <>
-                <FormInput
-                  label="Amount to withdraw"
-                  placeholder="0.00"
-                  value={withdrawAmount}
-                  onChangeText={(t) => setWithdrawAmount(t.replace(/[^0-9.]/g, ''))}
-                  keyboardType="decimal-pad"
-                  leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
-                />
-                <PinPad
-                  label="Enter PIN to confirm"
-                  onComplete={handleWithdrawPin}
-                  error={pinError}
-                  loading={loading}
-                />
+                <Text style={[styles.h2, { color: colors.foreground }]}>Card Controls</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
+
+                <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <ToggleRow
+                    icon="globe"
+                    label="Online Payments"
+                    hint="E-commerce & web purchases"
+                    value={card.onlinePaymentsEnabled !== false}
+                    disabled={busy}
+                    onToggle={(v) => updateControls({ onlinePaymentsEnabled: v })}
+                  />
+                  <ToggleRow
+                    icon="wifi"
+                    label="Contactless / Tap-to-Pay"
+                    hint="NFC & tap payments at POS"
+                    value={card.contactlessEnabled !== false}
+                    disabled={busy}
+                    onToggle={(v) => updateControls({ contactlessEnabled: v })}
+                    last
+                  />
+                </View>
+
+                <View style={[styles.limitCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  <Text style={[styles.limitLabel, { color: colors.foreground }]}>
+                    Per-Transaction Limit
+                  </Text>
+                  <Text style={[styles.limitHint, { color: colors.mutedForeground }]}>
+                    Max spend per transaction (USD). Leave empty for no limit.
+                  </Text>
+                  <FormInput
+                    label=""
+                    placeholder="e.g. 100"
+                    value={limitInput}
+                    onChangeText={(t) => setLimitInput(t.replace(/[^0-9.]/g, ''))}
+                    keyboardType="decimal-pad"
+                    leftIcon={
+                      <Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>$</Text>
+                    }
+                  />
+                  <View style={styles.actionRow}>
+                    <Button
+                      title="Save limit"
+                      style={styles.halfBtn}
+                      loading={busy}
+                      onPress={() => {
+                        const parsed = parseFloat(limitInput);
+                        if (limitInput.trim() && (!Number.isFinite(parsed) || parsed <= 0)) {
+                          setActionError('Enter a limit greater than zero, or clear it.');
+                          return;
+                        }
+                        // An empty field means "no limit" — sent as an explicit null
+                        // so the server clears it rather than leaving the old value.
+                        void updateControls({
+                          spendingLimitUsd: limitInput.trim() ? parsed : null,
+                        });
+                      }}
+                    />
+                    <Button
+                      title="Clear"
+                      variant="outline"
+                      style={styles.halfBtn}
+                      disabled={busy || !limitInput.trim()}
+                      onPress={() => {
+                        setLimitInput('');
+                        void updateControls({ spendingLimitUsd: null });
+                      }}
+                    />
+                  </View>
+                </View>
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+
+                <View style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}>
+                  <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+                    Changes take effect immediately. Blocking online payments prevents all
+                    e-commerce purchases but does not affect ATM withdrawals.
+                  </Text>
+                </View>
               </>
             )}
 
-            {mode === 'reveal' && reveal && (
-              <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-                <Text style={[styles.revealTitle, { color: colors.foreground }]}>Card Details</Text>
-                <RevealRow label="Card Number" value={reveal.fullCardNumber} />
-                <RevealRow label="CVV" value={reveal.cvv} />
-                <RevealRow label="Expiry" value={`${reveal.expiryMonth}/${reveal.expiryYear?.slice(-2)}`} />
-                <Button title="Done" onPress={() => setMode('detail')} style={{ marginTop: 12 }} />
-              </View>
+            {/* ── CONNECTED SUBSCRIPTIONS ── */}
+            {mode === 'merchants' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Connected Subscriptions</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>
+                  •••• {last4} · {(card.currency ?? 'USD').toUpperCase()} card
+                </Text>
+
+                {/*
+                  This list comes from the ISSUER, not from our database, so it shows
+                  what can actually charge the card rather than what we happen to
+                  have recorded. Revoking is refused on a frozen card, so that is
+                  said up front instead of surfacing as a failure per row.
+                */}
+                {card.status === 'frozen' && (
+                  <View style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.warning} />
+                    <Text style={[styles.noticeText, { color: colors.foreground }]}>
+                      Unfreeze your card before revoking merchant access.
+                    </Text>
+                  </View>
+                )}
+
+                {merchantsQ.isLoading ? (
+                  <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+                ) : merchantsQ.isError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>
+                      {toUserMessage(merchantsQ.error, 'card')}
+                    </Text>
+                  </View>
+                ) : (merchantsQ.data ?? []).length === 0 ? (
+                  <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    <Feather name="link-2" size={22} color={colors.mutedForeground} />
+                    <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                      No merchants connected
+                    </Text>
+                    <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
+                      When you save this card with a merchant for recurring billing — a streaming
+                      service, for example — it will appear here and you can revoke it.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    {(merchantsQ.data ?? []).map((token, i, arr) => (
+                      <View
+                        key={token.id}
+                        style={[
+                          styles.row,
+                          i < arr.length - 1 && {
+                            borderBottomColor: colors.border,
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                          },
+                        ]}
+                      >
+                        <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                          <Feather name="repeat" size={17} color={colors.primary} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                            {token.merchantName}
+                          </Text>
+                          <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                            {token.lastChargeDate
+                              ? `Last charged ${new Date(token.lastChargeDate).toLocaleDateString('en-NG')}`
+                              : 'Can charge this card'}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setDialog({
+                              tone: 'warning',
+                              title: `Revoke ${token.merchantName}?`,
+                              message: `${token.merchantName} will no longer be able to charge this card. Any active subscription with them may stop working.`,
+                              actions: [
+                                { label: 'Cancel', quiet: true },
+                                {
+                                  label: 'Revoke',
+                                  destructive: true,
+                                  onPress: () => void revokeMerchant(token),
+                                },
+                              ],
+                            })
+                          }
+                          disabled={busy || card.status === 'frozen'}
+                          style={[
+                            styles.revokeBtn,
+                            {
+                              borderColor: colors.destructive,
+                              opacity: busy || card.status === 'frozen' ? 0.4 : 1,
+                            },
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Revoke ${token.merchantName}`}
+                        >
+                          <Text style={[styles.revokeText, { color: colors.destructive }]}>Revoke</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {actionError ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.destructive} />
+                    <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* ── TERMINATE ── */}
+            {mode === 'terminate-pin' && (
+              <>
+                <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+                  <Feather name="alert-triangle" size={16} color={colors.destructive} />
+                  <Text style={[styles.noticeText, { color: colors.destructive }]}>
+                    This cancels the card with our issuer immediately and permanently. A terminated
+                    card can never be reactivated.
+                  </Text>
+                </View>
+
+                <PinStepUp
+                  summary={`Permanently terminate your card ending ${last4}.`}
+                  note={
+                    balance > 0
+                      ? `This card still holds ${formatCardAmount(balance, card.currency)}. Terminating does not move it — withdraw it first.`
+                      : 'Terminating does not move funds. Withdraw any balance first.'
+                  }
+                  onComplete={(pin) => submitTerminate(pin)}
+                  biometricScope="card_terminate"
+                  onBiometricAuthorized={(nonce) => submitTerminate(undefined, nonce)}
+                  error={pinError}
+                  loading={busy}
+                  attemptsLeft={attemptsLeft}
+                />
+              </>
             )}
           </>
-        ) : (
-          <Text style={[styles.notFound, { color: colors.mutedForeground }]}>Card not found.</Text>
         )}
       </ScrollView>
+
+      <AppDialog
+        visible={!!dialog}
+        tone={dialog?.tone}
+        title={dialog?.title ?? ''}
+        message={dialog?.message}
+        actions={dialog?.actions}
+        onDismiss={() => setDialog(null)}
+      />
     </View>
   );
 }
 
-function RevealRow({ label, value }: { label: string; value: string }) {
+/** A control that can be switched on or off, for the Card Controls screen. */
+function ToggleRow({
+  icon,
+  label,
+  hint,
+  value,
+  onToggle,
+  disabled,
+  last,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  hint: string;
+  value: boolean;
+  onToggle: (next: boolean) => void;
+  disabled?: boolean;
+  last?: boolean;
+}) {
+  const colors = useColors();
   return (
-    <View style={revealStyles.row}>
-      <Text style={revealStyles.label}>{label}</Text>
-      <Text style={revealStyles.value}>{value ?? '—'}</Text>
+    <View
+      style={[
+        styles.row,
+        !last && { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+        disabled && { opacity: 0.6 },
+      ]}
+    >
+      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+        <Feather name={icon} size={17} color={colors.primary} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={styles.rowLabelLine}>
+          <Text style={[styles.rowLabel, { color: colors.foreground }]}>{label}</Text>
+          <View
+            style={[
+              styles.rowBadge,
+              { backgroundColor: value ? `${colors.success}1F` : `${colors.destructive}1F` },
+            ]}
+          >
+            <Text
+              style={[
+                styles.rowBadgeText,
+                { color: value ? colors.success : colors.destructive },
+              ]}
+            >
+              {value ? 'ENABLED' : 'BLOCKED'}
+            </Text>
+          </View>
+        </View>
+        <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>{hint}</Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onToggle}
+        disabled={disabled}
+        trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+        thumbColor={value ? colors.primary : colors.mutedForeground}
+      />
     </View>
   );
 }
 
-const revealStyles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0' },
-  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, color: '#64748B' },
-  value: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
-});
+function SettingsRow({
+  icon,
+  label,
+  hint,
+  onPress,
+  badge,
+  badgeTone,
+  destructive,
+  disabled,
+  last,
+}: {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  hint: string;
+  onPress: () => void;
+  badge?: string;
+  badgeTone?: 'success' | 'muted';
+  destructive?: boolean;
+  disabled?: boolean;
+  last?: boolean;
+}) {
+  const colors = useColors();
+  const tint = destructive ? colors.destructive : colors.primary;
+  return (
+    <TouchableOpacity
+      style={[
+        styles.row,
+        !last && { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+        disabled && { opacity: 0.5 },
+      ]}
+      onPress={onPress}
+      disabled={disabled}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+    >
+      <View style={[styles.rowIcon, { backgroundColor: `${tint}18` }]}>
+        <Feather name={icon} size={17} color={tint} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={styles.rowLabelLine}>
+          <Text style={[styles.rowLabel, { color: destructive ? colors.destructive : colors.foreground }]}>
+            {label}
+          </Text>
+          {badge ? (
+            <View
+              style={[
+                styles.rowBadge,
+                { backgroundColor: badgeTone === 'success' ? `${colors.success}1F` : colors.muted },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.rowBadgeText,
+                  { color: badgeTone === 'success' ? colors.success : colors.mutedForeground },
+                ]}
+              >
+                {badge}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>{hint}</Text>
+      </View>
+      <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * One revealed field, with a copy button where the value is worth copying.
+ *
+ * These three values exist to be typed into somebody else's checkout form, and a
+ * 16-digit PAN read off a screen and retyped is where card payments fail —
+ * a mistyped digit is indistinguishable from a declined card. `copyValue` is
+ * separate because the PAN is DISPLAYED grouped in fours (how it is checked by
+ * eye) but COPIED bare, since some checkout fields reject the spaced form.
+ */
+function RevealRow({
+  label,
+  value,
+  copyValue,
+  copyable = false,
+}: {
+  label: string;
+  value?: string | null;
+  copyValue?: string | null;
+  copyable?: boolean;
+}) {
+  const colors = useColors();
+  const [copied, setCopied] = useState(false);
+  const shown = value?.trim() ? value : '—';
+  const toCopy = (copyValue ?? value ?? '').trim();
+
+  const handleCopy = async () => {
+    if (!toCopy) return;
+    await Clipboard.setStringAsync(toCopy);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <View style={[styles.revealRow, { borderBottomColor: colors.border }]}>
+      <Text style={[styles.revealLabel, { color: colors.mutedForeground }]}>{label}</Text>
+      <View style={styles.revealValueWrap}>
+        <Text style={[styles.revealValue, { color: colors.foreground }]} selectable>
+          {shown}
+        </Text>
+        {copyable && toCopy ? (
+          <TouchableOpacity onPress={handleCopy} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Copy ${label}`}>
+            <Feather name={copied ? 'check' : 'copy'} size={15} color={copied ? colors.success : colors.primary} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 16 },
-  revealCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 2 },
-  revealTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginBottom: 8 },
+  content: { padding: 20, gap: 14 },
+  h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  subtle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: -8 },
+  notFound: { textAlign: 'center', marginTop: 40, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+
+  revealToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  revealToggleText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5 },
+  revealCard: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
+  revealRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  revealLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  revealValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  revealValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  revealNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 10 },
+
+  balanceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  balanceLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  balanceValue: { fontFamily: 'Outfit_700Bold', fontSize: 26, marginTop: 2 },
+  statusPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
+  statusText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.6 },
+
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
-  notFound: { textAlign: 'center', marginTop: 40, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  settingsLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 6 },
+  settingsLinkText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5 },
+
+  chips: { flexDirection: 'row', gap: 8 },
+  chip: { flex: 1, paddingVertical: 9, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center' },
+  chipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+
+  fxCard: { padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
+  fxRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fxLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  fxDivider: { height: StyleSheet.hairlineWidth },
+  fxMuted: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  fxValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  fxReceive: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
+  fxNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
+  fxError: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13 },
+  noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, flex: 1, lineHeight: 18 },
+
+  rows: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
+  rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  rowBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+  rowBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, letterSpacing: 0.5 },
+  rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginTop: 2 },
+
+  pinExplain: {
+    flexDirection: 'row',
+    gap: 12,
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'flex-start',
+  },
+  explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
+  explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
+
+  pinExplainTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  pinExplainBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },
+
+  limitCard: { padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
+  limitLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  limitHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16, marginBottom: 4 },
+
+  emptyCard: {
+    padding: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 4 },
+  emptyBody: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+
+  revokeBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+    borderWidth: 1.5,
+  },
+  revokeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
 });

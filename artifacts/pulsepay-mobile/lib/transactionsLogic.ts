@@ -1,0 +1,416 @@
+/**
+ * Transaction taxonomy and presentation logic — pure, no React Native imports,
+ * so it can be unit-tested under Vitest without a device or a renderer.
+ *
+ * This is a direct port of the web customer app's `lib/transactions.ts`
+ * (artifacts/pulsepay-web/src/lib/transactions.ts) so the two apps classify,
+ * label and total transactions identically. The one deliberate difference: the
+ * web version carries a lucide component in `icon`, which cannot live in a pure
+ * module here — importing `@expo/vector-icons` would pull React Native in. The
+ * icon is therefore a Feather glyph NAME (a string) and the screen resolves it
+ * against `Feather.glyphMap`. Every name below is a real Feather glyph.
+ *
+ * The `type` values are the ones the backend ACTUALLY writes — collected from
+ * the `debitWallet` / `creditWallet` call sites and the direct
+ * `insert(transactions)` sites in the api-server. Unknown types fall back to the
+ * `direction` column, then to a wallet-id comparison. Nothing here is invented.
+ */
+
+export type TxDirection = 'in' | 'out';
+
+export type TxCategory =
+  | 'transfer'
+  | 'airtime'
+  | 'data'
+  | 'electricity'
+  | 'cable'
+  | 'cards'
+  | 'savings'
+  | 'subscription'
+  | 'funding'
+  | 'fees'
+  | 'refund'
+  | 'other';
+
+export interface TxMeta {
+  label: string;
+  category: TxCategory;
+  direction: TxDirection;
+  /** Feather glyph name, resolved against `Feather.glyphMap` at the call site. */
+  icon: string;
+  /**
+   * True when money moves between the customer's own pots (wallet↔card,
+   * wallet↔vault). Shown in the feed but excluded from money-in / money-out,
+   * because counting them would overstate both sides of the customer's cash flow.
+   */
+  internal?: boolean;
+}
+
+const CATEGORY_LABELS: Record<TxCategory, string> = {
+  transfer: 'Transfers',
+  airtime: 'Airtime',
+  data: 'Data',
+  electricity: 'Electricity',
+  cable: 'Cable TV',
+  cards: 'Cards',
+  savings: 'Pulse Vault',
+  subscription: 'Subscriptions',
+  funding: 'Money added',
+  fees: 'Fees',
+  refund: 'Refunds',
+  other: 'Other',
+};
+
+export function categoryLabel(category: TxCategory): string {
+  return CATEGORY_LABELS[category];
+}
+
+/** Every category a customer can filter by, in presentation order. */
+export const FILTERABLE_CATEGORIES: TxCategory[] = [
+  'transfer',
+  'funding',
+  'airtime',
+  'data',
+  'electricity',
+  'cable',
+  'cards',
+  'savings',
+  'subscription',
+  'fees',
+  'refund',
+  'other',
+];
+
+const TX_META: Record<string, TxMeta> = {
+  /* --- outbound transfers --- */
+  transfer_out: { label: 'Transfer sent', category: 'transfer', direction: 'out', icon: 'arrow-up-right' },
+  bank_transfer: { label: 'Bank transfer', category: 'transfer', direction: 'out', icon: 'send' },
+
+  /* --- inbound --- */
+  transfer_in: { label: 'Transfer received', category: 'transfer', direction: 'in', icon: 'arrow-down-left' },
+  credit: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
+  funding: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
+  topup: { label: 'Money added', category: 'funding', direction: 'in', icon: 'plus-circle' },
+
+  /* --- bills --- */
+  airtime: { label: 'Airtime', category: 'airtime', direction: 'out', icon: 'smartphone' },
+  data: { label: 'Data bundle', category: 'data', direction: 'out', icon: 'wifi' },
+  electricity: { label: 'Electricity', category: 'electricity', direction: 'out', icon: 'zap' },
+  cable: { label: 'Cable TV', category: 'cable', direction: 'out', icon: 'tv' },
+  bill_refund: { label: 'Bill refund', category: 'refund', direction: 'in', icon: 'rotate-ccw' },
+
+  /* --- cards: wallet <-> card is an internal move between the customer's own
+         pots, not income or spending --- */
+  card_funding: { label: 'Card funded', category: 'cards', direction: 'out', icon: 'credit-card', internal: true },
+  card_withdrawal: { label: 'Card withdrawal', category: 'cards', direction: 'in', icon: 'credit-card', internal: true },
+  card_maintenance_fee: { label: 'Card fee', category: 'fees', direction: 'out', icon: 'file-text' },
+
+  /* --- Pulse Vault: also an internal move --- */
+  vault_deposit: { label: 'Vault deposit', category: 'savings', direction: 'out', icon: 'target', internal: true },
+  vault_withdrawal: { label: 'Vault withdrawal', category: 'savings', direction: 'in', icon: 'target', internal: true },
+  vault_maturity: { label: 'Vault matured', category: 'savings', direction: 'in', icon: 'target', internal: true },
+  vault_break_penalty: { label: 'Early withdrawal fee', category: 'fees', direction: 'out', icon: 'file-text' },
+
+  /* --- other --- */
+  subscription: { label: 'Subscription', category: 'subscription', direction: 'out', icon: 'repeat' },
+  kyc_lookup_fee: { label: 'Verification fee', category: 'fees', direction: 'out', icon: 'shield' },
+  fee: { label: 'Fee', category: 'fees', direction: 'out', icon: 'file-text' },
+  reversal: { label: 'Reversal', category: 'refund', direction: 'in', icon: 'rotate-ccw' },
+  debit: { label: 'Debit', category: 'other', direction: 'out', icon: 'arrow-up-right' },
+};
+
+const FALLBACK_OUT: TxMeta = { label: 'Debit', category: 'other', direction: 'out', icon: 'arrow-up-right' };
+const FALLBACK_IN: TxMeta = { label: 'Credit', category: 'other', direction: 'in', icon: 'arrow-down-left' };
+
+/** Card-domain transaction types, kept out of the wallet activity feed. */
+export const CARD_TX_TYPES = ['card_funding', 'card_withdrawal', 'card_maintenance_fee'] as const;
+
+/** Minimal shape this module needs. Extra fields on the row are ignored. */
+export interface RawTransaction {
+  id?: number;
+  type?: string | null;
+  direction?: string | null;
+  amount?: string | number | null;
+  status?: string | null;
+  fromWalletId?: number | null;
+  toWalletId?: number | null;
+  createdAt?: string | Date | null;
+  note?: string | null;
+  transferNote?: string | null;
+  walletTransactionReference?: string | null;
+  gatewayTransactionReference?: string | null;
+}
+
+/**
+ * Resolve a raw transaction row into its presentation metadata.
+ *
+ * Resolution order, most to least trustworthy:
+ *   1. the type map, which also carries the category and label
+ *   2. the `direction` column
+ *   3. which side of the row this wallet sits on
+ */
+export function classifyTransaction(tx: RawTransaction, myWalletId?: number | null): TxMeta {
+  const key = String(tx.type ?? '').trim().toLowerCase();
+  const mapped = TX_META[key];
+  if (mapped) return mapped;
+
+  const dir = String(tx.direction ?? '').trim().toUpperCase();
+  if (dir === 'CREDIT') return { ...FALLBACK_IN, label: humaniseType(tx.type) };
+  if (dir === 'DEBIT') return { ...FALLBACK_OUT, label: humaniseType(tx.type) };
+
+  if (myWalletId != null && tx.toWalletId === myWalletId && tx.fromWalletId !== myWalletId) {
+    return { ...FALLBACK_IN, label: humaniseType(tx.type) };
+  }
+  return { ...FALLBACK_OUT, label: humaniseType(tx.type) };
+}
+
+export function humaniseType(type: unknown): string {
+  const s = String(type ?? '').replace(/[_-]+/g, ' ').trim();
+  if (!s) return 'Transaction';
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+export function txDirection(tx: RawTransaction, myWalletId?: number | null): TxDirection {
+  return classifyTransaction(tx, myWalletId).direction;
+}
+
+/** Only settled money counts towards totals. */
+export function isSettled(tx: RawTransaction): boolean {
+  const s = String(tx.status ?? '').trim().toLowerCase();
+  return s === 'completed' || s === 'success' || s === 'successful' || s === 'delivered';
+}
+
+/** Safe numeric parse of the string/number `amount` column. */
+export function parseAmount(amount: string | number | null | undefined): number {
+  const v = typeof amount === 'string' ? parseFloat(amount) : amount ?? 0;
+  return Number.isFinite(v as number) ? (v as number) : 0;
+}
+
+export type StatusTone = 'success' | 'pending' | 'destructive' | 'muted';
+
+/** Human status label + a palette tone key, shared by the list and detail. */
+export function statusPresentation(status: string | null | undefined): {
+  label: string;
+  tone: StatusTone;
+} {
+  const s = String(status ?? '').trim().toLowerCase();
+  switch (s) {
+    case 'completed':
+    case 'success':
+    case 'successful':
+    case 'delivered':
+      return { label: 'Completed', tone: 'success' };
+    case 'pending':
+    case 'processing':
+      return { label: 'Pending', tone: 'pending' };
+    case 'failed':
+    case 'reversed':
+      return { label: s === 'reversed' ? 'Reversed' : 'Failed', tone: 'destructive' };
+    case 'refunded':
+      return { label: 'Refunded', tone: 'success' };
+    default:
+      return { label: s ? humaniseType(s) : 'Unknown', tone: 'muted' };
+  }
+}
+
+export interface MonthlySummary {
+  inflow: number;
+  outflow: number;
+  net: number;
+  count: number;
+}
+
+/**
+ * Inflow / outflow / net for a set of rows, by resolved direction.
+ *
+ * Mirrors the web Transactions page, which totals every row shown for the month
+ * (it does not exclude internal moves — that exclusion belongs to the money
+ * summary, not the ledger view). Amounts are rounded to kobo at the end so a
+ * long run of additions cannot drift.
+ */
+export function monthlySummary(txs: RawTransaction[], myWalletId?: number | null): MonthlySummary {
+  let inflow = 0;
+  let outflow = 0;
+  for (const tx of txs) {
+    const amt = Math.abs(parseAmount(tx.amount));
+    if (txDirection(tx, myWalletId) === 'in') inflow += amt;
+    else outflow += amt;
+  }
+  const r = (n: number) => Math.round(n * 100) / 100;
+  return { inflow: r(inflow), outflow: r(outflow), net: r(inflow - outflow), count: txs.length };
+}
+
+export interface TxFilter {
+  /** 0-indexed month, matched against the row's local month. Omit for no month filter. */
+  month?: number;
+  /** Full year, e.g. 2026. Omit for no year filter. */
+  year?: number;
+  /** A specific `type` value, or 'all'. */
+  type?: string;
+  /**
+   * A resolved category, or 'all'. Preferred over `type` for filter chips: one
+   * category (e.g. "transfer") spans several backend types (transfer_in,
+   * transfer_out, bank_transfer), so filtering by raw type would hide rows.
+   */
+  category?: TxCategory | 'all';
+  /** Free-text query against type, note, transfer note and reference. */
+  search?: string;
+  /** Wallet id used to resolve category on ambiguous rows. */
+  myWalletId?: number | null;
+}
+
+/**
+ * Filter rows for the list screen — pure, so the month/search/type logic is
+ * tested without a renderer. A row with no parseable `createdAt` is dropped when
+ * a month/year filter is active (it cannot be placed in a month), matching the
+ * web page.
+ */
+export function filterTransactions<T extends RawTransaction>(txs: T[], filter: TxFilter): T[] {
+  const { month, year, type, category, search, myWalletId } = filter;
+  const hasPeriod = month != null && year != null;
+  const q = (search ?? '').trim().toLowerCase();
+
+  return txs.filter((t) => {
+    if (hasPeriod) {
+      const d = t.createdAt ? new Date(t.createdAt) : null;
+      if (!d || Number.isNaN(d.getTime())) return false;
+      if (d.getMonth() !== month || d.getFullYear() !== year) return false;
+    }
+    if (type && type !== 'all' && String(t.type ?? '') !== type) return false;
+    if (category && category !== 'all' && classifyTransaction(t, myWalletId).category !== category) {
+      return false;
+    }
+    if (q) {
+      const haystack = [t.type, t.note, t.transferNote, t.walletTransactionReference, t.gatewayTransactionReference]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+/** Group rows into day buckets, newest first, for a chronological feed. */
+export function groupByDay<T extends RawTransaction>(txs: T[]): { key: string; rows: T[] }[] {
+  const buckets = new Map<string, T[]>();
+  for (const tx of txs) {
+    const d = tx.createdAt ? new Date(tx.createdAt) : null;
+    const key = d && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : 'unknown';
+    const list = buckets.get(key);
+    if (list) list.push(tx);
+    else buckets.set(key, [tx]);
+  }
+  return [...buckets.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
+    .map(([key, rows]) => ({ key, rows }));
+}
+
+/** The best short description for a row: transfer note, note, then the label. */
+export function txDescription(tx: RawTransaction, myWalletId?: number | null): string {
+  const note = (tx.transferNote || tx.note || '').trim();
+  if (note) return note;
+  return classifyTransaction(tx, myWalletId).label;
+}
+
+
+export interface MoneySummary {
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+  /** Rows excluded because they had not settled. */
+  unsettledCount: number;
+  /** Rows excluded because they only moved money between the customer's own pots. */
+  internalCount: number;
+}
+
+/**
+ * Money in / money out for a period, with two deliberate exclusions.
+ *
+ * Mirrors web's `summariseMoney` in `lib/transactions.ts`, including both
+ * exclusions and the reason for each:
+ *
+ *   1. **Unsettled rows** (pending, processing, failed) are not money that
+ *      moved. Counting a failed debit as spending tells the customer they spent
+ *      money they still have.
+ *   2. **Internal moves** between the customer's own pots — wallet→card,
+ *      wallet→vault — are neither income nor spending. Counting them would
+ *      inflate BOTH sides: funding a card ₦2,000 would read as ₦2,000 spent,
+ *      and the money has not left the customer.
+ *
+ * Both counts are returned so the screen can disclose what it left out rather
+ * than silently showing a total that does not reconcile with the ledger.
+ */
+export function summariseMoney(txs: RawTransaction[], myWalletId?: number | null): MoneySummary {
+  let moneyIn = 0;
+  let moneyOut = 0;
+  let unsettledCount = 0;
+  let internalCount = 0;
+
+  for (const tx of txs) {
+    if (!isSettled(tx)) {
+      unsettledCount++;
+      continue;
+    }
+    const meta = classifyTransaction(tx, myWalletId);
+    if (meta.internal) {
+      internalCount++;
+      continue;
+    }
+    const amt = Math.abs(parseAmount(tx.amount));
+    if (meta.direction === 'in') moneyIn += amt;
+    else moneyOut += amt;
+  }
+
+  const r = (n: number) => Math.round(n * 100) / 100;
+  return {
+    moneyIn: r(moneyIn),
+    moneyOut: r(moneyOut),
+    net: r(moneyIn - moneyOut),
+    unsettledCount,
+    internalCount,
+  };
+}
+
+export interface CategorySpend {
+  category: TxCategory;
+  label: string;
+  total: number;
+  count: number;
+  /** Share of total spending, 0–100. */
+  percent: number;
+}
+
+/**
+ * Spending broken down by category, largest first.
+ *
+ * Outgoing, settled, non-internal rows only — the same three filters
+ * `summariseMoney` applies, so the category totals always add up to that
+ * function's `moneyOut`. If they did not, the screen would show a breakdown
+ * that contradicted the headline figure directly above it.
+ */
+export function spendByCategory(txs: RawTransaction[], myWalletId?: number | null): CategorySpend[] {
+  const buckets = new Map<TxCategory, { total: number; count: number }>();
+
+  for (const tx of txs) {
+    if (!isSettled(tx)) continue;
+    const meta = classifyTransaction(tx, myWalletId);
+    if (meta.internal || meta.direction !== 'out') continue;
+    const amt = Math.abs(parseAmount(tx.amount));
+    const existing = buckets.get(meta.category) ?? { total: 0, count: 0 };
+    buckets.set(meta.category, { total: existing.total + amt, count: existing.count + 1 });
+  }
+
+  const grand = Array.from(buckets.values()).reduce((acc, b) => acc + b.total, 0);
+
+  return Array.from(buckets.entries())
+    .map(([category, b]) => ({
+      category,
+      label: categoryLabel(category),
+      total: Math.round(b.total * 100) / 100,
+      count: b.count,
+      // Guard the divide: with no spending at all every share is 0, not NaN.
+      percent: grand > 0 ? Math.round((b.total / grand) * 1000) / 10 : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+}

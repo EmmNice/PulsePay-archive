@@ -52,7 +52,7 @@ export default function Demo() {
 
   if (state === "loading") {
     return (
-      <div className="select-none min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="select-none min-h-screen flex items-center justify-center bg-muted dark:bg-background">
         <div className="flex flex-col items-center gap-4">
           <div className="w-10 h-10 rounded-full border-4 border-primary border-t-transparent animate-spin" />
           <p className="text-sm text-muted-foreground">Verifying your access link…</p>
@@ -63,7 +63,7 @@ export default function Demo() {
 
   if (state === "valid") {
     return (
-      <div className="select-none min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-white to-blue-50 dark:from-slate-950 dark:to-slate-900 p-6">
+      <div className="select-none min-h-screen flex items-center justify-center bg-muted dark:bg-background p-6">
         <div className="w-full max-w-sm mx-auto flex flex-col items-center gap-6 text-center">
           <div className="relative w-20 h-20 flex items-center justify-center">
             <div className="absolute inset-0 rounded-full bg-primary/10" />
@@ -75,10 +75,10 @@ export default function Demo() {
 
           <div className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-widest text-primary/70">Private Access</p>
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+            <h1 className="text-2xl font-bold text-foreground">
               Welcome{recipientName ? `, ${recipientName}` : ""}
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+            <p className="text-sm text-muted-foreground leading-relaxed">
               You've been invited to explore PulsePay. Your access link has been verified and locked to this device.
             </p>
           </div>
@@ -86,13 +86,13 @@ export default function Demo() {
           <div className="w-full space-y-3 pt-2">
             <button
               onClick={() => navigate("/")}
-              className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150 shadow-sm"
+              className="w-full py-3 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:opacity-90 active:scale-[0.98] transition-all duration-150 shadow-sm"
             >
               Get Started
             </button>
           </div>
 
-          <p className="text-[11px] text-slate-400 dark:text-slate-600 leading-relaxed max-w-[220px]">
+          <p className="text-caption text-muted-foreground leading-relaxed max-w-[220px]">
             This link is for authorised testers only. Do not share it.
           </p>
         </div>
@@ -121,17 +121,17 @@ export default function Demo() {
   const cfg = errorConfig[state];
 
   return (
-    <div className="select-none min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
+    <div className="select-none min-h-screen flex items-center justify-center bg-muted dark:bg-background p-6">
       <div className="w-full max-w-sm mx-auto flex flex-col items-center gap-5 text-center">
         <div className="relative w-20 h-20 flex items-center justify-center">
-          <div className="absolute inset-0 rounded-full bg-red-100 dark:bg-red-900/30" />
-          <svg className="relative w-9 h-9 text-red-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <div className="absolute inset-0 rounded-full bg-destructive-surface" />
+          <svg className="relative w-9 h-9 text-destructive" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
             {cfg.icon.split(" M").map((d, i) => <path key={i} d={i === 0 ? d : `M${d}`} />)}
           </svg>
         </div>
         <div className="space-y-2">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">{cfg.title}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-xs mx-auto">{cfg.body}</p>
+          <h1 className="text-xl font-bold text-foreground">{cfg.title}</h1>
+          <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">{cfg.body}</p>
         </div>
         <a
           href="mailto:info@pulsepay.com.ng"

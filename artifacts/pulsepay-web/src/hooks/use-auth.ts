@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { PERSISTENT_STORAGE_KEYS } from "@/lib/storageKeys";
 // @ts-ignore
 type User = Record<string, any>;
 
@@ -21,7 +22,8 @@ async function fetchUser(): Promise<User | null> {
 
 // Keys that must survive logout so the device is recognized on next login.
 // Clearing these forces a new device UUID → triggers OTP screen every time.
-const PERSISTENT_KEYS = ["pulsepay_device_id", "pulsepay-ui-theme", "pulsepay_device_verified"];
+// Shared with the admin console's own sign-out, so the two lists cannot drift.
+const PERSISTENT_KEYS = PERSISTENT_STORAGE_KEYS;
 
 function purgeClientSession() {
   try {
@@ -59,8 +61,21 @@ export function useAuth() {
       window.location.replace("/login");
     },
     onError: () => {
+      /*
+       * Clear the cache on the FAILURE path too.
+       *
+       * This purged the stored session but left every cached query in place. A logout that
+       * failed server-side therefore ended with the customer signed out and their balance,
+       * transactions and account number still in memory — and `/api/logout` is a
+       * server-side redirect that may or may not replace this document. Whether the next
+       * customer saw them came down to whether the browser happened to reload.
+       *
+       * Signing out must dispose of the data whether or not the server agreed to it.
+       */
+      queryClient.setQueryData(["/api/auth/user"], null);
+      queryClient.clear();
       purgeClientSession();
-      // Fallback: Replit OIDC logout
+      // Fallback: server-side OIDC logout
       window.location.replace("/api/logout");
     }
   });

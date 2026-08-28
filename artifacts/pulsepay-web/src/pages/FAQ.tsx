@@ -25,25 +25,25 @@ export default function FAQ() {
       <section className="py-8 lg:py-12">
         <div className="max-w-3xl mx-auto px-5 space-y-4">
           {FAQS.map((f, i) => (
-            <div key={f.q} className="rounded-2xl border border-slate-100 bg-white overflow-hidden" data-testid={`faq-${i}`}>
+            <div key={f.q} className="rounded-2xl border border-border bg-card overflow-hidden" data-testid={`faq-${i}`}>
               <button
                 className="w-full flex items-center justify-between gap-4 p-6 text-left"
                 onClick={() => setOpen(open === i ? null : i)}
               >
-                <span className="font-semibold text-slate-900">{f.q}</span>
-                <ChevronDown className={`w-5 h-5 text-slate-400 shrink-0 transition-transform ${open === i ? "rotate-180" : ""}`} />
+                <span className="font-semibold text-foreground">{f.q}</span>
+                <ChevronDown className={`w-5 h-5 text-muted-foreground shrink-0 transition-transform ${open === i ? "rotate-180" : ""}`} />
               </button>
-              {open === i && <div className="px-6 pb-6 -mt-1 text-sm text-slate-500 leading-relaxed">{f.a}</div>}
+              {open === i && <div className="px-6 pb-6 -mt-1 text-sm text-muted-foreground leading-relaxed">{f.a}</div>}
             </div>
           ))}
         </div>
       </section>
       <section className="py-16 lg:py-24">
         <div className="max-w-3xl mx-auto px-5 text-center">
-          <h2 className="text-3xl font-display font-extrabold text-slate-900 mb-4">Still have a question?</h2>
-          <p className="text-slate-500 mb-8">Our support team is happy to help.</p>
+          <h2 className="text-3xl font-display font-extrabold text-foreground mb-4">Still have a question?</h2>
+          <p className="text-muted-foreground mb-8">Our support team is happy to help.</p>
           <Link href="/contact">
-            <Button size="lg" variant="outline" className="rounded-full h-14 px-9 font-semibold border-slate-200" data-testid="button-faq-contact">
+            <Button size="lg" variant="outline" className="rounded-full h-14 px-9 font-semibold border-border" data-testid="button-faq-contact">
               Contact us
             </Button>
           </Link>

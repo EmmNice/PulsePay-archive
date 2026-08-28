@@ -5,7 +5,10 @@
  *
  * For critical/high severity events:
  *   • Logs prominently to server console
- *   • Sends email alert to ADMIN_EMAIL (if RESEND_API_KEY is set)
+ *   • Sends email alert to ADMIN_EMAIL, if the configured email provider can
+ *     deliver. Asks the provider rather than reading one vendor's key, so alerts
+ *     keep flowing after an EMAIL_PROVIDER change instead of going quiet at
+ *     exactly the moment they matter most.
  */
 
 import { db } from "./db";
@@ -17,6 +20,8 @@ export type SecurityEventType =
   | "login_unverified"
   | "signup_otp_sent"
   | "signup_verified"
+  | "phone_verified"
+  | "onboarding_step_completed"
   | "unauthorized_access"
   | "forbidden_access"
   | "webhook_signature_fail"
@@ -24,6 +29,88 @@ export type SecurityEventType =
   | "api_abuse"
   | "admin_suspicious"
   | "admin_forbidden"
+  /*
+   * An administrator read a customer's full contact details through the console.
+   *
+   * Its own event type rather than a generic admin action, because "who has looked at
+   * whose personal data" is a question a compliance officer has to answer on its own —
+   * and finding it inside the general action log means reading everything an admin did
+   * that week. Every occurrence is a deliberate, password-checked reveal; the volume is
+   * the signal, so a spike is meaningful on its own.
+   */
+  | "admin_pii_unmask"
+  /**
+   * An admin provisioned a virtual account for a verified customer who had none.
+   *
+   * Recorded because it is an admin acting on a customer's financial identity. It is
+   * a repair, not an override — the tier-1 gate still applies — but "who opened this
+   * customer's account, and when" should be answerable without reading provider logs.
+   */
+  | "admin_virtual_account_repair"
+  /*
+   * The ADMIN_USER_ID environment identity was used to satisfy a role check.
+   *
+   * This credential outranks the database — the account it names is treated as a
+   * super-admin whether or not any row says so — and it is the one privilege that
+   * cannot be revoked from inside the product. Recording each use is what makes it
+   * auditable: without this, the strongest identity in the system is also the only
+   * silent one.
+   */
+  | "admin_bootstrap_role_use"
+  /*
+   * An admin request arrived from an address outside ADMIN_ALLOWED_IPS.
+   *
+   * High: once an operator has declared where their administrators work from, traffic
+   * from anywhere else is either a misconfiguration that is about to lock somebody out
+   * or somebody probing the console from a network they should not be on. Both want a
+   * human to look now, and unlike the PII or bootstrap events this one should be rare
+   * by construction — if it is noisy, the allowlist is wrong.
+   */
+  | "admin_ip_refused"
+  /*
+   * A dual-control execution or approval was refused.
+   *
+   * High: every reason this fires is either an attempt to spend an approval that was
+   * not granted for this action, or an admin trying to approve their own request. Both
+   * are somebody testing whether the two-person rule is real.
+   */
+  | "admin_dual_control_refused"
+  /*
+   * A dual-control action proceeded WITHOUT a second approver, because the deployment has
+   * only one administrator.
+   *
+   * Critical, and not because anything failed. Dual control means "two people"; with one
+   * administrator there is no second person, so requiring it would make manual balance
+   * adjustments permanently impossible rather than merely supervised. The control degrades
+   * to "permitted and recorded" — and this event is the record. It is the only circumstance
+   * in which such an action has no witness, so it must be findable afterwards rather than
+   * inferred from a missing approval row.
+   *
+   * Stops occurring the moment a second administrator account exists.
+   */
+  | "admin_dual_control_sole_administrator"
+  /*
+   * An admin session was used from a different address than it was issued to, and allowed.
+   *
+   * High, and worth keeping distinct from `admin_suspicious`: under the default binding
+   * mode this is the event that stands in for a control that used to terminate the session.
+   * On a mobile network it fires for entirely legitimate reasons, so it is a pattern to
+   * review — one drift is a carrier reassigning an address, alternating drift between two
+   * countries is a stolen cookie.
+   */
+  | "admin_session_ip_drift"
+  /*
+   * The admin passkey lifecycle.
+   *
+   * `admin_otp_refused_passkey_required` is the one that proves the policy is real: it
+   * fires when somebody who holds a passkey tried to take the weaker route instead, which
+   * is either an administrator who needs help or an attacker who has the password and not
+   * the key.
+   */
+  | "admin_webauthn_register_fail"
+  | "admin_webauthn_auth_fail"
+  | "admin_webauthn_auth_ok"
+  | "admin_otp_refused_passkey_required"
   | "admin_lock_unlocked"
   | "privilege_escalation"
   | "session_expired"
@@ -32,19 +119,288 @@ export type SecurityEventType =
   | "terminal_state_violation"
   | "session_revoked"
   | "kyc_bypass_attempt"
+  // A KYC tier granted without provider verification. Only reachable in a
+  // non-production sandbox with ALLOW_TEST_MODE=true, and recorded so an auditor
+  // can find every tier that has no identity check behind it.
+  | "kyc_simulated_grant"
+  /*
+   * 9PSB reported an upgrade outcome we do not recognise, so the customer's KYC
+   * state was left untouched.
+   *
+   * Not an attack — a provider-contract drift, and the most expensive kind because
+   * it is silent and it accumulates. `applyAccountUpgrade` accepts Completed /
+   * Complete / Approved; if 9PSB ever reports an approval with different wording,
+   * the safe response (change nothing) means EVERY approved customer silently stays
+   * on Tier 1 with Tier 1 limits and no card, having passed verification. Nobody
+   * finds out from the customer's side, and a console warning in a production log
+   * stream is not a discovery mechanism. Recorded at "high" so it lands in the
+   * admin security feed and sends an alert on the first occurrence.
+   */
+  | "kyc_upgrade_status_unrecognised"
+  /*
+   * A Tier 2 upgrade was completed by the scheduled reconciler because no
+   * `account_upgrade` webhook was ever processed for it.
+   *
+   * The customer is fixed by the time this is written, so it is not an incident for
+   * them — it is evidence that inbound webhook delivery dropped a message. One is a
+   * blip. A pattern means the webhook path cannot be relied on for KYC state, and
+   * every other thing it drives (credits included) is worth re-examining. Recorded
+   * so that pattern is visible instead of inferred from the fact that customers
+   * stopped complaining.
+   */
+  /*
+   * `PSB_UPGRADE_APPROVAL_STATUS` was set in a production environment and ignored.
+   *
+   * That variable is 9PSB's sandbox mechanism for declaring an upgrade outcome without
+   * a review. Live, it would let PulsePay self-certify Tier 2 — raising balance caps
+   * and unlocking virtual cards with no identity check, and producing upgrades
+   * indistinguishable from legitimate ones. The code refuses it, so nothing bad has
+   * happened; its PRESENCE means sandbox configuration has reached a live environment,
+   * and whatever else arrived with it is also live.
+   */
+  | "kyc_upgrade_self_approval_blocked"
+  | "kyc_upgrade_reconciled"
+  /*
+   * A Tier 2 upgrade has been PENDING for weeks and 9PSB still will not call it.
+   *
+   * This is the state that produced "for tier 2 I have stuck there": the KYC screen
+   * shows "Under review", the milestone is deliberately non-interactive so the
+   * customer cannot resubmit, and the Tier 3 admin queue filters on `kycStatus` and
+   * therefore cannot see them at all. Without this event nobody learns the customer
+   * exists until they give up and say so.
+   */
+  | "kyc_upgrade_stuck_pending"
+  /*
+   * 9PSB's upgrade webhook and their own upgrade_status API reported different
+   * outcomes for the same account.
+   *
+   * The status API wins, because a signature proves the caller and not the content,
+   * so no tier is granted. That is the safe direction and also a stranding risk: if
+   * the webhook was right, the customer is approved at 9PSB and sitting on their old
+   * tier, their screen reads "still reviewing", and nothing polls upgrade_status on a
+   * schedule. Most likely a read-after-write lag between their notification and their
+   * status API, which their own retry should resolve — but it has to be visible in
+   * case it does not.
+   */
+  | "kyc_upgrade_status_disagreement"
+  /*
+   * A customer revealed their own full PAN and CVV.
+   *
+   * The credentials are never logged — that is the PCI violation the reveal
+   * endpoint exists to avoid — but the FACT of a reveal is what a customer
+   * disputing a fraudulent charge needs, and what shows whether a stolen session
+   * was used to lift a card credential. Legitimate and common, so "low"; its value
+   * is as a trail, not an alert.
+   */
+  | "card_credentials_revealed"
   | "card_pin_set"
+  /**
+   * A card PIN was refused because it matched the customer's transaction PIN.
+   *
+   * Recorded because it is a near miss worth seeing in aggregate, not a failure:
+   * it means a customer was about to hand the code that moves their money to every
+   * ATM and POS terminal they use. A spike suggests the two PINs are not being
+   * distinguished clearly enough in the UI.
+   */
+  | "card_pin_rejected_same_as_transfer_pin"
   | "card_controls_updated"
   | "card_token_revoked"
+  // Card termination is irreversible at the issuer, so both the successful action
+  // and a failed PIN step-up against it are worth recording.
+  | "card_terminated"
+  | "card_terminate_bad_pin"
   | "admin_card_view"
+  // Account closure is irreversible after the cancellation window and is a common
+  // objective of a session takeover, so both the request and its cancellation are
+  // recorded. "requested" is high: if the owner did not ask for it, this is the
+  // event that shows when it started.
+  | "account_deletion_requested"
+  | "account_deletion_cancelled"
+  | "account_restricted"
   | "pin_set"
   | "pin_reset_otp_sent"
   | "pin_reset"
   | "compliance_override"
   | "str_export"
+  // A payment refused by the fraud engine. Critical: this is money the customer
+  // tried to move and we stopped, so it must be findable both for investigating
+  // real fraud and for spotting a rule that is misfiring on legitimate customers.
+  | "fraud_block"
+  // The fraud engine itself failed. It fails OPEN, so this event is the only
+  // signal that payments are currently going through unscored.
+  | "fraud_engine_error"
+  /*
+   * Provisioning was handed an account number that ANOTHER active account already
+   * holds, and refused to attach it.
+   *
+   * Critical, and the most serious event in this file after a break-glass reset. It
+   * means the provider has issued a NUBAN that is already live on this platform, so
+   * until it is investigated there is a number in existence that two parties could
+   * believe is theirs. No account was created — the customer is left without one,
+   * which is recoverable — but somebody must find out why the provider reissued it.
+   */
+  | "virtual_account_number_collision"
+  /*
+   * The database is NOT enforcing account-number uniqueness — the unique index is
+   * absent, because conflicting rows are blocking its creation.
+   *
+   * Critical because it is the enforcement layer itself being down. The application
+   * guards still hold money rather than misdirecting it, so this is not an emergency
+   * in the "money is moving wrongly" sense; it is an emergency in the "the last line
+   * of defence is not there" sense, and it will not fix itself.
+   */
+  | "account_uniqueness_unenforced"
+  /*
+   * Real money arrived that cannot be attributed to exactly one customer, and has
+   * been placed in the suspense account instead of being credited.
+   *
+   * Critical because it is a customer's deposit sitting in limbo. Every hour it stays
+   * there is an hour somebody is asking where their money is. It is raised on the
+   * FIRST quarantine only, not on the provider's redeliveries, so it pages once per
+   * stuck payment rather than once per retry.
+   */
+  | "inbound_credit_quarantined"
+  // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
+  // card is left in a protected pending state, but somebody must know that the
+  // card may still be live at Allawee.
+  | "card_provider_sync_failed"
+  // PulsePay and Allawee disagreed about a card's state and the local record was
+  // corrected to match the issuer. Worth knowing about: it means an earlier action
+  // silently did not land, or the issuer acted on its own.
+  | "card_state_diverged"
+  // A card was frozen automatically to protect the customer.
+  | "card_auto_frozen"
+  // Lost/compromised device reported: cards frozen and sessions revoked.
+  | "device_compromise_reported"
   // Break-glass admin password reset (see /api/admin/force-reset).
   | "admin_force_reset_used"
   | "admin_force_reset_fail"
-  | "admin_force_reset_blocked";
+  | "admin_force_reset_blocked"
+  // An account was granted isAdmin+isSuperAdmin because it matched ADMIN_EMAIL.
+  // Recorded because acquiring the highest privilege in the system used to leave
+  // no trace at all, and because the matched address was previously a hardcoded
+  // default rather than something an operator had chosen.
+  | "admin_privilege_bootstrapped"
+  /*
+   * A phone number was verified with the configured sandbox code rather than a
+   * real SMS. High severity and deliberately noisy: it is a verification bypass,
+   * it is active on a production host while Termii is unconfigured, and without
+   * this event an account verified this way is indistinguishable afterwards from
+   * one verified properly.
+   */
+  | "phone_verified_via_sandbox_code"
+  /*
+   * A payment provider's verification response did not carry the metadata we
+   * attached when we started the payment.
+   *
+   * The card-funding route uses `metadata.userId` to prove a reference belongs to
+   * the caller before crediting a wallet. It now falls back to the account
+   * fingerprint built into our own reference, so nothing is credited unchecked —
+   * but this event is the only signal that the provider's contract has changed
+   * under us, and it should be investigated rather than absorbed.
+   */
+  | "provider_metadata_missing"
+  /*
+   * Facial verification outcomes.
+   *
+   * A pass is recorded as well as a failure because a facial check can restore
+   * access to a locked account: "who got back in, when, and on what evidence" is
+   * the question an investigation asks, and only recording failures cannot answer
+   * it. High severity on the pass for the same reason.
+   */
+  | "facial_verification_passed"
+  | "facial_verification_failed"
+  /*
+   * A lockout expired but the password alone no longer restores access — the
+   * account now needs a facial check. Recorded so that a customer stuck at this
+   * gate is visible to support without them having to describe it.
+   */
+  | "facial_verification_required"
+  /* A login arrived from a device or network we have not seen for this account. */
+  | "device_step_up_required"
+  /* A recognised device was added to the account's known set after a step-up. */
+  | "device_recognised"
+  /*
+   * ── Biometric quick sign-in (see biometricAuth.ts) ────────────────────────
+   *
+   * A device-bound token that stands in for the PASSWORD factor, so every event
+   * in its lifecycle is an event in the lifecycle of a credential.
+   */
+  /* A device was granted a token that can later sign in without a password. */
+  | "biometric_login_enrolled"
+  /*
+   * A presented token was refused.
+   *
+   * Severity is raised to "high" by the caller for a device mismatch
+   * specifically: a legitimate device never presents another device's token, so
+   * that case is a compromise indicator rather than a stale credential.
+   */
+  | "biometric_login_refused"
+  /* A session was created from a biometric token rather than a password. */
+  | "biometric_login_success"
+  /* The customer turned quick sign-in off, or a credential change revoked it. */
+  | "biometric_login_revoked"
+  /*
+   * ── Biometric approval of the TRANSACTION PIN (see biometricPin.ts) ────────
+   *
+   * A separate credential from quick sign-in above, and a more consequential one:
+   * it is a shortcut to the money-out gate rather than to the password. Kept as
+   * distinct event types precisely so an investigator can tell "a handset was given
+   * the ability to approve payments" apart from "a handset was given the ability to
+   * sign in" — they carry different risk and would be indistinguishable if the
+   * lifecycle reused the sign-in event names.
+   */
+  /* A device was granted a credential that can approve debits without the PIN. */
+  | "txn_biometric_enrolled"
+  /*
+   * A presented payment token was refused.
+   *
+   * Escalated by the caller: "high" for a device mismatch, and "critical" when a
+   * token was presented by a session belonging to a DIFFERENT account — the only
+   * innocent explanation for which is a bug in our own client, and the guilty one
+   * is an attempt to debit the wrong wallet.
+   */
+  | "txn_biometric_refused"
+  /* A biometric approval grant was minted for a specific action. */
+  | "txn_biometric_authorized"
+  /* The customer turned biometric approval off, or a PIN change revoked it. */
+  | "txn_biometric_revoked"
+  /*
+   * ── WebAuthn/Passkey step-up for the TRANSACTION PIN, on web ────────────────
+   *
+   * The web equivalent of the txn_biometric_* events above — see webauthn.ts.
+   */
+  /* A passkey was registered (or re-registered, replacing the previous one). */
+  | "webauthn_registered"
+  /* A presented assertion or grant nonce was refused. */
+  | "webauthn_refused"
+  /* A WebAuthn grant was minted for a specific action, after a verified assertion. */
+  | "webauthn_authorized"
+  /* The customer turned passkey step-up off, or a PIN change revoked it. */
+  | "webauthn_revoked"
+  /*
+   * A money-moving request carried a signature that did not verify against the
+   * account's enrolled device secret — wrong device, stale timestamp, or the
+   * signature itself did not match. See requestSigning.ts. Never fired for an
+   * account with no secret enrolled at all; that is the ordinary unsigned path
+   * this feature phases in around, not a rejection.
+   */
+  | "request_signature_rejected"
+  /*
+   * Outgoing transfers were held after a sensitive credential change. The hold is
+   * the control that breaks the change-credential-then-drain sequence, so each
+   * application is worth a record.
+   */
+  | "transfer_hold_applied"
+  /* A money-out request was refused because a hold was in force. */
+  | "transfer_hold_enforced"
+  /* A money-out request was refused by a velocity cap (count or volume). */
+  | "velocity_limit_enforced"
+  /*
+   * A money-out request was refused because the session had been idle too long to
+   * authorise a payment without re-entering the PIN.
+   */
+  | "step_up_idle_reauth_required";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -54,6 +410,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   login_unverified: "low",
   signup_otp_sent: "low",
   signup_verified: "low",
+  phone_verified: "low",
+  onboarding_step_completed: "low",
   unauthorized_access: "medium",
   forbidden_access: "medium",
   webhook_signature_fail: "high",
@@ -61,6 +419,52 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   api_abuse: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  /*
+   * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
+   * paging somebody every time an agent looks up a phone number would train them to
+   * ignore the alerts that matter. It is recorded so the pattern can be reviewed — one
+   * reveal is work, two hundred in an afternoon is an incident.
+   */
+  admin_pii_unmask: "medium",
+  admin_virtual_account_repair: "medium",
+  /*
+   * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
+   * every request, so paging on it would be useless; the value is in the record and
+   * in noticing it arriving from an address nobody recognises. Migrating the operator
+   * onto a database super-admin flag is what makes this event rare enough to alarm on.
+   */
+  admin_bootstrap_role_use: "medium",
+  admin_ip_refused: "high",
+  admin_dual_control_refused: "high",
+  admin_dual_control_sole_administrator: "critical",
+  /*
+   * "low" by default, escalated to "high" by the caller when the address moved to a
+   * DIFFERENT network.
+   *
+   * It was "high" unconditionally, and fired on every admin API request. Carrier NAT
+   * reassigns a mobile operator's public address every few minutes, so a legitimate
+   * administrator using the console produced a continuous stream of HIGH alerts about
+   * their own session — hundreds of emails, each describing something the system had
+   * already decided to honour by design.
+   *
+   * That is not a stricter posture, it is a weaker one. It exhausts the alerting quota
+   * that a real incident needs, and it teaches the only person who reads these emails
+   * that they are noise. An alert nobody can act on, about a decision already taken,
+   * should not be an alert.
+   *
+   * Every drift is still recorded in `security_events`, which is what "which addresses
+   * has this session been used from" actually needs. See `sameAdminNetwork` for where
+   * the escalation is decided.
+   */
+  admin_session_ip_drift: "low",
+  admin_webauthn_register_fail: "medium",
+  // A failed assertion is either a wrong key or a forgery attempt; the caller is told
+  // nothing either way, so the log is the only place the difference is visible.
+  admin_webauthn_auth_fail: "high",
+  // Low: this is the successful, expected path. It is recorded because "which key signed
+  // in, from where" is the question asked after a device is lost.
+  admin_webauthn_auth_ok: "low",
+  admin_otp_refused_passkey_required: "high",
   admin_lock_unlocked: "medium",
   privilege_escalation: "critical",
   session_expired: "low",
@@ -69,22 +473,232 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   terminal_state_violation: "high",
   session_revoked: "low",
   kyc_bypass_attempt: "high",
+  kyc_simulated_grant: "high",
+  // Every approved customer stuck on Tier 1 until someone reads this. Alerts.
+  kyc_upgrade_status_unrecognised: "high",
+  /*
+   * The customer is already fixed, so this is not urgent for them — but it means a
+   * webhook was lost, and the same delivery path carries wallet credits. "medium"
+   * puts it in the admin feed where a pattern is visible, without paging anyone for
+   * a single dropped message.
+   */
+  // Sandbox KYC self-approval config found in a live environment. Alerts.
+  kyc_upgrade_self_approval_blocked: "critical",
+  kyc_upgrade_reconciled: "medium",
+  // A customer locked out of their own KYC for weeks, invisible to staff. Alerts.
+  kyc_upgrade_stuck_pending: "high",
+  // A possibly-approved customer left on their old tier. Alerts.
+  kyc_upgrade_status_disagreement: "high",
+  card_credentials_revealed: "low",
   card_pin_set: "low",
+  // The refusal worked, so nothing is wrong — but it is worth more than "low",
+  // because it is the customer trying to widen the blast radius of their own
+  // money-moving PIN.
+  card_pin_rejected_same_as_transfer_pin: "medium",
   card_controls_updated: "low",
   card_token_revoked: "medium",
+  card_terminated: "low",
+  // A wrong PIN against an irreversible action may be someone else holding the phone.
+  card_terminate_bad_pin: "medium",
   admin_card_view: "low",
+  account_deletion_requested: "high",
+  account_deletion_cancelled: "medium",
+  account_restricted: "medium",
   pin_set: "low",
   pin_reset_otp_sent: "low",
   pin_reset: "low",
   compliance_override: "high",
   str_export: "medium",
+  fraud_block: "critical",
+  fraud_engine_error: "high",
+  // All three of these mean the one-number-one-owner invariant is in question.
+  // Nothing about them is routine, and each needs a human the same day.
+  virtual_account_number_collision: "critical",
+  account_uniqueness_unenforced: "critical",
+  inbound_credit_quarantined: "critical",
+  card_provider_sync_failed: "critical",
+  card_state_diverged: "high",
+  card_auto_frozen: "high",
+  device_compromise_reported: "critical",
   // A successful break-glass reset is always critical — it must page a human.
   admin_force_reset_used: "critical",
   // A failed attempt means someone is probing the break-glass secret.
   admin_force_reset_fail: "critical",
   // Someone hit the endpoint while it was disabled/misconfigured.
+  admin_privilege_bootstrapped: "critical",
+  phone_verified_via_sandbox_code: "high",
+  provider_metadata_missing: "medium",
+  // A facial pass can restore access to a locked account, so it is as
+  // investigation-worthy as a failure.
+  facial_verification_passed: "high",
+  facial_verification_failed: "medium",
+  facial_verification_required: "medium",
+  /*
+   * Enrolling is a deliberate act by an authenticated customer, and revoking is
+   * them turning it off — both are records rather than concerns. A refusal is
+   * usually just a stale token, so "low" by default; the caller escalates the
+   * device-mismatch case to "high" explicitly.
+   */
+  biometric_login_enrolled: "low",
+  biometric_login_refused: "low",
+  biometric_login_success: "low",
+  biometric_login_revoked: "low",
+  /*
+   * Biometric approval of the transaction PIN. Enrolling and revoking are "medium"
+   * where the sign-in equivalents are "low": these change what can move money
+   * without the PIN, so they are the events an investigator wants surfaced when
+   * reconstructing an unauthorised debit. A refusal is usually a lapsed credential,
+   * so "low" by default, escalated by the caller. A grant is routine — it happens
+   * on every biometric payment — so "low", and it is a record rather than a concern.
+   */
+  txn_biometric_enrolled: "medium",
+  txn_biometric_refused: "low",
+  txn_biometric_authorized: "low",
+  txn_biometric_revoked: "medium",
+  /*
+   * Default "low" — the common case is a stale timestamp from clock skew or a
+   * client that has not yet enrolled a secret hitting an edge in the rollout.
+   * The caller escalates to "high" specifically for a device mismatch, which is
+   * the one reason a signature fails that has no innocent explanation: a
+   * legitimate device never presents another device's secret.
+   */
+  request_signature_rejected: "low",
+  /*
+   * WebAuthn/Passkey step-up (see webauthn.ts) — the web equivalent of the
+   * txn_biometric_* events above. Same severities, same reasoning: enrolling
+   * and revoking change what can move money without the PIN, so "medium";
+   * routine grants and their refusals are "low" by default.
+   */
+  webauthn_registered: "medium",
+  webauthn_refused: "low",
+  webauthn_authorized: "low",
+  webauthn_revoked: "medium",
+  device_step_up_required: "medium",
+  device_recognised: "low",
+  transfer_hold_applied: "medium",
+  transfer_hold_enforced: "medium",
+  velocity_limit_enforced: "medium",
+  step_up_idle_reauth_required: "low",
   admin_force_reset_blocked: "high",
 };
+
+/**
+ * How long one alert subject stays coalesced.
+ *
+ * Long enough that a condition repeating on every request produces one email rather
+ * than hundreds; short enough that a genuinely new incident is not sat on. Thirty
+ * minutes is also comfortably inside the window in which somebody would act on a real
+ * alert, so nothing urgent is meaningfully delayed.
+ */
+const ALERT_COALESCE_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Highest number of distinct alert subjects tracked at once.
+ *
+ * A bound is required because the key includes the user id: without one, an attacker
+ * who could provoke a high-severity event while varying the account would grow this map
+ * until the process ran out of memory — turning an alerting improvement into a denial of
+ * service. When the cap is reached the oldest entries are dropped, which at worst means
+ * an extra email.
+ */
+const ALERT_COALESCE_MAX_KEYS = 500;
+
+interface CoalescedAlert {
+  /** When the email that represents this window was sent. */
+  sentAt: number;
+  /** Occurrences since then that did NOT send an email. */
+  suppressed: number;
+}
+
+const recentAlerts = new Map<string, CoalescedAlert>();
+
+/**
+ * Should this occurrence send an email, and what was suppressed since the last one?
+ *
+ * ## Why the alert channel needs this at all
+ *
+ * Every high or critical event sent an email, with no coalescing of any kind. That is
+ * fine for events that happen once — a break-glass reset, a card issuer disagreement —
+ * and it is actively harmful for anything that can repeat, because the alert channel is
+ * a shared, rate-limited resource. One recurring condition exhausts the sending quota
+ * and then NOTHING gets through, including the events that would have mattered.
+ *
+ * `admin_session_ip_drift` is what proved it: fired per request, on every admin API call
+ * from a mobile network whose carrier reassigns the public address every few minutes. The
+ * operator received hundreds of identical HIGH alerts about their own legitimate session,
+ * which is worse than no alert — it trains the reader to ignore the channel, and it burns
+ * the quota that a real incident needs.
+ *
+ * ## Why the key is (type, user) and not the whole event
+ *
+ * The IP and endpoint are deliberately NOT in the key. Including them would defeat the
+ * point in exactly the cases that flood: carrier NAT changes the address every few
+ * minutes and an admin browsing the console hits a different endpoint every click, so
+ * each occurrence would look unique and email anyway. "This kind of problem, with this
+ * account" is the granularity a human acts on.
+ */
+export function alertCoalescing(
+  type: SecurityEventType,
+  userId: string | null | undefined,
+  now: number = Date.now(),
+): { send: boolean; suppressedSincePrevious: number } {
+  const key = `${type}:${userId ?? "-"}`;
+  const existing = recentAlerts.get(key);
+
+  if (existing && now - existing.sentAt < ALERT_COALESCE_WINDOW_MS) {
+    existing.suppressed += 1;
+    return { send: false, suppressedSincePrevious: existing.suppressed };
+  }
+
+  // Window expired (or first ever). This occurrence emails, and reports what was
+  // swallowed while the previous window was open so the volume is never invisible.
+  const suppressed = existing?.suppressed ?? 0;
+  if (recentAlerts.size >= ALERT_COALESCE_MAX_KEYS && !existing) {
+    // Map preserves insertion order, so the first key is the oldest.
+    const oldest = recentAlerts.keys().next().value;
+    if (oldest !== undefined) recentAlerts.delete(oldest);
+  }
+  recentAlerts.set(key, { sentAt: now, suppressed: 0 });
+  return { send: true, suppressedSincePrevious: suppressed };
+}
+
+/** Test seam — the coalescing cache is process-global and would leak between tests. */
+export function __resetAlertCoalescingForTests(): void {
+  recentAlerts.clear();
+}
+
+/**
+ * Event types that are RECORDED but must never generate an email, whatever their severity.
+ *
+ * ## Why a hard list, on top of the severity and the coalescing
+ *
+ * `admin_session_ip_drift` was reclassified to "low" and the alert channel was given a
+ * 30-minute coalescing window — and the administrator kept receiving batches of HIGH
+ * alerts about their own legitimate session. Whatever the cause in any given deployment
+ * (a stale release still serving, a caller passing an explicit severity, more than one
+ * process each holding its own coalescing map), the shape of the problem is that this
+ * event's noise depends on several things all being right at once.
+ *
+ * So it is stated once, unconditionally: this type does not email. A caller can raise it
+ * at any severity, from any number of processes, and no mail is sent. The event is still
+ * written to `security_events` in full, which is where "which addresses has this session
+ * been used from" is answered — the alert was never what made that question answerable.
+ *
+ * Only put a type here when the answer to "could a human act on this email?" is no.
+ */
+const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
+  /*
+   * The session was HONOURED. Under the default binding mode a changed address is not a
+   * refusal — carrier NAT reassigns a mobile administrator's public address every few
+   * minutes — so this email reports a decision already taken, on every request, and asks
+   * for an action that does not exist. It is the definition of an alert nobody can act on,
+   * and its volume was crowding out the alerts that matter.
+   *
+   * To actually BLOCK on this, set ADMIN_SESSION_IP_BINDING=strict — that is the control.
+   * An email is not one.
+   */
+  "admin_session_ip_drift",
+]);
 
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
   userId?: string | null;
@@ -92,8 +706,24 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
   details?: string;
   endpoint?: string;
 }) {
+  // First, and unconditionally — see NEVER_EMAIL above.
+  if (NEVER_EMAIL.has(type)) return;
+
   const adminEmail = process.env.ADMIN_EMAIL;
-  if (!adminEmail || !process.env.RESEND_API_KEY) return;
+  if (!adminEmail) return;
+
+  /*
+   * Coalesce BEFORE any provider work. Checked here rather than in `logSecurityEvent` so
+   * that the database record is always written in full — the event log must be complete
+   * for an investigation to be worth anything. It is only the email that is rationed.
+   */
+  const { send, suppressedSincePrevious } = alertCoalescing(type, options.userId);
+  if (!send) return;
+  // Asks the active provider rather than reading one vendor's key, so security
+  // alerts keep flowing after an EMAIL_PROVIDER change instead of going quiet at
+  // exactly the moment they matter most.
+  const { emailDeliverable } = await import("./email/send");
+  if (!emailDeliverable()) return;
   try {
     const { sendEmail } = await import("./email");
     await sendEmail({
@@ -113,8 +743,24 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
             <tr><td style="padding:6px 0;color:#6b7280">Details</td><td style="padding:6px 0">${options.details ?? "No details"}</td></tr>
             <tr><td style="padding:6px 0;color:#6b7280">Time</td><td style="padding:6px 0">${new Date().toISOString()}</td></tr>
           </table>
+          ${
+            /*
+             * Only rendered when something was actually held back. An operator must never
+             * have to wonder whether an alert represents one occurrence or four hundred —
+             * that ambiguity is the thing that makes a coalesced channel untrustworthy.
+             */
+            suppressedSincePrevious > 0
+              ? `<p style="font-size:13px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:10px;border-radius:8px;margin-top:16px">
+                   <strong>${suppressedSincePrevious}</strong> further occurrence(s) of this event
+                   were recorded in the last ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes
+                   and not emailed separately. The full list is in the Security tab.
+                 </p>`
+              : ""
+          }
           <p style="font-size:12px;color:#9ca3af;margin-top:24px">
             Log in to the PulsePay Admin Console → Security tab to view the full event log.
+            Repeat occurrences of the same event for the same account are grouped for
+            ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes; every one is still recorded.
           </p>
         </div>
       `,

@@ -1,27 +1,80 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { randomBytes, timingSafeEqual } from "crypto";
+import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
-import { storage } from "../storage";
-import { db } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, sql, gte, lte, isNull, gt, inArray } from "drizzle-orm";
+import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { db, pool } from "../db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray, notInArray } from "drizzle-orm";
+import {
+  normalizeProviderCardStatus,
+  canTransition,
+  isUsable as isCardUsable,
+  customerStatusMessage as cardStatusMessage,
+  customerLabel as cardCustomerLabel,
+} from "../cards/status.js";
+import * as cardLifecycle from "../cards/lifecycle";
+import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
+import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
+import { supportTickets } from "@workspace/db";
+import { evaluateSla as evaluateSupportSla } from "../support/sla";
+import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
+import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
-import { registerLocalAuthRoutes } from "../localAuth";
+import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
-import { askAssistant, geminiEnabled } from "../gemini";
+import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
+import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
+import { requireSignedRequestIfEnrolled } from "../requestSigning";
+import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
+import { AIService } from "../ai";
+import { aiConfig } from "../ai/config/AIConfig";
+import { buildFinancialContext } from "../ai/finContext";
+import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
+import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
+import {
+  appendTurn,
+  getOrCreateActiveConversation,
+  historyForModel,
+  listConversations,
+  loadActiveConversation,
+  loadConversationById,
+  reopenConversation,
+  startNewConversation,
+  titleIfUnset,
+} from "../ai/finConversation.js";
+import { registerSupportRoutes } from "../support/routes";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
-import { setupChatWebSocket } from "../chat";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
+import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
+import {
+  checkProvisioningReadiness,
+  describeProvisioningGaps,
+} from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
+import { AllaweeError } from "../allawee";
+import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
+import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
+import { timingReport, timingTotals } from "../requestTiming";
+
+/**
+ * When this process started, fixed at module load.
+ *
+ * Reported by `/api/health` so a deploy can be confirmed to have actually taken effect. A
+ * timestamp that has not moved after a release is the clearest evidence that the platform
+ * is still serving the previous one — which `app.ts` documents as a real failure mode, and
+ * which we spent a round of debugging on while unable to tell "the fix does not work" from
+ * "the fix is not running".
+ */
+const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -30,85 +83,205 @@ import {
   activeBankCreditProvider,
   logInboundWebhookStatus,
 } from "../webhooks/registry";
-import { registerChatRoutes } from "../integrations/chat";
 import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
-import { checkAndProcessMilestone } from "../referral";
+import { internalError } from "../http-errors";
+import {
+  checkAndProcessMilestone,
+  recheckReferralsForReferrer,
+  ensureReferralCode,
+  payReferral,
+  rejectReferral,
+  listReferrals,
+  findReferralsByCode,
+  getReferralSummary,
+  getUserReferralStats,
+  getReferralRewardNgn,
+  getFundingThresholdNgn,
+  isReferralProgrammeEnabled,
+  isReferralStatus,
+  REFERRAL_STATUSES,
+  STATUS_PENDING,
+  STATUS_EARNED,
+  STATUS_PAID,
+  STATUS_REJECTED,
+  STATUS_LEGACY_SETTLED,
+} from "../referral";
 import { computeReadiness, computeSecurityConfig } from "../readiness";
-import { toKobo, koboToNumber, subKobo, sumKobo, percentOfKobo, runningBalance } from "../money";
-import { issueAdminToken, verifyAdminToken } from "../admin-token";
-import { bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments } from "@workspace/db";
+import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
+import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
+import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
+import * as cardIssuer from "../cards/issuer";
+import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
 import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
-  emailConfigured
+  statementDeliveryEmailHtml,
+  emailDeliverable,
+  emailAttachmentsSupported,
+  inboundEmailEnabled,
+  activeEmailProviderName
 } from "../email";
+import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/registry";
+import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
 import {
   financialLimiter,
   otpLimiter,
-  checkDuplicateUtilityTx,
-  checkDuplicateExternalTransfer,
-  checkDuplicateInternalTransfer,
-  DUPLICATE_RESPONSE,
+  inactivityCheck,
+  requireRecentActivity,
   verifyAllaweeSignature,
+  verifyPsbWebhookBasicAuth,
   webhookIpAllowlist,
   adminAuthLimiter,
   adminOtpLimiter,
   adminIpBlockCheck,
   recordAdminFailedAttempt,
+  accountLookupLimiter,
+  statementVerifyLimiter,
 } from "../security";
+import {
+  withIdempotency,
+  idempotent,
+  readIdempotencyKey,
+  fingerprintOf,
+  creditNoteTag,
+  isDuplicateCreditMarker,
+  countIndeterminateKeys,
+} from "../idempotency";
+import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
+import { adminAuditTrail } from "../adminAudit";
+import { adminIpAllowlist } from "../adminIpAllowlist";
+import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TTL_MS } from "../adminWebauthn";
+import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
+import { countOtherActiveAdmins } from "../adminApprovers";
+import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
+import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
+import { extractUpgradeStatus } from "../kycUpgradeReconciler";
+import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
+import type { DualControlAction } from "../fourEyes";
+import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import webpush from "web-push";
-
-// ── VAPID setup ───────────────────────────────────────────────────────────────
-const VAPID_PUBLIC  = process.env.VAPID_PUBLIC_KEY  ?? "";
-const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY ?? "";
-if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  webpush.setVapidDetails("mailto:support@pulsepay.com.ng", VAPID_PUBLIC, VAPID_PRIVATE);
-} else {
-  try {
-    const keys = webpush.generateVAPIDKeys();
-    console.warn("[Push] VAPID keys not set — generated ephemeral keys. Set VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY env vars:");
-    console.warn("[Push] VAPID_PUBLIC_KEY=" + keys.publicKey);
-    console.warn("[Push] VAPID_PRIVATE_KEY=" + keys.privateKey);
-    webpush.setVapidDetails("mailto:support@pulsepay.com.ng", keys.publicKey, keys.privateKey);
-    (globalThis as any).__ephemeralVapidPublic = keys.publicKey;
-  } catch {}
-}
-
-async function sendWebPush(sub: { endpoint: string; p256dh: string; auth: string }, payload: object) {
-  try {
-    await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload));
-  } catch (e: any) {
-    if (e.statusCode === 410 || e.statusCode === 404) {
-      await storage.deletePushSubscription("", sub.endpoint).catch(() => {});
-    }
-  }
-}
+import { issueStatement, renderStatementPdf, presentableBankName } from "../statements";
+import { verifyStatement } from "../statement-verification";
+import {
+  adminSessionCookieValue,
+  clearAdminSessionCookie,
+  readAdminSessionForRequest,
+  sameAdminNetwork,
+  setAdminSessionCookie,
+  touchAdminSessionCookie,
+} from "../admin-session";
+import { shouldRecordAdminIpDrift } from "../admin-session-drift";
+import {
+  ISSUER,
+  lagosMonthRange,
+  lagosYmd,
+  resolveStatementPeriod,
+  statementFilename,
+  statementPeriodLabel,
+} from "../statement-format";
+import { financialPosition } from "../adminFinance";
+import {
+  cancellationWindowDays,
+  computeRetentionUntil,
+  listLifecycleAccounts,
+  processDeletionLifecycle,
+  retentionPolicy,
+} from "../accountLifecycle";
+/*
+ * ── Notifications ────────────────────────────────────────────────────────────
+ *
+ * `web-push`, the VAPID bootstrap and `sendWebPush` used to live here. They are gone:
+ * the transport is now Expo, and everything about it lives in ../notifications.
+ *
+ * What was removed, and why none of it is missed:
+ *
+ *   - VAPID key handling. With no keys configured the server generated an ephemeral
+ *     pair per boot, which invalidated every stored subscription on every deploy. On
+ *     Railway that is every push, so the subscriptions table was permanently stale.
+ *   - `sendWebPush`, whose dead-subscription cleanup called
+ *     `deletePushSubscription("", endpoint)` — an empty user id, against a query
+ *     filtering `WHERE user_id = ''`. It never deleted anything.
+ *   - The browser `PushSubscription` shape, which had no room for a device token, so
+ *     the mobile app had nowhere to register.
+ *
+ * Triggers now call `notifyUser`, which writes the in-app row and queues the push in
+ * one place so the two cannot disagree about the wording. It never throws and never
+ * makes a network call, because every call site sits next to a money operation.
+ */
+import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
+import { isExpoPushToken, pushConfig } from "../notifications/config";
+import { deepLinkConfig } from "../deepLinks/config";
+import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
 import {
   enforceKycLimits,
   requireKycVerified,
   encryptPii,
   decryptPii,
+  assertKycEncryptionConfigured,
   generateDocToken,
   verifyDocToken,
   kycUpload,
-  KYC_UPLOAD_DIR,
-  KYC_TIERS,
-
 } from "../kyc";
+// NOTE: ../documentStorage, not ../storage. `src/storage.ts` is the database
+// repository layer; this is object storage for identity documents. The names are
+// unfortunately close, so the import path is the only thing keeping them apart.
+import { StorageService, storageConfig } from "../documentStorage";
+import {
+  getTierLimits,
+  balanceCapFor,
+  balanceCapForWallet,
+  formatLimit,
+  limitsFor,
+  normalizeAccountType,
+  assertSpendWithinLimits,
+  LimitExceededError,
+} from "../limits";
+import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import { sweepMaturedVaults } from "../vault/sweep";
+import { processSubscriptionQueue, billingHistory, resumeSubscription } from "../subscriptions/engine";
+import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
+import { FacialVerificationService } from "../biometrics";
+import {
+  advanceDueDate,
+  cycleKeyFor,
+  isSupportedFrequency,
+  SUPPORTED_FREQUENCIES,
+} from "../subscriptions/policy";
+import * as cardFees from "../cards/fees";
+// The single authority on the NGN/USD rate. Nothing else in this file may read
+// `card_settings.fx_*` or write a rate literal — there were four such readers.
+import * as cardFx from "../cards/fx";
+import { reverseCardTransaction } from "../cards/reversal";
+import * as cardWithdrawal from "../cards/withdrawal";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
+import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
+import { enforceFraudControls } from "../fraud/middleware";
+import * as fraudEngine from "../fraud/engine";
 
 // Helper: fetch user email+name for notifications (non-blocking)
-async function notifyUser(userId: string, subject: string, html: string) {
+/**
+ * Email a customer, looked up by id.
+ *
+ * Renamed from `notifyUser`, which is what it was called while being the only
+ * "notify" in the file. It sends email and nothing else — no in-app row, no push — so
+ * the old name described a third of what a reader would reasonably expect, and it now
+ * collides with `notifyUser` from ../notifications, which is the real one.
+ *
+ * Two differently-behaved functions both called "notify user" is the same class of
+ * confusion that let the card-spend in-app text and its push text drift apart.
+ */
+async function emailUser(userId: string, subject: string, html: string) {
   try {
     const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
     if (u?.email) sendEmail({ to: u.email, subject, html }).catch(() => {});
@@ -120,7 +293,7 @@ function formatAmount(amount: number): string {
   return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-// Unified auth middleware — works for both local session and Replit OIDC
+// Unified auth middleware — works for both local session and the configured OIDC provider
 const isAuthenticated = async (req: any, res: any, next: any) => {
   // 1. Local session auth
   if (req.session?.userId) {
@@ -130,7 +303,7 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
       return next();
     }
   }
-  // 2. Replit OIDC auth
+  // 2. OIDC auth
   if (req.isAuthenticated && req.isAuthenticated()) {
     const oidcUser = req.user as any;
     if (oidcUser?.expires_at) {
@@ -150,11 +323,52 @@ const getUserId = (req: any): string => {
   return req.user?.claims?.sub;
 };
 
+/**
+ * The customer's row, fetched at most ONCE per request.
+ *
+ * ## Why this exists
+ *
+ * `isAuthenticated` already selects the full user row and puts it on `req.localUser`.
+ * `checkSuspension` then discarded it and issued a byte-identical
+ * `SELECT * FROM users WHERE id = $1`; `checkPermission` issued a third. So a money-out
+ * route paid three to five identical round trips before its handler body ran, on every
+ * single request, and the duplication was invisible because each middleware read
+ * correctly in isolation.
+ *
+ * Caching on `req` rather than in a module-level map is deliberate: the lifetime is
+ * exactly one request, so there is nothing to invalidate, nothing to bound, and no way
+ * for one customer's row to be served to another. A process-wide cache of user rows
+ * behind an auth check is precisely the kind of thing that leaks across customers.
+ *
+ * ## Why staleness is not a concern here
+ *
+ * These middlewares run in sequence, before the handler, and nothing writes to the user
+ * row between them. The row `isAuthenticated` just read IS the current row. A handler that
+ * mutates the user and then needs to re-read it must query directly — this helper is for
+ * the pre-handler gate chain, which is where the duplication was.
+ *
+ * The OIDC path sets `req.localUser = null` deliberately ("resolved per-route"), so the
+ * fetch still happens there — once, and then it is remembered.
+ */
+const loadRequestUser = async (req: any) => {
+  if (req.localUser) return req.localUser;
+  // `undefined` means "not looked up"; `null` means "looked up, and there is none" — so a
+  // missing user is not re-queried by every middleware in the chain.
+  if (req.__requestUser !== undefined) return req.__requestUser;
+  const userId = getUserId(req);
+  if (!userId) {
+    req.__requestUser = null;
+    return null;
+  }
+  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  req.__requestUser = user ?? null;
+  return req.__requestUser;
+};
+
 // Check if user is suspended — blocks protected actions
 const checkSuspension = async (req: any, res: any, next: any) => {
   try {
-    const userId = getUserId(req);
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const user = await loadRequestUser(req);
     if (user?.isSuspended) {
       return res.status(403).json({
         message: "Your account has been suspended. Please contact support.",
@@ -171,8 +385,9 @@ const checkSuspension = async (req: any, res: any, next: any) => {
 const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   return async (req: any, res: any, next: any) => {
     try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      // Same row `isAuthenticated` and `checkSuspension` already have. See
+      // `loadRequestUser` — this was the third identical SELECT in the chain.
+      const user = await loadRequestUser(req);
       if (user && !user[permissionField]) {
         return res.status(403).json({
           message: "Your access to this service has been restricted. Please contact support.",
@@ -186,16 +401,31 @@ const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   };
 };
 
-// Middleware: block all debit actions if account is PIN-locked
+/**
+ * Block money-out actions while the PIN restriction is in force.
+ *
+ * The restriction is stored in `users.accountLockedUntil` and has only ever
+ * applied to debits — the login handler does not read it. The old copy here told
+ * customers their account was locked and to contact support to unlock it, which was
+ * wrong twice over: they were not locked out of the app, and the restriction lifts
+ * on its own after 24 hours without anybody contacting anyone.
+ */
 const requireNoLockout = async (req: any, res: any, next: any) => {
   try {
     const userId = getUserId(req);
     const lockout = await checkLockout(userId);
     if (lockout.locked) {
+      const hoursLeft = lockout.lockedUntil
+        ? Math.max(1, Math.ceil((lockout.lockedUntil.getTime() - Date.now()) / 3_600_000))
+        : null;
       return res.status(403).json({
         code: "ACCOUNT_LOCKED",
-        message: "Your account is temporarily locked due to too many incorrect Transfer PIN attempts. Contact support to unlock.",
+        message: lockout.isManuallyLocked
+          ? "Outgoing transactions are restricted on this account. Please contact support."
+          : `Too many incorrect PIN attempts. Money-out transactions are paused for ${hoursLeft} more hour${hoursLeft === 1 ? "" : "s"}. ` +
+            `You can still sign in, check your balance and view your transaction history.`,
         lockedUntil: lockout.lockedUntil,
+        transfersRestrictedUntil: lockout.lockedUntil,
         isManuallyLocked: lockout.isManuallyLocked,
       });
     }
@@ -204,6 +434,20 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
     next(e);
   }
 };
+
+
+/*
+ * Whether a KYC tier may be granted without provider verification.
+ *
+ * Deliberately narrow: it needs BOTH an explicit opt-in (ALLOW_TEST_MODE) AND a
+ * non-production environment. Two independent conditions, because this switch
+ * grants a real spending tier — the readiness endpoint already reports
+ * ALLOW_TEST_MODE as a fabricated-data switch for exactly this reason.
+ *
+ * Named rather than inlined so there is one place to grep for "can KYC be faked
+ * here", matching the CARDS_ARE_FABRICATED pattern used for card issuance.
+ */
+const KYC_MAY_BE_SIMULATED = testModeAllowed;
 
 export async function registerRoutes(
   httpServer: Server,
@@ -240,50 +484,53 @@ export async function registerRoutes(
         version: process.env.npm_package_version || "1.0.0",
       });
     } catch (e: any) {
-      // DB unreachable — report degraded so Railway holds the old version
-      res.status(503).json({ status: "degraded", error: e.message });
+      /*
+       * DB unreachable — report degraded so Railway holds the old version.
+       *
+       * The reason goes to the log, not to the response. This endpoint is
+       * unauthenticated, and a Postgres connection error carries the database host,
+       * port, database name and TLS detail — which is exactly the shape of an
+       * outage that makes it easiest to read.
+       */
+      console.error("[health] database ping failed:", e?.message);
+      res.status(503).json({ status: "degraded" });
     }
   });
 
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
-
-  // TEMPORARY diagnostic — booleans only, no secrets exposed. Remove once
-  // 9PSB credential status has been confirmed on Railway.
-  app.get("/api/diag/allawee", async (_req, res) => {
-    const configured = allawee.allaweeEnabled;
-    const auth = configured
-      ? await allawee.testConnection()
-      : { ok: false, message: "not configured" };
-    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
-  });
-
-  app.get("/api/diag/psb", async (_req, res) => {
-    const waasConfigured = psbWaas.psbWaasEnabled;
-    const vasConfigured = psbVas.psbVasEnabled;
-    const [waasAuth, vasAuth] = await Promise.all([
-      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
-    ]);
+  /**
+   * GET /api/health — Railway's healthcheck target, and the answer to "what is deployed?"
+   *
+   * ## Why it reports a commit
+   *
+   * It returned `{ status: "ok" }` and nothing else, which meant there was no way to tell
+   * a running deployment apart from the one before it. That is not a theoretical gap:
+   * `app.ts` documents that a failed boot leaves Railway serving the PREVIOUS release, so
+   * merged work can sit undeployed behind a container that starts, listens and looks
+   * healthy. We hit exactly that — a security-alert fix was merged, verified on `main`, and
+   * the old behaviour carried on in production, with no way to distinguish "the fix does
+   * not work" from "the fix is not running". Those need completely different responses and
+   * we could not tell which we had.
+   *
+   * `RAILWAY_GIT_COMMIT_SHA` is injected by the platform, so this needs no build step. When
+   * it is absent (local, or another host) the field says so rather than inventing a value.
+   *
+   * Unauthenticated on purpose — it is the healthcheck, and a commit SHA of a private
+   * repository is not a secret worth protecting at the cost of being unable to diagnose a
+   * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
+   */
+  app.get("/api/health", (_req, res) =>
     res.json({
-      waasConfigured,
-      waasAuthOk: waasAuth.ok,
-      waasAuthMessage: waasAuth.message,
-      vasConfigured,
-      vasAuthOk: vasAuth.ok,
-      vasAuthMessage: vasAuth.message,
-      // VAS keys can authenticate while no debit account is set, in which case
-      // every airtime/data/electricity/cable vend throws. Reported as a boolean
-      // only — this endpoint is unauthenticated, so never expose the account
-      // number itself.
-      vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
-      billsReady: vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured,
-      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
-        vasDebitAccountHint:
-          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
-          "Without it airtime, data, electricity and cable all fail at vend time.",
-      }),
-    });
-  });
+      status: "ok",
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+      /*
+       * When this process started. A timestamp that has not moved after a deploy is the
+       * clearest possible evidence that the deploy did not take effect.
+       */
+      startedAt: PROCESS_STARTED_AT,
+      uptimeSeconds: Math.round(process.uptime()),
+    }),
+  );
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
@@ -301,6 +548,71 @@ export async function registerRoutes(
    * knowing those from an unauthenticated endpoint would help an attacker. They
    * live behind admin auth in /api/admin/diag/security-config.
    */
+  /**
+   * GET /api/statements/verify/:reference — is this statement genuine?
+   *
+   * The endpoint the QR code on every statement points at. Unauthenticated by
+   * necessity: the person checking a statement is a landlord, an employer or a visa
+   * officer, and they do not have a PulsePay account.
+   *
+   * Returns only what is needed to detect tampering — the period, the totals, the
+   * closing balance, the transaction count — plus a MASKED name and account number
+   * so the verifier can confirm they are looking at the right person's document
+   * without this becoming a way to harvest customer details. Whoever holds the
+   * reference already holds the statement, so these are facts they have in their
+   * hand; the masking is there so that a guessed reference is not a disclosure.
+   *
+   * "Not found" and "expired" are answered distinctly, because they mean different
+   * things to someone holding a piece of paper: one says PulsePay never issued this,
+   * the other says it did but too long ago to check automatically.
+   */
+  app.get("/api/statements/verify/:reference", statementVerifyLimiter, async (req: any, res) => {
+    try {
+      const result = await verifyStatement(String(req.params.reference ?? ""));
+      if (!result.found) {
+        res.status(404).json({
+          verified: false,
+          code: "NOT_FOUND",
+          message:
+            "PulsePay has no record of a statement with this reference. It may have been " +
+            "mistyped, or the document may not have been issued by PulsePay.",
+        });
+        return;
+      }
+      if (result.expired) {
+        res.status(410).json({
+          verified: false,
+          code: "EXPIRED",
+          message:
+            "This statement was issued by PulsePay, but its verification code has expired. " +
+            "Ask the account holder for a current statement.",
+        });
+        return;
+      }
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({
+        verified: true,
+        /*
+         * Read from ISSUER rather than repeating the strings.
+         *
+         * These were duplicated literals, and the copy here disagreed with the
+         * document the moment the issuer line on the statement changed — a verifier
+         * comparing this response against the PDF in their hand would have seen two
+         * different issuer names for the same statement.
+         */
+        issuer: {
+          name: ISSUER.fullName,
+          rcNumber: ISSUER.rcNumber,
+          website: ISSUER.website,
+        },
+        statement: result.statement,
+        message: "PulsePay issued this statement. Compare the figures above with the document you hold.",
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not verify this statement right now. Please try again.", "statement-verify");
+    }
+  });
+
   app.get("/api/diag/readiness", async (_req, res) => {
     res.json(computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
@@ -308,9 +620,41 @@ export async function registerRoutes(
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
       allaweeEnabled: allawee.allaweeEnabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
-      emailConfigured,
+      emailConfigured: emailDeliverable(),
+      inboundEmailConfigured: inboundEmailEnabled(),
+      emailProvider: activeEmailProviderName(),
+      emailProviderProblem: activeEmailProviderProblem(),
       smsConfigured,
-      vapidConfigured: !!(VAPID_PUBLIC && VAPID_PRIVATE),
+      expoPushConfigured: pushConfig.configured,
+      androidAppLinksConfigured: deepLinkConfig.androidConfigured,
+      appleUniversalLinksConfigured: deepLinkConfig.appleConfigured,
+      /*
+       * The ACTIVE provider's own view of itself.
+       *
+       * Deliberately not `bedrock.configured || gemini.configured`: that reported the
+       * assistant as ready whenever EITHER provider had credentials, so a deployment
+       * with AI_PROVIDER=bedrock, no AWS keys and a leftover Gemini key read as
+       * configured here while /api/ai/status read as unconfigured. Asking the active
+       * adapter means the two endpoints cannot disagree.
+       */
+      aiConfigured: (await AIService.health()).configured,
+      aiProvider: aiConfig.provider,
+      aiCredentialSource:
+        aiConfig.provider === "bedrock"
+          ? aiConfig.bedrock.credentialSource
+          : aiConfig.gemini.configured
+            ? "explicit-keys"
+            : "none",
+      /*
+       * Durability, asked of the storage layer rather than re-derived from env here.
+       *
+       * `isDurable` is deliberately stricter than "a provider is selected": local
+       * disk is always selectable and always loses the documents on Railway, so a
+       * presence check would have reported this as ready on the very deployment
+       * that was losing customer KYC evidence.
+       */
+      documentStorageDurable: StorageService.isDurable,
+      documentStorageProvider: StorageService.providerName,
     }));
   });
 
@@ -336,14 +680,91 @@ export async function registerRoutes(
   // dead code. The surviving route now requires ADMIN_RESET_SECRET and fails
   // closed when it is unset.
 
-  // Auth setup (Replit OIDC + session middleware)
+  // Auth setup (OIDC + session middleware)
   await setupAuth(app);
+
+  /*
+   * Server-side idle-session expiry, mounted immediately after the session
+   * middleware that it reads.
+   *
+   * `inactivityCheck` existed in security.ts and was imported by app.ts, but was
+   * never mounted anywhere — so it had no effect whatsoever and the only thing
+   * ending a session was the 7-day rolling cookie. It has to go here rather than
+   * in app.ts because the session middleware is installed by `setupAuth` above,
+   * and a middleware that reads `req.session` must run after it.
+   */
+  app.use(inactivityCheck);
+
+  /*
+   * The admin audit trail, mounted once for the whole admin surface.
+   *
+   * `logAdminAction` existed and was called from two of 152 admin routes, so the table
+   * that documents itself as holding "every admin action" held almost none of them.
+   * Mounting the recorder here means a route cannot be added without being audited —
+   * including refused attempts, which are often the interesting ones.
+   *
+   * Placed BEFORE the admin gate deliberately: an attempt that the gate refuses is
+   * exactly the event an investigation wants, and a recorder mounted after the gate
+   * would only ever see the successful half.
+   *
+   * The actor is resolved lazily, per audited request, rather than looked up here — most
+   * requests are reads that are not audited at all, and this middleware runs on every
+   * one of them.
+   */
+  app.use(
+    "/api/admin",
+    adminAuditTrail(async (req: any) => {
+      const userId = getUserId(req);
+      if (!userId) return null;
+      const user = await storage.getUserById(userId).catch(() => null);
+      return {
+        id: userId,
+        email: user?.email ?? "unknown",
+        role: adminRoleOf(user),
+      };
+    }),
+  );
+
+  /*
+   * Network admission, mounted AFTER the recorder and BEFORE the gate.
+   *
+   * After the recorder because an admin request arriving from an address nobody
+   * recognises is the single most interesting line in the audit trail, and a filter
+   * mounted first would drop it before anything wrote it down. Before the gate because
+   * an unrecognised network should not get as far as guessing a password.
+   *
+   * A strict no-op unless ADMIN_IP_ALLOWLIST_ENABLED=true — see adminIpAllowlist.ts for
+   * why it is opt-in, and why enabling it without a list is a 503 rather than a shrug.
+   */
+  app.use(
+    "/api/admin",
+    adminIpAllowlist({
+      onRefused: ({ ip, path }) => {
+        logSecurityEvent("admin_ip_refused", {
+          ipAddress: ip,
+          endpoint: path,
+          details: `Admin request refused: ${ip} is not in ADMIN_ALLOWED_IPS`,
+        }).catch(() => {});
+      },
+    }),
+  );
 
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
 
-  // Register AI assistant routes
-  registerChatRoutes(app);
+  /*
+   * The live support assistant is served by the authenticated
+   * /api/chat/rooms/:id/messages route further down this file, which owns the
+   * only AI entry point (AIService) and enforces room ownership.
+   *
+   * A second, parallel implementation used to be registered here
+   * (integrations/chat) exposing /api/ai/assistant and /api/ai/generate-title.
+   * It had no frontend consumer, no auth middleware, and no ownership check:
+   * any unauthenticated caller could pass an arbitrary roomId, have another
+   * customer's support history loaded into the model context, and overwrite
+   * that room's title with attacker-supplied text. It has been removed rather
+   * than patched, because the authenticated route already covers the feature.
+   */
 
   // Seed default bank controls (no-op if already seeded)
   seedDefaultControls().catch(e => console.error("[Controls] Seed error:", e));
@@ -353,6 +774,219 @@ export async function registerRoutes(
     // Then surface any gaps / below-cost fees in the deploy logs.
     .then(() => logPricingTierAudit())
     .catch(e => console.error("[Pricing] Tier seed error:", e));
+
+  /**
+   * The admin's role as the audit trail names it.
+   *
+   * Extracted because the same ternary chain was written out in `logAdminAction` and is
+   * now needed by the audit middleware too, and two copies of a role-derivation rule is
+   * how a trail ends up recording `SUPPORT` in one table and `ADMIN` in another for the
+   * same person.
+   */
+  const adminRoleOf = (user: { isSuperAdmin?: boolean | null; isFinanceAdmin?: boolean | null; isComplianceAdmin?: boolean | null; isSupportAdmin?: boolean | null; isCardAdmin?: boolean | null; isAdmin?: boolean | null } | null | undefined): string =>
+    user?.isSuperAdmin ? "SUPER_ADMIN"
+      : user?.isFinanceAdmin ? "FINANCE"
+      : user?.isComplianceAdmin ? "COMPLIANCE"
+      : user?.isSupportAdmin ? "SUPPORT"
+      : user?.isCardAdmin ? "CARD"
+      : user?.isAdmin ? "ADMIN"
+      : "UNKNOWN";
+
+  /*
+   * ── Dual control ───────────────────────────────────────────────────────────
+   *
+   * The store is defined here rather than in fourEyes.ts so that module stays free of
+   * database imports and its state machine can be unit-tested without one. See
+   * fourEyes.ts for why execution is claimed with a conditional UPDATE.
+   */
+  const dualControlStore = {
+    async create(input: any): Promise<number> {
+      const [row] = await db.insert(adminPendingActions).values({
+        actionKey: input.actionKey,
+        method: input.method,
+        path: input.path,
+        targetType: input.targetType ?? null,
+        targetId: input.targetId ?? null,
+        payload: input.payload,
+        fingerprint: input.fingerprint,
+        reason: input.reason ?? null,
+        requestedBy: input.requestedBy,
+        requestedByEmail: input.requestedByEmail ?? null,
+        expiresAt: input.expiresAt,
+        requestIp: input.requestIp ?? null,
+      }).returning({ id: adminPendingActions.id });
+      return row.id;
+    },
+    async findById(id: number) {
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      return row ? (row as any) : null;
+    },
+    async claimForExecution(id: number, now: Date): Promise<boolean> {
+      /*
+       * One conditional UPDATE. `WHERE state = 'APPROVED'` is what makes an approval
+       * single-use: two simultaneous replays both reach this statement, and Postgres
+       * lets exactly one of them match.
+       */
+      const claimed = await db.update(adminPendingActions)
+        .set({ state: "EXECUTED", executedAt: now })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, "APPROVED")))
+        .returning({ id: adminPendingActions.id });
+      return claimed.length > 0;
+    },
+  };
+
+  /*
+   * ── Admin WebAuthn ─────────────────────────────────────────────────────────
+   *
+   * The store lives here, next to `db`; the ceremony logic lives in adminWebauthn.ts
+   * where it can be tested without a database. `revokedAt IS NULL` on every read is what
+   * makes revocation effective — a removed key must stop working, and a soft delete that
+   * is only honoured in some queries is not a revocation.
+   */
+  const adminWebauthn = createAdminWebauthnService({
+    store: {
+      async listCredentials(userId: string) {
+        const rows = await db.select().from(adminWebauthnCredentials)
+          .where(and(eq(adminWebauthnCredentials.userId, userId), isNull(adminWebauthnCredentials.revokedAt)))
+          .orderBy(adminWebauthnCredentials.createdAt);
+        return rows as any;
+      },
+      async findCredential(userId: string, credentialId: string) {
+        const [row] = await db.select().from(adminWebauthnCredentials)
+          .where(and(
+            eq(adminWebauthnCredentials.userId, userId),
+            eq(adminWebauthnCredentials.credentialId, credentialId),
+            isNull(adminWebauthnCredentials.revokedAt),
+          ));
+        return (row as any) ?? null;
+      },
+      async insertCredential(input: any) {
+        const [row] = await db.insert(adminWebauthnCredentials).values({
+          userId: input.userId,
+          credentialId: input.credentialId,
+          publicKey: input.publicKey,
+          counter: input.counter,
+          deviceLabel: input.deviceLabel,
+          createdAt: input.createdAt,
+        }).returning({ id: adminWebauthnCredentials.id });
+        return row.id;
+      },
+      async touchCredential(id: number, counter: number, when: Date) {
+        await db.update(adminWebauthnCredentials)
+          .set({ counter, lastUsedAt: when })
+          .where(eq(adminWebauthnCredentials.id, id));
+      },
+      async revokeCredential(userId: string, id: number, when: Date) {
+        const done = await db.update(adminWebauthnCredentials)
+          .set({ revokedAt: when })
+          .where(and(
+            eq(adminWebauthnCredentials.id, id),
+            eq(adminWebauthnCredentials.userId, userId),
+            isNull(adminWebauthnCredentials.revokedAt),
+          ))
+          .returning({ id: adminWebauthnCredentials.id });
+        return done.length > 0;
+      },
+      async saveChallenge(input: any) {
+        /*
+         * Any earlier unconsumed challenge for this purpose is spent first. Two live
+         * challenges would mean a captured one stays valid while the admin retries.
+         */
+        await db.update(adminWebauthnChallenges)
+          .set({ consumedAt: new Date() })
+          .where(and(
+            eq(adminWebauthnChallenges.userId, input.userId),
+            eq(adminWebauthnChallenges.purpose, input.purpose),
+            isNull(adminWebauthnChallenges.consumedAt),
+          ));
+        await db.insert(adminWebauthnChallenges).values({
+          userId: input.userId,
+          purpose: input.purpose,
+          challenge: input.challenge,
+          expiresAt: input.expiresAt,
+        });
+      },
+      async takeChallenge(userId: string, purpose: string, when: Date) {
+        /*
+         * Consumed by a conditional UPDATE rather than read-then-write: a challenge that
+         * can be taken twice is not a replay defence, and two concurrent verifications
+         * must not both succeed.
+         */
+        const claimed = await db.update(adminWebauthnChallenges)
+          .set({ consumedAt: when })
+          .where(and(
+            eq(adminWebauthnChallenges.userId, userId),
+            eq(adminWebauthnChallenges.purpose, purpose),
+            isNull(adminWebauthnChallenges.consumedAt),
+            gt(adminWebauthnChallenges.expiresAt, when),
+          ))
+          .returning({ challenge: adminWebauthnChallenges.challenge });
+        return claimed[0]?.challenge ?? null;
+      },
+    },
+  });
+
+  /** Which second factor this administrator must present. One rule, three callers. */
+  const secondFactorFor = async (userId: string): Promise<"passkey" | "otp" | "enrolment_required"> =>
+    adminSecondFactorPolicy({
+      hasPasskey: await adminWebauthn.hasPasskey(userId),
+      enforcementOn: await getControlBool("admin_webauthn_required"),
+    });
+
+  const dualControl = (action: DualControlAction) =>
+    requireDualControl(action, {
+      store: dualControlStore,
+      actorOf: (req: any) => {
+        const id = getUserId(req);
+        return id ? { id, email: req.user?.email ?? undefined } : null;
+      },
+      /*
+       * How many OTHER administrators could approve this.
+       *
+       * `isAdmin` is the gate on `POST /api/admin/pending-actions/:id/approve`, so any
+       * other admin is an eligible approver — the approval endpoint separately refuses a
+       * self-approval, which is why the actor is excluded here.
+       *
+       * Suspended accounts do not count: an account that cannot sign in cannot approve
+       * anything, and counting it would leave the control looking enforced while being
+       * unsatisfiable.
+       */
+      /*
+       * Moved to ../adminApprovers so the query can actually be executed by a test.
+       * Inline here it was unreachable, and this predicate decides whether a
+       * money-moving admin action proceeds with no second pair of eyes — the one
+       * place where "it looks right" is not good enough.
+       */
+      countEligibleApprovers: (actorId: string) => countOtherActiveAdmins(actorId),
+      onSoleAdministrator: ({ actionKey, actorId, ip }) => {
+        /*
+         * The action went through without a second pair of eyes, because there is no
+         * second administrator. Recorded at CRITICAL severity — not because something
+         * went wrong, but because this is the one circumstance in which a
+         * balance adjustment has no witness, and that fact belongs in the audit trail
+         * rather than being inferred later from the absence of an approval row.
+         *
+         * It stops as soon as a second administrator is invited.
+         */
+        logSecurityEvent("admin_dual_control_sole_administrator", {
+          severity: "critical",
+          userId: actorId,
+          ipAddress: ip ?? null,
+          details:
+            `${actionKey} was performed without a second approver because no other active ` +
+            `administrator account exists. Invite a second administrator to restore dual ` +
+            `control — it re-applies automatically, including to super-admins.`,
+        }).catch(() => {});
+      },
+      onRefused: ({ actionKey, actorId, reason, ip }) => {
+        logSecurityEvent("admin_dual_control_refused", {
+          userId: actorId,
+          ipAddress: ip,
+          endpoint: actionKey,
+          details: `Dual-control execution refused (${reason}) for ${actionKey}`,
+        }).catch(() => {});
+      },
+    });
 
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
@@ -389,16 +1023,15 @@ export async function registerRoutes(
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
 
-      // If this is the super-admin account, always ensure DB flags are correct.
-      // This handles the case where the OIDC user logs in AFTER server startup,
-      // so ensureSuperAdmin() (which runs at boot) found no user record.
-      if (userId === SUPER_ADMIN_ID) {
+      // If this is the configured break-glass super-admin, ensure the DB flags
+      // match. Only reachable when ADMIN_USER_ID is explicitly set — see
+      // superAdmin.ts for why the hardcoded fallback was removed.
+      if (isBootstrapSuperAdmin(userId)) {
         await db
           .update(users)
           .set({ isAdmin: true, isSuperAdmin: true })
-          .where(eq(users.id, SUPER_ADMIN_ID));
+          .where(eq(users.id, userId));
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -427,16 +1060,41 @@ export async function registerRoutes(
         { res.status(401).json({ message: "Your account has been suspended. Please contact support." }); return; }
       }
       
-      const { passwordHash: _, transferPinHash: __, ...safeUser } = user as any;
+      const safeUser = toSafeUser(user as any);
+      // hasPin / pinReady come from toSafeUser so that every endpoint returning a
+      // user agrees with this one. They were re-derived here, which is how they
+      // came to exist on this response and nowhere else.
       const isLocked = user.isManuallyLocked || (!!user.accountLockedUntil && user.accountLockedUntil > new Date());
-      res.json({ ...safeUser, hasPin: !!user.transferPinHash, pinReady: !!user.transferPinHash && !user.forcesPinReset, isAccountLocked: isLocked });
+
+      /*
+       * Money-out restriction state, so the UI can explain itself BEFORE the
+       * customer fills in a transfer.
+       *
+       * Without this the only way to discover a PIN restriction or a cool-off hold
+       * is to complete a payment form and be refused at the end, which reads as a
+       * broken app rather than a security measure. `isAccountLocked` is kept because
+       * clients already branch on it.
+       */
+      const hold = evaluateTransferHold(
+        { transferHoldUntil: user.transferHoldUntil, transferHoldReason: user.transferHoldReason },
+      );
+
+      res.json({
+        ...safeUser,
+        isAccountLocked: isLocked,
+        // Same instant as accountLockedUntil, named for what it actually gates.
+        transfersRestrictedUntil: isLocked ? (user.accountLockedUntil ?? null) : null,
+        transferHold: hold.held
+          ? { until: hold.until, reason: hold.reason, message: hold.message }
+          : null,
+      });
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
     }
   });
 
-  // Replit OIDC callback/logout still needed
+  // OIDC callback/logout still needed
   // (setupAuth registers /api/login, /api/callback, /api/logout)
 
   // Helper to get or create wallet for logged in user
@@ -475,11 +1133,83 @@ export async function registerRoutes(
 
   // --- Transaction Routes ---
 
+  /**
+   * GET /api/transactions?limit=&beforeId=&beforeAt=
+   *
+   * The most recent page of the customer's ledger, newest first.
+   *
+   * ## What changed, and why the response shape did not
+   *
+   * This returned the ENTIRE lifetime ledger — no LIMIT of any kind — and the web client
+   * polled it every 8 seconds against a table with no index to serve it. It was the most
+   * expensive thing in the product.
+   *
+   * It still responds with a plain ARRAY. Wrapping the page in
+   * `{ items, nextCursor }` would have been tidier and would have broken both clients and
+   * the zod contract they parse against, so the cursor travels in headers instead:
+   *
+   *   X-Next-Cursor-Id / X-Next-Cursor-At   the keyset for the following page
+   *   X-Page-Limit                          what the server actually applied
+   *
+   * A client that knows nothing about paging gets the 50 most recent rows, which is more
+   * than any screen displays. A client that wants more reads the headers. Nothing had to
+   * change on either client for this to be correct — they just got faster.
+   *
+   * ## Keyset, not OFFSET
+   *
+   * OFFSET counts and discards every skipped row, so deep pages get progressively slower,
+   * and a row inserted mid-paging shifts the window so the customer sees a duplicate or
+   * misses an entry. For a ledger the second is the real objection.
+   */
   app.get(api.transactions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
-      const txs = await storage.getTransactions(wallet.id);
+
+      const requestedLimit = Number(req.query?.limit);
+      /*
+       * A cursor is only honoured when BOTH halves are present and valid. Half a cursor
+       * would silently page from an arbitrary point, which is worse than ignoring it —
+       * the customer would see a gap in their ledger and have no way to tell.
+       */
+      const beforeId = Number(req.query?.beforeId);
+      const beforeAtRaw = String(req.query?.beforeAt ?? "");
+      const beforeAt = beforeAtRaw ? new Date(beforeAtRaw) : null;
+      const before =
+        Number.isInteger(beforeId) &&
+        beforeId > 0 &&
+        beforeAt !== null &&
+        !Number.isNaN(beforeAt.getTime())
+          ? { createdAt: beforeAt, id: beforeId }
+          : undefined;
+
+      const txs = await storage.getTransactions(wallet.id, {
+        limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+        before,
+      });
+
+      /*
+       * A next cursor is offered only when the page came back FULL. A short page is the
+       * end of the ledger, and handing out a cursor there would invite a client to make
+       * one more round trip to learn nothing.
+       */
+      const appliedLimit = Math.min(
+        Math.max(Number.isFinite(requestedLimit) ? requestedLimit : TRANSACTION_PAGE_DEFAULT, 1),
+        TRANSACTION_PAGE_MAX,
+      );
+      const last = txs.length === appliedLimit ? txs[txs.length - 1] : undefined;
+      res.setHeader("X-Page-Limit", String(appliedLimit));
+      if (last?.createdAt) {
+        res.setHeader("X-Next-Cursor-Id", String(last.id));
+        res.setHeader("X-Next-Cursor-At", new Date(last.createdAt).toISOString());
+        // Cross-origin in production (Vercel → Railway), so the browser cannot read a
+        // response header unless it is explicitly exposed.
+        res.setHeader(
+          "Access-Control-Expose-Headers",
+          "X-Next-Cursor-Id, X-Next-Cursor-At, X-Page-Limit",
+        );
+      }
+
       res.json(txs);
     } catch (err: any) {
       console.error("[GET /api/transactions] Error:", err.message);
@@ -487,7 +1217,37 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.airtime.path, isAuthenticated, checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+
+  /**
+   * Map a thrown debit failure onto an HTTP response.
+   *
+   * The bill routes answered `err.message.startsWith("Insufficient") ? 400 : 500`,
+   * so once the daily-limit check moved inside the debit transaction a genuine
+   * limit rejection would have surfaced as an opaque 500. The transfer routes
+   * already translate LimitExceededError into the same shape the middleware
+   * returns; this gives every money-out route that behaviour from one place.
+   */
+  const respondToDebitFailure = (res: any, err: any, fallbackMessage: string): void => {
+    if (err instanceof LimitExceededError) {
+      res.status(400).json({
+        code: err.rejection.code,
+        limit: err.rejection.limit,
+        ...(err.rejection.remaining !== undefined ? { remaining: err.rejection.remaining } : {}),
+        message: err.rejection.message,
+      });
+      return;
+    }
+    if (typeof err?.message === "string" && err.message.startsWith("Insufficient")) {
+      res.status(400).json({ message: err.message });
+      return;
+    }
+    // An unclassified throw is an unanticipated failure. It was returning the raw
+    // message, which is how a Postgres or provider error reached the customer
+    // through the money routes.
+    internalError(res, err, fallbackMessage);
+  };
+
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -502,15 +1262,12 @@ export async function registerRoutes(
       const discountedAmount = koboToNumber(subKobo(toKobo(amount), airtimeCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, discountedAmount, input.phoneNumber, "airtime")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         discountedAmount,
         `Airtime top-up (${input.network}) for ${input.phoneNumber}`,
         "airtime",
+        { enforceLimitsForUserId: userId },
       );
       // ── Deliver via provider (9PSB VAS → Flutterwave fallback) with auto-refund ──
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -543,7 +1300,7 @@ export async function registerRoutes(
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
@@ -552,16 +1309,67 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process airtime" });
+      respondToDebitFailure(res, err, "Failed to process airtime");
     }
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  /**
+   * GET /api/data/plans?phone= — the bundles this number can actually buy.
+   *
+   * The catalogue used to be a constant inside the React page: five MTN bundles at
+   * prices that were stale, with locally-invented ids like "mtn-3" that meant
+   * nothing to 9PSB. The mobile app carried a different hardcoded list again. 9PSB
+   * has always exposed the real catalogue and the wrapper for it sat unused.
+   *
+   * Keyed by phone number because 9PSB infers the network from the MSISDN — which
+   * also means the plans returned are the plans that number can genuinely buy.
+   */
+  app.get("/api/data/plans", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const phone = String(req.query.phone ?? "").replace(/\D/g, "");
+    if (phone.length < 10) {
+      res.status(400).json({ available: false, reason: "Enter a valid phone number to see data plans.", plans: [] });
+      return;
+    }
+    const catalogue = await getDataPlanCatalogue(phone);
+    // 200 even when unavailable: "we could not load the catalogue" is a normal
+    // state for the client to render, not a request error.
+    res.json(catalogue);
+  });
+
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+    // Same catalogue lookup the handler makes for pricing, so the fraud engine
+    // scores the actual charge rather than a client-supplied figure that has had
+    // no bearing on the price since the pricing fix above. Read-only and cached
+    // (see dataPlans.ts), so resolving it twice costs nothing beyond the handler's
+    // own lookup a moment later.
+    const body = req.body ?? {};
+    if (typeof body.phoneNumber !== "string" || typeof body.planId !== "string") return NaN;
+    const resolved = await resolveDataPlan(body.phoneNumber, body.planId);
+    return "error" in resolved ? NaN : resolved.plan.price;
+  }), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.data.input.parse(req.body);
-      const amount = parseFloat(input.amount);
+
+      /*
+       * The PRICE comes from the provider's catalogue, not from the request.
+       *
+       * This was `parseFloat(input.amount)` — the plan and the amount were two
+       * independent client-supplied values with nothing tying them together, so a
+       * caller could select the 20GB bundle and name their own price. The only
+       * thing standing between that and a mispriced debit was whether 9PSB happened
+       * to reject the mismatch.
+       *
+       * `resolveDataPlan` also validates that the plan is offered for this number
+       * at all, which the old flow could not do: its plan ids were invented in the
+       * browser and would never have resolved at the provider.
+       */
+      const resolved = await resolveDataPlan(input.phoneNumber, input.planId);
+      if ("error" in resolved) {
+        res.status(422).json({ code: "DATA_PLAN_UNAVAILABLE", message: resolved.error });
+        return;
+      }
+      const amount = resolved.plan.price;
       // Data margin, same model as airtime. Defaults to 0% so behaviour is
       // unchanged until an admin sets bank_controls.data_commission_percent.
       const dataCommissionPct = await getControlNumber("data_commission_percent");
@@ -569,15 +1377,12 @@ export async function registerRoutes(
       const dataChargeAmount = koboToNumber(subKobo(toKobo(amount), dataCommissionKobo));
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical phone + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, dataChargeAmount, input.phoneNumber, "data")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         dataChargeAmount,
-        `Data bundle (${input.network} - ${input.planId}) for ${input.phoneNumber}`,
+        `Data bundle (${input.network} ${resolved.plan.size} · ${resolved.plan.validity}) for ${input.phoneNumber}`,
         "data",
+        { enforceLimitsForUserId: userId },
       );
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -608,7 +1413,7 @@ export async function registerRoutes(
         ).catch(() => {});
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `📶 Data Purchase of ${formatAmount(dataChargeAmount)} Successful`,
@@ -617,33 +1422,33 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process data purchase" });
+      respondToDebitFailure(res, err, "Failed to process data purchase");
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
-      const token = Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000) + "-" +
-                    Math.floor(1000 + Math.random() * 9000);
-
+      // NOTE: a randomly generated "token" used to be created here and returned to
+      // the customer whenever the provider did not supply one. That is a fabricated
+      // meter token — it looks exactly like a real one, gets written into the ledger
+      // description and emailed, and is rejected by the meter. A prepaid token can
+      // ONLY come from the provider's vend response.
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical meter + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.meterNumber, "electricity")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
-      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}${input.type === 'prepaid' ? `. Token: ${token}` : ''}`;
+      // The real token is only known after a successful vend, so it is appended to
+      // the ledger description afterwards rather than invented up front.
+      const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
       const elecConvFee = await computeUtilityConvenienceFee();
-      const elecTotal = parseFloat((amount + elecConvFee).toFixed(2));
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity");
+      // Integer kobo, like the airtime/data commission above it: `amount + fee`
+      // in floats then .toFixed(2) can land a kobo away from the two figures we
+      // record separately on the revenue row and the refund amount.
+      const elecTotal = koboToNumber(addKobo(toKobo(amount), toKobo(elecConvFee)));
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "electricity",
@@ -664,31 +1469,70 @@ export async function registerRoutes(
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      // Record the provider's real token on the ledger row once it exists.
+      if (delivery.token) {
+        await db.update(transactions)
+          .set({ note: `${desc}. Token: ${delivery.token}` })
+          .where(eq(transactions.id, transaction.id));
+      }
+      // Only claim success once the provider actually delivered. A pending vend is
+      // still in flight and must not be emailed as "Successful".
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json({ ...transaction, providerStatus, token: delivery.token || token });
+      // `token` is only ever the provider's. Absent when the vend is still pending.
+      res.status(201).json({ ...transaction, providerStatus, token: delivery.token ?? null });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process electricity payment" });
+      respondToDebitFailure(res, err, "Failed to process electricity payment");
     }
   });
 
   // --- Subscription Routes ---
 
-  // Fire-and-forget on boot — must be wrapped or a rejection here crashes the process
-  storage.processRecurringPayments().catch((err: any) =>
-    console.error("[RecurringPayments] Boot-time run failed:", err.message)
-  );
-  setInterval(() => {
-    storage.processRecurringPayments().catch((err: any) =>
-      console.error("[RecurringPayments] Interval run failed:", err.message)
-    );
-  }, 1000 * 60 * 60);
+  /*
+   * The recurring biller.
+   *
+   * The work itself is in subscriptions/engine.ts: it claims rows with FOR UPDATE
+   * SKIP LOCKED, so this interval firing on several instances at once is safe, and
+   * it records every attempt whether or not money moved.
+   *
+   * Runs every 15 minutes rather than hourly because the dunning ladder schedules
+   * retries at specific times and an hourly tick makes every one of those up to an
+   * hour late. A pass with nothing due is one indexed query.
+   */
+  (function startSubscriptionBiller() {
+    let running = false;
+
+    async function runBiller(trigger: string) {
+      if (running) {
+        console.warn(`[Subscriptions] ${trigger} skipped — previous pass still running`);
+        return;
+      }
+      running = true;
+      try {
+        const summary = await processSubscriptionQueue();
+        if (summary.claimed > 0) {
+          console.log(
+            `[Subscriptions] ${trigger}: ${summary.charged} charged (₦${summary.chargedAmount.toFixed(2)}), ` +
+              `${summary.insufficientFunds} unfunded → retry scheduled, ${summary.abandoned} suspended after dunning, ` +
+              `${summary.errors} errored`,
+          );
+        }
+      } catch (err: any) {
+        console.error(`[Subscriptions] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+
+    void runBiller("boot");
+    setInterval(() => void runBiller("scheduled"), 15 * 60 * 1000);
+    console.log("[Subscriptions] Biller started — checking every 15 minutes");
+  })();
 
   app.get(api.subscriptions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
@@ -702,7 +1546,17 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), async (req: any, res) => {
+  /*
+   * A subscription payment is a wallet debit that pays a merchant, so it belongs
+   * behind the same guards as the bill routes.
+   *
+   * It had none of them: no rate limit, no lockout check, no KYC/compliance limit
+   * and no fraud scoring — while still writing a `subscription` row that CONSUMED
+   * the daily allowance those other routes are measured against. It was both the
+   * least protected debit and the cheapest one to hammer, which is how the
+   * negative-amount hole in it went unnoticed.
+   */
+  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -720,13 +1574,45 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Invalid date format" }); return; }
       }
 
+      /*
+       * Belt and braces behind the schema.
+       *
+       * The contract in shared-routes.ts is shared with the clients and is the
+       * real guard, but this handler debits a wallet — it should not be one edit
+       * to a zod schema away from crediting one instead. A non-finite or
+       * non-positive amount can never be a subscription.
+       */
       const amountNum = parseFloat(input.amount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        { res.status(400).json({ message: "Invalid amount" }); return; }
+      }
+      if (amountNum > 1_000_000) {
+        { res.status(400).json({ message: "Maximum subscription amount is ₦1,000,000" }); return; }
+      }
 
-      // Compute next payment date before the transaction
-      const nextDate = new Date(nextPaymentDate);
-      if (input.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-      else if (input.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-      else if (input.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
+      /*
+       * Reject a frequency the biller cannot advance.
+       *
+       * The date arithmetic used to be duplicated here and in the cron as a chain
+       * of if/else with no final `else`, so an unrecognised frequency left the due
+       * date unchanged — and the cron then found the subscription permanently due
+       * and re-charged it on every pass. Both sites now call `advanceDueDate`,
+       * which throws on an unknown value, and this check turns that into a 400 at
+       * the only point where the customer can still fix it.
+       */
+      if (!isSupportedFrequency(input.frequency)) {
+        {
+          res.status(400).json({
+            code: "FREQUENCY_UNSUPPORTED",
+            message: `Choose one of: ${SUPPORTED_FREQUENCIES.join(", ")}`,
+          });
+          return;
+        }
+      }
+
+      // Same helper the biller uses, so the first cycle and every later one are
+      // spaced by identical arithmetic.
+      const nextDate = advanceDueDate(nextPaymentDate, input.frequency);
 
       // All three writes (create sub + debit wallet + advance date) in a single
       // atomic transaction. If the debit throws "Insufficient balance", the
@@ -749,27 +1635,66 @@ export async function registerRoutes(
           isActive: true,
         }]).returning();
         sub = newSub;
-        // Debit wallet
+        /*
+         * Debit with the sufficiency guard in the WHERE clause, like every other
+         * debit in the codebase (see storage.debitWallet).
+         *
+         * This was `.where(eq(wallets.id, wallet.id))` — the only debit UPDATE
+         * without it, relying entirely on the JS comparison above. That made the
+         * JS read the sole line of defence, which is what let a negative and a
+         * NaN amount through: both make `currentBalance < amountNum` false.
+         */
         const [subWallet] = await tx.update(wallets)
           .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
+          .where(and(
+            eq(wallets.id, wallet.id),
+            sql`${wallets.balance} >= ${amountNum.toFixed(2)}::numeric`,
+          ))
           .returning();
+        if (!subWallet) {
+          throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
+        }
         // Log the transaction
-        await tx.insert(transactions).values({
+        const [ledger] = await tx.insert(transactions).values({
           fromWalletId: wallet.id, toWalletId: null,
           amount: amountNum.toFixed(2), type: "subscription", status: "completed",
           note: `Paid ${input.name} subscription`,
           // Module 5B: running-balance snapshot for statement reconciliation.
           ...runningBalance(subWallet.balance, amountNum.toFixed(2), "DEBIT"),
+        }).returning();
+        /*
+         * Record the first cycle as a billing attempt, exactly as the biller does.
+         *
+         * Without this the attempt history would start at the second cycle, so a
+         * customer's first charge would be the one entry support could not explain.
+         * It also claims the cycle key: if the biller somehow found this
+         * subscription due for the same cycle, the unique index would stop it
+         * charging again.
+         */
+        await tx.insert(subscriptionBillingAttempts).values({
+          subscriptionId: newSub.id,
+          walletId: wallet.id,
+          cycleKey: cycleKeyFor(nextPaymentDate),
+          attemptNumber: 1,
+          outcome: "CHARGED",
+          amount: amountNum.toFixed(2),
+          balanceAtAttempt: currentWallet?.balance ?? null,
+          transactionId: ledger.id,
+          detail: "First cycle charged at sign-up",
         });
         // Advance next payment date
-        await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, newSub.id));
+        await tx.update(subscriptions).set({
+          nextPaymentDate: nextDate,
+          status: "ACTIVE",
+          lastChargedAt: new Date(),
+          currentCycleKey: cycleKeyFor(nextDate),
+          updatedAt: new Date(),
+        }).where(eq(subscriptions.id, newSub.id));
       });
 
       res.status(201).json(sub);
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to create subscription" });
+      respondToDebitFailure(res, err, "Failed to create subscription");
     }
   });
 
@@ -784,10 +1709,84 @@ export async function registerRoutes(
     res.status(200).send();
   });
 
-  // --- Admin Routes ---
-  const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
+  /**
+   * GET /api/subscriptions/:id/attempts — every billing attempt for one subscription.
+   *
+   * A customer whose subscription lapsed has, until now, had no way to see why. The
+   * ledger only records charges that succeeded, so "nothing happened" and "we tried
+   * four times and your balance was short each time" looked identical.
+   */
+  app.get("/api/subscriptions/:id/attempts", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const id = parseInt(String(req.params.id), 10);
+    if (!Number.isInteger(id)) { res.status(400).json({ message: "Invalid subscription id" }); return; }
+    try {
+      const userId = getUserId(req);
+      const wallet = await storage.getWallet(userId);
+      if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
+      // Ownership check before disclosing any attempt history (IDOR).
+      const [owned] = await db
+        .select({ id: subscriptions.id })
+        .from(subscriptions)
+        .where(and(eq(subscriptions.id, id), eq(subscriptions.walletId, wallet.id)));
+      if (!owned) { res.status(404).json({ message: "Subscription not found" }); return; }
 
-  const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+      const attempts = await billingHistory(id);
+      res.json(
+        attempts.map((a) => ({
+          cycle: a.cycleKey,
+          attempt: a.attemptNumber,
+          outcome: a.outcome,
+          amount: a.amount,
+          at: a.createdAt,
+        })),
+      );
+    } catch (err: any) {
+      internalError(res, err, "Failed to load billing history");
+    }
+  });
+
+  /**
+   * POST /api/subscriptions/:id/resume — restart a subscription suspended by dunning.
+   *
+   * No debit happens here. The next biller pass charges it, from a fresh cycle:
+   * taking money the instant someone presses resume, for a period they did not
+   * have the service, is how a recovery turns into a dispute.
+   */
+  app.post("/api/subscriptions/:id/resume", isAuthenticated, checkSuspension, requireNoLockout, async (req: any, res) => {
+    const id = parseInt(String(req.params.id), 10);
+    if (!Number.isInteger(id)) { res.status(400).json({ message: "Invalid subscription id" }); return; }
+    try {
+      const userId = getUserId(req);
+      const wallet = await storage.getWallet(userId);
+      if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
+      const resumed = await resumeSubscription(id, wallet.id);
+      if (!resumed) {
+        res.status(409).json({
+          code: "NOT_SUSPENDED",
+          message: "This subscription is not suspended, so there is nothing to resume.",
+        });
+        return;
+      }
+      res.json(resumed);
+    } catch (err: any) {
+      internalError(res, err, "Failed to resume subscription");
+    }
+  });
+
+  // --- Admin Routes ---
+  const SUPER_ADMIN_ID = bootstrapSuperAdminId();
+
+  /*
+   * The admin idle timeout is NOT here.
+   *
+   * A `const ADMIN_SESSION_TIMEOUT_MS = 30 * 60 * 1000` used to sit on this line, left
+   * behind when the timeout moved into the signed cookie. It was referenced by nothing
+   * and stated a number that was no longer true, which is the worst combination: anyone
+   * reading it would have believed the console idles out after thirty minutes.
+   *
+   * The real value is `ADMIN_IDLE_TIMEOUT_MS` in admin-session.ts, enforced inside the
+   * signature so the client cannot extend it.
+   */
 
   // ══ Admin Audit Logger ══════════════════════════════════════════════════════
   // Call this inside every admin route handler to create an immutable log entry.
@@ -801,11 +1800,7 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const user = userId ? await storage.getUserById(userId) : null;
-      const role = user?.isSuperAdmin ? "SUPER_ADMIN"
-        : user?.isFinanceAdmin ? "FINANCE"
-        : user?.isSupportAdmin ? "SUPPORT"
-        : user?.isCardAdmin ? "CARD"
-        : user?.isAdmin ? "ADMIN" : "UNKNOWN";
+      const role = adminRoleOf(user);
       await db.insert(adminAuditLogs).values({
         adminId: userId || "unknown",
         adminEmail: user?.email || "unknown",
@@ -823,101 +1818,362 @@ export async function registerRoutes(
     }
   }
 
+  /**
+   * The admin boundary. Requires BOTH cookies, naming the same person.
+   *
+   * ## What changed and why
+   *
+   * This used to read admin two-factor state off the SAME session as the customer's
+   * — one `connect.sid` at path `/`, carrying `userId` alongside `adminOtpVerified`
+   * and `adminLastActivity`. Admin capability therefore travelled with every
+   * consumer request on the platform, and "an administrator is signed in" was a
+   * field on the same object as "a customer is signed in".
+   *
+   * The capability now lives in `pulse_admin_session`, scoped to `Path=/api/admin`,
+   * so the browser does not attach it to any consumer route. Identity still comes
+   * from the user session. Both are required, and they must agree:
+   *
+   *   - stealing the consumer session alone gives no admin access;
+   *   - the admin cookie alone gives none either;
+   *   - a consumer logout destroys the user session, so admin access dies with it;
+   *   - and a consumer endpoint never sees the admin credential at all.
+   *
+   * ## Two other holes closed here
+   *
+   * **Super-admins skipped two-factor entirely.** There was an early
+   * `if (adminUser.isSuperAdmin) return next();` above the OTP check, so a
+   * super-admin who signed in at the ordinary CUSTOMER login form had full
+   * `/api/admin/*` access without ever visiting the admin console. The most
+   * privileged accounts on the platform were the only ones exempt from its second
+   * factor. They now need the admin session like everyone else.
+   *
+   * **A non-admin was told the route was an admin route.** The reply was
+   * `403 {"message":"Admin access required."}`, which confirms both that the
+   * endpoint exists and what it is for. It is now the same `404` an unknown path
+   * returns, so probing tells an attacker nothing. `security.ts` has carried a
+   * docblock arguing for exactly this since the honeypot guard was written; that
+   * guard was never mounted.
+   */
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
+    /*
+     * One reply for every refusal: the same 404 an unknown endpoint gets.
+     *
+     * Distinguishing "not logged in" from "not an admin" from "2FA required" told an
+     * unauthenticated prober the shape of the admin surface. The console knows which
+     * of those applies because it also calls /api/admin/session, which answers
+     * honestly to a caller who has already proven they are an admin.
+     */
+    const deny = () => res.status(404).json({ message: "Not found" });
 
-    // DB lookup — single source of truth for admin/super-admin status
+    const userId = getUserId(req);
+    if (!userId) return deny();
+
+    // DB lookup — single source of truth for admin/super-admin status.
     let adminUser: any = null;
     try {
       const rows = await db.select().from(users).where(eq(users.id, userId));
       adminUser = rows[0] ?? null;
     } catch (_) {}
-    if (!adminUser) return res.status(401).json({ message: "Unauthorized" });
+    if (!adminUser) return deny();
     if (!adminUser.isAdmin && !adminUser.isSuperAdmin) {
-      return res.status(403).json({ message: "Admin access required." });
+      logSecurityEvent("admin_forbidden", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        severity: "high",
+        details: "Non-admin account attempted an admin route",
+      }).catch(() => {});
+      return deny();
     }
 
-    // Super-admins are fully trusted — no OTP required
-    if (adminUser.isSuperAdmin) {
-      (req.session as any).adminLastActivity = Date.now();
+    /*
+     * The admin session cookie is the second factor, for everyone.
+     *
+     * `adminOtpVerifiedAt` in the database, the in-memory `adminVerifiedMap` and the
+     * session flag were three parallel sources of the same truth, any one of which
+     * sufficed — so the strictest of them was decorative. The cookie replaces all
+     * three: it is minted only by /api/admin/otp/verify, it carries its own signed
+     * expiry and idle stamp, and it cannot be reached from a consumer route.
+     */
+    /*
+     * `readAdminSessionForRequest`, not `readAdminSession`: the cookie is bound to the
+     * address and browser that completed two-factor, and that comparison belongs here
+     * rather than in each of the six places this cookie is read.
+     */
+    const sessionResult = readAdminSessionForRequest(req);
+    const claim = sessionResult.ok ? sessionResult.claim : null;
+    if (!claim || claim.userId !== userId) {
+      const rejection = sessionResult.ok ? "wrong_user" : sessionResult.reason;
+      logSecurityEvent("admin_suspicious", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        severity: rejection === "ip_changed" || rejection === "user_agent_changed" ? "high" : "medium",
+        details: claim
+          ? `Admin session cookie names ${claim.userId} but the session belongs to ${userId}`
+          : rejection === "ip_changed"
+            ? "Admin session terminated: the client address changed mid-session"
+            : rejection === "user_agent_changed"
+              ? "Admin session terminated: the browser changed mid-session"
+              : "Admin route reached without a valid admin session — two-factor not completed, expired, or idle",
+      }).catch(() => {});
+      /*
+       * Clear the cookie on a binding change.
+       *
+       * The credential is now known to be presented from somewhere other than where it
+       * was issued. Leaving it in the browser would let the console keep retrying with a
+       * cookie that can never work again, and if it HAS been exfiltrated the copy in the
+       * legitimate browser is not the one we care about — re-authenticating mints a new
+       * one and the old value stops matching anything.
+       */
+      if (rejection === "ip_changed" || rejection === "user_agent_changed") {
+        clearAdminSessionCookie(res);
+      }
+      // A code the console can act on, but no confirmation that this is an admin
+      // route: the caller has already proven they hold an admin ACCOUNT to get here.
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
+
+    /*
+     * The address changed and the session was honoured anyway.
+     *
+     * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
+     * reassigns a mobile administrator's public address every few minutes, and terminating
+     * on that signed the real operator out mid-task in a loop.
+     *
+     * It is still recorded, because "which addresses has this session been used from" is
+     * the question an investigation actually asks. What changed is the volume and the
+     * severity: once per address rather than once per request, and at "low" unless the
+     * address moved to another network. Recording it at HIGH on every request emailed the
+     * operator hundreds of times about their own session, which exhausted the alerting
+     * quota and made the channel worthless.
+     */
+    if (sessionResult.ipDrift) {
+      /*
+       * `req.ip` — the same value the binding check compared — not `getClientIp(req)`.
+       *
+       * `getClientIp` returns the LEFT-MOST `X-Forwarded-For` entry, which is whatever
+       * the caller chose to send: the proxy appends, it does not replace. So the address
+       * this event reported was attacker-nameable, while the address the session was
+       * actually judged against was `req.ip`, derived by Express through the trusted proxy
+       * depth. An investigation would have been reading a field the suspect could set.
+       */
+      const observedIp = req.ip ?? "unknown";
+      const issuedIp = sessionResult.claim.ip;
+
+      /*
+       * Record once per (session, address), not once per request.
+       *
+       * An administrator clicking through the console makes dozens of API calls from the
+       * same rotated address, and each one wrote an identical row. That buried the signal
+       * the event exists for — the SET of addresses a session has been used from — under
+       * hundreds of duplicates, and grew the table for no information gain. One row per
+       * new address preserves exactly the useful part.
+       */
+      if (shouldRecordAdminIpDrift(userId, sessionResult.claim.verifiedAt, observedIp)) {
+        /*
+         * Severity depends on whether this looks like carrier rotation or a move to
+         * another network. See `sameAdminNetwork` — rotation inside the operator's own
+         * allocation is routine and recorded quietly; anything else is the case strict
+         * mode used to block, and is alerted.
+         */
+        const routine = sameAdminNetwork(issuedIp, observedIp);
+        logSecurityEvent("admin_session_ip_drift", {
+          userId,
+          severity: routine ? "low" : "high",
+          ipAddress: observedIp,
+          endpoint: req.path,
+          details: routine
+            ? `Admin session presented from ${observedIp}, a different address on the same ` +
+              `network as the one it was issued to (${issuedIp}) — consistent with carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`
+            : `Admin session presented from ${observedIp}, which is on a DIFFERENT network ` +
+              `from the address it was issued to (${issuedIp}). Not explained by carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict — set it ` +
+              `to "strict" to terminate on this instead of recording it.`,
+        }).catch(() => {});
+      }
+    }
+
+    // Real activity, so the idle window moves. A status poll must not do this — see
+    // the comment on GET /api/admin/session.
+    touchAdminSessionCookie(res, claim);
+    next();
+  };
+
+  /*
+   * ── One role gate, five roles ────────────────────────────────────────────────
+   *
+   * This was four near-identical 25-line middleware bodies. Duplication in an
+   * authorisation gate is not a tidiness problem: it is the shape of a fix that
+   * lands in three copies and not the fourth. Everything that must hold for EVERY
+   * role check — the admin session, the IP/User-Agent binding, the refusal record,
+   * the 404 rather than a 403 — now exists in exactly one place.
+   *
+   * Two deliberate tightenings live in here:
+   *
+   *  1. `allowBootstrap` is set on the super-admin gate ONLY. The ADMIN_USER_ID
+   *     identity exists to recover an installation where no super-admin flag was
+   *     ever written to the database. That is not a reason for it to also satisfy
+   *     the finance, compliance, support and card checks, which is what it did.
+   *     Every use of it is now recorded, because a credential that lives in an
+   *     environment variable and outranks the database must not be the one that
+   *     leaves no trace.
+   *
+   *  2. The support and card predicates no longer accept a bare `isAdmin`. A role
+   *     that every admin already holds distinguishes nobody, and the requirement is
+   *     explicit that support staff must not reach raw account details or
+   *     money-moving endpoints. Consequence, stated plainly: staff who today hold
+   *     only `isAdmin` lose the support and card consoles until a super-admin grants
+   *     them the specific role via PATCH /api/admin/users/:userId/rbac. Super-admins
+   *     are unaffected.
+   */
+  const requireAdminRole = (
+    roleLabel: string,
+    hasRole: (user: any) => boolean,
+    options: { allowBootstrap?: boolean } = {},
+  ) => async (req: any, res: any, next: any) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(404).json({ message: "Not found" });
+    /*
+     * The admin session is checked here too, and BEFORE the bootstrap identity is
+     * considered: 24 routes mount a role middleware without isAdminMiddleware in
+     * front of it, so for those this is the only place two-factor is enforced.
+     */
+    const roleClaim = readAdminSessionForRequest(req).claim;
+    if (!roleClaim || roleClaim.userId !== userId) {
+      return res.status(401).json({
+        code: "ADMIN_2FA_REQUIRED",
+        message: "Sign in through the admin console to continue.",
+      });
+    }
+    if (options.allowBootstrap && isBootstrapSuperAdmin(userId)) {
+      logSecurityEvent("admin_bootstrap_role_use", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Bootstrap ADMIN_USER_ID identity satisfied ${roleLabel} without a database role`,
+      }).catch(() => {});
       return next();
     }
+    const userRecord = await storage.getUserById(userId);
+    if (hasRole(userRecord)) return next();
+    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: `Insufficient role: ${roleLabel} required` });
+    return res.status(404).json({ message: "Not found" });
+  };
 
-    // Regular admins: 3-layer OTP verification
-    // 1. DB adminOtpVerifiedAt (survives restarts)
-    // 2. In-memory map (survives session drops within same process)
-    // 3. Session flag (legacy/backward-compat)
-    const dbVerifiedAt: Date | null = (adminUser as any).adminOtpVerifiedAt ?? null;
-    const dbVerified = dbVerifiedAt
-      ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
-      : false;
-    const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
-    const mapVerified = Date.now() < mapExpiry;
-    const sessionVerified = !!(req.session as any).adminOtpVerified;
+  // Super Admin: the database flag, or the bootstrap environment identity.
+  const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin, { allowBootstrap: true });
+  // Finance Admin: revenue, balance adjustments, settlement and reconciliation.
+  const isFinanceAdminMiddleware = requireAdminRole("Finance Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin));
+  // Compliance Admin: KYC/AML review, sanctions, fraud alerts, STR export.
+  const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
+  // Support Admin: tickets and chat. No raw PII, no money movement.
+  const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
+  // Card Admin: card issuing, freezing, disputes and card reconciliation.
+  const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
 
-    if (!dbVerified && !mapVerified && !sessionVerified) {
-      return res.status(401).json({ message: "2FA verification required. Please log in via the admin console.", code: "ADMIN_2FA_REQUIRED" });
+  /*
+   * Provider configuration diagnostics — admin only now.
+   *
+   * These three were unauthenticated. Between them they told any anonymous caller
+   * which integrations were live, which were credentialed but failing, and which
+   * were not credentialed at all — and via `authMessage` they returned the
+   * provider's own error text verbatim, the one place a third party's message
+   * reached a client unscrubbed. /api/diag/kyc-provider went further and reported
+   * the presence of each individual 9PSB environment variable.
+   *
+   * They are also outbound-request amplifiers: every hit makes PulsePay
+   * authenticate against 9PSB or Allawee, so an anonymous caller could burn our
+   * provider quota and rate limits at will.
+   *
+   * The webhook ping endpoints had their `configured` flag removed for exactly
+   * this reason; this family had not been given the same treatment. Their own
+   * comment called them TEMPORARY. /api/diag/readiness stays public on purpose:
+   * booleans only, and it deliberately excludes every security-sensitive switch.
+   *
+   * Registered here rather than beside the health checks because the admin
+   * middleware is a `const` declared further down — referencing it earlier is a
+   * temporal-dead-zone error at registration time.
+   */
+  app.get("/api/diag/allawee", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const configured = allawee.allaweeEnabled;
+    const auth = configured
+      ? await allawee.testConnection()
+      : { ok: false, message: "not configured" };
+    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
+  });
+
+  app.get("/api/diag/psb", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const waasConfigured = psbWaas.psbWaasEnabled;
+    const vasConfigured = psbVas.psbVasEnabled;
+    const [waasAuth, vasAuth] = await Promise.all([
+      waasConfigured ? psbWaas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+      vasConfigured ? psbVas.testConnection() : Promise.resolve({ ok: false, message: "not configured" }),
+    ]);
+    res.json({
+      waasConfigured,
+      waasAuthOk: waasAuth.ok,
+      waasAuthMessage: waasAuth.message,
+      vasConfigured,
+      vasAuthOk: vasAuth.ok,
+      vasAuthMessage: vasAuth.message,
+      // VAS keys can authenticate while no debit account is set, in which case
+      // every airtime/data/electricity/cable vend throws. Reported as a boolean
+      // only — never expose the account number itself, admin or not.
+      vasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
+      // A boolean alone would report a whitespace-padded or non-numeric account as
+      // "configured" and then fail at vend time with an opaque provider error.
+      // Describes the problem without ever echoing the account number.
+      ...(psbVas.psbVasDebitAccountIssue ? { vasDebitAccountIssue: psbVas.psbVasDebitAccountIssue } : {}),
+      billsReady:
+        vasConfigured && vasAuth.ok && psbVas.psbVasDebitAccountConfigured &&
+        !psbVas.psbVasDebitAccountIssue,
+      ...(psbVas.psbVasDebitAccountConfigured ? {} : {
+        vasDebitAccountHint:
+          "Set PSB_VAS_DEBIT_ACCOUNT (falls back to PSB_WAAS_DEBIT_ACCOUNT). " +
+          "Without it airtime, data, electricity and cable all fail at vend time.",
+      }),
+    });
+  });
+
+  /**
+   * GET /api/diag/kyc-provider - Check KYC provider (9PSB) configuration status.
+   * Returns boolean presence of each required environment variable.
+   * Useful for diagnosing why BVN verification is not responding.
+   */
+  app.get("/api/diag/kyc-provider", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const envVars = {
+      PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
+      PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
+      PSB_WAAS_CLIENT_ID:     !!process.env.PSB_WAAS_CLIENT_ID,
+      PSB_WAAS_CLIENT_SECRET: !!process.env.PSB_WAAS_CLIENT_SECRET,
+      PSB_BASE_URL:           !!process.env.PSB_BASE_URL,
+    };
+    const configured = psbWaas.psbWaasEnabled;
+
+    // Attempt an auth check if configured, to report whether credentials are valid
+    let authStatus: { ok: boolean; message: string } | undefined;
+    if (configured) {
+      try {
+        authStatus = await psbWaas.testConnection();
+      } catch (e: any) {
+        authStatus = { ok: false, message: e.message };
+      }
     }
 
-    // Session timeout: 30 min of inactivity
-    const lastActivity = (req.session as any).adminLastActivity as number | undefined;
-    if (lastActivity && Date.now() - lastActivity > ADMIN_SESSION_TIMEOUT_MS) {
-      (req.session as any).adminOtpVerified = false;
-      delete (req.session as any).adminLastActivity;
-      return res.status(401).json({ message: "Admin session expired. Please log in again.", code: "ADMIN_SESSION_EXPIRED" });
-    }
-    (req.session as any).adminLastActivity = Date.now();
+    res.json({
+      psb: {
+        configured,
+        envVars,
+        ...(authStatus ? { authOk: authStatus.ok, authMessage: authStatus.message } : {}),
+      },
+    });
+  });
 
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isAdmin) return res.status(403).json({ message: "Forbidden" });
-    next();
-  };
-
-  const isSuperAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (!userRecord?.isSuperAdmin) {
-      logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Non-super-admin attempted super-admin route" });
-      return res.status(403).json({ message: "You do not have permission to access this section." });
-    }
-    next();
-  };
-
-  // Finance Admin: super-admin OR isFinanceAdmin — allowed on revenue, balance-adjustment, reconciliation routes
-  const isFinanceAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isFinanceAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Finance Admin required" });
-    return res.status(403).json({ message: "Finance Admin access required for this action." });
-  };
-
-  // Support Admin: super-admin OR isAdmin OR isSupportAdmin — allowed on support/chat routes
-  const isSupportAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isSupportAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Support Admin required" });
-    return res.status(403).json({ message: "Support Admin access required for this action." });
-  };
-
-  // Card Admin: super-admin OR isAdmin OR isCardAdmin — allowed on card management + card support routes
-  const isCardAdminMiddleware = async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-    if (userId === SUPER_ADMIN_ID) return next();
-    const userRecord = await storage.getUserById(userId);
-    if (userRecord?.isSuperAdmin || userRecord?.isAdmin || userRecord?.isCardAdmin) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: "Insufficient role: Card Admin required" });
-    return res.status(403).json({ message: "Card Admin access required for this action." });
-  };
 
   // ── Admin Session Lock ───────────────────────────────────────────────────────
   // Verify admin password to unlock an idle session (no session change — just confirms identity)
@@ -943,13 +2199,61 @@ export async function registerRoutes(
     }
   });
 
+  /*
+   * Unified support cases — the ticket/case system that replaced four separate
+   * support surfaces (public form, live chat, landing-page inbox, disputes).
+   * Registered as one unit so the whole support API has a single home, and placed
+   * after the middleware and audit helpers it depends on.
+   */
+  registerSupportRoutes(app, {
+    isAuthenticated,
+    isAdminMiddleware,
+    checkSuspension,
+    getUserId,
+    auditLog,
+  });
+
+  /*
+   * Inbound email → the SAME support cases.
+   *
+   * Registered next to the support routes because it is another way into the same
+   * ticket system, not a system of its own. It is unauthenticated by necessity (a
+   * provider cannot hold a session) and therefore signature-verified, fails closed,
+   * and is idempotent on the provider's event id.
+   */
+  registerInboundEmailRoutes(app);
+
+  // Which courier is carrying email, and can it receive? Logged at boot next to the
+  // money webhooks so a misconfiguration is visible without hitting an endpoint.
+  logEmailProviderStatus();
+  logInboundWebhookStatus();
+  /*
+   * Which provider serves which capability, resolved from configuration.
+   *
+   * Logged next to the webhook and email couriers for the same reason: provider
+   * routing is now a deployment decision, so the only way to audit it without
+   * reading environment variables by hand is to have the process state its own
+   * resolved chains at boot.
+   */
+  logCapabilityRouting();
+
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
   app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { email, role } = req.body;
       if (!email || !role) { res.status(400).json({ message: "Email and role are required" }); return; }
-      if (!["admin", "super_admin", "finance_admin", "support_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
+      /*
+       * "card_admin" was missing here. The admin panel's own invite dropdown
+       * (Admin.tsx) has offered "Card Admin" as a choice since it was added,
+       * and `accept-invite` below already knows how to grant it
+       * (`isCardAdminRole`) — but this was the only place a card_admin invite
+       * could be CREATED, and it rejected the role outright. Any admin who
+       * selected "Card Admin" in the panel got a 400 "Invalid role" and no
+       * way to onboard a card-support teammate through the invite flow at
+       * all.
+       */
+      if (!["admin", "super_admin", "finance_admin", "support_admin", "card_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
@@ -967,21 +2271,21 @@ export async function registerRoutes(
       const inviteLink = `${proto}://${host}/admin/accept-invite?token=${token}`;
       sendEmail({ to: normalizedEmail, subject: "You've been invited to PulsePay Admin Console", html: adminInviteEmailHtml({ inviterName, email: normalizedEmail, role, inviteLink, expiresIn: "48 hours" }) }).catch(() => {});
       res.json({ message: "Invitation sent", inviteLink });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to send invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to send invitation"); }
   });
 
   app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
     try {
       const invites = await db.select().from(adminInvites).orderBy(desc(adminInvites.createdAt)).limit(100);
       res.json(invites);
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to load invitations" }); }
+    } catch (e: any) { internalError(res, e, "Failed to load invitations"); }
   });
 
   app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, parseInt(req.params.id)));
       res.json({ message: "Invitation revoked" });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to revoke invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to revoke invitation"); }
   });
 
   // Public: verify invite token
@@ -991,7 +2295,7 @@ export async function registerRoutes(
       if (!invite) { res.status(404).json({ message: "This invitation link is invalid or has expired." }); return; }
       if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
       res.json({ valid: true, email: invite.email, role: invite.role });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to verify invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to verify invitation"); }
   });
 
   // Public: accept invite — create/upgrade user with admin role
@@ -1004,9 +2308,34 @@ export async function registerRoutes(
       if (password.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
       const cleanFirst = String(firstName).trim();
       const cleanLast = String(lastName).trim();
-      const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, token), gt(adminInvites.expiresAt, new Date())));
-      if (!invite) { res.status(404).json({ message: "Invalid or expired invitation link." }); return; }
-      if (invite.usedAt) { res.status(410).json({ message: "This invitation has already been used." }); return; }
+      /*
+       * Claim the invitation atomically.
+       *
+       * This was `SELECT ... if (invite.usedAt) 410` and then, twenty lines and a
+       * bcrypt hash later, `UPDATE ... SET used_at = now()`. bcrypt at cost 12
+       * takes roughly a third of a second, so two accepts posted together both saw
+       * `used_at IS NULL` and both ran to completion — the second one overwriting
+       * the first's password on the admin account the token had just created. One
+       * leaked link, two people with admin credentials, and only the second one
+       * knowing it.
+       *
+       * The UPDATE ... RETURNING is the claim: exactly one caller can win it.
+       */
+      const claimed = await db.execute(sql`
+        UPDATE admin_invites
+           SET used_at = now()
+         WHERE token = ${token}
+           AND used_at IS NULL
+           AND expires_at > now()
+        RETURNING id, email, role
+      `);
+      const invite = claimed.rows[0] as { id: number; email: string; role: string } | undefined;
+      if (!invite) {
+        // Unknown, expired or already claimed — all answered the same way, so the
+        // response cannot be used to probe which tokens exist.
+        res.status(410).json({ message: "This invitation link is invalid, expired or has already been used." });
+        return;
+      }
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
@@ -1021,15 +2350,51 @@ export async function registerRoutes(
       };
       const [existingUser] = await db.select().from(users).where(eq(users.email, invite.email));
       if (existingUser) {
-        await db.update(users).set({ passwordHash, ...roleFlags, firstName: cleanFirst, lastName: cleanLast }).where(eq(users.id, existingUser.id));
-      } else {
-        const newUserId = `admin_${randomBytes(8).toString("hex")}`;
-        await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
-        await storage.createWallet(newUserId);
+        /*
+         * Grant the role. Do NOT replace the password of an account that has one.
+         *
+         * This wrote `{ passwordHash, ...roleFlags, firstName, lastName }`
+         * unconditionally, which made an invitation a password-reset primitive: a
+         * leaked or intercepted invite link addressed to an existing customer
+         * handed the holder that customer's account — new password of their
+         * choosing, name of their choosing, and admin on top — while the real owner
+         * simply found their password no longer worked.
+         *
+         * An account that has no password yet (invited before ever signing in, or
+         * created through the identity provider) still needs one set, or the invite
+         * would leave them unable to log in at all.
+         */
+        const needsPassword = !existingUser.passwordHash;
+        await db
+          .update(users)
+          .set({
+            ...roleFlags,
+            ...(needsPassword ? { passwordHash, firstName: cleanFirst, lastName: cleanLast } : {}),
+          })
+          .where(eq(users.id, existingUser.id));
+
+        logSecurityEvent("admin_privilege_bootstrapped", {
+          userId: existingUser.id,
+          ipAddress: getClientIp(req),
+          severity: "high",
+          endpoint: "/api/admin/invites/accept",
+          details: `Existing account granted role ${invite.role} by invitation${needsPassword ? " (password set — account had none)" : " (existing password kept)"}`,
+        }).catch(() => {});
+
+        res.json({
+          message: needsPassword
+            ? "Account activated. You can now log in to the admin console."
+            : "Admin access granted. Sign in with your existing PulsePay password.",
+          passwordUnchanged: !needsPassword,
+        });
+        return;
       }
-      await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, invite.id));
+
+      const newUserId = `admin_${randomBytes(8).toString("hex")}`;
+      await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
+      await storage.createWallet(newUserId);
       res.json({ message: "Account activated. You can now log in to the admin console." });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to accept invitation" }); }
+    } catch (e: any) { internalError(res, e, "Failed to accept invitation"); }
   });
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
@@ -1073,33 +2438,42 @@ export async function registerRoutes(
     res.json(stats);
   });
 
+  /*
+   * REMOVED 2026-08-12 — the last of the pre-consolidation support endpoints.
+   *
+   *   GET   /api/admin/support               (support_messages)
+   *   PATCH /api/admin/support/:id/status    (support_messages)
+   *   POST  /api/support                     (support_messages)
+   *   POST  /api/support/public-ticket       (legacy public tickets)
+   *   POST  /api/support/:messageId/transfer (support_messages)
+   *
+   * The unified case system replaced these, and its migration already carried the
+   * historical rows into support_tickets, so removing the write paths loses
+   * nothing. Leaving them was the hazard: they were live, they wrote tables the
+   * support queue does not read, and the public contact form was still posting to
+   * one of them — so a complaint sent from the marketing site landed somewhere
+   * nobody looks. The Admin panel had already moved its support tab to
+   * SupportCenter and only fetched the old queue in order to discard it.
+   *
+   * Public enquiries now go to POST /api/support/contact (src/support/routes.ts),
+   * which creates a real case with a reference the sender can quote.
+   */
   app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    /*
+     * Masked here, not in the browser.
+     *
+     * This is the bulk-exposure case: one request returns every customer's phone number,
+     * so an agent opening the Users tab was handed the entire contact database. Masking in
+     * the React component would not have changed that — the values still crossed the
+     * network and sat in the browser's network log.
+     */
     const allUsers = await storage.getAllUsers();
-    res.json(allUsers);
+    res.json(allUsers.map(maskAdminUser));
   });
 
   app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
-  });
-
-  app.get("/api/admin/support", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    const msgs = await storage.getAllSupportMessages();
-    res.json(msgs);
-  });
-
-  app.patch("/api/admin/support/:id/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
-    try {
-      const id = parseInt(req.params.id);
-      const { status } = req.body;
-      if (!["open", "resolved"].includes(status)) {
-        { res.status(400).json({ message: "Invalid status" }); return; }
-      }
-      const msg = await storage.updateSupportMessageStatus(id, status);
-      res.json(msg);
-    } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update status" });
-    }
   });
 
   app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -1129,27 +2503,26 @@ export async function registerRoutes(
       res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
     } catch (err: any) {
       console.error("Error updating admin role:", err);
-      res.status(500).json({ message: err.message || "Failed to update role" });
+      internalError(res, err, "Failed to update role");
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
       const amount = parseFloat(input.amount);
 
       const wallet = await getOrCreateWallet(userId);
-      // Duplicate guard: block identical smartcard + amount within 120 s
-      if (await checkDuplicateUtilityTx(wallet.id, amount, input.smartcardNumber, "cable")) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
       const cableConvFee = await computeUtilityConvenienceFee();
-      const cableTotal = parseFloat((amount + cableConvFee).toFixed(2));
-      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable");
+      // Integer kobo, like the airtime/data commission above it: `amount + fee`
+      // in floats then .toFixed(2) can land a kobo away from the two figures we
+      // record separately on the revenue row and the refund amount.
+      const cableTotal = koboToNumber(addKobo(toKobo(amount), toKobo(cableConvFee)));
+      const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable", { enforceLimitsForUserId: userId });
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "cable",
@@ -1170,7 +2543,7 @@ export async function registerRoutes(
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      if (u?.email) {
+      if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
           subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
@@ -1179,12 +2552,23 @@ export async function registerRoutes(
       }
       res.status(201).json({ ...transaction, providerStatus });
     } catch (err: any) {
-      const status = err.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: err.message || "Failed to process cable TV payment" });
+      respondToDebitFailure(res, err, "Failed to process cable TV payment");
     }
   });
 
-  // Admin: suspend / unsuspend a user
+  /*
+   * Admin: manually set a customer's KYC tier.
+   *
+   * This is the manual escape hatch for a customer the provider flow has stranded,
+   * and it did not actually free them. It wrote `kycTier` and nothing else — so a
+   * customer stuck with `identityStatus = 'PENDING'` was granted Tier 2 by an admin
+   * and STILL saw "Under review" on their KYC screen, with the milestone still
+   * non-interactive, because that banner is driven by `identityStatus`. The one
+   * tool available for un-sticking somebody left the symptom in place.
+   *
+   * `identityStatus` is therefore resolved alongside the tier, in the direction the
+   * new tier implies.
+   */
   app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
@@ -1192,26 +2576,90 @@ export async function registerRoutes(
       if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
         { res.status(400).json({ message: "kycTier must be 0–3" }); return; }
       }
+
+      /*
+       * Read the current identity state before deciding what to do with it, because
+       * only a PENDING one should be touched.
+       *
+       * A VERIFIED or FAILED status is a recorded provider outcome and part of the
+       * compliance trail; overwriting it from a tier change would destroy the
+       * evidence of what 9PSB actually said. PENDING is not an outcome — it is an
+       * unfinished question, and setting the tier by hand is what answers it.
+       */
+      const [existing] = await db
+        .select({ identityStatus: users.identityStatus })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
+
+      const wasPending = existing.identityStatus === "PENDING";
+      /*
+       * Tier 2+ by hand means the admin is standing in for the verification, so the
+       * review is over: VERIFIED, and the banner clears.
+       *
+       * Below Tier 2 it is cleared to NULL rather than FAILED. NULL is "no
+       * application open", which returns the customer to a state where they can
+       * SUBMIT again — and an admin dropping a stuck applicant back down is trying
+       * to let them retry. FAILED would swap a permanent "Under review" for a
+       * permanent rejection and leave them just as stuck, having recorded a
+       * verification failure that no provider ever reported.
+       */
+      const identityPatch = wasPending
+        ? { identityStatus: kycTier >= 2 ? "VERIFIED" : null }
+        : {};
+
       const [updated] = await db
         .update(users)
-        .set({ kycTier, updatedAt: new Date() })
+        .set({ kycTier, ...identityPatch, updatedAt: new Date() })
         .where(eq(users.id, userId))
-        .returning({ id: users.id, kycTier: users.kycTier });
+        .returning({ id: users.id, kycTier: users.kycTier, identityStatus: users.identityStatus });
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
-      res.json({ success: true, kycTier: updated.kycTier });
+      // The identity change is recorded in the audit entry too: clearing a pending
+      // verification by hand is the consequential half of this action, and an audit
+      // trail showing only the tier would not explain why the customer's KYC screen
+      // changed.
+      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, {
+        kycTier,
+        ...(wasPending
+          ? { identityStatusFrom: "PENDING", identityStatusTo: updated.identityStatus ?? null }
+          : {}),
+      });
+
+      /*
+       * Re-derive the compliance risk rating, exactly as the 9PSB webhook does after it
+       * grants a tier.
+       *
+       * Without this the manual override is a HALF promotion: `kycTier` says 2 while the
+       * stored risk rating still says what "no NIN and below Tier 2" gave them, which is
+       * MEDIUM — and that rating feeds the fraud engine's RISK_RATING signal. So the
+       * customer an administrator just rescued would keep meeting extra friction on their
+       * transfers for a reason no longer true of them, and nothing in the UI would explain
+       * it.
+       *
+       * Best-effort and never fatal: the tier change is already committed and is the part
+       * the customer is waiting on. A failure here is logged rather than rolled back,
+       * because refusing the whole override on a risk-rating hiccup would put them back
+       * where they started.
+       */
+      try {
+        const { applyComplianceRisk } = await import("../compliance");
+        await applyComplianceRisk(userId);
+      } catch (e: any) {
+        console.error(`[AdminKycOverride] applyComplianceRisk failed for ${userId}:`, e?.message);
+      }
+
+      res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot suspend super admin" }); return; }
       const [updated] = await db
         .update(users)
         .set({ isSuspended: !!suspend, suspendedReason: suspend ? (reason || null) : null, updatedAt: new Date() })
@@ -1220,10 +2668,10 @@ export async function registerRoutes(
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
-      const { passwordHash: _, ...safeUser } = updated as any;
+      const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update suspension" });
+      internalError(res, e, "Failed to update suspension");
     }
   });
 
@@ -1232,8 +2680,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot clear device binding for super admin" }); return; }
 
       const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
       if (!existing) { res.status(404).json({ message: "User not found" }); return; }
@@ -1243,7 +2690,7 @@ export async function registerRoutes(
 
       res.json({ message: "Device binding cleared. User must complete enhanced verification on next login." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to clear device binding" });
+      internalError(res, e, "Failed to clear device binding");
     }
   });
 
@@ -1252,8 +2699,7 @@ export async function registerRoutes(
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
-      const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
-      if (userId === SUPER_ADMIN_ID) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "Cannot restrict super admin" }); return; }
 
       const updateData: any = { updatedAt: new Date() };
       if (typeof canBuyAirtime === "boolean") updateData.canBuyAirtime = canBuyAirtime;
@@ -1271,11 +2717,205 @@ export async function registerRoutes(
         .returning();
 
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      const { passwordHash: _, ...safeUser } = updated as any;
+      const safeUser = toSafeUser(updated as any);
       await auditLog(req, "UPDATE_PERMISSIONS", "user", userId, req.body);
       res.json(safeUser);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update permissions" });
+      internalError(res, e, "Failed to update permissions");
+    }
+  });
+
+  // ── Admin: Bulk-delete non-admin users ──────────────────────────────────────
+  // Cooldown: prevent accidental replay of deleteAllNonAdmin within 30 seconds
+  let lastPurgeAllTimestamp = 0;
+  const PURGE_COOLDOWN_MS = 30_000;
+
+  app.delete("/api/admin/users/bulk-delete", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userIds, deleteAllNonAdmin, excludeIds, confirmationToken } = req.body || {};
+
+      // Validate input: must provide either userIds array or deleteAllNonAdmin flag
+      if (!deleteAllNonAdmin && (!Array.isArray(userIds) || userIds.length === 0)) {
+        res.status(400).json({ message: "Provide userIds array or set deleteAllNonAdmin to true" });
+        return;
+      }
+
+      // Replay protection for deleteAllNonAdmin: enforce cooldown
+      if (deleteAllNonAdmin) {
+        const now = Date.now();
+        if (now - lastPurgeAllTimestamp < PURGE_COOLDOWN_MS) {
+          res.status(429).json({ message: "Purge all was executed recently. Please wait before retrying." });
+          return;
+        }
+        lastPurgeAllTimestamp = now;
+      }
+
+      // Determine target users
+      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isComplianceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
+
+      if (deleteAllNonAdmin) {
+        // Fetch all users, optionally excluding specific IDs
+        const excluded = Array.isArray(excludeIds) ? excludeIds : [];
+        const allDbUsers = await db.select({
+          id: users.id,
+          isAdmin: users.isAdmin,
+          isSuperAdmin: users.isSuperAdmin,
+          isFinanceAdmin: users.isFinanceAdmin,
+          isComplianceAdmin: users.isComplianceAdmin,
+          isSupportAdmin: users.isSupportAdmin,
+          isCardAdmin: users.isCardAdmin,
+        }).from(users);
+        targetUsers = allDbUsers.filter(u => !excluded.includes(u.id));
+      } else {
+        // Fetch specified users
+        targetUsers = await db.select({
+          id: users.id,
+          isAdmin: users.isAdmin,
+          isSuperAdmin: users.isSuperAdmin,
+          isFinanceAdmin: users.isFinanceAdmin,
+          isComplianceAdmin: users.isComplianceAdmin,
+          isSupportAdmin: users.isSupportAdmin,
+          isCardAdmin: users.isCardAdmin,
+        }).from(users).where(inArray(users.id, userIds));
+      }
+
+      // Separate admin users (never delete them) from non-admin users
+      const skippedAdmins: string[] = [];
+      const toDelete: string[] = [];
+
+      for (const u of targetUsers) {
+        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isComplianceAdmin || u.isSupportAdmin || u.isCardAdmin) {
+          skippedAdmins.push(u.id);
+        } else {
+          toDelete.push(u.id);
+        }
+      }
+
+      if (toDelete.length === 0) {
+        res.json({ deleted: 0, skippedAdmins });
+        return;
+      }
+
+      // Cascade-delete all related records inside a transaction for atomicity.
+      // Order matters: delete child records before parent records.
+      await db.transaction(async (tx) => {
+        // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
+        const userWallets = await tx.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
+        const walletIds = userWallets.map(w => w.id);
+
+        // 2. Get virtual card IDs for these users (needed for cardTransactions)
+        const userCards = await tx.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
+        const cardIds = userCards.map(c => c.cardId);
+
+        // 3. Delete card transactions (references virtualCards.cardId)
+        if (cardIds.length > 0) {
+          await tx.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
+        }
+
+        // 3b. Delete card chargebacks (references userId directly, not gated by card existence)
+        await tx.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
+
+        // 4. Delete virtual cards
+        if (cardIds.length > 0) {
+          await tx.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
+        }
+
+        // 5. Delete transactions (references wallets)
+        if (walletIds.length > 0) {
+          await tx.delete(transactions).where(
+            or(
+              inArray(transactions.fromWalletId, walletIds),
+              inArray(transactions.toWalletId, walletIds)
+            )
+          );
+          // Delete subscriptions (references wallets)
+          await tx.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
+        }
+
+        // 6. Delete bank transfers (references users.id)
+        await tx.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
+
+        // 7. Delete vault savings (references users.id)
+        await tx.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
+
+        // 8. Delete virtual accounts
+        await tx.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
+
+        // 9. Delete saved beneficiaries
+        await tx.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
+
+        // 10. Delete chat messages (references chatRooms.id) then chat rooms
+        const userChatRooms = await tx.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
+        const chatRoomIds = userChatRooms.map(r => r.id);
+        if (chatRoomIds.length > 0) {
+          await tx.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
+        }
+        await tx.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
+
+        // 11. Delete support messages
+        await tx.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
+
+        // 12. Delete security events
+        await tx.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
+
+        // 13. Delete referrals (both as referrer and referee)
+        await tx.delete(referrals).where(
+          or(
+            inArray(referrals.referrerId, toDelete),
+            inArray(referrals.refereeId, toDelete)
+          )
+        );
+
+        // 14. Delete OTP verifications by user emails
+        const userEmails = await tx.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
+        const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
+        if (emails.length > 0) {
+          await tx.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
+        }
+
+        // 15. Delete password reset tokens
+        await tx.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
+
+        /*
+         * 16. Delete push devices and anything queued for them.
+         *
+         * Both FKs cascade, so this is about ordering rather than reachability: the
+         * queue is emptied inside the same transaction that removes the account, so a
+         * notification cannot be sent to a deleted customer in the window between the
+         * delete committing and a cascade running.
+         */
+        await tx.delete(pushOutbox).where(inArray(pushOutbox.userId, toDelete));
+        await tx.delete(pushDevices).where(inArray(pushDevices.userId, toDelete));
+
+        // 17. Delete notifications
+        await tx.delete(notifications).where(inArray(notifications.userId, toDelete));
+
+        // 18. Delete disputes
+        await tx.delete(disputes).where(inArray(disputes.userId, toDelete));
+
+        // 19. Delete active sessions
+        await tx.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
+
+        // 20. Delete wallets (after all wallet-referencing records are gone)
+        if (walletIds.length > 0) {
+          await tx.delete(wallets).where(inArray(wallets.id, walletIds));
+        }
+
+        // 21. Finally delete the users themselves
+        await tx.delete(users).where(inArray(users.id, toDelete));
+      });
+
+      // Audit log entry (outside transaction - best effort)
+      await auditLog(req, "BULK_DELETE_USERS", "user", `count:${toDelete.length}`, {
+        deletedCount: toDelete.length,
+        skippedAdmins,
+        deleteAllNonAdmin: !!deleteAllNonAdmin,
+      });
+
+      res.json({ deleted: toDelete.length, skippedAdmins });
+    } catch (err: any) {
+      console.error("Bulk delete error:", err);
+      internalError(res, err, "Failed to bulk delete users");
     }
   });
 
@@ -1302,25 +2942,149 @@ export async function registerRoutes(
   });
 
   // Admin: get full user detail (profile + wallet + transactions)
+  /**
+   * Reveal a customer's full contact details — deliberately, and on the record.
+   *
+   * ## Why a POST and not a flag on the read
+   *
+   * `GET /users/:id/details?unmask=true` would be reachable by a link, a bookmark, a
+   * browser prefetch or a stray refresh, and a GET has no body to authenticate with.
+   * Unmasking somebody's personal data is an action, so it is modelled as one.
+   *
+   * ## Why the password, when the caller already holds an admin session
+   *
+   * Because the session is the thing most likely to be lying. An unlocked laptop, a
+   * borrowed browser or a stolen cookie all present a perfectly valid admin session; what
+   * none of them have is the administrator's password. Re-checking it is what makes this a
+   * step-up rather than a formality — and it is the strongest step-up available until
+   * WebAuthn is wired for admins.
+   *
+   * The response carries the two contact fields and nothing else. Returning the full row
+   * would make this one endpoint a way around every other field's protection at once.
+   */
+  // Registered on one line, like every other admin route: several tests in this suite
+  // scan the source for a route's guards, and a registration split across lines hides
+  // them from that scan. `adminAuthLimiter` last so it counts only authenticated admin
+  // attempts — harvesting is the abuse case, one reveal is legitimate and two hundred is a
+  // breach.
+  app.post("/api/admin/users/:userId/reveal-contact", isAuthenticated, isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
+      try {
+        const adminId = getUserId(req);
+        const { userId } = req.params;
+        const password = String(req.body?.password ?? "");
+        const reason = String(req.body?.reason ?? "").trim();
+
+        if (!password) {
+          res.status(400).json({
+            code: "PASSWORD_REQUIRED",
+            message: "Enter your own password to reveal a customer's contact details.",
+          });
+          return;
+        }
+
+        /*
+         * The ADMIN's hash, not the target's.
+         *
+         * Stated explicitly because reading the subject's hash here would be a
+         * spectacular own goal — it would let anyone who knows a customer's password read
+         * that customer's data through the admin console.
+         */
+        const [admin] = await db
+          .select({ passwordHash: users.passwordHash })
+          .from(users)
+          .where(eq(users.id, adminId));
+        const valid = admin?.passwordHash
+          ? await bcrypt.compare(password, admin.passwordHash)
+          : false;
+
+        if (!valid) {
+          logSecurityEvent("admin_suspicious", {
+            userId: adminId,
+            ipAddress: getClientIp(req),
+            endpoint: req.path,
+            severity: "high",
+            details: `Failed password step-up while trying to reveal contact details for ${userId}`,
+          }).catch(() => {});
+          res.status(401).json({ code: "PASSWORD_INVALID", message: "That password is not correct." });
+          return;
+        }
+
+        const [target] = await db
+          .select({ phone: users.phone })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!target) {
+          res.status(404).json({ message: "User not found" });
+          return;
+        }
+        const [account] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, userId))
+          .limit(1);
+
+        /*
+         * The unmask event, recorded specifically.
+         *
+         * The audit middleware already records that this endpoint was called, with the
+         * target and the outcome. This adds the security-event record, because "an
+         * administrator read a customer's personal data" is a privacy event a compliance
+         * officer needs to find without reading the whole action log.
+         */
+        logSecurityEvent("admin_pii_unmask", {
+          userId: adminId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          severity: "medium",
+          details: `Revealed contact details for ${userId}${reason ? ` — stated reason: ${reason}` : " — no reason given"}`,
+        }).catch(() => {});
+
+        res.json({
+          userId,
+          phone: target.phone ?? null,
+          accountNumber: account?.accountNumber ?? null,
+          revealedAt: new Date().toISOString(),
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not reveal contact details");
+      }
+  });
+
   app.get("/api/admin/users/:userId/details", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
-      const { passwordHash: _, ...safeUser } = userRow as any;
+      /*
+       * `toSafeUser` strips the secrets (BVN/NIN ciphertext, hashes); `maskAdminUser`
+       * masks the fields that are legitimately visible sometimes. Both, in that order —
+       * the first is about data an admin must never see, the second about data they must
+       * ask for.
+       */
+      const safeUser = maskAdminUser(toSafeUser(userRow as any));
 
       const wallet = await storage.getWallet(userId);
-      const txs = wallet ? await storage.getTransactions(wallet.id) : [];
+      /*
+       * The admin customer view now takes the largest single page rather than the whole
+       * ledger. It previously read every row a customer had ever had, which on a busy
+       * account was a slow admin screen AND a large amount of a customer's financial
+       * history rendered into one response for a support query that only ever looks at the
+       * recent entries. `TRANSACTION_PAGE_MAX` is the widest view the storage layer will
+       * serve; a genuine full history is what statement generation is for.
+       */
+      const txs = wallet
+        ? await storage.getTransactions(wallet.id, { limit: TRANSACTION_PAGE_MAX })
+        : [];
       const [chatRoom] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
 
       res.json({ user: safeUser, wallet: wallet || null, transactions: txs, chatRoom: chatRoom || null });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to fetch user details" });
+      internalError(res, e, "Failed to fetch user details");
     }
   });
 
   // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
-  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { amount, note } = req.body;
@@ -1338,26 +3102,31 @@ export async function registerRoutes(
         // KYC balance cap — admin cannot credit beyond tier limit
         const [userRecord] = await db.select().from(users).where(eq(users.id, userId));
         const kycTier: number = userRecord?.kycTier ?? 0;
-        const ADMIN_BALANCE_CAPS: Record<number, number> = {
-          0: 20_000, 1: 300_000, 2: 500_000, 3: Number.MAX_SAFE_INTEGER,
-        };
-        const balanceCap = ADMIN_BALANCE_CAPS[kycTier] ?? 50_000;
+        // Cap comes from ../limits. This was a local ADMIN_BALANCE_CAPS table
+        // with a stray `?? 50_000` fallback, so an unrecognised tier silently
+        // got a 50k cap that matched no tier at all.
+        const balanceCap = getTierLimits(kycTier).balanceCap;
         const currentBalance = Number(wallet.balance);
         if (currentBalance + parsed > balanceCap) {
           const maxCredit = Math.max(0, balanceCap - currentBalance);
           { res.status(400).json({
-            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ₦${balanceCap.toLocaleString("en-NG")}. ` +
+            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ${formatLimit(balanceCap)}. ` +
               `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
           }); return; }
         }
 
-        // Credit: add funds atomically
+        // Credit: add funds atomically.
+        // The pre-flight check above exists only to return a helpful message.
+        // `capLimit` is what actually binds: creditWallet re-checks the cap
+        // inside its locked UPDATE, so two admins crediting the same wallet at
+        // once cannot both pass a stale balance read and push it over the cap.
         const txNarrative = note?.trim() || "System Adjustment";
         const { wallet: updated, transaction: tx } = await storage.creditWallet(
           wallet.id,
           parsed,
           txNarrative,
           "credit",
+          { capLimit: balanceCapFor(kycTier) },
         );
         await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
         { res.json({ wallet: updated, transaction: tx }); return; }
@@ -1374,13 +3143,23 @@ export async function registerRoutes(
         { res.json({ wallet: updated, transaction: tx }); return; }
       }
     } catch (e: any) {
+      if (e?.message === "CAP_EXCEEDED") {
+        res.status(400).json({
+          code: "KYC_BALANCE_CAP_EXCEEDED",
+          message: "Credit would exceed the user's KYC tier balance limit.",
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Failed to adjust balance"); return; }
       res.status(status).json({ message: e.message || "Failed to adjust balance" });
     }
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, requireMutableTx(), async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
@@ -1403,7 +3182,7 @@ export async function registerRoutes(
         }).catch(() => {});
         { res.status(409).json({ message: e.message, code: "TERMINAL_STATE" }); return; }
       }
-      res.status(500).json({ message: e.message || "Failed to update transaction" });
+      internalError(res, e, "Failed to update transaction");
     }
   });
 
@@ -1411,16 +3190,24 @@ export async function registerRoutes(
   app.get("/api/admin/transfers/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db.select().from(bankTransfers).where(eq(bankTransfers.status, "pending")).orderBy(bankTransfers.createdAt);
-      res.json(rows);
+      /*
+       * The destination account belongs to a THIRD PARTY.
+       *
+       * They are not a PulsePay customer, they never agreed to appear on an operator's
+       * screen, and this queue was printing their full 10-digit NUBAN next to their name
+       * for every admin who opened it. The name stays — it is what an operator checks a
+       * transfer against — and the account number is revealed only deliberately.
+       */
+      res.json(rows.map(maskAdminTransfer));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending transfers" });
+      internalError(res, e, "Failed to load pending transfers");
     }
   });
 
   // Admin: requery a pending bank transfer with the provider and resolve its STATUS.
   // This NEVER moves money. SUCCESS → completed; FAILED → flagged for refund approval;
   // still pending → left as-is. The wallet is only credited later via approve-refund.
-  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
@@ -1484,16 +3271,16 @@ export async function registerRoutes(
       }
       { res.json({ outcome: "pending", message: "Provider is disabled. Send { forceReverse: true } to flag this transfer for refund approval." }); return; }
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to requery transfer" });
+      internalError(res, e, "Failed to requery transfer");
     }
   });
 
   // Admin: list transfers awaiting a refund decision.
   app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
-      res.json(await storage.getPendingRefunds());
+      res.json((await storage.getPendingRefunds()).map(maskAdminTransfer));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending refunds" });
+      internalError(res, e, "Failed to load pending refunds");
     }
   });
 
@@ -1508,7 +3295,7 @@ export async function registerRoutes(
       await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to approve refund" });
+      internalError(res, e, "Failed to approve refund");
     }
   });
 
@@ -1522,7 +3309,7 @@ export async function registerRoutes(
       await auditLog(req, "TRANSFER_REFUND_REJECTED", "transfer", String(id), {});
       res.json({ success: true, message: "Refund request rejected. No money was moved." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reject refund" });
+      internalError(res, e, "Failed to reject refund");
     }
   });
 
@@ -1554,8 +3341,33 @@ export async function registerRoutes(
         }
       }
 
-      // All users can always update their phone number
-      if (typeof phone === "string") updateData.phone = phone.trim();
+      /*
+       * Phone: normalise it the same way signup does, and drop verification if it
+       * actually changed.
+       *
+       * This used to take `phone.trim()` verbatim and never touch `phoneVerified`.
+       * Signup already resets `phoneVerified` on a changed number (see
+       * `normalizeNgPhone` / `phoneChanged` above in this file); this was the one
+       * other place a phone number could change, and it left the flag exactly as
+       * it was — so a customer (or an attacker who had taken over the session)
+       * could point the account at a different number while every phone-gated
+       * check kept trusting the OLD proof. `smsLoginAlert` sends to whatever
+       * `user.phone` currently holds regardless of that flag, so a stale
+       * `phoneVerified: true` after an unverified change is not cosmetic: it is
+       * the same security property signup enforces, silently dropped here.
+       */
+      if (typeof phone === "string" && phone.trim()) {
+        const normalizedPhone = normalizeNgPhone(phone);
+        if (!normalizedPhone) {
+          res.status(400).json({ message: "Enter a valid Nigerian phone number." });
+          return;
+        }
+        if (normalizedPhone !== currentUser.phone) {
+          updateData.phone = normalizedPhone;
+          updateData.phoneVerified = false;
+          updateData.phoneVerifiedAt = null;
+        }
+      }
 
       if (Object.keys(updateData).length === 0) {
         { res.status(400).json({ message: "No valid fields to update" }); return; }
@@ -1567,10 +3379,41 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
 
-      const { passwordHash: _, ...safeUser } = updated as any;
-      res.json(safeUser);
+      /*
+       * A changed phone number takes the cool-off hold.
+       *
+       * The number is a recovery channel: it receives login alerts and, once SMS is
+       * configured, OTPs. Repointing it is a step towards controlling the account,
+       * and it is the one credential change here that requires no proof of anything
+       * — no OTP, no current-value check. The hold is what makes that acceptable.
+       */
+      let phoneHoldUntil: Date | null = null;
+      if (updateData.phone) {
+        /*
+         * Other sessions revoked, current one kept — an authenticated profile
+         * edit, not a recovery flow, so the same reasoning as the password and
+         * PIN change: this session is exactly as trusted after the edit as
+         * before it. Previously this reason revoked NO sessions at all.
+         */
+        phoneHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PHONE_CHANGED, {
+          ip: getClientIp(req),
+          currentSid: (req as any).session?.id ?? undefined,
+        });
+      }
+
+      const safeUser = toSafeUser(updated as any);
+      res.json({
+        ...safeUser,
+        ...(phoneHoldUntil
+          ? {
+              transferHoldUntil: phoneHoldUntil.toISOString(),
+              transferHoldMessage:
+                "For your security, transfers are paused for 12 hours after a phone number change. Everything else works as normal.",
+            }
+          : {}),
+      });
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update profile" });
+      internalError(res, err, "Failed to update profile");
     }
   });
 
@@ -1581,20 +3424,33 @@ export async function registerRoutes(
       try {
         const userId = getUserId(req);
         if (!req.file) return res.status(400).json({ message: "No file provided" });
-        const fileData = fs.readFileSync(req.file.path);
-        const b64 = fileData.toString("base64");
+        /*
+         * Avatars are stored as a data URL in `users.profile_image_url`, not as an
+         * object — unchanged by the S3 work, deliberately.
+         *
+         * This previously wrote the upload to disk, read it back, and unlinked it,
+         * purely because multer was configured for disk storage. With memory
+         * storage the buffer is already here, so the write/read/unlink round trip
+         * is gone. That also removes the failure mode where the unlink was skipped
+         * on an error path and a customer's photo was left on the KYC volume.
+         *
+         * A 5 MB photo becomes a ~6.7 MB base64 column, which is not a good way
+         * to store images — but moving avatars to S3 changes what the column
+         * means and what every client does with it, so it is not being smuggled
+         * into a KYC durability fix.
+         */
+        const b64 = req.file.buffer.toString("base64");
         const mime = req.file.mimetype || "image/jpeg";
         const dataUrl = `data:${mime};base64,${b64}`;
-        fs.unlinkSync(req.file.path);
         const [updated] = await db
           .update(users)
           .set({ profileImageUrl: dataUrl, updatedAt: new Date() } as any)
           .where(eq(users.id, userId))
           .returning();
-        const { passwordHash: _, ...safe } = updated as any;
+        const safe = toSafeUser(updated as any);
         res.json(safe);
       } catch (e: any) {
-        res.status(500).json({ message: e.message || "Failed to save avatar" });
+        internalError(res, e, "Failed to save avatar");
       }
     });
   });
@@ -1615,10 +3471,10 @@ export async function registerRoutes(
         .set({ profileImageUrl: avatarUrl, updatedAt: new Date() } as any)
         .where(eq(users.id, userId))
         .returning();
-      const { passwordHash: _, ...safe } = updated as any;
+      const safe = toSafeUser(updated as any);
       res.json(safe);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update avatar" });
+      internalError(res, e, "Failed to update avatar");
     }
   });
 
@@ -1634,7 +3490,7 @@ export async function registerRoutes(
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to update permission" });
+      internalError(res, err, "Failed to update permission");
     }
   });
 
@@ -1664,372 +3520,402 @@ export async function registerRoutes(
       const hashed = await bcrypt.hash(newPassword, 10);
       await db.update(users).set({ passwordHash: hashed, updatedAt: new Date() }).where(eq(users.id, userId));
 
-      // Force-logout all OTHER active sessions — except the current device (user stays logged in here)
-      try {
-        const currentSid = (req as any).session?.id ?? "";
-        await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
-        await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
-      } catch (_) {}
+      /*
+       * Other sessions revoked, the current one kept — this IS an authenticated
+       * action by the account holder, taken from a session already proven, so
+       * logging the customer out of the device they just used would cost them
+       * nothing in security and something in usability. `applyTransferHold` is
+       * the single place this now happens; see its docblock.
+       */
+      const pwHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PASSWORD_CHANGED, {
+        ip: getClientIp(req),
+        currentSid: (req as any).session?.id ?? undefined,
+      });
 
-      res.json({ message: "Password updated successfully. All other devices have been signed out." });
+      res.json({
+        message: "Password updated successfully. All other devices have been signed out.",
+        transferHoldUntil: pwHoldUntil.toISOString(),
+        transferHoldMessage:
+          "For your security, transfers are paused for 12 hours after a password change. Everything else works as normal.",
+      });
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to change password" });
+      internalError(res, err, "Failed to change password");
     }
   });
 
   // Support messages — allows both authenticated and unauthenticated users
-  app.post("/api/support", async (req: any, res) => {
-    try {
-      // SECURITY: never trust a client-supplied userId — only derive it from the session,
-      // otherwise a guest could attach a support ticket to any user's account.
-      const userId = req.session?.userId || req.user?.claims?.sub || null;
-      const oidcEmail = req.user?.claims?.email;
-      const localEmail = req.localUser?.email;
-      const oidcName = req.user?.claims?.name;
-      const localName = req.localUser?.firstName;
-
-      const email = req.body.email || localEmail || oidcEmail || "";
-      const name = req.body.name || localName || oidcName || "";
-
-      const data = insertSupportMessageSchema.parse({
-        name,
-        email,
-        phone: req.body.phone || null,
-        subject: req.body.subject,
-        message: req.body.message,
-        userId,
-      });
-      const message = await storage.createSupportMessage(data);
-      res.status(201).json(message);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        res.status(400).json({ message: error.issues[0].message });
-      } else {
-        res.status(500).json({ message: "Internal server error" });
-      }
-    }
-  });
-
   // ── Public landing page contact form (no auth required) ──────────────────────
-  app.post("/api/support/public-ticket", async (req, res) => {
-    try {
-      const { email, type, title, message } = req.body;
-
-      if (!email || !title || !message) {
-        { res.status(400).json({ message: "Email, title, and message are required." }); return; }
-      }
-      if (!z.string().email().safeParse(email).success) {
-        { res.status(400).json({ message: "A valid email address is required." }); return; }
-      }
-      const allowedTypes = ["info", "success", "warning", "alert"];
-      const ticketType = allowedTypes.includes(type) ? type : "info";
-
-      // Check if this email belongs to a registered user → associate ticket if so
-      const [existingUser] = await db.select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, email.toLowerCase().trim()))
-        .limit(1);
-
-      const typeLabel: Record<string, string> = {
-        info: "General Inquiry", success: "Positive Feedback",
-        warning: "Account Issue", alert: "Urgent Matter",
-      };
-      const cleanEmail = email.toLowerCase().trim();
-      const cleanTitle = title.trim();
-      const cleanMessage = message.trim();
-      const registeredNote = existingUser ? " (registered user)" : "";
-
-      // 1) Deliver the actual message to the support inbox — the team replies from email.
-      const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || "support@pulsepay.com.ng";
-      sendEmail({
-        to: SUPPORT_EMAIL,
-        replyTo: cleanEmail,
-        subject: `[LANDING][${ticketType.toUpperCase()}] ${cleanTitle} — from ${cleanEmail}`,
-        html: guestTicketAlertEmailHtml({
-          fromEmail: cleanEmail,
-          type: ticketType,
-          subject: cleanTitle,
-          message: cleanMessage,
-        }),
-      }).catch((e) => console.error("[public-ticket] support email failed", e));
-
-      // 2) Drop a lightweight, read-only notice in the admin panel so the team
-      //    knows an email just landed and can attend to it quickly. This is NOT a
-      //    replyable ticket — replies happen from the support@ inbox.
-      const [notice] = await db.insert(guestSupportMessages).values({
-        sessionId: `landing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        guestName: `Landing Page Contact${registeredNote}`,
-        guestEmail: cleanEmail,
-        message: `[${typeLabel[ticketType] ?? "General Inquiry"}] ${cleanTitle}\n\n${cleanMessage}`,
-        isAdminReply: false,
-        isRead: false,
-      }).returning();
-
-      res.status(201).json({ ok: true, id: notice.id });
-    } catch (err) {
-      console.error("[public-ticket]", err);
-      res.status(500).json({ message: "Failed to submit ticket. Please try again." });
-    }
-  });
-
-  // Admin: update chat room status (open | pending | resolved | reopened)
-  app.patch("/api/admin/chat/rooms/:roomId/status", isAuthenticated, isAdminMiddleware, async (req, res) => {
-    try {
-      const { status } = req.body;
-      if (!["open", "pending", "resolved", "reopened"].includes(status)) {
-        { res.status(400).json({ message: "Invalid status. Use: open, pending, resolved, reopened" }); return; }
-      }
-      const [updated] = await db
-        .update(chatRooms)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(chatRooms.id, Number(req.params.roomId)))
-        .returning();
-      if (!updated) { res.status(404).json({ message: "Chat room not found" }); return; }
-      res.json(updated);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to update ticket status" });
-    }
-  });
-
-  // ── Live Chat REST ──────────────────────────────────────────
-
-  // GET /api/chat/rooms — all rooms for logged-in user (newest first)
-  app.get("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const rooms = await db.select().from(chatRooms)
-        .where(eq(chatRooms.userId, userId))
-        .orderBy(desc(chatRooms.updatedAt));
-      res.json(rooms);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch rooms" });
-    }
-  });
-
-  // POST /api/chat/rooms — create a fresh room with PulseAssist greeting
-  app.post("/api/chat/rooms", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [room] = await db.insert(chatRooms).values({ userId, status: "open", mode: "ai" }).returning();
-      await db.insert(chatMessages).values({
-        roomId: room.id,
-        senderId: "ai-assistant",
-        senderName: "PulseAssist",
-        isAdmin: false,
-        message: "👋 Hi! I'm **PulseAssist**, your PulsePay AI assistant.\n\nI can help you with airtime, data, transfers, KYC, Pulse Vault, virtual cards, and any questions about your account. What can I help you with today?",
-        isRead: true,
-      });
-      res.json(room);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to create chat room" });
-    }
-  });
-
-  // GET /api/chat/rooms/:id/messages — messages for a specific room (ownership enforced)
-  app.get("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, roomId))
-        .orderBy(chatMessages.createdAt)
-        .limit(200);
-      res.json(msgs);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch messages" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/reopen — user reopens a resolved ticket
-  app.post("/api/chat/rooms/:id/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.status !== "resolved") { res.status(400).json({ message: "Ticket is not resolved" }); return; }
-      const [updated] = await db.update(chatRooms)
-        .set({ status: "reopened", updatedAt: new Date() })
-        .where(eq(chatRooms.id, roomId))
-        .returning();
-      // Insert system message so admin sees the reopen notification in the thread
-      await db.insert(chatMessages).values({
-        roomId,
-        senderId: userId,
-        senderName: "System",
-        isAdmin: false,
-        message: "⚠️ This ticket was reopened by the user. They still need help with this issue.",
-        isRead: false,
-      });
-      res.json(updated);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to reopen ticket" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/messages — unified AI + human message endpoint
-  app.post("/api/chat/rooms/:id/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.status === "resolved") { res.status(400).json({ message: "Ticket is resolved" }); return; }
-
-      const [u] = await db.select({ firstName: users.firstName, lastName: users.lastName, email: users.email, kycTier: users.kycTier })
-        .from(users).where(eq(users.id, userId));
-      const userName = [u?.firstName, u?.lastName].filter(Boolean).join(" ") || u?.email || "User";
-
-      const [userMsg] = await db.insert(chatMessages).values({
-        roomId, senderId: userId, senderName: userName, isAdmin: false,
-        message: message.trim(), isRead: false,
-      }).returning();
-
-      await db.update(chatRooms).set({ updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-
-      if (room.mode === "ai") {
-        // AI-only mode — handover is triggered exclusively by the AI (via [HANDOVER] tag)
-        const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
-        const context = u ? [
-          `User: ${u.firstName || "User"}`,
-          `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
-        ].join(" | ") : undefined;
-        const rawAiText = await askAssistant(message.trim(), context, true);
-        const aiWantsHandover = /\[HANDOVER\]\s*$/i.test(rawAiText);
-        const aiText = rawAiText.replace(/\[HANDOVER\]\s*$/i, "").trim();
-
-        const [aiMsg] = await db.insert(chatMessages).values({
-          roomId, senderId: "ai-assistant", senderName: "PulseAssist", isAdmin: false, isRead: true,
-          message: aiText,
-        }).returning();
-
-        if (aiWantsHandover) {
-          await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-          await db.insert(chatMessages).values({
-            roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-            message: "🤝 You've been connected to a live PulsePay support agent. Our team will respond shortly — typical wait is under 10 minutes.",
-          });
-        }
-        { res.json({ userMessage: userMsg, aiMessage: aiMsg, handover: aiWantsHandover, mode: aiWantsHandover ? "human" : "ai" }); return; }
-      }
-
-      // Human mode — message saved, WS server will broadcast
-      { res.json({ userMessage: userMsg, mode: "human" }); return; }
-    } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to send message" });
-    }
-  });
-
-  // POST /api/chat/rooms/:id/handover — explicit human agent request
-  app.post("/api/chat/rooms/:id/handover", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const roomId = parseInt(req.params.id);
-      const [room] = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.id, roomId), eq(chatRooms.userId, userId)));
-      if (!room) { res.status(403).json({ message: "Not found" }); return; }
-      if (room.mode === "human") { res.json({ mode: "human" }); return; }
-
-      await db.update(chatRooms).set({ mode: "human", updatedAt: new Date() }).where(eq(chatRooms.id, roomId));
-      await db.insert(chatMessages).values({
-        roomId, senderId: "system", senderName: "System", isAdmin: false, isRead: true,
-        message: "🔄 You've been connected to a live support agent. Our team typically responds within a few minutes. You can also reach us at support@pulsepay.com.ng.",
-      });
-      res.json({ mode: "human" });
-    } catch (e) {
-      res.status(500).json({ message: "Failed to request handover" });
-    }
-  });
-
-  // Legacy alias kept for backward compatibility
-  app.post("/api/chat/room", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const existing = await db.select().from(chatRooms)
-        .where(and(eq(chatRooms.userId, userId)))
-        .orderBy(desc(chatRooms.updatedAt))
-        .limit(1);
-      const active = existing.find(r => ["open", "pending", "reopened"].includes(r.status));
-      if (active) { res.json(active); return; }
-      const [room] = await db.insert(chatRooms).values({ userId, status: "open" }).returning();
-      res.json(room);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to get/create chat room" });
-    }
-  });
-
-  // Admin: list all rooms with meta (lastMessage + unreadCount)
-  app.get("/api/admin/chat/rooms", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    try {
-      const baseRooms = await db.select({
-        id: chatRooms.id,
-        userId: chatRooms.userId,
-        status: chatRooms.status,
-        updatedAt: chatRooms.updatedAt,
-        createdAt: chatRooms.createdAt,
-        firstName: users.firstName,
-        lastName: users.lastName,
-        email: users.email,
-      }).from(chatRooms).leftJoin(users, eq(chatRooms.userId, users.id)).orderBy(desc(chatRooms.updatedAt));
-
-      const result = [];
-      for (const r of baseRooms) {
-        const [lastMsg] = await db.select().from(chatMessages)
-          .where(eq(chatMessages.roomId, r.id)).orderBy(desc(chatMessages.createdAt)).limit(1);
-        const unread = await db.select().from(chatMessages)
-          .where(and(eq(chatMessages.roomId, r.id), eq(chatMessages.isAdmin, false), eq(chatMessages.isRead, false)));
-        result.push({ ...r, lastMessage: lastMsg || null, unreadCount: unread.length });
-      }
-      res.json(result);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch rooms" });
-    }
-  });
-
-  // Admin: get room messages
-  app.get("/api/admin/chat/rooms/:roomId/messages", isAuthenticated, isAdminMiddleware, async (req, res) => {
-    try {
-      const msgs = await db.select().from(chatMessages)
-        .where(eq(chatMessages.roomId, Number(req.params.roomId)))
-        .orderBy(chatMessages.createdAt)
-        .limit(200);
-      res.json(msgs);
-    } catch (e) {
-      res.status(500).json({ message: "Failed to fetch messages" });
-    }
-  });
-
+  /*
+   * The chat-room API lived here: ten endpoints for rooms, messages, reopen,
+   * handover and the admin views, plus a legacy singular alias. It was the second
+   * of the four support systems and the admin UI already called its rooms
+   * "tickets" — but a room had no reference, no category, no transaction and no
+   * status a customer could read, so a complaint and the conversation about it
+   * could never be seen together.
+   *
+   * Support is case-based now (see support/routes.ts). The chat_rooms and
+   * chat_messages tables are kept and every room was migrated into a case with
+   * its full message history — see migrate_support_tickets.ts — so nothing was
+   * lost. The endpoints are removed rather than deprecated because leaving a
+   * parallel, working support API invites new code to be written against it.
+   */
   // ── KYC Routes ─────────────────────────────────────────────────────────────
 
   /**
-   * In-flight identity checks awaiting their OTP, keyed by 9PSB transactionRef.
-   *
-   * Holds only what the OTP step needs to finish (BVN/DOB/phone) so the client
-   * doesn't have to resend them — and so a caller can't swap in a *different*
-   * BVN between initiate and verify, which would let someone verify one BVN and
-   * open a wallet with another.
-   *
-   * Deliberately in-memory and short-lived: this is transient auth state, not a
-   * record. A process restart just means the user restarts verification. Entries
-   * are pruned on every access, so the map can't grow unbounded.
+   * Map technical 9PSB/network errors to user-friendly KYC error messages.
+   * Keeps raw details in server logs but returns actionable guidance to the client.
    */
-  const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
-  const pendingIdentityChecks = new Map<string, {
-    userId: string; bvn: string; dateOfBirth: string; phone: string; createdAt: number;
-  }>();
+  /**
+   * Sandbox-only hint naming the fixed test OTP.
+   *
+   * In the 9PSB sandbox the OTP is dispatched to the phone on the provider's own
+   * BVN fixture record — the response masks it as e.g. "0704*****80" — so a
+   * tester cannot receive it and has no way to discover the code from the
+   * product. Verification is unchanged: the code still goes to 9PSB and only its
+   * SUCCESS grants a tier. This only stops the sandbox being an unwinnable
+   * guessing game, and it is impossible in production, where ALLOW_TEST_MODE is
+   * off.
+   */
+  function sandboxOtpHintSuffix(): string {
+    return testModeAllowed ? " Sandbox test code: 123456." : "";
+  }
 
-  function prunePendingIdentityChecks(): void {
-    const cutoff = Date.now() - IDENTITY_OTP_TTL_MS;
-    for (const [ref, v] of pendingIdentityChecks) {
-      if (v.createdAt < cutoff) pendingIdentityChecks.delete(ref);
+  /**
+   * The sandbox OTP as a machine-readable field, so the UI can offer it rather
+   * than hiding it in prose. `undefined` in production — the key is absent from
+   * the JSON entirely, so no client can render a hint that does not apply.
+   */
+  function sandboxOtpForClient(): string | undefined {
+    return testModeAllowed ? "123456" : undefined;
+  }
+
+  function mapKycErrorToUserMessage(e: any): { status: number; message: string } {
+    const msg = String(e?.message ?? "").toLowerCase();
+    const code = String(e?.code ?? "").toLowerCase();
+    const providerCode = String(e?.raw?.responseCode ?? e?.raw?.data?.responseCode ?? "");
+
+    /*
+     * 9PSB charges an identity-lookup fee at initiate and can fail to debit it,
+     * answering HTTP 417 with responseCode 02 and "Fee debit failed, please try
+     * again". Observed intermittently in sandbox against the same BVN that
+     * succeeds seconds later, so it is a provider-side transient, not anything
+     * the customer got wrong. Classified as retryable so the route keeps the
+     * durable session and lets them continue, instead of failing the attempt and
+     * making them re-enter their BVN.
+     */
+    if (providerCode === "02" || msg.includes("fee debit failed")) {
+      return {
+        status: 503,
+        message: "Our verification partner is briefly unavailable. Please try again in a moment.",
+      };
+    }
+
+    // Timeout errors (AbortController abort, fetch timeout, DNS timeout)
+    if (
+      msg.includes("timeout") || msg.includes("etimedout") ||
+      msg.includes("aborterror") || msg.includes("aborted") ||
+      code === "etimedout" || e?.name === "AbortError"
+    ) {
+      return {
+        status: 503,
+        message: "The verification service is temporarily unavailable. Please try again in a few minutes.",
+      };
+    }
+
+    // Authentication / configuration errors (credentials rejected or missing)
+    if (
+      msg.includes("401") || msg.includes("403") ||
+      msg.includes("auth") || msg.includes("not configured") ||
+      msg.includes("credentials")
+    ) {
+      return {
+        status: 503,
+        message: "Identity verification service is temporarily unavailable. Our team has been notified.",
+      };
+    }
+
+    // Network connectivity errors
+    if (
+      msg.includes("econnrefused") || msg.includes("enotfound") ||
+      msg.includes("network") || msg.includes("econnreset") ||
+      msg.includes("socket") || code === "econnrefused" ||
+      code === "enotfound" || code === "network_error"
+    ) {
+      return {
+        status: 503,
+        message: "Could not reach the verification service. Please try again later.",
+      };
+    }
+
+    // A verification is already in flight for this identity at 9PSB. Their
+    // error text ("Duplicate transaction reference. Check status for previous
+    // call.") is meaningless to a customer, and the previous call already sent
+    // an OTP — so tell them to use that, or to wait for the short window to
+    // clear. The routes also try to resume the pending check before ever
+    // reaching here; this covers the case where our own record has expired but
+    // 9PSB's has not.
+    if (msg.includes("duplicate")) {
+      return {
+        status: 409,
+        message:
+          "A verification for this BVN is already in progress. Please enter the OTP " +
+          "sent to the phone number linked to your BVN, or wait a few minutes and try again.",
+      };
+    }
+
+    // 9PSB rejected the BVN itself (wrong length, non-numeric, or not a real
+    // BVN). "Invalid BVN format" is theirs; make it something the customer can
+    // act on. A Nigerian BVN is 11 digits.
+    if (msg.includes("invalid bvn") || msg.includes("bvn format") || msg.includes("not successful")) {
+      return {
+        status: 400,
+        message:
+          "That BVN could not be validated. Please check you entered your correct " +
+          "11-digit Bank Verification Number and try again.",
+      };
+    }
+
+    // Default: return the original message or a generic fallback
+    return {
+      status: 400,
+      message: e?.message || "Verification failed. Please try again.",
+    };
+  }
+
+  const IDENTITY_OTP_TTL_MS = 15 * 60 * 1000;
+  const IDENTITY_RECOVERY_RETRY_MS = 15 * 1000;
+
+  /**
+   * Unique 12-character reference for a 9PSB identity check.
+   * Five crypto-random bytes provide 2^40 combinations while staying inside
+   * 9PSB's accepted 8–15 character range.
+   */
+  function newIdentityRef(): string {
+    return `PB${randomBytes(5).toString("hex")}`;
+  }
+
+  /** Return a live durable identity session and expire stale rows in place. */
+  async function getLiveIdentitySession(userId: string): Promise<any | null> {
+    const [session] = await db.select()
+      .from(identityVerificationSessions)
+      .where(eq(identityVerificationSessions.userId, userId))
+      .limit(1);
+    if (!session || ["VERIFIED", "FAILED", "EXPIRED"].includes(session.status)) return null;
+    if (session.expiresAt.getTime() <= Date.now()) {
+      await db.update(identityVerificationSessions)
+        .set({
+          status: "EXPIRED",
+          bvnEncrypted: null,
+          dateOfBirthEncrypted: null,
+          phoneEncrypted: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(identityVerificationSessions.userId, userId));
+      return null;
+    }
+    return session;
+  }
+
+  function identitySessionResponse(session: any) {
+    if (session.status === "PENDING_OTP") {
+      return {
+        status: "PENDING_OTP",
+        code: "OTP_REQUIRED",
+        transactionRef: session.providerTransactionRef ?? session.transactionRef,
+        maskedPhone: session.maskedPhone ?? undefined,
+        expiresAt: session.expiresAt.toISOString(),
+        message: "An OTP was already sent to the phone number registered on your BVN. Enter it to finish verification."
+          + sandboxOtpHintSuffix(),
+        sandboxOtp: sandboxOtpForClient(),
+      };
+    }
+
+    if (session.status === "VERIFYING_OTP") {
+      return {
+        status: "VERIFYING_OTP",
+        code: "OTP_VERIFICATION_IN_PROGRESS",
+        transactionRef: session.providerTransactionRef ?? session.transactionRef,
+        maskedPhone: session.maskedPhone ?? undefined,
+        retryAt: session.retryAfter?.toISOString(),
+        retryAfterSeconds: session.retryAfter
+          ? Math.max(0, Math.ceil((session.retryAfter.getTime() - Date.now()) / 1000))
+          : 0,
+        expiresAt: session.expiresAt.toISOString(),
+        message: "Your verification code is being checked. Please wait for the result.",
+      };
+    }
+
+    const retryAt = session.retryAfter ?? new Date(session.updatedAt.getTime() + IDENTITY_RECOVERY_RETRY_MS);
+    return {
+      status: "RECOVERING",
+      code: "IDENTITY_CHECK_IN_PROGRESS",
+      transactionRef: session.transactionRef,
+      maskedPhone: session.maskedPhone ?? undefined,
+      retryAt: retryAt.toISOString(),
+      retryAfterSeconds: Math.max(0, Math.ceil((retryAt.getTime() - Date.now()) / 1000)),
+      expiresAt: session.expiresAt.toISOString(),
+      message: "Your BVN check is still in progress. We will safely resume it without asking you to start over.",
+    };
+  }
+
+  async function acquireInitiatingIdentitySession(opts: {
+    userId: string; transactionRef: string; bvn: string; dateOfBirth: string;
+    phone: string; gender?: string;
+  }): Promise<{ acquired: boolean; session: any }> {
+    assertKycEncryptionConfigured();
+    return db.transaction(async (tx) => {
+      // Serialize only the short state transition, not the provider request. A
+      // concurrent replica will observe INITIATING and return its safe recovery
+      // payload instead of dispatching a second 9PSB request.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${opts.userId}))`);
+      const [existing] = await tx.select()
+        .from(identityVerificationSessions)
+        .where(eq(identityVerificationSessions.userId, opts.userId))
+        .limit(1);
+      const now = new Date();
+      const existingIsLive = existing && existing.expiresAt.getTime() > now.getTime();
+      const retryStillBlocked = existing?.retryAfter && existing.retryAfter.getTime() > now.getTime();
+      if (
+        existingIsLive &&
+        (existing.status === "PENDING_OTP" ||
+          (["INITIATING", "RECOVERING"].includes(existing.status) && retryStillBlocked))
+      ) {
+        return { acquired: false, session: existing };
+      }
+
+      const attemptVersion = (existing?.attemptVersion ?? 0) + 1;
+      const values = {
+        transactionRef: opts.transactionRef,
+        providerTransactionRef: null,
+        attemptVersion,
+        status: "INITIATING",
+        bvnEncrypted: encryptPii(opts.bvn),
+        dateOfBirthEncrypted: encryptPii(opts.dateOfBirth),
+        phoneEncrypted: encryptPii(opts.phone),
+        gender: opts.gender,
+        maskedPhone: null,
+        expiresAt: new Date(now.getTime() + IDENTITY_OTP_TTL_MS),
+        retryAfter: new Date(now.getTime() + IDENTITY_RECOVERY_RETRY_MS),
+        lastErrorCode: null,
+        updatedAt: now,
+      };
+      const [session] = await tx.insert(identityVerificationSessions).values({
+        userId: opts.userId,
+        ...values,
+      }).onConflictDoUpdate({
+        target: identityVerificationSessions.userId,
+        set: values,
+      }).returning();
+      await tx.update(users)
+        .set({ identityStatus: "PENDING", updatedAt: now })
+        .where(eq(users.id, opts.userId));
+      return { acquired: true, session };
+    });
+  }
+
+  async function markIdentityPending(
+    userId: string,
+    expectedRef: string,
+    expectedAttemptVersion: number,
+    providerRef: string,
+    maskedPhone?: string,
+  ): Promise<any> {
+    const now = new Date();
+    const [session] = await db.update(identityVerificationSessions).set({
+      providerTransactionRef: providerRef,
+      status: "PENDING_OTP",
+      maskedPhone: maskedPhone ?? null,
+      retryAfter: null,
+      lastErrorCode: null,
+      updatedAt: now,
+    }).where(and(
+      eq(identityVerificationSessions.userId, userId),
+      eq(identityVerificationSessions.transactionRef, expectedRef),
+      eq(identityVerificationSessions.attemptVersion, expectedAttemptVersion),
+      inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+    )).returning();
+    if (session) return session;
+    return await getLiveIdentitySession(userId);
+  }
+
+  async function markIdentityRecovering(
+    userId: string,
+    expectedRef: string,
+    expectedAttemptVersion: number,
+    errorCode: string,
+  ): Promise<any> {
+    const now = new Date();
+    const [session] = await db.update(identityVerificationSessions).set({
+      status: "RECOVERING",
+      retryAfter: new Date(now.getTime() + IDENTITY_RECOVERY_RETRY_MS),
+      lastErrorCode: errorCode,
+      updatedAt: now,
+    }).where(and(
+      eq(identityVerificationSessions.userId, userId),
+      eq(identityVerificationSessions.transactionRef, expectedRef),
+      eq(identityVerificationSessions.attemptVersion, expectedAttemptVersion),
+      inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+    )).returning();
+    if (session) return session;
+    return await getLiveIdentitySession(userId);
+  }
+
+  function decryptIdentitySession(session: any): {
+    bvn: string; dateOfBirth: string; phone: string; gender?: string;
+  } {
+    if (!session.bvnEncrypted || !session.dateOfBirthEncrypted || !session.phoneEncrypted) {
+      throw new Error("Identity session is missing encrypted recovery data");
+    }
+    return {
+      bvn: decryptPii(session.bvnEncrypted),
+      dateOfBirth: decryptPii(session.dateOfBirthEncrypted),
+      phone: decryptPii(session.phoneEncrypted),
+      gender: session.gender ?? undefined,
+    };
+  }
+
+  /**
+   * Persist why wallet provisioning failed, for a caller that has nowhere to
+   * return the error to (the detached post-verification provisioning attempt).
+   *
+   * Provider errors are not customer-readable, so a `GENDER_REQUIRED`-style
+   * actionable message is preferred when we have one and a generic line is used
+   * otherwise — the raw provider text still goes to the server log for support.
+   * Best-effort by construction: failing to record a failure must not throw
+   * inside a background task and take the process down.
+   */
+  async function recordProvisioningFailure(userId: string, err: any): Promise<void> {
+    /*
+     * `VirtualAccountConflictError` messages are written for a customer to read — they
+     * name no account numbers and blame nobody — so they are passed through like
+     * GENDER_REQUIRED rather than replaced by the generic line. That matters because
+     * the generic line says "please try again shortly", and a collision is precisely
+     * the case where retrying will not help; the customer needs to be sent to support.
+     */
+    const customerReadable =
+      err?.code === "GENDER_REQUIRED" ||
+      /*
+       * The whole point of the readiness preflight: the customer is told which field to
+       * fill in. Falling through to the generic line here would have preserved the
+       * original defect — a message saying "try again shortly" when retrying cannot
+       * possibly work, because the data is simply not there.
+       */
+      err?.code === "PROVISIONING_DATA_INCOMPLETE" ||
+      err instanceof VirtualAccountConflictError;
+    const detail = customerReadable
+      ? String(err.message)
+      : "We could not finish opening your account with our banking partner. " +
+        "Our team has been notified — please try again shortly.";
+    console.error(
+      `[Provisioning] open_wallet failed for ${userId}: ${err?.message}`,
+      err?.code ? `(code: ${err.code})` : "",
+    );
+    try {
+      await db.update(users)
+        .set({ walletProvisioningError: detail, updatedAt: new Date() })
+        .where(eq(users.id, userId));
+    } catch (persistErr: any) {
+      console.error(`[Provisioning] could not record failure for ${userId}:`, persistErr?.message);
     }
   }
 
@@ -2043,17 +3929,56 @@ export async function registerRoutes(
     bvn: string;
     dateOfBirth: string;
     phone: string;
+    /**
+     * Gender resolved by the caller, taking precedence over `opts.user.gender`.
+     *
+     * Needed because the caller reads its `user` row BEFORE writing the gender it
+     * just learned from the verified BVN record, so `opts.user.gender` is still
+     * stale (null) on a first-time provisioning. Passing it explicitly is what
+     * lets the very first attempt succeed instead of only a later retry.
+     */
+    gender?: string | null;
   }): Promise<{ accountNumber: string; bankName: string; bankCode: string } | null> {
+    const lockClient = await pool.connect();
+    const lockKey = `psb-wallet:${opts.userId}`;
+    let walletLockAcquired = false;
+    try {
+      await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+      walletLockAcquired = true;
+    /*
+     * Idempotency, but ONLY against an account this provider actually opened.
+     *
+     * This was `if (existing?.accountNumber)` with `bankName: existing.bankName ?? "9PSB"`,
+     * and the combination was the single most misleading thing in the provisioning path.
+     * A leftover Monnify/Wema row satisfied the guard, so provisioning short-circuited
+     * and returned it — and if that legacy row happened to have a null bank name, the
+     * `?? "9PSB"` relabelled it as the approved provider on the way out. A record the
+     * approved provider had never opened would then be indistinguishable from one it had,
+     * for the rest of its life, including to the bank-name check that used to gate
+     * display.
+     *
+     * Now: only a `provider === "psb"` row counts as already-provisioned, and its own
+     * stored bank name is returned rather than a default. A legacy row falls through to a
+     * real `open_wallet` call.
+     */
     const existing = await storage.getVirtualAccount(opts.userId);
-    if (existing?.accountNumber) {
+    if (existing?.accountNumber && isCurrentProviderAccount(existing)) {
       return {
         accountNumber: existing.accountNumber,
-        bankName: existing.bankName ?? "9PSB",
+        bankName: existing.bankName,
         bankCode: existing.bankCode ?? "120001",
       };
     }
+    if (existing?.accountNumber) {
+      console.warn(
+        `[ProvisionPsbWallet] User ${opts.userId} holds an account from a retired provider ` +
+        `(provider="${existing.provider}") — not treating it as provisioned. Opening a 9PSB wallet.`,
+      );
+    }
 
-    const provisionRef = `PP-${opts.userId.slice(0, 8)}-${Date.now()}`;
+    // Stable provider idempotency key: every retry for this user uses the same
+    // open_wallet reference, so a lost response cannot create another account.
+    const provisionRef = `PP${opts.userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()}`;
     const surname = opts.user?.lastName || "";
     const first = opts.user?.firstName || "";
     const middle = opts.user?.middleName || "";
@@ -2062,26 +3987,210 @@ export async function registerRoutes(
       ? `PP / ${fullName}`
       : `PP / ${opts.user?.email?.split("@")[0] || "USER"}`;
 
-    const created = await PaymentService.createVirtualAccount({
-      accountReference: provisionRef,
-      accountName: acctName,
-      customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
-      customerName: acctName,
+    // Resolve gender before calling out, so an unusable value produces an
+    // actionable error here rather than an opaque provider-boundary throw that
+    // the caller would log and discard.
+    const genderLabel = normalizeGenderLabel(opts.gender)
+      ?? normalizeGenderLabel(opts.user?.gender);
+
+    /*
+     * ── One preflight for EVERY field the provider needs ────────────────────
+     *
+     * Gender used to be the only field checked here, and it was checked because it had
+     * already caused an incident. The others were "handled" by fallbacks that look
+     * defensive and are not: `placeOfBirth ?? ""`, `address ?? ""`, `phone ?? ""`, and an
+     * email synthesised as `<userId>@pulsepay.app`. Each of those sends the bank a KYC
+     * record we know to be wrong, and the bank ACCEPTS it — which is worse than a
+     * rejection, because nothing afterwards tells anyone the record is false.
+     *
+     * `checkProvisioningReadiness` is the shared list, used by the clients and the admin
+     * diagnostic too, so the three cannot disagree about what "ready" means. It inspects
+     * stored VALUES rather than `onboardingStep`, which is what lets it see the customers
+     * backfilled to COMPLETE with no date of birth or address on file — the cohort the
+     * previous step-based preflight structurally could not catch.
+     */
+    const readiness = checkProvisioningReadiness({
       bvn: opts.bvn,
       dateOfBirth: opts.dateOfBirth,
-      phoneNo: opts.phone,
-      genderLabel: opts.user?.gender ?? undefined,
-      lastName: surname,
-      otherNames: [first, middle].filter(Boolean).join(" "),
-      address: opts.user?.address ?? "",
-    } as any);
+      gender: genderLabel,
+      lastName: opts.user?.lastName,
+      firstName: opts.user?.firstName,
+      middleName: opts.user?.middleName,
+      phone: opts.phone || (opts.user as any)?.phone,
+      email: opts.user?.email,
+      address: (opts.user as any)?.address,
+      placeOfBirth: (opts.user as any)?.placeOfBirth,
+    });
+
+    if (!readiness.ready) {
+      /*
+       * Refuse, and NAME the fields. The old behaviour was a generic "please try again
+       * shortly", which is advice that could not work — the data was missing, so every
+       * retry failed identically. Weeks were spent believing the provider was at fault.
+       */
+      const err: any = new Error(describeProvisioningGaps(readiness));
+      // GENDER_REQUIRED is preserved as the code when gender is the only gap, because
+      // the customer-facing routes and the admin repair tool already branch on it.
+      err.code =
+        readiness.missing.length === 1 && readiness.missing[0].field === "gender"
+          ? "GENDER_REQUIRED"
+          : "PROVISIONING_DATA_INCOMPLETE";
+      err.missingFields = readiness.missing.map((m) => m.field);
+      console.error(
+        `[Provisioning] REFUSED for ${opts.userId} — missing ${err.missingFields.join(", ")}. ` +
+        "No request was sent to the provider. " +
+        readiness.missing.map((m) => `${m.field}: ${m.rationale}`).join(" | "),
+      );
+      throw err;
+    }
+
+    if (readiness.incomplete.length > 0) {
+      /*
+       * Advisory gaps. Provisioning proceeds — the provider accepts these empty today,
+       * proven by sandbox probe — but the gap is recorded so it is visible if that ever
+       * changes, and so the KYC record's incompleteness is not silent.
+       */
+      console.warn(
+        `[Provisioning] ${opts.userId} has incomplete KYC data that the provider currently ` +
+        `tolerates: ${readiness.incomplete.map((m) => m.field).join(", ")}. Proceeding.`,
+      );
+    }
+
+    let created: { accountNumber: string; bankName: string; bankCode: string; accountName?: string } | null;
+    try {
+      const opened = await PaymentService.createVirtualAccount({
+        accountReference: provisionRef,
+        accountName: acctName,
+        /*
+         * No synthetic fallback. This was `opts.user?.email || `${opts.userId}@pulsepay.app``,
+         * which opened a bank account against an address that does not exist and cannot
+         * receive a statement, a dispute notice or a security alert. The readiness check
+         * above now refuses when the email is absent, so reaching here means there is a
+         * real one — and if that check is ever weakened, this must fail rather than invent.
+         */
+        customerEmail: opts.user!.email!,
+        customerName: acctName,
+        bvn: opts.bvn,
+        dateOfBirth: opts.dateOfBirth,
+        phoneNo: opts.phone,
+        genderLabel,
+        lastName: surname,
+        otherNames: [first, middle].filter(Boolean).join(" "),
+        placeOfBirth: opts.user?.placeOfBirth ?? "",
+        address: opts.user?.address ?? "",
+      } as any);
+      created = opened?.accountNumber
+        ? {
+            accountNumber: opened.accountNumber,
+            bankName: opened.bankName ?? "9PSB",
+            bankCode: opened.bankCode ?? "120001",
+            accountName: (opened as any).accountName ?? acctName,
+          }
+        : null;
+    } catch (openErr: any) {
+      /*
+       * 9PSB keys wallets on the BVN, not on our accountReference, and answers
+       * "A Wallet Already Exists For This User" when one is already open for it.
+       * Our own idempotency key cannot prevent that: the wallet may have been
+       * created under a previous account, an earlier failed attempt whose
+       * response we never saw, or another environment sharing the BVN.
+       *
+       * Treating it as a hard failure left the customer permanently without an
+       * account number — verified, unable to receive money, and unable to retry,
+       * because every retry hit the same duplicate. The wallet exists; the fix is
+       * to go and fetch it. get_wallet (§16) resolves a wallet by BVN, which is
+       * exactly the identifier the provider deduplicated on.
+       */
+      /*
+       * Match on the classified error code, not on wording. 9PSB has at least
+       * two duplicate phrasings — "Possible Duplicate Request" (HTTP 202,
+       * responseCode 96) and "A Wallet Already Exists For This User" — and
+       * classifyProviderError already folds both into DUPLICATE_TRANSACTION. A
+       * first attempt at this matched only the second wording and therefore
+       * missed the one the provider actually returns.
+       */
+      const isDuplicate =
+        String(openErr?.code ?? "") === "DUPLICATE_TRANSACTION" ||
+        /duplicate|already exist/i.test(String(openErr?.message ?? ""));
+      if (!isDuplicate) throw openErr;
+
+      console.warn(
+        `[Provisioning] 9PSB reports an existing wallet for ${opts.userId} — adopting it via get_wallet`,
+      );
+      const existingWallet = await psbWaas.getWalletByBvn(opts.bvn).catch((lookupErr: any) => {
+        console.error(`[Provisioning] get_wallet lookup failed for ${opts.userId}:`, lookupErr?.message);
+        return null;
+      });
+      const w: any = existingWallet?.data ?? {};
+      const adoptedNumber = w.accountNumber ?? w.accountNo ?? w.nuban ?? w.orderRef ?? null;
+      if (!adoptedNumber) {
+        /*
+         * The provider says a wallet exists but did not give us a usable number.
+         * Record the envelope shape (never the values) so the mismatch is
+         * diagnosable, and rethrow the original duplicate error rather than
+         * inventing an account.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/get_wallet", {
+          message: "duplicate wallet reported but get_wallet returned no account number",
+          detail: `keys: ${Object.keys(w).join(",") || "none"}`,
+        });
+        throw openErr;
+      }
+      created = {
+        accountNumber: String(adoptedNumber),
+        bankName: w.bankName ?? "9PSB",
+        bankCode: w.bankCode ?? "120001",
+        accountName: w.fullName ?? w.accountName ?? acctName,
+      };
+    }
 
     if (!created?.accountNumber) return null;
 
-    await storage.createVirtualAccount({
+    /*
+     * The database has the last word on whether this account number may be attached.
+     *
+     * The advisory lock taken at the top of this function is keyed
+     * `psb-wallet:<userId>`, so it serialises attempts for ONE customer and offers no
+     * protection at all against two DIFFERENT customers being handed the same NUBAN —
+     * which is the case that matters, because that is the one where money reaches the
+     * wrong person. Only a constraint spanning all rows can catch that, so
+     * `createVirtualAccount` inserts under the unique indexes and this block interprets
+     * the refusal.
+     *
+     * What must not happen on a collision, and used to be possible: attaching the
+     * existing number to this customer, overwriting the other row, deactivating the
+     * other row to make room, or picking a "next free" number. All four would give one
+     * customer a claim on money intended for another. The only correct action is to
+     * create nothing and escalate — the customer is left without an account number,
+     * which support can fix, rather than with somebody else's.
+     */
+    let createdAccount: Awaited<ReturnType<typeof storage.createVirtualAccount>>;
+    try {
+      createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
-      accountName: acctName,
+      /*
+       * The name 9PSB ACTUALLY hold, not the one we asked for.
+       *
+       * `open_wallet` takes no account-name field — it takes `lastName` and `otherNames`
+       * and 9PSB compose the account name themselves. A sandbox probe on 2026-08-29 sent
+       * lastName "Linus" / otherNames "Michael" and got back
+       * `fullName: "PULSEPAY/MICHAEL LINUS"`.
+       *
+       * This stored `acctName` — our own `PP / <surname> <first> <middle>` string — which
+       * the provider never received and does not use. So the name in our app and the name
+       * at the bank were different, in both wording and word order. Anyone doing a name
+       * enquiry on the customer's account from another bank sees 9PSB's version, so a
+       * sender confirming the beneficiary would read a name that did not match what the
+       * customer had told them — which is exactly when a person abandons a transfer.
+       *
+       * `created.accountName` is 9PSB's `fullName` where they returned one (including the
+       * adopt-by-BVN path, which reads it from `get_wallet`), falling back to ours only
+       * when they did not. Note the `allAccounts` blob below already recorded the
+       * provider's value — so the right answer was being stored in a JSON string nothing
+       * reads, while the column every screen reads got the wrong one.
+       */
+      accountName: created.accountName ?? acctName,
       accountNumber: created.accountNumber,
       bankName: created.bankName,
       bankCode: created.bankCode,
@@ -2092,17 +4201,118 @@ export async function registerRoutes(
         accountName: created.accountName,
       }]),
       contractCode: undefined,
-    });
+      /*
+       * Stated explicitly, and this is the ONLY place in the codebase that writes it.
+       *
+       * `provisionPsbWallet` opens the wallet through `PaymentService`'s 9PSB provider,
+       * so this row is 9PSB's by construction. Recording it here — rather than leaving
+       * later readers to infer it from `bank_name` — is the fix for the isolation
+       * defect: the bank name is a provider-supplied display string that has been
+       * defaulted to "9PSB" elsewhere, whereas this value is set only when we actually
+       * called 9PSB and it actually returned an account.
+       */
+      provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
+      });
+    } catch (err: any) {
+      if (!(err instanceof VirtualAccountConflictError)) throw err;
+
+      if (err.kind === "account_number_taken" || err.kind === "unknown_constraint") {
+        /*
+         * A NUBAN the provider just issued is already live on this platform under
+         * another account. Nothing here tries to recover: it is a provider-side fault
+         * and a human has to establish how it happened before anyone touches either row.
+         */
+        const clashingOwner = await storage
+          .getVirtualAccountByNumber(created.accountNumber)
+          .catch(() => undefined);
+        await logSecurityEvent("virtual_account_number_collision", {
+          severity: "critical",
+          userId: opts.userId,
+          endpoint: "provisionPsbWallet",
+          details:
+            `9PSB issued account ${created.accountNumber} for user ${opts.userId}, but it is ` +
+            `already held by ${clashingOwner ? `user ${clashingOwner.user.id} ` : "another row "}` +
+            `(provider="${clashingOwner?.provider ?? "unknown"}", ` +
+            `active=${clashingOwner?.isActive ?? "unknown"}). ` +
+            "NO account was created and the existing number was NOT reassigned. " +
+            "Investigate with the provider before altering either row.",
+        }).catch(() => {});
+        /*
+         * `recordProviderFailure` too, so it shows up on the provider-health surface
+         * alongside other 9PSB faults. Its scrubber strips digit runs of 11 or more, so
+         * the NUBAN is not readable there — the security event above is where the number
+         * is recorded, and that is the right split: the health board says "9PSB is
+         * misbehaving", the security event says which number.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/open_wallet", {
+          message: "provider issued an account number that is already active on another account",
+          detail: `user=${opts.userId}`,
+        });
+        await recordProvisioningFailure(opts.userId, err);
+        throw err;
+      }
+
+      /*
+       * Otherwise this customer already has an account and a concurrent attempt won.
+       * `createVirtualAccount` only raises for these kinds when it could not read that
+       * winning row back, which means it is not servable — treat it as unprovisioned
+       * rather than returning a number we cannot stand behind.
+       */
+      console.warn(
+        `[ProvisionPsbWallet] Concurrent provisioning for ${opts.userId} (${err.kind}), and the ` +
+        "winning row is not servable. Reporting as not provisioned.",
+      );
+      return null;
+    }
+
     await db.update(users)
-      .set({ walletAccountReference: provisionRef, updatedAt: new Date() })
+      .set({
+        walletAccountReference: provisionRef,
+        // Clear any earlier failure — the account now exists.
+        walletProvisioningError: null,
+        updatedAt: new Date(),
+      })
       .where(eq(users.id, opts.userId));
 
+    /*
+     * Report the STORED row, not the provider's response.
+     *
+     * These are the same values on a clean first provisioning, and deliberately are not
+     * when a concurrent attempt for this customer won the race: `createVirtualAccount`
+     * then returns the account that actually exists, and returning `created.*` here
+     * would tell the caller — and the customer's screen — about an account number that
+     * was discarded and was never written anywhere.
+     */
     return {
-      accountNumber: created.accountNumber,
-      bankName: created.bankName,
-      bankCode: created.bankCode,
+      accountNumber: createdAccount.accountNumber,
+      bankName: createdAccount.bankName,
+      bankCode: createdAccount.bankCode ?? created.bankCode,
     };
+    } finally {
+      try {
+        if (walletLockAcquired) {
+          await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey]);
+        }
+      } finally {
+        lockClient.release();
+      }
+    }
   }
+
+  // GET /api/kyc/identity-session — hydrate the browser after navigation,
+  // refresh, deployment, or a request whose provider response was ambiguous.
+  app.get("/api/kyc/identity-session", isAuthenticated, async (req: any, res) => {
+    try {
+      const session = await getLiveIdentitySession(getUserId(req));
+      if (!session) {
+        { res.json({ status: "NONE" }); return; }
+      }
+      { res.json(identitySessionResponse(session)); return; }
+    } catch (e: any) {
+      console.error("[KYC Session] lookup failed:", e?.message);
+      { res.status(500).json({ message: "Could not restore verification progress." }); return; }
+    }
+  });
 
   // POST /api/kyc/verify-otp — completes a PENDING identity check.
   //
@@ -2117,204 +4327,306 @@ export async function registerRoutes(
         { res.status(400).json({ message: "transactionRef and otp are required" }); return; }
       }
 
-      prunePendingIdentityChecks();
-      const pending = pendingIdentityChecks.get(String(transactionRef));
-      if (!pending) {
+      const otpRef = String(transactionRef);
+      const otpReferenceMatches = or(
+        eq(identityVerificationSessions.providerTransactionRef, otpRef),
+        eq(identityVerificationSessions.transactionRef, otpRef),
+      );
+      const [pending] = await db.select()
+        .from(identityVerificationSessions)
+        .where(otpReferenceMatches)
+        .limit(1);
+
+      /*
+       * Bind the session to its owner FIRST. A ref issued to one customer must not
+       * be usable — or destroyable — by another.
+       *
+       * This check used to sit after the expiry branch below, and that branch
+       * wrote `status: 'EXPIRED'` and nulled bvn_encrypted / date_of_birth_encrypted
+       * / phone_encrypted for `pending.userId` — the row's owner, not the caller.
+       * So an authenticated customer who supplied somebody else's transactionRef
+       * wiped that person's in-flight identity session and its encrypted BVN, date
+       * of birth and phone number, forcing them to start verification over. It cost
+       * one request and needed no privileges. The ownership check that was meant to
+       * prevent exactly this ran one branch too late to matter.
+       *
+       * A ref that is not ours is answered identically to one that does not exist.
+       * Distinguishing them (410 vs 403) confirmed to a caller that a given
+       * reference was real and belonged to someone else.
+       */
+      const notOurs = !!pending && pending.userId !== userId;
+      if (notOurs) {
+        logSecurityEvent("idor_attempt", {
+          userId,
+          endpoint: "/api/kyc/verify-otp",
+          severity: "high",
+          details: "Attempted to complete an identity OTP session belonging to another user",
+        });
+      }
+
+      if (!pending || notOurs || pending.expiresAt.getTime() <= Date.now() || pending.status === "EXPIRED") {
+        // Only ever clear the caller's own sessions.
+        if (pending && !notOurs) {
+          await db.update(identityVerificationSessions)
+            .set({
+              status: "EXPIRED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(identityVerificationSessions.userId, pending.userId));
+        }
         { res.status(410).json({
           message: "This verification session has expired. Please start again.",
           code: "OTP_SESSION_EXPIRED",
         }); return; }
       }
-      // Bind the session to its owner — a ref issued to one user must not be
-      // completable by another.
-      if (pending.userId !== userId) {
-        logSecurityEvent("idor_attempt", {
-          userId,
-          endpoint: "/api/kyc/verify-otp",
-          details: "Attempted to complete an identity OTP session belonging to another user",
-        });
-        { res.status(403).json({ message: "Forbidden" }); return; }
+      if (pending.status === "VERIFIED") {
+        const account = await storage.getVirtualAccount(userId);
+        { res.json({
+          success: true,
+          message: account?.accountNumber
+            ? "Identity already verified and your account number is ready."
+            : "Identity already verified. Your account number is being created.",
+          account: account?.accountNumber ? {
+            accountNumber: account.accountNumber,
+            bankName: account.bankName ?? "9PSB",
+            bankCode: account.bankCode ?? "120001",
+          } : null,
+        }); return; }
+      }
+      const otpClaimLeaseExpired = pending.status === "VERIFYING_OTP"
+        && !!pending.retryAfter
+        && pending.retryAfter.getTime() <= Date.now();
+      if (!["PENDING_OTP", "RECOVERING"].includes(pending.status) && !otpClaimLeaseExpired) {
+        { res.status(409).json({
+          message: pending.status === "VERIFYING_OTP"
+            ? "This OTP is already being verified. Please wait for the result."
+            : "Your identity check is still being recovered. Please wait a moment and continue verification.",
+          code: pending.status === "VERIFYING_OTP"
+            ? "OTP_VERIFICATION_IN_PROGRESS"
+            : "IDENTITY_CHECK_IN_PROGRESS",
+        }); return; }
       }
 
-      const result = await PaymentService.completeIdentityOtp(String(transactionRef), String(otp));
+      // Exactly one request may submit this OTP to 9PSB. Competing tabs or API
+      // replicas fail the compare-and-set and receive the in-progress response.
+      const otpClaimLeaseUntil = new Date(Date.now() + 30_000);
+      const [claimed] = await db.update(identityVerificationSessions).set({
+        status: "VERIFYING_OTP",
+        retryAfter: otpClaimLeaseUntil,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(identityVerificationSessions.userId, userId),
+        otpReferenceMatches,
+        or(
+          inArray(identityVerificationSessions.status, ["PENDING_OTP", "RECOVERING"]),
+          and(
+            eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+            lte(identityVerificationSessions.retryAfter, new Date()),
+          ),
+        ),
+      )).returning();
+      if (!claimed) {
+        { res.status(409).json({
+          message: "This OTP is already being verified. Please wait for the result.",
+          code: "OTP_VERIFICATION_IN_PROGRESS",
+        }); return; }
+      }
+
+      const pendingIdentity = decryptIdentitySession(claimed);
+      let result: Awaited<ReturnType<typeof PaymentService.completeIdentityOtp>>;
+      try {
+        result = await PaymentService.completeIdentityOtp(String(transactionRef), String(otp));
+      } catch (providerError) {
+        // The provider exposes no identity-status endpoint. Keep the same
+        // immutable reference and allow an idempotent retry rather than creating
+        // a second identity attempt or losing the OTP session.
+        await db.update(identityVerificationSessions).set({
+          status: "PENDING_OTP",
+          retryAfter: null,
+          lastErrorCode: "OTP_PROVIDER_UNAVAILABLE",
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
+        throw providerError;
+      }
       if (!result.verified) {
-        // 9PSB returns responseCode 41 for an invalid/expired OTP.
-        { res.status(400).json({ message: result.message || "Invalid or expired OTP." }); return; }
+        /*
+         * 9PSB returns responseCode 41 for two different things, and only its
+         * message distinguishes them:
+         *
+         *   "Invalid or expired OTP. Please try again."            → wrong code,
+         *      the session is still alive and the customer can retry
+         *   "OTP session not found or expired. Please restart
+         *    verification."                                        → session gone
+         *
+         * Treating every 41 as a dead session — which is what this did — meant a
+         * single mistyped digit marked the session EXPIRED and destroyed the
+         * recoverable BVN/DOB/phone it held. The customer was then told to start
+         * again, and every retry hit a session that no longer existed and came
+         * back as 41 once more, so one typo turned into a permanent loop with no
+         * way out. That is the failure that made the sandbox look broken.
+         *
+         * Both messages contain the word "expired", so the discriminator is the
+         * mention of the session itself (or of restarting), never "expired" alone.
+         */
+        const providerMessage = String(result.message ?? "").toLowerCase();
+        const otpSessionExpired =
+          result.responseCode === "41" &&
+          (providerMessage.includes("session") || providerMessage.includes("restart"));
+        await db.update(identityVerificationSessions).set({
+          status: otpSessionExpired ? "EXPIRED" : "PENDING_OTP",
+          retryAfter: null,
+          lastErrorCode: otpSessionExpired ? "OTP_SESSION_EXPIRED" : "OTP_REJECTED",
+          ...(otpSessionExpired ? {
+            bvnEncrypted: null,
+            dateOfBirthEncrypted: null,
+            phoneEncrypted: null,
+          } : {}),
+          updatedAt: new Date(),
+        }).where(and(
+          eq(identityVerificationSessions.userId, userId),
+          otpReferenceMatches,
+          eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+        ));
+        // The provider's session is gone, so this reference cannot be reused.
+        if (otpSessionExpired) {
+          { res.status(410).json({
+            message: "This verification session has expired. Please start BVN verification again."
+              + sandboxOtpHintSuffix(),
+            code: "OTP_SESSION_EXPIRED",
+          }); return; }
+        }
+        // Wrong code, session intact: say so, and say that a retry is possible.
+        { res.status(400).json({
+          message: "That code isn't right. Check the code and try again."
+            + sandboxOtpHintSuffix(),
+          code: "OTP_INVALID",
+          canRetry: true,
+        }); return; }
       }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
-      // Identity proven → mark Tier 1 and store the encrypted BVN.
-      await db.update(users).set({
-        bvnVerified: true,
-        bvnEncrypted: encryptPii(pending.bvn),
-        kycTier: Math.max(user.kycTier ?? 0, 1),
-        identityStatus: "VERIFIED",
-        dateOfBirth: pending.dateOfBirth,
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // The verified identity payload is the BVN record held at NIBSS, so it is
+      // the authoritative source for gender — which 9PSB's own open_wallet (§3)
+      // demands and validates against that same record. Capturing it here is
+      // what makes wallet provisioning possible at all: there is no other point
+      // in the product where gender is known, and asking the customer instead
+      // risks a mismatch that open_wallet would reject.
+      const verifiedGender = normalizeGenderLabel(result.identity?.gender)
+        ?? normalizeGenderLabel(pendingIdentity.gender);
 
-      pendingIdentityChecks.delete(String(transactionRef));
+      // Identity proven → mark Tier 1 and scrub recoverable session PII in one
+      // transaction. A crash cannot leave the user verified while the session
+      // still appears pending (or vice versa).
+      await db.transaction(async (tx) => {
+        await tx.update(users).set({
+          bvnVerified: true,
+          bvnEncrypted: encryptPii(pendingIdentity.bvn),
+          kycTier: Math.max(user.kycTier ?? 0, 1),
+          identityStatus: "VERIFIED",
+          dateOfBirth: pendingIdentity.dateOfBirth,
+          // Only ever widen what we know — never overwrite a stored value with null.
+          ...(verifiedGender ? { gender: verifiedGender } : {}),
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+
+        await tx.update(identityVerificationSessions)
+          .set({
+            status: "VERIFIED",
+            bvnEncrypted: null,
+            dateOfBirthEncrypted: null,
+            phoneEncrypted: null,
+            retryAfter: null,
+            lastErrorCode: null,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(identityVerificationSessions.userId, userId),
+            otpReferenceMatches,
+            eq(identityVerificationSessions.status, "VERIFYING_OTP"),
+          ));
+      });
 
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
       let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
+      let provisioningError: string | null = null;
       try {
         account = await provisionPsbWallet({
-          userId, user, bvn: pending.bvn,
-          dateOfBirth: pending.dateOfBirth, phone: pending.phone,
+          userId, user, bvn: pendingIdentity.bvn,
+          dateOfBirth: pendingIdentity.dateOfBirth, phone: pendingIdentity.phone,
+          // `user` was read before the gender write above, so pass the resolved
+          // value directly rather than relying on the stale row.
+          gender: verifiedGender,
         });
       } catch (provErr: any) {
-        console.warn(`[KYC OTP] Wallet provisioning failed for ${userId} (retryable): ${provErr?.message}`);
+        await recordProvisioningFailure(userId, provErr);
+        provisioningError = provErr?.code === "GENDER_REQUIRED"
+          ? String(provErr.message)
+          : null;
       }
 
+      /*
+       * Settle referrals in BOTH directions on identity verification.
+       *
+       * As the referee: this user was referred and has now met the BVN condition.
+       * As the referrer: somebody they referred may already have met every condition
+       * and been waiting only on this verification — and nothing else would ever
+       * re-examine that row, because every other trigger fires on the referee's
+       * activity. Both are fire-and-forget: a referral must never fail a KYC response.
+       */
       checkAndProcessMilestone(userId).catch(() => {});
+      recheckReferralsForReferrer(userId).catch(() => {});
 
       { res.json({
         success: true,
         kycTier: Math.max(user.kycTier ?? 0, 1),
         message: account
           ? "Identity verified and your account number is ready."
-          : "Identity verified. Your account number is being created — check back shortly.",
+          // Don't claim it's "being created" when we already know it failed for a
+          // reason the customer has to act on.
+          : provisioningError
+            ?? "Identity verified. Your account number is being created — check back shortly.",
         account,
+        ...(provisioningError ? { accountProvisioningError: provisioningError } : {}),
       }); return; }
     } catch (e: any) {
       console.error("[KYC OTP] error:", e?.message);
-      { res.status(500).json({ message: e?.message || "OTP verification failed" }); return; }
+      { internalError(res, e, "OTP verification failed"); return; }
     }
   });
 
-  app.post("/api/kyc/verify-bvn", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
-      if (!user) { res.status(404).json({ message: "User not found" }); return; }
-      if (user.bvnVerified) { res.status(400).json({ message: "BVN already verified" }); return; }
-
-      // Trusted internal email: bypass BVN check entirely
-      if (user.email === "info@pulsepay.com.ng") {
-        await db.update(users).set({ bvnVerified: true, kycTier: 1, updatedAt: new Date() }).where(eq(users.id, userId));
-        { res.json({ success: true, kycTier: 1, message: "BVN verified." }); return; }
-      }
-
-      const { bvn, dateOfBirth, phone } = req.body;
-      if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
-      if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required" }); return; }
-      if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
-
-      let verificationPassed = false;
-      let verificationMessage = "";
-
-      if (psbWaas.psbWaasEnabled) {
-        // ── BVN verification via 9PSB identity/initiate ──────────────────────
-        // Verified against the official Postman collection's saved responses:
-        //   OTP    → { status:"PENDING", data:{ transactionRef, maskedPhone } }
-        //   FACIAL → { status:"SUCCESS", data:{ ...identity... } }  (needs a selfie)
-        //
-        // PENDING means an OTP was sent and identity is NOT proven yet, so we
-        // must NOT grant the tier. The client completes it at
-        // POST /api/kyc/verify-otp, which provisions the wallet on success.
-        try {
-          const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
-          const result = await PaymentService.verifyBvn({
-            bvn, name, dateOfBirth, mobileNo: phone,
-            transactionRef: idRef,
-            image: req.body?.image, // optional selfie → synchronous FACIAL path
-          });
-
-          if (result.status === "PENDING") {
-            // Stash the BVN + DOB against the identity ref so the OTP step can
-            // finish the job without asking for them again.
-            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
-              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
-            });
-            { res.status(202).json({
-              message:
-                result.message ||
-                "An OTP has been sent to the phone number registered on your BVN. " +
-                "Enter it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
-            }); return; }
-          }
-
-          if (result.verified !== true) {
-            { res.status(400).json({
-              message: result.message || "BVN verification failed. Please check your details.",
-            }); return; }
-          }
-
-          // FACIAL succeeded — identity proven synchronously.
-          verificationPassed = true;
-          verificationMessage = result.message || "BVN verified successfully.";
-        } catch (e: any) {
-          console.error("[KYC] 9PSB identity/initiate error:", e.message);
-          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
-        }
-      } else {
-        // Dev mode: 9PSB not configured. Auto-approve so local development works.
-        // This branch can never run in production because psbWaasEnabled is true
-        // whenever the four PSB_WAAS_* credentials are present.
-        console.warn("[KYC] Dev mode — auto-approving BVN verification (9PSB not configured)");
-        verificationPassed = true;
-        verificationMessage = "BVN verified (dev mode — 9PSB not configured).";
-      }
-
-      // Module 2: KYC lookup cost — 0 when the platform absorbs it (the default).
-      // Charge (if enabled) and upgrade the tier ATOMICALLY in one transaction, so
-      // the user is never debited without being upgraded (or upgraded for free).
-      const bvnKycFee = await computeKycLookupFee();
-      const bvnFeeWallet = bvnKycFee > 0 ? await getOrCreateWallet(userId) : null;
-      try {
-        await db.transaction(async (tx) => {
-          if (bvnKycFee > 0 && bvnFeeWallet) {
-            await tx.execute(sql`SELECT id FROM wallets WHERE id = ${bvnFeeWallet.id} FOR UPDATE`);
-            const [debited] = await tx.update(wallets)
-              .set({ balance: sql`${wallets.balance} - ${bvnKycFee.toFixed(2)}::numeric` })
-              .where(sql`${wallets.id} = ${bvnFeeWallet.id} AND ${wallets.balance} >= ${bvnKycFee.toFixed(2)}::numeric`)
-              .returning();
-            if (!debited) throw new Error("INSUFFICIENT_KYC_FEE");
-            const afterBal = Number(debited.balance);
-            await tx.insert(transactions).values({
-              fromWalletId: bvnFeeWallet.id, toWalletId: null, amount: bvnKycFee.toFixed(2),
-              type: "kyc_lookup_fee", direction: "DEBIT", status: "completed", note: "BVN verification lookup fee",
-              availableBalanceBefore: (afterBal + bvnKycFee).toFixed(2), availableBalanceAfter: afterBal.toFixed(2),
-            });
-            await tx.insert(platformRevenue).values({
-              type: "kyc_lookup_fee", amount: bvnKycFee.toFixed(2), referenceId: userId,
-              description: `BVN lookup fee for user ${userId}`,
-            });
-          }
-          // Update user KYC tier (encrypt BVN before storing)
-          await tx.update(users).set({
-            bvnVerified: true, bvnEncrypted: encryptPii(bvn), kycTier: 1, dateOfBirth, updatedAt: new Date(),
-          }).where(eq(users.id, userId));
-        });
-      } catch (feeErr: any) {
-        if (feeErr?.message === "INSUFFICIENT_KYC_FEE") {
-          { res.status(402).json({ message: `Insufficient balance for the ₦${bvnKycFee} verification fee.` }); return; }
-        }
-        throw feeErr;
-      }
-
-      console.log(`[KYC] BVN verified for user ${userId}`);
-      // Send BVN verified email (non-blocking)
-      if (user.email) {
-        sendEmail({ to: user.email, subject: "BVN Verified — Tier 1 Unlocked 🎉", html: bvnVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
-      }
-      // Trigger referral milestone check (non-blocking — BVN verify = condition 1)
-      checkAndProcessMilestone(userId).catch(() => {});
-
-      res.json({ success: true, message: verificationMessage, kycTier: 1 });
-    } catch (e: any) {
-      console.error("[KYC] Error:", e);
-      res.status(500).json({ message: e.message || "Verification failed" });
-    }
-  });
-
+  /*
+   * The old POST /api/kyc/verify-bvn route lived here and has been removed.
+   *
+   * It was a second, older copy of the Tier 1 flow with no caller anywhere in
+   * the web app, the mobile app or the scripts — the product uses
+   * POST /api/kyc/tier1 — and it opened with this:
+   *
+   *     if (user.email === "info@pulsepay.com.ng") {
+   *       await db.update(users).set({ bvnVerified: true, kycTier: 1, ... });
+   *       return res.json({ success: true, kycTier: 1, message: "BVN verified." });
+   *     }
+   *
+   * One hardcoded address could reach Tier 1 with no BVN submitted, no 9PSB
+   * call, and no BVN stored — bvnVerified true with bvnEncrypted null. That is a
+   * KYC control failure rather than a shortcut: it grants transaction limits on
+   * an unverified identity, which is exactly what the CBN tiering rules exist to
+   * prevent, and it leaves an account that later fails anything needing a real
+   * BVN while every diagnostic reports it as verified.
+   *
+   * Deleted rather than repaired, because /api/kyc/tier1 already does this
+   * properly: durable session, provider-proven identity, tier granted only on a
+   * verified result.
+   */
   app.get("/api/kyc/status", isAuthenticated, async (req: any, res) => {
     const userId = getUserId(req);
     const [user] = await db.select({
@@ -2352,22 +4664,106 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
-      if (user.kycTier >= 1) { res.status(400).json({ message: "Already at Tier 1 or higher" }); return; }
+      /*
+       * Guard on the FACT, not on the derived tier.
+       *
+       * This previously refused whenever kycTier >= 1. But kycTier can be raised
+       * out of band — an admin correction, a data migration, a support fix — and
+       * gating on it locked such an account out of the very step that produces a
+       * verified BVN. The account then had a tier but no BVN, so card issuance
+       * failed forever at provider pre-registration with an opaque 503, and there
+       * was no route back: card creation needed a BVN, and BVN verification
+       * refused to run because the tier was already high.
+       *
+       * Refuse only when the BVN is genuinely verified AND on file, which keeps
+       * the call idempotent for real Tier 1+ customers.
+       */
+      if (user.bvnVerified && user.bvnEncrypted) {
+        res.status(400).json({
+          message: "Your BVN is already verified.",
+          code: "BVN_ALREADY_VERIFIED",
+        });
+        return;
+      }
 
-      const { bvn, dateOfBirth, phone } = req.body;
+      let { bvn, dateOfBirth, phone } = req.body ?? {};
+      let requestedGender = req.body?.gender as string | undefined;
+
+      // Recover server-side state before validating fresh form fields. This lets
+      // a browser refresh resume with only `{ resume: true }`; the sensitive
+      // identity values never need to be cached in web storage.
+      const liveSession = await getLiveIdentitySession(userId);
+      if (liveSession) {
+        if (liveSession.status === "PENDING_OTP" || liveSession.status === "VERIFYING_OTP") {
+          { res.status(202).json(identitySessionResponse(liveSession)); return; }
+        }
+        const retryAt = liveSession.retryAfter?.getTime() ?? 0;
+        if (retryAt > Date.now()) {
+          { res.status(202).json(identitySessionResponse(liveSession)); return; }
+        }
+        const recovered = decryptIdentitySession(liveSession);
+        bvn = recovered.bvn;
+        dateOfBirth = recovered.dateOfBirth;
+        phone = recovered.phone;
+        requestedGender = recovered.gender;
+      }
+
       if (!bvn || bvn.length !== 11) { res.status(400).json({ message: "BVN must be 11 digits" }); return; }
       if (!dateOfBirth) { res.status(400).json({ message: "Date of birth is required (YYYY-MM-DD)" }); return; }
       if (!phone) { res.status(400).json({ message: "Phone number is required" }); return; }
 
+      // Gender is mandatory for 9PSB open_wallet (§3). Prefer the value on the
+      // verified identity record over anything the customer typed, since that is
+      // what open_wallet itself validates against.
+      let resolvedGender = normalizeGenderLabel(requestedGender);
+      let completedIdentityRef: string | null = null;
+      let completedAttemptVersion: number | null = null;
+
       // Step 1: verify identity via 9PSB identity/initiate.
       //
       // An OTP result is PENDING — identity is NOT proven, so we must not grant
-      // Tier 1 here. Return 202 and let the client finish at
-      // POST /api/kyc/verify-otp, which also provisions the wallet.
+      // Tier 1 here. Durable INITIATING/RECOVERING/PENDING_OTP state means a
+      // deployment, timeout, duplicate provider response, or browser refresh can
+      // always continue from the same authenticated user.
+      let simulatedGrant = false;
       if (psbWaas.psbWaasEnabled) {
+        /*
+         * A re-initiate always needs a NEW reference.
+         *
+         * This reused the previous one, on the reasoning that a stable reference
+         * is what makes the retry idempotent. It isn't, for this endpoint: 9PSB
+         * consumes the reference on the first initiate even when that call fails,
+         * and rejects the second with responseCode 96, "Duplicate transaction
+         * reference. Check status for previous call."
+         *
+         * Observed end to end: initiate failed on the provider's transient fee
+         * debit (417/02), the retry was refused as a duplicate reference (96), so
+         * no OTP session existed at all, and verify-otp then answered 41 "session
+         * not found". The customer sat in front of an OTP box that could never
+         * accept anything.
+         *
+         * Reference stability only matters while an OTP is outstanding, because
+         * verify-otp is keyed on it — and both of those states (PENDING_OTP,
+         * VERIFYING_OTP) have already returned above. Everything reaching here is
+         * starting a fresh provider attempt, and the durable session is keyed on
+         * the user, so a new reference costs nothing. What recovery still carries
+         * across is the encrypted BVN, date of birth and phone, so the customer
+         * does not retype them.
+         */
+        const idRef = newIdentityRef();
+        const acquisition = await acquireInitiatingIdentitySession({
+          userId, transactionRef: idRef, bvn, dateOfBirth, phone,
+          gender: requestedGender,
+        });
+        if (!acquisition.acquired) {
+          { res.status(202).json(identitySessionResponse(acquisition.session)); return; }
+        }
+        const attemptVersion = acquisition.session.attemptVersion;
+        completedIdentityRef = idRef;
+        completedAttemptVersion = attemptVersion;
+
         try {
           const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email || "";
-          const idRef = `PP-BVN-${userId.slice(0, 8)}-${Date.now()}`;
           const result = await PaymentService.verifyBvn({
             bvn, name, dateOfBirth, mobileNo: phone,
             transactionRef: idRef,
@@ -2375,102 +4771,239 @@ export async function registerRoutes(
           });
 
           if (result.status === "PENDING") {
-            pendingIdentityChecks.set((result.meta as any)?.transactionRef ?? idRef, {
-              userId, bvn, dateOfBirth, phone, createdAt: Date.now(),
-            });
+            const session = await markIdentityPending(
+              userId,
+              idRef,
+              attemptVersion,
+              (result.meta as any)?.transactionRef ?? idRef,
+              (result.meta as any)?.maskedPhone,
+            );
             { res.status(202).json({
+              ...identitySessionResponse(session),
               message:
-                result.message ||
-                "An OTP has been sent to the phone number registered on your BVN. " +
-                "Enter it to finish verification.",
-              status: "PENDING_OTP",
-              transactionRef: (result.meta as any)?.transactionRef ?? idRef,
-              maskedPhone: (result.meta as any)?.maskedPhone,
+                (result.message ||
+                  "An OTP has been sent to the phone number registered on your BVN. Enter it to finish verification.")
+                + sandboxOtpHintSuffix(),
+              sandboxOtp: sandboxOtpForClient(),
             }); return; }
           }
 
           if (result.verified !== true) {
+            await db.update(identityVerificationSessions)
+              .set({
+                status: "FAILED",
+                bvnEncrypted: null,
+                dateOfBirthEncrypted: null,
+                phoneEncrypted: null,
+                lastErrorCode: "NOT_VERIFIED",
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(identityVerificationSessions.userId, userId),
+                eq(identityVerificationSessions.transactionRef, idRef),
+                eq(identityVerificationSessions.attemptVersion, attemptVersion),
+                inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+              ));
+            await db.update(users)
+              .set({ identityStatus: "FAILED", updatedAt: new Date() })
+              .where(eq(users.id, userId));
             { res.status(400).json({
               message: result.message || "BVN verification failed. Please check your details.",
             }); return; }
           }
+
+          // Synchronous FACIAL success — the identity record travelled back with
+          // it, so take the authoritative gender from there.
+          resolvedGender = normalizeGenderLabel((result.meta as any)?.gender) ?? resolvedGender;
+
+          /*
+           * Keep the selfie as this customer's reference face artifact.
+           *
+           * Only reached on a FACIAL check the provider VALIDATED — reaching here
+           * means `result.verified === true` and 9PSB matched this image against
+           * the face on the identity record behind the BVN. That attestation is
+           * what gives the artifact its value; a selfie nobody validated would
+           * just be a photo of whoever was holding the phone.
+           *
+           * 9PSB returns no template or image URL of its own (see
+           * biometrics/adapters/PsbFacialProvider), so the validated image is the
+           * strongest baseline the integration yields. Stored encrypted, and
+           * best-effort: a storage failure must not fail a KYC check that has
+           * already succeeded, because Method 2 remains available without it.
+           */
+          if (typeof req.body?.image === "string" && req.body.image) {
+            await FacialVerificationService.captureBaseline({
+              userId,
+              image: req.body.image,
+              source: "9PSB",
+            }).catch(() => false);
+          }
         } catch (e: any) {
-          console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message);
-          { res.status(400).json({ message: e.message || "BVN verification failed" }); return; }
+          console.error("[KYC Tier1] 9PSB identity/initiate error:", e.message, e.code ? `(code: ${e.code})` : "");
+          const mapped = mapKycErrorToUserMessage(e);
+          if (String(e?.message ?? "").toLowerCase().includes("duplicate") || mapped.status >= 500) {
+            const session = await markIdentityRecovering(
+              userId,
+              idRef,
+              attemptVersion,
+              mapped.status === 409 ? "PROVIDER_DUPLICATE" : "PROVIDER_UNAVAILABLE",
+            );
+            { res.status(202).json(identitySessionResponse(session)); return; }
+          }
+          await db.update(identityVerificationSessions)
+            .set({
+              status: "FAILED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              lastErrorCode: "VALIDATION_FAILED",
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(identityVerificationSessions.userId, userId),
+              eq(identityVerificationSessions.transactionRef, idRef),
+              eq(identityVerificationSessions.attemptVersion, attemptVersion),
+              inArray(identityVerificationSessions.status, ["INITIATING", "RECOVERING"]),
+            ));
+          await db.update(users)
+            .set({ identityStatus: "FAILED", updatedAt: new Date() })
+            .where(eq(users.id, userId));
+          { res.status(mapped.status).json({ message: mapped.message, code: "IDENTITY_VALIDATION_FAILED" }); return; }
         }
+      } else if (KYC_MAY_BE_SIMULATED) {
+        /*
+         * Sandbox only, and explicitly opted into. See KYC_MAY_BE_SIMULATED.
+         *
+         * Recorded as a security event because a granted tier with no provider
+         * proof behind it is exactly the thing an auditor needs to be able to find
+         * later, and `identityStatus` is set to SIMULATED rather than VERIFIED so
+         * the row itself says the verification never happened.
+         */
+        simulatedGrant = true;
+        console.warn(
+          `[KYC Tier1] SIMULATED grant for ${userId} — 9PSB not configured and ` +
+            `ALLOW_TEST_MODE=true in a non-production environment. No identity was verified.`,
+        );
+        logSecurityEvent("kyc_simulated_grant", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/tier1",
+          details: "Tier 1 granted without provider verification (sandbox test mode)",
+        }).catch(() => {});
       } else {
-        console.warn("[KYC Tier1] Dev mode — 9PSB not configured; skipping identity verification");
+        /*
+         * REFUSED. This branch used to log "Dev mode — skipping identity
+         * verification" and then fall through to grant Tier 1 anyway, writing
+         * bvnVerified: true and kycTier: 1 from whatever BVN the client posted.
+         *
+         * The only thing standing between a customer and a self-granted
+         * ₦50,000/day + ₦300,000 balance tier was one env var being truthy. If
+         * 9PSB credentials were ever unset, rotated badly, or the provider flag
+         * flipped during an incident, the KYC endpoint silently became a
+         * self-service tier grant — and because GET /api/auth/user and
+         * GET /api/kyc/status both re-assert the tier from `bvnVerified`, the
+         * grant would then heal itself back on every request.
+         *
+         * A tier is now only ever written on a genuine provider success.
+         */
+        console.error(
+          "[KYC Tier1] REFUSED — 9PSB is not configured, so identity cannot be " +
+            "verified. Refusing to grant a KYC tier without provider proof.",
+        );
+        res.status(503).json({
+          code: "IDENTITY_PROVIDER_UNAVAILABLE",
+          message:
+            "Identity verification is temporarily unavailable. Please try again shortly — " +
+            "your details have not been submitted.",
+        });
+        return;
       }
 
-      // Step 2: Set identity_status = VERIFIED and kycTier = 1 (encrypt BVN)
-      await db.update(users).set({
-        bvnVerified: true,
-        bvnEncrypted: encryptPii(bvn),
-        kycTier: 1,
-        identityStatus: "VERIFIED",
-        dateOfBirth,
-        updatedAt: new Date(),
-      }).where(eq(users.id, userId));
+      // Step 2: Set identity_status = VERIFIED and scrub recoverable PII atomically.
+      await db.transaction(async (tx) => {
+        await tx.update(users).set({
+          bvnVerified: true,
+          bvnEncrypted: encryptPii(bvn),
+          kycTier: 1,
+          // SIMULATED, not VERIFIED, when no provider actually checked the BVN, so
+          // the row itself records that the verification did not happen.
+          identityStatus: simulatedGrant ? "SIMULATED" : "VERIFIED",
+          dateOfBirth,
+          /*
+           * Mark the date of birth as bank-sourced — but only when a provider
+           * really checked it.
+           *
+           * Onboarding collects a self-entered date of birth before this point,
+           * because 9PSB needs one to open a wallet and the customer is the only
+           * source available then. From here on the bank's record is
+           * authoritative, and `dateOfBirthSource` is what stops the profile
+           * screen later overwriting a verified date with a typed one — a silent
+           * change that would break the BVN match on every subsequent provider
+           * call.
+           *
+           * A simulated grant deliberately does NOT claim BVN provenance: nothing
+           * verified that date, so calling it verified would launder a sandbox
+           * shortcut into the compliance record.
+           */
+          ...(simulatedGrant ? {} : { dateOfBirthSource: "BVN" }),
+          ...(resolvedGender ? { gender: resolvedGender } : {}),
+          updatedAt: new Date(),
+        }).where(eq(users.id, userId));
+        if (completedIdentityRef && completedAttemptVersion !== null) {
+          await tx.update(identityVerificationSessions)
+            .set({
+              status: "VERIFIED",
+              bvnEncrypted: null,
+              dateOfBirthEncrypted: null,
+              phoneEncrypted: null,
+              retryAfter: null,
+              lastErrorCode: null,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(identityVerificationSessions.userId, userId),
+              eq(identityVerificationSessions.transactionRef, completedIdentityRef),
+              eq(identityVerificationSessions.attemptVersion, completedAttemptVersion),
+              eq(identityVerificationSessions.status, "INITIATING"),
+            ));
+        }
+      });
 
       // Step 3a: Provision the 9PSB wallet/NUBAN (fire-and-forget, background)
       // Account name format: PP / SURNAME FIRSTNAME MIDDLENAME (CBN standard with PulsePay prefix)
       setImmediate(async () => {
         try {
           if (psbWaas.psbWaasEnabled) {
-            const existingVa = await storage.getVirtualAccount(userId);
-            if (!existingVa) {
-              const surnamePart  = (user as any).lastName  || "";
-              const firstPart    = user.firstName || "";
-              const middlePart   = (user as any).middleName || "";
-              const fullName     = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
-              const accountName  = fullName ? `PP / ${fullName}` : `PP / ${user.email?.split("@")[0] || "USER"}`;
-              const accountRef   = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-
-              // 9PSB open_wallet needs the BVN plus DOB/phone — pass them through
-              // rather than letting the adapter substitute empty strings.
-              const result = await PaymentService.createVirtualAccount({
-                accountReference: accountRef,
-                accountName,
-                customerEmail: user.email || `${userId}@pulsepay.app`,
-                customerName: accountName,
-                bvn,
-                dateOfBirth,
-                phoneNo: phone,
-                lastName: surnamePart,
-                otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
-              } as any);
-
-              if (result?.accountNumber) {
-                await storage.createVirtualAccount({
-                  userId,
-                  accountReference: accountRef,
-                  accountName,
-                  accountNumber: result.accountNumber,
-                  bankName: result.bankName,
-                  bankCode: result.bankCode,
-                  allAccounts: JSON.stringify([
-                    {
-                      accountNumber: result.accountNumber,
-                      bankName: result.bankName,
-                      bankCode: result.bankCode,
-                      accountName: result.accountName,
-                    },
-                  ]),
-                  contractCode: undefined,
-                });
-                await db.update(users).set({ walletAccountReference: accountRef, updatedAt: new Date() }).where(eq(users.id, userId));
-                console.log(`[KYC Tier1] 9PSB wallet created: ${result.accountNumber} for user ${userId}`);
-              }
+            // Delegates to the same helper the OTP path uses. This block used to
+            // re-implement provisioning inline and omitted `gender` entirely,
+            // which made open_wallet throw on every call — one code path is the
+            // only way to keep the two from drifting apart again.
+            const provisioned = await provisionPsbWallet({
+              userId, user, bvn, dateOfBirth, phone, gender: resolvedGender,
+            });
+            if (provisioned) {
+              console.log(`[KYC Tier1] 9PSB wallet created: ${provisioned.accountNumber} for user ${userId}`);
             }
           }
         } catch (err: any) {
-          console.warn(`[KYC Tier1] 9PSB wallet auto-create failed for ${userId} (user can trigger manually):`, err.message);
+          // Record WHY, so the customer is told something actionable instead of
+          // "your account number is being created" indefinitely, and so support
+          // can see the reason without digging through server logs.
+          await recordProvisioningFailure(userId, err);
         }
 
-        // Step 3b: Pre-register Allawee customer simultaneously (card readiness)
-        if (allawee.allaweeEnabled) {
+        /*
+         * Step 3b: Pre-register the Allawee customer (card readiness).
+         *
+         * Gated on the card adapter's fabrication predicate as well as key
+         * presence: when cards are invented locally there is no upstream card
+         * for this registration to enable, so sending the customer's BVN to the
+         * provider would be an unnecessary disclosure of exactly the data KYC is
+         * strictest about.
+         */
+        if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED) {
           try {
-            const customer = await allawee.createCustomer({
+            const customer = await cardIssuer.registerCardCustomer({
               firstName: user.firstName || "",
               lastName: user.lastName || "",
               email: user.email || "",
@@ -2479,21 +5012,40 @@ export async function registerRoutes(
               phone,
             });
             await db.update(users).set({
-              allaweeCustomerId: customer.id,
+              allaweeCustomerId: customer.customerId,
               allaweeStatus: "PENDING",
               updatedAt: new Date(),
             }).where(eq(users.id, userId));
-            console.log(`[KYC Tier1] Allawee customer pre-registered: ${customer.id} for user ${userId}`);
+            console.log(`[KYC Tier1] Card-issuer customer pre-registered: ${customer.customerId} for user ${userId}`);
           } catch (err: any) {
-            console.warn(`[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`, err.message);
+            recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
+            // Scrubbed, like the line above it. A rejected KYC call echoes the
+            // request back, so the raw message can carry the BVN, date of birth
+            // and phone number the customer just submitted. recordProviderFailure
+            // scrubs before storing; this log did not.
+            console.warn(
+              `[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`,
+              scrubProviderMessage(String(err?.message ?? "")),
+            );
           }
         }
       });
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
+      /*
+       * The reason goes to the log, never to the response.
+       *
+       * This returned `e.message` verbatim. The throw sites above it are 9PSB and
+       * Allawee identity calls, and a rejected identity call routinely echoes the
+       * submitted request back in its error body — so this handed the customer's
+       * own BVN, date of birth, full name and phone number back over HTTP, in the
+       * one route on the platform where all four are present at once. Anything
+       * that logs, proxies or screenshots that response then holds identity
+       * documents.
+       */
       console.error("[KYC Tier1] Error:", e);
-      res.status(500).json({ message: e.message || "Verification failed" });
+      res.status(500).json({ message: "Verification failed. Please try again or contact support." });
     }
   });
 
@@ -2519,7 +5071,7 @@ export async function registerRoutes(
       if (allaweeIsLive && user.allaweeCustomerId) {
         // Production with Allawee: also notify Allawee of address submission
         try {
-          await allawee.verifyCustomerAddress({
+          await cardIssuer.verifyCardCustomerAddress({
             customerId: user.allaweeCustomerId,
             address, city, state, documentType, documentUrl,
           });
@@ -2528,18 +5080,36 @@ export async function registerRoutes(
         }
       }
 
-      // Always: save address and set status to PENDING_REVIEW (admin must approve)
+      /*
+       * Save the address and record that we are now waiting on the customer's
+       * document.
+       *
+       * `kycStatus` used to be left untouched here, and only the document upload
+       * set it to PENDING_REVIEW. Since GET /api/admin/kyc/pending filters on
+       * kycStatus = 'PENDING_REVIEW', a customer who submitted their address and
+       * then never uploaded a document was INVISIBLE to the review queue: they sat
+       * indefinitely believing they had applied for Tier 3, and nobody at PulsePay
+       * could see that they existed or chase them.
+       *
+       * AWAITING_DOCUMENT makes that state explicit and queryable, so the admin
+       * queue can show stalled applicants separately from ones ready to review.
+       * The upload route still moves them to PENDING_REVIEW.
+       */
       await db.update(users).set({
         address: `${address}, ${city}, ${state}`,
         allaweeStatus: allaweeIsLive ? "PENDING_ADDRESS" : "PENDING_REVIEW",
+        kycStatus: "AWAITING_DOCUMENT",
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
       console.log(`[KYC Address] Address saved for user ${userId} — awaiting document upload + admin review`);
       res.json({ success: true, message: "Address saved. Please upload your proof-of-address document to complete submission.", pendingUpload: true });
     } catch (e: any) {
+      // Same reasoning as the Tier 1 route: the provider error can echo the
+      // submitted address and identity fields back, so the client gets a fixed
+      // message and the detail goes to the log.
       console.error("[KYC Address] Error:", e);
-      res.status(500).json({ message: e.message || "Address verification failed" });
+      res.status(500).json({ message: "Address verification failed. Please try again or contact support." });
     }
   });
 
@@ -2549,6 +5119,17 @@ export async function registerRoutes(
   // wallet_upgrade). Requires Tier 1, a provisioned wallet, and the document
   // bundle in `body.documents`. Tier is raised ONLY when the provider returns
   // SUCCESS; a PENDING review is resolved later by the §9b upgrade webhook.
+  /**
+   * The identity documents Tier 2 accepts.
+   *
+   * Served from the server so the picker cannot drift from what the provider and
+   * the validator actually allow — the previous UI offered NIN only because the
+   * route accepted NIN only.
+   */
+  app.get("/api/kyc/id-types", isAuthenticated, async (_req, res) => {
+    res.json({ idTypes: listKycIdTypes(), default: DEFAULT_KYC_ID_TYPE });
+  });
+
   app.post("/api/kyc/nin", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -2557,10 +5138,41 @@ export async function registerRoutes(
       if (user.kycTier < 1) { res.status(400).json({ message: "Complete Tier 1 (BVN verification) first" }); return; }
       if (user.kycTier >= 2) { res.status(400).json({ message: "Already at Tier 2 or higher" }); return; }
 
-      const { nin } = req.body;
-      if (!nin || typeof nin !== "string" || !/^\d{11}$/.test(nin.trim())) {
-        { res.status(400).json({ message: "NIN must be exactly 11 digits" }); return; }
+      /*
+       * ── Identity document ─────────────────────────────────────────────────
+       *
+       * 9PSB WaaS v3.1 §6a accepts four ID types and their own reference payload
+       * for wallet_upgrade sends `"nin": ""` — so the NIN is optional and the
+       * document is described by idType + idNumber.
+       *
+       * This route nevertheless required an 11-digit NIN and rejected everything
+       * else, so a customer holding only a driver's licence, voter's card or
+       * passport could not complete Tier 2 at all, and therefore could not get a
+       * virtual card, even though the provider was willing to verify them.
+       *
+       * `nin` is still accepted as an alias so existing clients keep working; it
+       * simply means idType 1.
+       */
+      const submittedIdType = req.body?.idType ?? req.body?.documents?.idType ?? (req.body?.nin ? "1" : undefined);
+      const submittedIdNumber = req.body?.idNumber ?? req.body?.documents?.idNumber ?? req.body?.nin;
+      const idCheck = validateKycId({
+        idType: submittedIdType,
+        idNumber: submittedIdNumber,
+        idExpiryDate: req.body?.idExpiryDate ?? req.body?.documents?.idExpiryDate,
+      });
+      if (!idCheck.ok) {
+        res.status(400).json({
+          code: idCheck.code,
+          message: idCheck.message,
+          acceptedIdTypes: listKycIdTypes(),
+        });
+        return;
       }
+      const idTypeCode = String(submittedIdType ?? DEFAULT_KYC_ID_TYPE);
+      const idNumber = idCheck.value!;
+      // Only a type-1 document is a NIN. 9PSB's `nin` field must be left empty for
+      // the others rather than being fed a licence or passport number.
+      const isNin = idTypeCode === "1";
 
       const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
       if (!ninPhone) {
@@ -2600,18 +5212,25 @@ export async function registerRoutes(
       const upgradeResult = await PaymentService.upgradeWalletTier({
         accountNumber: upgradeVa.accountNumber,
         bvn: upgradeBvn,
-        nin: nin.trim(),
+        nin: isNin ? idNumber : "",
         accountName: upgradeVa.accountName ?? `${user.firstName ?? ""} ${(user as any).lastName ?? ""}`.trim(),
         phoneNumber: ninPhone,
         tier: "2",
         email: user.email ?? "",
-        documents: req.body?.documents,
+        // idType/idNumber are what actually describe the document to 9PSB. Merged
+        // over the client's bundle so the validated, normalised values win.
+        documents: { ...(req.body?.documents ?? {}), idType: idTypeCode, idNumber },
       });
 
-      // Store the NIN regardless of outcome so a retry doesn't re-ask for it,
+      // Store the document regardless of outcome so a retry doesn't re-ask for it,
       // but do NOT mark it verified or raise the tier unless 9PSB approved.
       await db.update(users).set({
-        ninEncrypted: encryptPii(nin.trim()),
+        // ninEncrypted stays reserved for an actual NIN — writing a passport
+        // number into a column called nin_encrypted would corrupt every downstream
+        // reader of it.
+        ...(isNin ? { ninEncrypted: encryptPii(idNumber) } : {}),
+        kycIdType: idTypeCode,
+        kycIdNumberEncrypted: encryptPii(idNumber),
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -2665,7 +5284,14 @@ export async function registerRoutes(
             });
           }
           await tx.update(users).set({
-            ninVerified: true, ninEncrypted: encryptPii(nin.trim()), kycTier: 2, updatedAt: new Date(),
+            // ninVerified means "a NIN was verified". For a licence, voter's card
+            // or passport the tier is granted but that flag must stay false, or
+            // every consumer of it starts treating a passport as a NIN.
+            ...(isNin ? { ninVerified: true, ninEncrypted: encryptPii(idNumber) } : {}),
+            kycIdType: idTypeCode,
+            kycIdNumberEncrypted: encryptPii(idNumber),
+            kycTier: 2,
+            updatedAt: new Date(),
           }).where(eq(users.id, userId));
         });
       } catch (feeErr: any) {
@@ -2685,13 +5311,13 @@ export async function registerRoutes(
       // This guarantees card creation is instant — no extra wait for the user.
       setImmediate(async () => {
         try {
-          if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+          if (cardIssuer.cardIssuingConfigured() && !user.allaweeCustomerId) {
             // Fetch BVN + DOB from DB (encrypted at Tier 1)
             const [freshUser] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
             const bvnPlain = freshUser?.bvnEncrypted ? decryptPii(freshUser.bvnEncrypted) : "";
             const dob      = freshUser?.dateOfBirth ?? "";
             const phone    = freshUser?.phone ?? "";
-            const customer = await allawee.createCustomer({
+            const customer = await cardIssuer.registerCardCustomer({
               firstName: user.firstName || "",
               lastName:  user.lastName  || "",
               email:     user.email     || "",
@@ -2699,8 +5325,8 @@ export async function registerRoutes(
               dateOfBirth: dob,
               phone,
             });
-            await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Allawee customer confirmed: ${customer.id} for user ${userId}`);
+            await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+            console.log(`[KYC Tier2] Card-issuer customer confirmed: ${customer.customerId} for user ${userId}`);
           } else if (user.allaweeCustomerId) {
             // Customer already exists — just mark as VERIFIED
             await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
@@ -2714,7 +5340,30 @@ export async function registerRoutes(
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
       console.error("[KYC NIN] Error:", e);
-      res.status(500).json({ message: e.message || "NIN verification failed" });
+      /*
+       * A provider refusal is not our 500, and its wording is not for the
+       * customer. This answered `500 {"message":"upgradeWalletTier failed:
+       * Request Failed"}` — an internal function name plus 9PSB's least
+       * informative sentence, which tells the customer nothing and makes the
+       * platform look broken when the upgrade was simply declined.
+       *
+       * The real reason is in the provider's nested body ("Kindly input valid ID
+       * type" for one of these), which providerDiag now records for support at
+       * /api/admin/diag/provider-errors. The customer gets a safe sentence and a
+       * code the client can branch on.
+       */
+      const providerRefused =
+        typeof e?.message === "string" && /upgradeWalletTier|9psb|wallet_upgrade/i.test(e.message);
+      if (providerRefused) {
+        res.status(502).json({
+          code: "TIER2_PROVIDER_REJECTED",
+          message:
+            "Our banking partner could not complete your Tier 2 upgrade with the details provided. " +
+            "Please check your document details and try again, or contact support.",
+        });
+        return;
+      }
+      res.status(500).json({ message: "NIN verification failed. Please try again." });
     }
   });
 
@@ -2739,17 +5388,51 @@ export async function registerRoutes(
       }
       if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
 
+      /*
+       * Store the document BEFORE marking the application as submitted.
+       *
+       * The order matters. Previously multer had already written the file to disk
+       * by the time this handler ran, so the two could not disagree — but the
+       * file was on an ephemeral volume, so the row ended up pointing at nothing
+       * anyway. Now that storage is a network call it can fail, and a row that
+       * says PENDING_REVIEW for a document that was never stored puts an
+       * application into the review queue with no evidence attached, which an
+       * admin can only resolve by rejecting a customer who did nothing wrong.
+       *
+       * So: store first, and if storage fails, leave the customer's KYC state
+       * untouched and tell them to retry.
+       */
+      let storedKey: string;
+      try {
+        storedKey = await StorageService.putKycDocument(
+          userId,
+          req.file.buffer,
+          req.file.originalname ?? "document",
+          req.file.mimetype,
+        );
+      } catch (storageErr: any) {
+        console.error("[KYC Upload] Storage failed:", storageErr?.code, storageErr?.message);
+        res.status(503).json({
+          message:
+            "We could not store your document just now. Please try again in a moment — " +
+            "your verification status has not changed.",
+        });
+        return;
+      }
+
       await db.update(users).set({
         kycStatus: "PENDING_REVIEW",
-        kycDocPath: req.file.filename,
+        kycDocPath: storedKey,
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
-      console.log(`[KYC Tier3] Address doc uploaded by user ${userId}: ${req.file.filename}`);
+      console.log(
+        `[KYC Tier3] Address doc uploaded by user ${userId} to ${StorageService.providerName}: ${storedKey}`,
+      );
       res.json({ success: true, message: "Address document submitted. An admin will review it within 24 hours." });
     } catch (e: any) {
       console.error("[KYC Upload] Error:", e);
-      res.status(500).json({ message: e.message || "Upload failed" });
+      internalError(res, e, "Upload failed");
     }
   });
 
@@ -2760,9 +5443,77 @@ export async function registerRoutes(
     try {
       const claim = verifyDocToken(req.params.token);
       if (!claim) { res.status(401).json({ message: "Invalid or expired document token" }); return; }
-      const docFile = path.join(KYC_UPLOAD_DIR, path.basename(claim.docPath));
-      if (!fs.existsSync(docFile)) { res.status(404).json({ message: "Document not found" }); return; }
-      res.sendFile(docFile);
+
+      /*
+       * Bind the token to the document it claims.
+       *
+       * The signature only proved the token was minted by us; it never checked
+       * that `docPath` actually belonged to `userId`. Since both values are inside
+       * the signed payload, an admin-issued token for customer A could be replayed
+       * with A's id against B's filename only if re-signed — but the real hole was
+       * simpler: any single valid token authorised reading whatever path it
+       * carried, and nothing tied that path to the customer named in it. Verifying
+       * against the stored kycDocPath makes the database the authority on which
+       * file belongs to whom, rather than the token asserting it.
+       *
+       * path.basename() below still blocks traversal; this closes cross-customer
+       * reads.
+       */
+      const [owner] = await db
+        .select({ kycDocPath: users.kycDocPath })
+        .from(users)
+        .where(eq(users.id, claim.userId));
+      const expectedDoc = owner?.kycDocPath ? path.basename(owner.kycDocPath) : null;
+      const requestedDoc = path.basename(claim.docPath);
+      if (!expectedDoc || expectedDoc !== requestedDoc) {
+        logSecurityEvent("idor_attempt", {
+          userId: claim.userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/kyc/docs/:token",
+          details: `Document token requested ${requestedDoc} which is not this customer's stored document`,
+        }).catch(() => {});
+        res.status(403).json({ message: "This document token is not valid for that document" });
+        return;
+      }
+
+      /*
+       * Fetch using the value the DATABASE holds, not the basename above.
+       *
+       * The basename comparison is a traversal and cross-customer defence and
+       * nothing more — it must not become the thing that locates the object.
+       * Keys are now `kyc-docs/<userId>/<uuid>.jpg`, so basenaming to
+       * `<uuid>.jpg` and joining it onto a directory would look up the wrong
+       * place entirely. The stored value is the authority for both checks: it
+       * decided whether this token is valid, and it decides what gets read.
+       */
+      let doc: Awaited<ReturnType<typeof StorageService.getDocument>>;
+      try {
+        doc = await StorageService.getDocument(owner!.kycDocPath!);
+      } catch (storageErr: any) {
+        /*
+         * Distinguish "no such document" from "storage is broken".
+         *
+         * Returning 404 for a storage outage tells an admin the customer never
+         * uploaded anything, which is how a working application gets rejected.
+         */
+        console.error("[KYC Docs] Storage read failed:", storageErr?.code, storageErr?.message);
+        res.status(503).json({
+          message: "Document storage is unavailable — this is not a missing document. Try again shortly.",
+        });
+        return;
+      }
+      if (!doc) { res.status(404).json({ message: "Document not found" }); return; }
+
+      // Identity documents must never be cached by a proxy or the browser disk.
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Type", doc.contentType);
+      res.setHeader("Content-Length", String(doc.body.length));
+      // Never let a stored document be interpreted as a page in the admin's
+      // origin: an uploaded SVG or HTML masquerading as an allowed extension
+      // would otherwise run script against the admin session.
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `inline; filename="${requestedDoc.replace(/[^A-Za-z0-9._-]/g, "_")}"`);
+      res.send(doc.body);
     } catch (e: any) {
       res.status(500).json({ message: "Failed to serve document" });
     }
@@ -2770,23 +5521,101 @@ export async function registerRoutes(
 
   // ── Admin: KYC Tier 3 Review ──────────────────────────────────────────────
 
-  // GET /api/admin/kyc/pending — List users awaiting Tier 3 address document review
+  // GET /api/admin/kyc/pending — List users awaiting KYC review (Tier 2 and Tier 3)
   app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const pending = await db.select({
+      /*
+       * Every applicant waiting on a KYC decision, across all three buckets.
+       *
+       * This used to return only kycStatus = 'PENDING_REVIEW'. A Tier 3 applicant
+       * who saved their address but never uploaded a document never reached that
+       * status, so they were invisible here — waiting indefinitely on a review
+       * nobody knew was outstanding. Those applicants now carry
+       * 'AWAITING_DOCUMENT' and are returned in their own bucket.
+       *
+       * The THIRD bucket is Tier 2, and it was the same class of blindness one
+       * level worse. `POST /api/kyc/nin` records `identityStatus = 'PENDING'` and
+       * deliberately does not touch `kycStatus`, so a customer waiting on a 9PSB
+       * wallet upgrade could not appear in a queue filtered on `kycStatus` at all.
+       * Combined with a KYC screen that shows "Under review" and makes the
+       * milestone non-interactive, a lost `account_upgrade` webhook meant the
+       * customer was stuck, could not retry, and no member of staff could see them
+       * — the defect reported as being stuck on Tier 2. `kyc-upgrade-reconcile`
+       * now polls 9PSB for these, and this bucket is how a human sees the ones the
+       * provider still has not decided.
+       *
+       * The buckets are kept separate rather than merged because the required
+       * action differs: PENDING_REVIEW needs an admin decision, AWAITING_DOCUMENT
+       * needs the CUSTOMER chased, and identityPending needs 9PSB chased. Merging
+       * them would put items in a review queue that cannot be reviewed here.
+       */
+      const rows = await db.select({
         id: users.id,
         email: users.email,
         firstName: users.firstName,
         lastName: users.lastName,
         kycTier: users.kycTier,
         kycStatus: users.kycStatus,
+        identityStatus: users.identityStatus,
         kycDocPath: users.kycDocPath,
+        address: users.address,
+        allaweeStatus: users.allaweeStatus,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-      }).from(users).where(eq(users.kycStatus, "PENDING_REVIEW"));
-      res.json(pending);
+      }).from(users).where(
+        or(
+          inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]),
+          eq(users.identityStatus, "PENDING"),
+        ),
+      );
+
+      const withWait = rows.map((r) => ({
+        ...r,
+        // How long this applicant has been stuck, so the oldest can be worked
+        // first instead of the queue being an undifferentiated list.
+        waitingDays: r.updatedAt
+          ? Math.floor((Date.now() - new Date(r.updatedAt).getTime()) / (24 * 60 * 60 * 1000))
+          : null,
+      }));
+
+      const pendingReview = withWait.filter((r) => r.kycStatus === "PENDING_REVIEW");
+      const awaitingDocument = withWait.filter((r) => r.kycStatus === "AWAITING_DOCUMENT");
+      /*
+       * Tier 2, waiting on 9PSB. Excludes anyone already in a Tier 3 bucket so a
+       * customer mid-Tier-3 with a stale identityStatus is not listed twice under
+       * two different required actions.
+       */
+      const identityPending = withWait.filter(
+        (r) =>
+          r.identityStatus === "PENDING" &&
+          r.kycStatus !== "PENDING_REVIEW" &&
+          r.kycStatus !== "AWAITING_DOCUMENT",
+      );
+      const bySlowest = (a: any, b: any) => (b.waitingDays ?? 0) - (a.waitingDays ?? 0);
+
+      /*
+       * The bare array is preserved as the response body for backward
+       * compatibility: the existing admin client reads `pending.map(...)` directly,
+       * and changing that shape would blank the review screen. The extra buckets
+       * ride along as properties on the same array.
+       *
+       * `identityPending` deliberately stays OFF the bare array. Those rows are not
+       * reviewable here — there is no document to look at and no decision an admin
+       * can make, only 9PSB to chase — so putting them in the body the existing
+       * review UI iterates would fill that screen with un-actionable items.
+       */
+      const payload: any = pendingReview.sort(bySlowest);
+      payload.pendingReview = pendingReview.sort(bySlowest);
+      payload.awaitingDocument = awaitingDocument.sort(bySlowest);
+      payload.identityPending = identityPending.sort(bySlowest);
+      payload.counts = {
+        pendingReview: pendingReview.length,
+        awaitingDocument: awaitingDocument.length,
+        identityPending: identityPending.length,
+      };
+      res.json(payload);
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load pending KYC reviews" });
+      internalError(res, e, "Failed to load pending KYC reviews");
     }
   });
 
@@ -2799,7 +5628,7 @@ export async function registerRoutes(
       const token = generateDocToken(userId, user.kycDocPath);
       res.json({ token, url: `/api/kyc/docs/${token}`, expiresInSeconds: 60 });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to generate doc token" });
+      internalError(res, e, "Failed to generate doc token");
     }
   });
 
@@ -2858,7 +5687,7 @@ export async function registerRoutes(
       }
     } catch (e: any) {
       console.error("[Admin KYC Review] Error:", e);
-      res.status(500).json({ message: e.message || "Review failed" });
+      internalError(res, e, "Review failed");
     }
   });
 
@@ -2869,11 +5698,86 @@ export async function registerRoutes(
       const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
       if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
         console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
+        /*
+         * Record it. Every other webhook logs a rejected signature as a security
+         * event; this one only wrote a console line, so somebody probing the card
+         * provider's webhook was invisible to `security_events`, to the admin
+         * failure diagnostics and to the critical-alert email — while the same
+         * probe against 9PSB or the email webhook would have paged someone.
+         */
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/allawee",
+          details: sigHeader
+            ? "Allawee webhook HMAC did not match"
+            : "Allawee webhook arrived with no signature header",
+        }).catch(() => {});
         { res.status(401).json({ message: "Invalid webhook signature" }); return; }
       }
 
       const { event, data } = req.body;
       console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
+
+      /*
+       * Replay protection for the NON-money events.
+       *
+       * Card debits were already deduped through `card_webhook_events`, but the KYC
+       * approval/rejection and card-status events had nothing — and Allawee's
+       * signature covers only the body, with no timestamp and no nonce. A captured
+       * signed `customer.kyc.approved` body was therefore replayable indefinitely:
+       * after compliance revoked someone's Tier 2, the same recorded request would
+       * silently restore it, and a captured `card.activated` would un-freeze a card
+       * an admin had frozen for fraud.
+       *
+       * The same UNIQUE(event_key) table is reused, so a duplicate is a constraint
+       * violation rather than a read-then-write race.
+       */
+      const dedupeSubject =
+        data?.customerId ?? data?.id ?? data?.cardId ?? data?.card_id ?? data?.card?.id ?? "unknown";
+      /*
+       * Fall back to a hash of the exact signed body when the payload carries no
+       * reference of its own.
+       *
+       * The dedupe was `if (event && !isMoneyEvent && dedupeRef)` — so a payload
+       * with no reference, transaction id, event id or timestamp skipped replay
+       * protection entirely. Allawee's signature covers only the body, with no
+       * nonce and no timestamp, which means a captured signed body is valid
+       * forever. Those two facts together made an unreferenced
+       * `customer.kyc.approved` replayable indefinitely: restore a Tier 2 that
+       * compliance had revoked, or reactivate a card frozen for fraud, by
+       * re-sending a request recorded once.
+       *
+       * The body hash is exactly the right key here: the signature is over the
+       * body, so two deliveries an attacker cannot distinguish are two deliveries
+       * we cannot distinguish either — and replaying requires byte-identical
+       * content, which this catches. A genuine repeat event from Allawee always
+       * differs somewhere (a timestamp, a status), so this does not suppress real
+       * ones.
+       */
+      const dedupeRef =
+        data?.reference ?? data?.transactionId ?? data?.transaction_id ?? data?.eventId ??
+        data?.timestamp ?? data?.updatedAt ?? data?.createdAt ??
+        `body:${createHash("sha256").update((req.rawBody as Buffer) ?? Buffer.from("")).digest("hex").slice(0, 32)}`;
+      const isMoneyEvent =
+        event === "card.transaction.created" || event === "card.transaction.approved" ||
+        event === "card.debit" || event === "transaction.debit";
+      if (event && !isMoneyEvent) {
+        const stateEventKey = `${event}:${dedupeSubject}:${dedupeRef}`;
+        try {
+          await db.execute(sql`
+            INSERT INTO card_webhook_events (event_key, event_type, card_id)
+            VALUES (${stateEventKey}, ${String(event)}, ${String(dedupeSubject)})
+          `);
+        } catch {
+          console.log(`[Allawee Webhook] Duplicate ${event} for ${dedupeSubject} ignored (replay)`);
+          logSecurityEvent("webhook_replay_attempt", {
+            ipAddress: getClientIp(req),
+            endpoint: "/api/webhooks/allawee",
+            details: `Replay of ${event} for ${dedupeSubject}`,
+          }).catch(() => {});
+          { res.json({ ok: true, duplicate: true }); return; }
+        }
+      }
 
       if (event === "customer.kyc.approved" || event === "customer.approved") {
         const customerId = data?.customerId || data?.id;
@@ -2882,15 +5786,64 @@ export async function registerRoutes(
         const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
         if (!user) { res.json({ ok: true }); return; }
 
+        /*
+         * Ask Allawee before raising a tier.
+         *
+         * This granted Tier 2 on the strength of the signature alone — the only
+         * privileged write in the whole webhook surface with no server-to-server
+         * re-confirmation. Every money event goes through
+         * handleInboundWebhook's mandatory `confirm()` step for exactly this
+         * reason, and a KYC tier is not a smaller decision than a credit: Tier 2
+         * lifts the balance cap and unlocks USD card issuance.
+         *
+         * A signature proves the body was authored by someone holding the shared
+         * key. It does not prove the customer passed verification, and it cannot
+         * prove the body is not one we have seen before. So we ask the source of
+         * truth, and grant only what it reports.
+         *
+         * If Allawee is unreachable we refuse to grant and let Allawee retry —
+         * failing closed on a privilege escalation is the cheap direction, because
+         * the customer is either approved (and the retry lands) or they are not.
+         */
+        let allaweeConfirmedApproved = false;
+        let allaweeConfirmationNote = "";
+        try {
+          const remote = await cardIssuer.getCardCustomer(String(customerId));
+          const remoteStatus = String(
+            (remote as any)?.status ?? (remote as any)?.kycStatus ?? (remote as any)?.verificationStatus ?? "",
+          ).toUpperCase();
+          allaweeConfirmedApproved = remoteStatus === "APPROVED" || remoteStatus === "VERIFIED" || remoteStatus === "ACTIVE";
+          allaweeConfirmationNote = remoteStatus || "no status field";
+        } catch (err: any) {
+          allaweeConfirmationNote = `unreachable: ${scrubProviderMessage(String(err?.message ?? ""))}`;
+        }
+
+        if (!allaweeConfirmedApproved) {
+          console.warn(
+            `[Allawee Webhook] kyc.approved for customer ${customerId} NOT confirmed by Allawee ` +
+              `(${allaweeConfirmationNote}) — tier unchanged.`,
+          );
+          logSecurityEvent("kyc_bypass_attempt", {
+            userId: user.id,
+            ipAddress: getClientIp(req),
+            endpoint: "/api/webhooks/allawee",
+            severity: "high",
+            details: `customer.kyc.approved could not be confirmed with Allawee (${allaweeConfirmationNote}) — Tier 2 refused`,
+          }).catch(() => {});
+          { res.json({ ok: true, confirmed: false }); return; }
+        }
+
         await db.update(users).set({
-          kycTier: 2,
+          // GREATEST, so a webhook can never demote a customer who has already
+          // reached Tier 3 through the admin review workflow.
+          kycTier: sql`GREATEST(${users.kycTier}, 2)`,
           allaweeStatus: "APPROVED",
           kycRejectionReason: null,
           updatedAt: new Date(),
         }).where(eq(users.id, user.id));
 
         // Notify user
-        notifyUser(user.id, "🎉 Tier 2 Verified — Full Access Unlocked",
+        emailUser(user.id, "🎉 Tier 2 Verified — Full Access Unlocked",
           `<p>Hi ${user.firstName || "there"},</p><p>Your full identity verification (Tier 2) has been approved! You now have access to USD virtual cards with higher limits.</p><p>Thank you,<br/>PulsePay Team</p>`);
 
         console.log(`[Allawee Webhook] KYC approved → Tier 2 for user ${user.id}`);
@@ -2910,10 +5863,98 @@ export async function registerRoutes(
           updatedAt: new Date(),
         }).where(eq(users.id, user.id));
 
-        notifyUser(user.id, "KYC Verification Update",
+        emailUser(user.id, "KYC Verification Update",
           `<p>Hi ${user.firstName || "there"},</p><p>Your Tier 2 verification was unsuccessful: <strong>${reason}</strong></p><p>Please contact support if you need assistance.</p><p>PulsePay Team</p>`);
 
         console.log(`[Allawee Webhook] KYC rejected for user ${user.id}: ${reason}`);
+      }
+
+      /*
+       * Card STATUS events — keep the issuer and our DB in agreement.
+       *
+       * Nothing previously consumed card-status events, and no job polled the
+       * provider, so an issuer-initiated block, fraud freeze, expiry or
+       * cancellation never reached our database: the customer could be shown an
+       * "active" card the issuer had already stopped.
+       *
+       * The provider's vocabulary is normalised (never cast blindly), and a
+       * terminated card is never walked back to active — termination is final.
+       */
+      if (
+        event === "card.status.changed" || event === "card.updated" ||
+        event === "card.blocked" || event === "card.frozen" ||
+        event === "card.unblocked" || event === "card.activated" ||
+        event === "card.terminated" || event === "card.cancelled" ||
+        event === "card.canceled" || event === "card.deleted" || event === "card.expired"
+      ) {
+        const statusCardId = data?.cardId || data?.card_id || data?.card?.id;
+        const reportedRaw =
+          data?.status ?? data?.cardStatus ?? data?.card?.status ??
+          // Fall back to the event name when no explicit status is supplied.
+          event.replace(/^card\./, "");
+        const normalized = normalizeProviderCardStatus(reportedRaw);
+
+        if (!statusCardId) { res.json({ ok: true }); return; }
+
+        const [statusCard] = await db.select().from(virtualCards)
+          .where(eq(virtualCards.cardId, statusCardId));
+        if (!statusCard) { res.json({ ok: true }); return; }
+
+        if (!normalized) {
+          // Unknown vocabulary: record what the issuer said, change nothing else.
+          console.warn(`[Allawee Webhook] Unmapped card status "${String(reportedRaw)}" for ${statusCardId}`);
+          await storage.updateVirtualCard(statusCardId, {
+            providerStatus: String(reportedRaw).slice(0, 64),
+            statusSyncedAt: new Date(),
+          } as any);
+          res.json({ ok: true });
+          return;
+        }
+
+        const patch: Record<string, unknown> = {
+          providerStatus: String(reportedRaw).slice(0, 64),
+          statusSyncedAt: new Date(),
+          updatedAt: new Date(),
+        };
+        if (canTransition(statusCard.status, normalized)) {
+          patch.status = normalized;
+        } else {
+          console.warn(
+            `[Allawee Webhook] Refusing ${statusCard.status} → ${normalized} for ${statusCardId}: ` +
+            "termination is final.",
+          );
+        }
+        await storage.updateVirtualCard(statusCardId, patch as any);
+
+        if (patch.status && patch.status !== statusCard.status) {
+          const label = normalized === "terminated"
+            ? "Your card was terminated by the issuer."
+            : normalized === "frozen"
+              ? "Your card was blocked by the issuer."
+              : "Your card is active again.";
+          /*
+           * Gains push, which it never had — an in-app row only, which a customer
+           * sees the next time they open the app rather than when their card stops
+           * working. On the `security` channel because a card being blocked is not
+           * something to batch with promotions.
+           *
+           * Deduped on the destination status rather than the event: the provider can
+           * resend the same status, and this block only runs when the status actually
+           * changed, so one notification per distinct transition is correct.
+           */
+          void notifyUser({
+            userId: statusCard.userId,
+            title: "Card status updated",
+            body: label,
+            type: "alert",
+            channelId: "security",
+            data: { url: "/cards" },
+            dedupeKey: `card-status:${statusCardId}:${String(patch.status)}`,
+          });
+        }
+        console.log(`[Allawee Webhook] Card ${statusCardId} status → ${patch.status ?? statusCard.status}`);
+        res.json({ ok: true });
+        return;
       }
 
       // Card spend / debit event — record transaction + notify user
@@ -2927,6 +5968,32 @@ export async function registerRoutes(
 
         const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
         if (!card) { res.json({ ok: true }); return; }
+
+        /*
+         * IDEMPOTENCY. This handler had none: a replayed card.debit deducted the
+         * balance a second time and inserted a duplicate card_transactions row.
+         * Providers retry, so replays are expected, not exceptional.
+         *
+         * The key prefers the provider's own reference and otherwise derives a
+         * stable fingerprint from the event. A duplicate insert violates the
+         * UNIQUE constraint, which we treat as "already processed".
+         */
+        const providerRef =
+          data?.reference ?? data?.transactionId ?? data?.transaction_id ??
+          data?.id ?? data?.rrn ?? null;
+        const eventKey = providerRef
+          ? `${event}:${providerRef}`
+          : `${event}:${cardIdFromEvent}:${rawAmount}:${data?.timestamp ?? data?.createdAt ?? ""}`;
+        try {
+          await db.execute(sql`
+            INSERT INTO card_webhook_events (event_key, event_type, card_id)
+            VALUES (${eventKey}, ${event}, ${cardIdFromEvent})
+          `);
+        } catch {
+          console.log(`[Allawee Webhook] Duplicate ${event} for ${cardIdFromEvent} ignored`);
+          res.json({ ok: true, duplicate: true });
+          return;
+        }
 
         // Update card balance (deduct spend)
         const currentBalance = parseFloat(card.balance);
@@ -2942,19 +6009,46 @@ export async function registerRoutes(
           type: "DEBIT",
           status: "SUCCESS",
           description,
-        });
+          providerRef: providerRef ? String(providerRef) : null,
+        } as any);
 
-        // Notify user of card spend
+        /*
+         * Notify the customer of the spend.
+         *
+         * DELIBERATELY THE LAST THING, AND DELIBERATELY NOT AWAITED.
+         *
+         * Everything above has already happened: the duplicate gate
+         * (card_webhook_events), the balance deduction, and the card_transactions
+         * insert. Those are the money operations and they are complete before this
+         * line. Nothing here can roll them back — `notifyUser` opens no transaction,
+         * takes no lock, and makes no network call; it writes the in-app row and
+         * queues a row in push_outbox for the worker.
+         *
+         * `notifyUser` also cannot throw. That matters more than it looks: an
+         * exception escaping here would become a 500 from this webhook, and Allawee
+         * retries a 500 — so a failure to write a *notification* would produce
+         * repeated webhook deliveries against a balance that had already moved. The
+         * `void` states at the call site that the result is not awaited.
+         *
+         * `dedupeKey` reuses `eventKey`, the idempotency key computed above from the
+         * provider reference. So duplicate suppression holds twice over,
+         * independently: card_webhook_events stops the handler re-running, and
+         * UNIQUE(push_outbox.dedupe_key) stops a second enqueue even if it did.
+         *
+         * One call replaces two. The previous pair wrote different words for the same
+         * event — "deducted from your USD card" in-app against "charged —" in the
+         * push — because nothing tied them together.
+         */
         const spendLabel = currency === "NGN" ? `₦${rawAmount.toLocaleString("en-NG")}` : `$${rawAmount.toFixed(2)}`;
-        storage.createNotification({
+        void notifyUser({
           userId: card.userId,
           title: "Card Spend 💳",
           body: `${spendLabel} deducted from your ${currency} card. ${description}`,
           type: "alert",
-        }).catch(() => {});
-        storage.getPushSubscriptions(card.userId).then((subs) => {
-          subs.forEach((sub) => sendWebPush(sub, { title: "Card Spend 💳", body: `${spendLabel} charged — ${description}`, url: "/cards" }));
-        }).catch(() => {});
+          channelId: "transactions",
+          data: { url: "/cards" },
+          dedupeKey: `card-spend:${eventKey}`,
+        });
 
         console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
       }
@@ -2991,7 +6085,7 @@ export async function registerRoutes(
       res.json({ ok: true });
     } catch (e: any) {
       console.error("[Allawee Webhook] Error:", e);
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -3000,19 +6094,132 @@ export async function registerRoutes(
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const va = await storage.getVirtualAccount(userId);
-      if (!va) { res.status(404).json({ message: "No virtual account found" }); return; }
-      res.json(va);
+      const stored = await storage.getVirtualAccount(userId);
+
+      /*
+       * An account not issued by the CURRENT provider is not a funding account.
+       *
+       * The previous provider (removed 2026-08-12) issued accounts through Wema, and
+       * used *collection* accounts — shared across customers by design, with the payer
+       * identified by a transaction reference. Those rows survived the provider's
+       * removal, so customers were still being shown a Wema number as "your account
+       * number", and two different customers were observed holding the SAME one.
+       *
+       * Money sent to it now would reach an account this platform no longer collects
+       * from, and could not be attributed. So it is not shown at all: the customer is
+       * treated as un-provisioned and offered the button that opens a real 9PSB wallet,
+       * which is a recoverable state. A stale number on screen is not — it is an
+       * instruction to send money somewhere it cannot arrive.
+       *
+       * `isCurrentProviderAccount` is shared with `buildOnboardingStatus`, so this
+       * route and the `nextAction` the dashboard reads cannot disagree about whether
+       * the customer has an account.
+       */
+      const issuedByCurrentProvider = !stored || isCurrentProviderAccount(stored);
+      if (stored && !issuedByCurrentProvider) {
+        console.error(
+          `[VirtualAccount] User ${userId} holds a legacy account (${stored.bankName}) from a ` +
+          "retired provider. Not presenting it as a funding account — see " +
+          "scripts/audit-virtual-accounts.ts.",
+        );
+      }
+
+      const va = issuedByCurrentProvider ? stored : undefined;
+      if (!va) {
+        // A 404 alone can't distinguish "not provisioned yet" from "provisioning
+        // failed and will never succeed on its own", which is why this looked
+        // like an indefinite wait. Report the recorded reason when there is one.
+        const [u] = await db
+          .select({ err: users.walletProvisioningError })
+          .from(users)
+          .where(eq(users.id, userId));
+        res.status(404).json({
+          message: u?.err ?? "No virtual account found",
+          ...(u?.err ? { code: "PROVISIONING_FAILED", provisioningError: u.err } : {}),
+        });
+        return;
+      }
+
+      /*
+       * The bank name is decided HERE, once, for every client.
+       *
+       * Two things were wrong before, and together they put different bank names on
+       * the same account in the web app and the mobile app:
+       *
+       * 1. The raw row went out untouched, including the environment markers the
+       *    provisioning provider adds off production — "Wema Bank (Dev)" and the
+       *    like. `presentableBankName` already existed to strip those, but it was
+       *    only applied to the statement PDF (`statements.ts`), so a customer's
+       *    statement said one thing and both apps said another.
+       *
+       * 2. `allAccounts` is a JSON array on the row AND `bankName` is a column, so
+       *    each client picked its own: web parsed the array and displayed entries
+       *    from it, mobile read the column. Whenever those disagree — which they do
+       *    on any account provisioned by an earlier provider that returned several
+       *    partner banks — the two apps confidently show different institutions for
+       *    the same account number. This is a bank name a customer reads out to
+       *    somebody who is about to send them money, so "the clients disagree" means
+       *    "money goes to the wrong bank".
+       *
+       * Both are now normalised at the boundary: the column and every entry in
+       * `allAccounts` are cleaned the same way. The stored values are untouched,
+       * because they are what the provider actually said and support needs to see
+       * them — this is presentation only, applied at the edge, exactly as the
+       * statement does it.
+       */
+      let allAccounts = va.allAccounts;
+      if (typeof allAccounts === "string" && allAccounts.length > 0) {
+        try {
+          const parsed = JSON.parse(allAccounts);
+          if (Array.isArray(parsed)) {
+            allAccounts = JSON.stringify(
+              parsed.map((a: any) => ({ ...a, bankName: presentableBankName(a?.bankName ?? null) })),
+            );
+          }
+        } catch {
+          // Unparseable JSON: pass it through rather than dropping the field, so a
+          // malformed row degrades to "no extra accounts" instead of a 500.
+        }
+      }
+
+      res.json({
+        ...va,
+        bankName: presentableBankName(va.bankName ?? null),
+        allAccounts,
+      });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   app.post("/api/virtual-account/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      /*
+       * Only an account from the CURRENT provider short-circuits provisioning.
+       *
+       * This read `if (existing) { res.json(existing); return; }`, and that single line
+       * reproduced the reported incident on its own: a customer holding a leftover
+       * Monnify/Wema row was handed it verbatim — unlabelled, unfiltered, with its
+       * "Wema Bank (Dev)" name — and was permanently prevented from ever opening a real
+       * 9PSB wallet, because the endpoint that exists to open one returned early every
+       * time. The account they were shown could not receive money, and the only route
+       * out of that state was the route that refused to run.
+       *
+       * A legacy row now falls through to provisioning. It is not deleted (it is a
+       * financial record) and it is not deactivated here either — that is a reviewable
+       * operator step, `scripts/audit-virtual-accounts.ts --deactivate`. The partial
+       * unique index on active account numbers is what keeps the two from colliding.
+       */
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) { res.json(existing); return; }
+      if (existing && isCurrentProviderAccount(existing)) { res.json(existing); return; }
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${userId} holds an account from a retired provider ` +
+          `(provider="${existing.provider}"). Provisioning a real 9PSB wallet instead of ` +
+          "returning it.",
+        );
+      }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
@@ -3031,15 +6238,29 @@ export async function registerRoutes(
         }); return; }
       }
 
-      const accountReference = `PP-${userId.slice(0, 8)}-${Date.now()}`;
-      // Full account name: Surname FirstName MiddleName (standard CBN format)
-      const surnamePart = (user as any).lastName || "";
-      const firstPart = user.firstName || "";
-      const middlePart = (user as any).middleName || "";
-      const fullName = [surnamePart, firstPart, middlePart].filter(Boolean).join(" ").trim();
-      const accountName = fullName ? `PP / ${fullName}` : "PP User";
-      const customerEmail = user.email || `${userId}@pulsepay.app`;
+      /*
+       * Onboarding must be finished before an account can be opened.
+       *
+       * 9PSB `open_wallet` needs a date of birth, a gender and an address. Before
+       * onboarding collected them, this route's own comments record the result:
+       * gender was absent for every customer, `toPsbGender` threw, and the caller
+       * swallowed it and told them the account was "being created". Refusing here
+       * with the list of what is missing is the difference between a fixable
+       * message and an account that never appears.
+       */
+      if (!onboardingComplete((user as any).onboardingStep)) {
+        const status = buildOnboardingStatus(user);
+        { res.status(409).json({
+          code: "ONBOARDING_INCOMPLETE",
+          message: "Finish setting up your profile to generate your account.",
+          missing: status.missing,
+          onboardingStep: status.step,
+        }); return; }
+      }
 
+      // The account reference and CBN-format account name are derived inside
+      // provisionPsbWallet() so that this manual retry and the automatic paths
+      // cannot disagree about them.
       if (psbWaas.psbWaasEnabled) {
         // 9PSB open_wallet requires the BVN plus DOB/phone. Tier 1 is already
         // enforced above, so the BVN exists — decrypt it rather than asking again.
@@ -3051,66 +6272,355 @@ export async function registerRoutes(
           }); return; }
         }
 
-        const result = await PaymentService.createVirtualAccount({
-          accountReference,
-          accountName,
-          customerEmail,
-          customerName: accountName,
-          bvn: storedBvn,
-          dateOfBirth: (user as any).dateOfBirth ?? "",
-          phoneNo: (user as any).phone ?? (user as any).phoneNumber ?? "",
-          lastName: surnamePart,
-          otherNames: [firstPart, middlePart].filter(Boolean).join(" "),
-        } as any);
+        // Same helper as the automatic paths — this route is the manual retry for
+        // exactly the case where those failed, so it must not build the request
+        // differently (it previously omitted `gender` and so always failed too).
+        // A caller-supplied gender is accepted to unblock a user whose verified
+        // BVN record carried none.
+        try {
+          const provisioned = await provisionPsbWallet({
+            userId,
+            user,
+            bvn: storedBvn,
+            dateOfBirth: (user as any).dateOfBirth ?? "",
+            phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
+            gender: req.body?.gender,
+          });
 
-        if (!result?.accountNumber) {
-          { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+          if (!provisioned?.accountNumber) {
+            { res.status(502).json({ message: "9PSB did not return a wallet account number" }); return; }
+          }
+
+          const va = await storage.getVirtualAccount(userId);
+          { res.json(va ?? provisioned); return; }
+        } catch (provErr: any) {
+          await recordProvisioningFailure(userId, provErr);
+          if (provErr?.code === "GENDER_REQUIRED") {
+            { res.status(400).json({ message: provErr.message, code: "GENDER_REQUIRED" }); return; }
+          }
+          throw provErr;
         }
-
-        const va = await storage.createVirtualAccount({
-          userId,
-          accountReference,
-          accountName,
-          accountNumber: result.accountNumber,
-          bankName: result.bankName,
-          bankCode: result.bankCode,
-          allAccounts: JSON.stringify([
-            {
-              accountNumber: result.accountNumber,
-              bankName: result.bankName,
-              bankCode: result.bankCode,
-              accountName: result.accountName,
-            },
-          ]),
-          contractCode: undefined,
-        });
-
-        // Save reference to user
-        await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-        { res.json(va); return; }
       }
 
-      // Dev mode: create a fake account
-      console.warn("[VirtualAccount] Dev mode — creating mock virtual account (9PSB not configured)");
-      const mockAccountNumber = `909${Math.floor(Math.random() * 10000000).toString().padStart(7, "0")}`;
-      const va = await storage.createVirtualAccount({
-        userId,
-        accountReference,
-        accountName,
-        accountNumber: mockAccountNumber,
-        bankName: "9PSB (Dev)",
-        bankCode: "120001",
-        allAccounts: JSON.stringify([
-          { bankName: "9PSB (Dev)", bankCode: "120001", accountNumber: mockAccountNumber, accountName },
-        ]),
+      // NO FABRICATED ACCOUNT. This previously minted a `909…` random NUBAN and
+      // saved it as the customer's funding account. A customer shown that number
+      // would send real money into a bank account that does not exist — the worst
+      // possible failure for an inbound funding feature, and completely silent.
+      // A virtual account can only come from 9PSB.
+      console.error(
+        "[VirtualAccount] 9PSB is not configured — refusing to provision an account. " +
+        "Set the PSB_WAAS_* credentials. No account was created.",
+      );
+      res.status(503).json({
+        message:
+          "Account provisioning is temporarily unavailable. Our banking partner is not reachable " +
+          "right now — please try again shortly. No account was created.",
+        code: "PROVIDER_UNAVAILABLE",
       });
-      await db.update(users).set({ walletAccountReference: accountReference, updatedAt: new Date() }).where(eq(users.id, userId));
-      res.json(va);
     } catch (e: any) {
       console.error("[VirtualAccount] Error:", e);
-      res.status(500).json({ message: e.message || "Failed to create virtual account" });
+      internalError(res, e, "Failed to create virtual account");
     }
   });
+
+  /**
+   * POST /api/admin/users/:userId/virtual-account/repair
+   *
+   * Provision the account number of a customer who is verified but has none.
+   *
+   * ## Why an admin path is needed at all
+   *
+   * Provisioning runs automatically after identity verification, but deliberately
+   * OUTSIDE the verification transaction, so a 9PSB failure cannot un-verify someone
+   * who genuinely passed their BVN check. Nothing retries it. So "verified, no
+   * account number" is a state a real customer can sit in indefinitely, and until
+   * this change the only repair was the customer noticing and tapping the button —
+   * which on mobile did not exist, because the home screen read a field that is
+   * never sent and therefore always told them to go and verify again.
+   *
+   * Support could see the problem and had no way to fix it. Now they do.
+   *
+   * ## Why it calls provisionPsbWallet rather than doing the work
+   *
+   * The same reason `/api/virtual-account/create` does: that function holds the
+   * advisory lock, the duplicate-adoption path (`get_wallet` by BVN when 9PSB says
+   * the wallet already exists), the CBN name format and the gender resolution. Every
+   * call site that has re-implemented the request has broken, because each omitted a
+   * field the provider requires. Use `scripts/report-missing-virtual-accounts.ts` to
+   * find who needs this.
+   *
+   * Idempotent: returns the existing row untouched if one has appeared since.
+   */
+  app.post(
+    "/api/admin/users/:userId/virtual-account/repair",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      const { userId } = req.params;
+      try {
+        /*
+         * A legacy row is exactly what this endpoint exists to repair, so it must not
+         * be treated as "already provisioned".
+         *
+         * The unguarded `if (existing)` made the repair tool refuse precisely the cases
+         * it was built for: support would look at a customer stuck on a Wema account,
+         * call the repair endpoint, and be told `alreadyProvisioned: true` — with the
+         * legacy account echoed back as proof. The one deliberate remedy in the system
+         * was unreachable for the one condition it addressed.
+         */
+        const existing = await storage.getVirtualAccount(userId);
+        if (existing && isCurrentProviderAccount(existing)) {
+          res.json({ repaired: false, alreadyProvisioned: true, account: existing });
+          return;
+        }
+        if (existing) {
+          console.warn(
+            `[AdminVirtualAccountRepair] User ${userId} holds a retired-provider account ` +
+            `(provider="${existing.provider}") — repairing rather than reporting it as provisioned.`,
+          );
+        }
+
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * The same tier gate the customer-facing route applies. An admin may repair a
+         * failed provisioning; an admin may NOT conjure an account for someone who has
+         * not verified, because the account is opened at 9PSB against a real BVN and
+         * the tier is what asserts that check happened.
+         */
+        if ((user.kycTier ?? 0) < 1) {
+          res.status(400).json({
+            code: "KYC_TIER_REQUIRED",
+            message:
+              "This customer is not verified to tier 1, so no account can be opened for them. " +
+              "Identity verification has to happen first — this is not an admin override.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            code: "PROVIDER_UNAVAILABLE",
+            message: "9PSB is not configured on this deployment. Set the PSB_WAAS_* credentials.",
+          });
+          return;
+        }
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+        if (!storedBvn) {
+          res.status(400).json({
+            code: "BVN_MISSING",
+            message:
+              "No BVN is stored for this customer, so 9PSB cannot open a wallet. " +
+              "They need to complete identity verification again.",
+          });
+          return;
+        }
+
+        try {
+          const provisioned = await provisionPsbWallet({
+            userId,
+            user,
+            bvn: storedBvn,
+            dateOfBirth: (user as any).dateOfBirth ?? "",
+            phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
+            // Allow an operator to supply the gender when the BVN record did not
+            // carry one — the single most common cause of this failure.
+            gender: req.body?.gender ?? (user as any).gender,
+          });
+
+          if (!provisioned?.accountNumber) {
+            res.status(502).json({
+              code: "PROVIDER_NO_ACCOUNT",
+              message: "9PSB did not return a wallet account number. Nothing was created.",
+            });
+            return;
+          }
+
+          const account = (await storage.getVirtualAccount(userId)) ?? provisioned;
+          logSecurityEvent("admin_virtual_account_repair", {
+            userId: req.user?.id,
+            ipAddress: getClientIp(req),
+            details: `Repaired missing virtual account for user ${userId}`,
+          });
+          res.json({ repaired: true, alreadyProvisioned: false, account });
+        } catch (provErr: any) {
+          // Recorded so the reason is visible to the next person who looks, exactly
+          // as the customer-facing route does.
+          await recordProvisioningFailure(userId, provErr);
+          if (provErr?.code === "GENDER_REQUIRED") {
+            res.status(400).json({
+              code: "GENDER_REQUIRED",
+              message:
+                "9PSB requires a gender and the stored BVN record has none. " +
+                "Re-send this request with { \"gender\": \"male\" | \"female\" } once confirmed with the customer.",
+            });
+            return;
+          }
+          throw provErr;
+        }
+      } catch (e: any) {
+        console.error("[AdminVirtualAccountRepair] Error:", e);
+        internalError(res, e, "Failed to repair the virtual account.");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/credit-quarantine
+   *
+   * Money that has arrived and is being HELD because it cannot be attributed to
+   * exactly one customer.
+   *
+   * ## Why this endpoint exists
+   *
+   * Attribution refuses to guess — an inbound credit whose destination NUBAN matches no
+   * active account, or matches several, is never paid to "whoever came first". That was
+   * already true; what was missing was anywhere for the refused credit to GO. The
+   * webhook marked itself failed and returned, so the deposit left the sender's account
+   * and then existed nowhere on this platform. Support could not answer "where is my
+   * money?" because there was nothing to look at.
+   *
+   * This is that list. Oldest first, because age is the thing that matters: the top row
+   * is the customer who has been waiting longest.
+   *
+   * Read-only. Nothing here moves money.
+   */
+  app.get(
+    "/api/admin/credit-quarantine",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const status = typeof req.query?.status === "string" ? req.query.status : undefined;
+        const held = await storage.listQuarantinedCredits({
+          status,
+          limit: Number(req.query?.limit) || 100,
+        });
+        res.json({
+          count: held.length,
+          /*
+           * The outstanding total, computed over the rows returned.
+           *
+           * Summed in integer kobo. A held credit is a liability figure an operator will
+           * reconcile against a bank statement, and float addition over a page of
+           * decimals lands a kobo out often enough to make the two disagree for no
+           * reason.
+           */
+          totalHeld: koboToNumber(
+            held.reduce((sum, row) => sum + toKobo(row.amount ?? "0"), 0),
+          ),
+          items: held,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to list quarantined credits.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/credit-quarantine/:id/resolve
+   *
+   * Close a held credit, recording who decided and what they decided.
+   *
+   * ## What this deliberately does NOT do
+   *
+   * It does not credit anybody. There is exactly one path that puts money into a wallet
+   * — `creditWallet`, under the wallet row lock, behind the unique credit-marker index —
+   * and adding a second one here would be adding a second way to pay the same deposit
+   * twice, which is the failure mode this entire change exists to remove. An operator
+   * attributes the money through the normal funding path and then records that decision
+   * here, with `creditedUserId` pointing at who received it.
+   *
+   * Super-admin, not admin: releasing a claim on real money is a higher bar than reading
+   * the list. The `open`-only guard lives in the UPDATE's WHERE clause, so two
+   * administrators acting at the same moment cannot both close the same row.
+   */
+  app.post(
+    "/api/admin/credit-quarantine/:id/resolve",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ message: "A numeric quarantine id is required." });
+          return;
+        }
+        const status = String(req.body?.status ?? "");
+        if (status !== "resolved" && status !== "returned" && status !== "rejected") {
+          res.status(400).json({
+            code: "INVALID_STATUS",
+            message: 'status must be one of "resolved", "returned" or "rejected".',
+          });
+          return;
+        }
+        /*
+         * A note is mandatory, and long enough to be a sentence.
+         *
+         * This row is the only record of why somebody else's money was released. "ok" or
+         * "done" is not an audit trail, and the person who has to reconstruct this in six
+         * months will be a different person.
+         */
+        const resolutionNote = String(req.body?.resolutionNote ?? "").trim();
+        if (resolutionNote.length < 10) {
+          res.status(400).json({
+            code: "RESOLUTION_NOTE_REQUIRED",
+            message:
+              "Explain how this credit was reconciled — what evidence identified the owner, " +
+              "or why the money was returned. At least 10 characters.",
+          });
+          return;
+        }
+        /*
+         * `resolved` means "this money was credited to a customer", so it must name them.
+         * Accepting it without one would produce a closed row asserting money was paid
+         * out with no record of to whom — worse than leaving it open.
+         */
+        const creditedUserId = req.body?.creditedUserId ? String(req.body.creditedUserId) : null;
+        if (status === "resolved" && !creditedUserId) {
+          res.status(400).json({
+            code: "CREDITED_USER_REQUIRED",
+            message:
+              'Marking a credit "resolved" means it reached a customer, so creditedUserId is ' +
+              'required. Use "returned" if the money went back to the sender, or "rejected" if ' +
+              "it was never ours.",
+          });
+          return;
+        }
+
+        const row = await storage.resolveQuarantinedCredit({
+          id,
+          status,
+          resolvedBy: req.user.id,
+          resolutionNote,
+          creditedUserId,
+        });
+        if (!row) {
+          res.status(409).json({
+            code: "NOT_OPEN",
+            message:
+              "That quarantined credit is not open — it may already have been resolved by " +
+              "someone else. Re-read the list before acting.",
+          });
+          return;
+        }
+
+        logSecurityEvent("admin_virtual_account_repair", {
+          userId: req.user?.id,
+          ipAddress: getClientIp(req),
+          details:
+            `Resolved quarantined credit #${id} as "${status}" ` +
+            `(₦${row.amount}, ref ${row.providerRef}` +
+            `${creditedUserId ? `, credited to ${creditedUserId}` : ""}).`,
+        });
+        res.json({ resolved: true, item: row });
+      } catch (e: any) {
+        internalError(res, e, "Failed to resolve the quarantined credit.");
+      }
+    },
+  );
 
   // ══════════════════════════════════════════════════════════════════════════
   // INBOUND FUNDING WEBHOOKS — provider-agnostic
@@ -3134,22 +6644,143 @@ export async function registerRoutes(
   //   POST /api/webhooks/psb?event=account-upgrade   — 9PSB upgrade (doc §9b)
   //   POST /api/webhooks/flutterwave                 — card funding settlement
 
-  // Connectivity probes — one per registered provider, no auth required.
+  // Connectivity probes — one per registered provider.
+  //
+  // These exist so a provider (or we) can confirm the URL is reachable before
+  // going live, which needs no authentication. They previously also returned
+  // `configured: wp.enabled`, i.e. whether that provider's webhook credentials
+  // were present — unauthenticated. That tells an attacker which integration is
+  // live and, more usefully to them, which is NOT yet credentialed and therefore
+  // still fails open somewhere. Reachability is the only thing a probe needs to
+  // establish; whether we hold a given secret is reported behind admin auth at
+  // /api/admin/diag/security-config.
   for (const wp of listInboundWebhookProviders()) {
     app.get(`/api/webhooks/${wp.name}/ping`, (_req, res) => {
-      res.json({
-        ok: true,
-        provider: wp.name,
-        configured: wp.enabled,
-        server: "pulsepay",
-        timestamp: new Date().toISOString(),
-      });
+      res.json({ ok: true, provider: wp.name, server: "pulsepay", timestamp: new Date().toISOString() });
     });
   }
 
   // The single generic inbound webhook route.
   app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
     const slug = String(req.params.provider ?? "").toLowerCase();
+
+    /*
+     * ── 9PSB corporate-account decision (?event=corporate-account) ──────────
+     *
+     * Handled before the money-movement pipeline because it is not a money event:
+     * it carries an onboarding decision for a business, per director/signatory, and
+     * has none of the amount/reference fields the inbound-credit normaliser
+     * requires. Routing it through that path would fail confirmation and be
+     * recorded as an unprocessable credit.
+     *
+     * Payload shape is 9PSB's own sample:
+     *   { finalStatus, organization: { status, tin, accountNumber, accountName,
+     *     declinedItems }, members: [{ bvn, name, type, status, declinedItems }] }
+     */
+    if (slug === "psb" && String(req.query?.event ?? "") === "corporate-account") {
+      /*
+       * Authenticate BEFORE doing anything.
+       *
+       * This branch is handled ahead of the money pipeline, and in doing so it
+       * skipped the pipeline's `provider.authenticate()` — so it was a completely
+       * unauthenticated write. Any caller could post a TIN and overwrite a
+       * business application's `providerStatus` and `reviewNote`, and trigger a
+       * notification and an email to that customer. It also answered differently
+       * for a known TIN than an unknown one, which made it an oracle for guessing
+       * which companies have applied.
+       *
+       * Same Basic-Auth credential 9PSB uses for every other webhook, which is
+       * exactly what this path was missing rather than something new.
+       */
+      const psbAuthHeader = req.headers["authorization"];
+      if (!verifyPsbWebhookBasicAuth(Array.isArray(psbAuthHeader) ? psbAuthHeader[0] : psbAuthHeader)) {
+        console.warn("[PSB Webhook] corporate-account rejected — authentication failed");
+        logSecurityEvent("webhook_signature_fail", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/webhooks/psb?event=corporate-account",
+          details: "9PSB corporate-account webhook authentication failed",
+        }).catch(() => {});
+        res.status(401).json({ success: false, message: "Unauthorized" });
+        return;
+      }
+      try {
+        const body = req.body ?? {};
+        const org = body.organization ?? {};
+        const tin = String(org.tin ?? "").trim();
+        if (!tin) {
+          console.warn("[PSB Webhook] corporate-account with no TIN — cannot match an application");
+          res.json({ success: true, message: "No TIN supplied; nothing to match" });
+          return;
+        }
+
+        const finalStatus = String(body.finalStatus ?? org.status ?? "").toUpperCase();
+        const [application] = await db
+          .select()
+          .from(businessVerifications)
+          .where(eq(businessVerifications.tin, tin));
+
+        if (!application) {
+          console.warn(`[PSB Webhook] corporate-account for unknown TIN ${tin}`);
+          res.json({ success: true, message: "No matching application" });
+          return;
+        }
+
+        await db.update(businessVerifications).set({
+          providerStatus: finalStatus || "UNKNOWN",
+          // Keep the per-item rejection detail: it is the only thing that says
+          // WHICH document or director 9PSB refused.
+          reviewNote: org.declinedItems && Object.keys(org.declinedItems).length
+            ? `9PSB declined items: ${JSON.stringify(org.declinedItems).slice(0, 900)}`
+            : application.reviewNote,
+          updatedAt: new Date(),
+        }).where(eq(businessVerifications.id, application.id));
+
+        /*
+         * A provider APPROVAL does not by itself grant business limits.
+         *
+         * The internal decision already did that — this webhook confirms 9PSB has
+         * opened the corporate account. Letting a provider callback flip
+         * `account_type` would make an unauthenticated inbound request the thing
+         * that lifts every balance and spend ceiling.
+         */
+        await logComplianceAudit({
+          actorId: "SYSTEM",
+          actionType: "CORPORATE_WEBHOOK_RECEIVED",
+          provider: "PSB",
+          payload: {
+            applicationId: application.id, tin, finalStatus,
+            accountNumber: org.accountNumber ?? null,
+            accountName: org.accountName ?? null,
+            declinedItems: org.declinedItems ?? null,
+            members: Array.isArray(body.members)
+              ? body.members.map((m: any) => ({ type: m?.type, status: m?.status, declinedItems: m?.declinedItems ?? null }))
+              : null,
+          },
+          severity: finalStatus === "APPROVED" ? "INFO" : "WARNING",
+        });
+
+        if (application.userId) {
+          emailUser(
+            application.userId,
+            finalStatus === "APPROVED"
+              ? "Your business account is open"
+              : "Update on your business verification",
+            finalStatus === "APPROVED"
+              ? `<p><strong>${application.businessName}</strong> has been opened with our banking partner${org.accountNumber ? ` (account ${org.accountNumber})` : ""}.</p><p>PulsePay Team</p>`
+              : `<p>Our banking partner needs more information for <strong>${application.businessName}</strong>. Our team will contact you with the details.</p><p>PulsePay Team</p>`,
+          );
+        }
+
+        console.log(`[PSB Webhook] corporate-account ${finalStatus} for TIN ${tin} (application ${application.id})`);
+        res.json({ success: true });
+        return;
+      } catch (e: any) {
+        console.error("[PSB Webhook] corporate-account handling failed:", e?.message);
+        res.status(500).json({ success: false, message: "Could not process corporate decision" });
+        return;
+      }
+    }
+
     const provider = getInboundWebhookProvider(slug);
 
     if (!provider) {
@@ -3186,12 +6817,12 @@ export async function registerRoutes(
         createdAt: r.lastUsedAt,
       })));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load beneficiaries" });
+      internalError(res, e, "Failed to load beneficiaries");
     }
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -3200,35 +6831,73 @@ export async function registerRoutes(
       if (senderId === toUserId) { res.status(400).json({ message: "Cannot transfer to yourself" }); return; }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
+      if (!Number.isFinite(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
       if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
-
-      // Transfer PIN verification & lockout check
-      const { pin: transferPin } = req.body;
-      if (!transferPin) {
-        const lockout = await checkLockout(senderId);
-        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
-        const [pinRec] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, senderId));
-        if (pinRec?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
-      } else {
-        const pinResult = await verifyTransferPin(senderId, transferPin);
-        if (pinResult.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult.lockedUntil }); return; }
-        if (!pinResult.valid && !pinResult.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult.attemptsLeft ?? 0} attempt${pinResult.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult.attemptsLeft }); return; }
+      /*
+       * Reject sub-kobo precision instead of silently rounding it.
+       *
+       * The amount is written with `.toFixed(2)` further down, so ₦10.999 was
+       * accepted and became a ₦11.00 debit — the customer is charged more than the
+       * number they submitted, with nothing anywhere recording that a different
+       * figure was requested. ₦10.994 rounds the other way and the recipient is
+       * short. Neither direction is defensible in a ledger, and the discrepancy is
+       * invisible to both parties and to reconciliation.
+       *
+       * Naira has two decimal places. An amount with more of them is not a
+       * roundable approximation of an intent, it is a malformed request, and
+       * refusing it is the only answer that cannot quietly move the wrong sum.
+       */
+      if (decimalPlacesOf(amount) > 2) {
+        res.status(400).json({
+          code: "AMOUNT_PRECISION",
+          message: "Enter an amount in naira and kobo — at most two decimal places.",
+        });
+        return;
       }
+
+      // Transfer PIN verification & lockout check — see pinGate.ts. This block
+      // used to treat `noPinSet` as permission to proceed, so a wallet with no
+      // configured PIN moved money with no verification at all.
+      const intPinGate = await checkPinForDebit(senderId, req.body?.pin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+      });
+      if (!intPinGate.ok) { res.status(intPinGate.status).json(intPinGate.body); return; }
+      // Satisfies the idle step-up check on the retry — see requireRecentActivity.
+      if (req.session) req.session.stepUpVerifiedAt = Date.now();
 
       const senderWallet = await getOrCreateWallet(senderId);
       const recipientWallet = await storage.getWallet(toUserId);
       if (!recipientWallet) { res.status(404).json({ message: "Recipient wallet not found" }); return; }
 
-      // Duplicate guard: same sender → same recipient, same amount within 120 s
-      if (await checkDuplicateInternalTransfer(senderWallet.id, recipientWallet.id, parsed)) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
-      }
-
+      // Idempotency replaces the old "same amount + same recipient in 120s"
+      // guard. That guard rejected a customer who genuinely meant to send the
+      // same amount twice, and — because it read outside the writing
+      // transaction — let two simultaneous submissions both pay. See
+      // idempotency.ts.
+      const outcome = await withIdempotency({
+        userId: senderId,
+        scope: "transfer.internal",
+        clientKey: readIdempotencyKey(req),
+        request: { toUserId, amount: parsed.toFixed(2), note: note ?? null },
+        handler: async () => {
       // Atomic: debit sender, credit recipient
       let senderNewBalance = 0;
       let recipientNewBalance = 0;
+      let persistedRef = "";
       await db.transaction(async (tx) => {
+        // BINDING limit check. enforceKycLimits already ran in middleware, but
+        // it committed nothing, so N parallel transfers all read the same
+        // "spent so far" and all passed it. This re-check takes a per-user
+        // advisory lock and recomputes inside the same transaction as the
+        // debit, so the check and the debit are atomic with respect to each
+        // other. Throws LimitExceededError, mapped to 400 below.
+        await assertSpendWithinLimits(tx, {
+          userId: senderId,
+          walletId: senderWallet.id,
+          amount: parsed,
+        });
+
         const [senderUpdated] = await tx
           .update(wallets)
           .set({ balance: sql`${wallets.balance} - ${parsed.toFixed(2)}::numeric` })
@@ -3239,17 +6908,42 @@ export async function registerRoutes(
           throw new Error(`Insufficient balance. Available: ₦${parseFloat(existing?.balance || "0").toLocaleString()}`);
         }
         senderNewBalance = parseFloat(senderUpdated.balance);
-        const [recipientUpdated] = await tx.update(wallets).set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` }).where(eq(wallets.id, recipientWallet.id)).returning();
-        recipientNewBalance = parseFloat(recipientUpdated?.balance || "0");
+
+        // The recipient's KYC balance cap is enforced here. This credit used to
+        // be an unconditional `+ amount`, which made an internal transfer the
+        // one credit path in the system that ignored the tier balance cap
+        // entirely: a Tier 0 wallet capped at ₦20,000 could be filled without
+        // limit as long as the money arrived from another PulsePay user.
+        const recipientCap = await balanceCapForWallet(tx, recipientWallet.id);
+        const [recipientUpdated] = await tx
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} + ${parsed.toFixed(2)}::numeric` })
+          .where(
+            recipientCap === undefined
+              ? sql`${wallets.id} = ${recipientWallet.id}`
+              : sql`${wallets.id} = ${recipientWallet.id} AND ${wallets.balance} + ${parsed.toFixed(2)}::numeric <= ${recipientCap.toFixed(2)}::numeric`,
+          )
+          .returning();
+        if (!recipientUpdated) throw new Error("RECIPIENT_CAP_EXCEEDED");
+        recipientNewBalance = parseFloat(recipientUpdated.balance);
         // Two transaction records
         // Module 5B: each leg records the snapshot for ITS OWN wallet — the sender's
         // row reflects the debit, the recipient's the credit.
-        await tx.insert(transactions).values([
+        // Two transaction records — one per side of the double entry.
+        // runningBalance() supplies `direction` for each leg. Both rows carry
+        // the same from/to pair, so storage.walletStatementScope() routes each
+        // leg to the wallet that owns it and neither party sees the other's.
+        const inserted = await tx.insert(transactions).values([
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_out", status: "completed", note: note || `Transfer to user`,
             ...runningBalance(senderUpdated.balance, parsed.toFixed(2), "DEBIT") },
           { fromWalletId: senderWallet.id, toWalletId: recipientWallet.id, amount: parsed.toFixed(2), type: "transfer_in", status: "completed", note: note || `Transfer received`,
-            ...runningBalance(recipientUpdated?.balance ?? "0", parsed.toFixed(2), "CREDIT") },
-        ]);
+            ...runningBalance(recipientUpdated.balance, parsed.toFixed(2), "CREDIT") },
+        ]).returning({ ref: transactions.walletTransactionReference });
+        // The receipt used to quote a freshly minted `PP-INT-<random>` string that
+        // was never written to any table, so a customer reading it back to support
+        // was quoting an identifier that existed nowhere. Use the reference the
+        // ledger actually stored, which is what "Report a problem" resolves.
+        persistedRef = inserted[0]?.ref ?? "";
       });
 
       // Email sender and recipient (non-blocking)
@@ -3282,21 +6976,48 @@ export async function registerRoutes(
           .catch(() => {});
       }
 
-      const internalRef = `PP-INT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
-      res.json({
-        success: true,
-        message: `₦${parsed.toLocaleString()} sent successfully`,
-        receipt: {
-          reference: internalRef,
-          type: "PulsePay Transfer",
-          amount: parsed,
-          recipient: recipientName,
-          destination: "PulsePay Wallet",
-          timestamp: new Date().toISOString(),
+          return {
+            status: 200,
+            body: {
+              success: true,
+              message: `₦${parsed.toLocaleString()} sent successfully`,
+              receipt: {
+                reference: persistedRef,
+                type: "PulsePay Transfer",
+                amount: parsed,
+                recipient: recipientName,
+                destination: "PulsePay Wallet",
+                timestamp: new Date().toISOString(),
+              },
+            },
+          };
         },
       });
+      res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
+      // A limit breached by a concurrent request only surfaces here, from the
+      // in-transaction re-check. Return the same shape the middleware returns so
+      // the client handles both identically.
+      if (e instanceof LimitExceededError) {
+        res.status(400).json({
+          code: e.rejection.code,
+          limit: e.rejection.limit,
+          ...(e.rejection.remaining !== undefined ? { remaining: e.rejection.remaining } : {}),
+          message: e.rejection.message,
+        });
+        return;
+      }
+      if (e?.message === "RECIPIENT_CAP_EXCEEDED") {
+        res.status(400).json({
+          code: "RECIPIENT_BALANCE_CAP_EXCEEDED",
+          message: "This transfer would push the recipient's wallet past the balance limit for their verification tier. Ask them to complete the next KYC tier, or send a smaller amount.",
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Transfer failed"); return; }
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
   });
@@ -3317,6 +7038,146 @@ export async function registerRoutes(
   });
 
   // Account name lookup
+  /**
+   * Resolve an account number to a bank and account name in one call.
+   *
+   * The bank-transfer screen previously required the customer to pick the bank
+   * from a searchable list of every Nigerian institution BEFORE any name could be
+   * shown. For the most common case — sending to another PulsePay/9PSB account —
+   * that is a list they should never have had to open.
+   *
+   * Order of resolution:
+   *
+   *   1. PulsePay's own virtual accounts. A hit gives the bank AND the name with
+   *      no provider call at all, so it is instant and free.
+   *   2. If the caller supplies a bankCode, 9PSB name enquiry
+   *      (POST /api/v1/other_banks_enquiry).
+   *
+   * PROVIDER LIMITATION, stated plainly: 9PSB's name enquiry requires BOTH
+   * `customer.account.bank` and `customer.account.number` — their reference
+   * payload is `{"customer":{"account":{"bank":"120001","number":"1100072516"}}}`.
+   * There is no documented operation that takes an account number alone and
+   * returns which institution holds it. So for accounts at OTHER banks the bank
+   * genuinely cannot be auto-detected, and this endpoint says so rather than
+   * guessing. Guessing would mean fanning out a name enquiry across hundreds of
+   * banks per keystroke, and a wrong guess shown as a confirmed name is how money
+   * reaches the wrong person.
+   */
+  app.post("/api/transfers/resolve-account", isAuthenticated, accountLookupLimiter, async (req: any, res) => {
+    try {
+      const accountNumber = String(req.body?.accountNumber ?? "").trim();
+      const bankCode = req.body?.bankCode ? String(req.body.bankCode).trim() : "";
+
+      if (!/^\d{10}$/.test(accountNumber)) {
+        res.status(400).json({ code: "INVALID_ACCOUNT_NUMBER", message: "Enter a 10-digit account number." });
+        return;
+      }
+
+      // ── 1. Is it a PulsePay account? ─────────────────────────────────────
+      const [internal] = await db
+        .select({
+          userId: virtualAccounts.userId,
+          accountName: virtualAccounts.accountName,
+          firstName: users.firstName,
+          lastName: users.lastName,
+        })
+        .from(virtualAccounts)
+        .leftJoin(users, eq(users.id, virtualAccounts.userId))
+        .where(eq(virtualAccounts.accountNumber, accountNumber));
+
+      if (internal?.userId) {
+        const self = internal.userId === getUserId(req);
+        res.json({
+          resolved: true,
+          isInternal: true,
+          // Auto-selected for the client: no bank list to open.
+          bankCode: "pulsepay",
+          bankName: "PulsePay",
+          accountNumber,
+          accountName:
+            [internal.firstName, internal.lastName].filter(Boolean).join(" ") ||
+            internal.accountName ||
+            "PulsePay user",
+          userId: internal.userId,
+          isSelf: self,
+          // Instant transfer, no fee — worth telling the customer before they commit.
+          transferType: "internal",
+        });
+        return;
+      }
+
+      // ── 2. Another bank: the bank code is required by the provider ────────
+      if (!bankCode) {
+        res.json({
+          resolved: false,
+          isInternal: false,
+          needsBank: true,
+          message:
+            "This isn't a PulsePay account. Choose the recipient's bank and we'll confirm the account name.",
+        });
+        return;
+      }
+
+      if (!transfers.transferProviderEnabled) {
+        // NO FABRICATED NAME — see the note on /verify-account below.
+        console.error("[ResolveAccount] Transfer provider not configured — refusing to return a placeholder name.");
+        res.status(503).json({
+          code: "PROVIDER_UNAVAILABLE",
+          message:
+            "We could not verify this account right now. Our banking partner is unreachable — " +
+            "please try again shortly. Do not proceed until the account name is confirmed.",
+        });
+        return;
+      }
+
+      const verified = await transfers.verifyBankAccount(accountNumber, bankCode);
+      const resolvedName = String(verified.accountName ?? "").trim();
+
+      /*
+       * `resolved: true` is a promise that there is a name to show. Do not make it
+       * without one.
+       *
+       * Both clients treat `resolved` as the success signal and render their
+       * confirmed-account state off it, so answering `{ resolved: true,
+       * accountName: "" }` produced a green tick beside an empty name and an
+       * enabled Continue button — an account presented as verified that nobody
+       * had verified. The provider layer now throws instead of returning a blank,
+       * so this branch should be unreachable; it stays because the invariant is
+       * worth stating at the boundary the clients actually consume, and any future
+       * provider adapter has to satisfy it too.
+       */
+      if (!resolvedName) {
+        console.error(
+          `[ResolveAccount] Provider confirmed no name for bank ${bankCode} — refusing to report resolved.`,
+        );
+        res.status(400).json({
+          code: "RESOLVE_FAILED",
+          message:
+            "We couldn't confirm this account. Check the number and the bank and try again.",
+        });
+        return;
+      }
+
+      const banksList = await transfers.getBanks().catch(() => [] as any[]);
+      const bank = (banksList as any[]).find((b: any) => String(b.code) === bankCode);
+
+      res.json({
+        resolved: true,
+        isInternal: false,
+        bankCode,
+        bankName: bank?.name ?? null,
+        accountNumber: verified.accountNumber || accountNumber,
+        accountName: resolvedName,
+        transferType: "external",
+      });
+    } catch (e: any) {
+      res.status(400).json({
+        code: "RESOLVE_FAILED",
+        message: e.message || "We couldn't confirm this account. Check the number and the bank and try again.",
+      });
+    }
+  });
+
   app.post("/api/transfers/verify-account", isAuthenticated, async (req, res) => {
     try {
       const { accountNumber, bankCode } = req.body;
@@ -3327,32 +7188,30 @@ export async function registerRoutes(
         { res.json({ accountName: result.accountName, accountNumber: result.accountNumber }); return; }
       }
 
-      // Dev mode: return a mock name
-      res.json({ accountName: "JOHN DOE (Dev Mode)", accountNumber });
+      // NO FABRICATED NAME. This previously returned "JOHN DOE (Dev Mode)", which a
+      // customer could read as confirmation that the account they typed belongs to
+      // their intended recipient — and then authorise a transfer to the wrong
+      // person. A name enquiry result can only come from the bank.
+      console.error("[NameEnquiry] Transfer provider not configured — refusing to return a placeholder name.");
+      res.status(503).json({
+        message:
+          "We could not verify this account right now. Our banking partner is unreachable — " +
+          "please try again shortly. Do not proceed until the account name is confirmed.",
+        code: "PROVIDER_UNAVAILABLE",
+      });
     } catch (e: any) {
       res.status(400).json({ message: e.message || "Could not verify account" });
     }
   });
 
-  // KYC tier daily outflow limits (₦/day) and max wallet balance (₦)
-  // These MUST match KYC_TIERS in server/kyc.ts — enforceKycLimits middleware
-  // enforces them on all financial routes. Values here are used only for the
-  // external-transfer-specific daily limit check until full middleware coverage.
-  const TIER_DAILY_LIMITS: Record<number, number> = {
-    0: 3_000,
-    1: 50_000,
-    2: 200_000,
-    3: 2_000_000,
-  };
-  const TIER_BALANCE_LIMITS: Record<number, number> = {
-    0: 20_000,
-    1: 300_000,
-    2: 500_000,
-    3: Number.MAX_SAFE_INTEGER,
-  };
+  // TIER_DAILY_LIMITS / TIER_BALANCE_LIMITS used to be declared here. They were
+  // dead code — never read by any route — while still claiming in a comment to
+  // be the authoritative external-transfer limits, and they had already drifted
+  // from the values actually enforced (Tier 2 daily 200_000 vs 100_000, Tier 3
+  // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, checkSuspension, requireService("transfers_enabled"), financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -3369,35 +7228,82 @@ export async function registerRoutes(
         { res.status(400).json({ message: "Bank code, account number, account name, and amount are required" }); return; }
       }
 
+      /*
+       * Refuse an external disbursement to an account we know is our own.
+       *
+       * 9PSB has confirmed PulsePay-to-PulsePay transfers are supported, which
+       * means "our own account" is no longer just a UX nicety on the resolve
+       * step — it is a real routing decision, and routing decisions must not be
+       * made by trusting whatever the client sends.
+       *
+       * /resolve-account already tells the client when an account number belongs
+       * to another PulsePay customer, and the transfer screen is expected to
+       * switch to /api/transfers/internal for it. But this endpoint cannot
+       * assume the client did that: `bankCode` and `accountName` here are
+       * caller-supplied and unrelated to what our own virtual_accounts table
+       * says. Trusting them is exactly how a real PulsePay account, submitted
+       * here with any bankCode, would leave as a genuine 9PSB disbursement
+       * against money that never needed to leave the platform — or how a
+       * spoofed accountName could misdescribe who money is actually reaching.
+       *
+       * The lookup is keyed on `accountNumber` alone, ignoring the client's
+       * `bankCode`, because that IS the check: an account number that is one of
+       * ours is one of ours regardless of what the caller claims about it.
+       */
+      const ownAccount = await storage.getVirtualAccountByNumber(String(accountNumber).trim());
+      if (ownAccount) {
+        res.status(409).json({
+          code: "ACCOUNT_IS_INTERNAL",
+          message:
+            "This account belongs to a PulsePay customer. Use a PulsePay transfer instead — it's instant and free.",
+          toUserId: ownAccount.user.id,
+        });
+        return;
+      }
+
       const parsed = parseFloat(amount);
       if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
 
-      // Transfer PIN verification & lockout check
-      const { pin: extPin } = req.body;
-      if (!extPin) {
-        const lockout = await checkLockout(userId);
-        if (lockout.locked) { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Your account is locked. Contact support.", lockedUntil: lockout.lockedUntil, isManuallyLocked: lockout.isManuallyLocked }); return; }
-        const [pinRec2] = await db.select({ transferPinHash: users.transferPinHash }).from(users).where(eq(users.id, userId));
-        if (pinRec2?.transferPinHash) { res.status(400).json({ code: "PIN_REQUIRED", message: "Transfer PIN is required." }); return; }
-      } else {
-        const pinResult2 = await verifyTransferPin(userId, extPin);
-        if (pinResult2.locked) // Send account locked email alert
-        try {
-          const [lockedUser] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-          if (lockedUser?.email) {
-            const time = new Date(pinResult2.lockedUntil || Date.now() + 86400000).toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
-            sendEmail({ to: lockedUser.email, subject: "Your PulsePay Account Has Been Locked", html: accountLockedEmailHtml(lockedUser.firstName || "there", "Too many incorrect PIN attempts.", time) }).catch(() => {});
-          }
-        } catch {}
-        { res.status(403).json({ code: "ACCOUNT_LOCKED", message: "Too many wrong PIN attempts. Account locked for 24h.", lockedUntil: pinResult2.lockedUntil }); return; }
-        if (!pinResult2.valid && !pinResult2.noPinSet) { res.status(401).json({ code: "WRONG_PIN", message: `Incorrect Transfer PIN. ${pinResult2.attemptsLeft ?? 0} attempt${pinResult2.attemptsLeft === 1 ? "" : "s"} remaining.`, attemptsLeft: pinResult2.attemptsLeft }); return; }
-      }
+      // Transfer PIN verification & lockout check.
+      //
+      // One call into pinGate.checkPinForDebit, which replaced a hand-written
+      // block whose `if (pinResult2.locked)` had no braces: a trailing comment
+      // swallowed its body, so the 403 below it ran unconditionally and every
+      // transfer carrying a PIN was rejected as ACCOUNT_LOCKED while the real
+      // wrong-PIN check sat unreachable. See the docblock in pinGate.ts.
+      const extPinGate = await checkPinForDebit(userId, req.body?.pin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "transfer"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "transfer"),
+      });
+      if (!extPinGate.ok) { res.status(extPinGate.status).json(extPinGate.body); return; }
+      // Satisfies the idle step-up check on the retry — see requireRecentActivity.
+      if (req.session) req.session.stepUpVerifiedAt = Date.now();
 
       const wallet = await getOrCreateWallet(userId);
 
-      // Duplicate guard: same account number + amount within 120 s
-      if (await checkDuplicateExternalTransfer(userId, parsed, accountNumber)) {
-        { res.status(429).json(DUPLICATE_RESPONSE); return; }
+      /*
+       * Refuse before debiting if no payout is possible.
+       *
+       * The provider call needs the customer's provisioned 9PSB wallet as the
+       * disbursement source. That was only discovered AFTER the debit had already
+       * committed: `if (sourceAccount)` simply skipped the payout, so a customer
+       * with no provisioned account was debited and no disbursement was ever
+       * attempted — the transfer sat "pending" forever with their money gone.
+       *
+       * Checked here, before any money moves, so the failure costs the customer
+       * nothing and tells them what to do.
+       */
+      if (transfers.transferProviderEnabled) {
+        const sourceVa = await storage.getVirtualAccount(userId);
+        if (!sourceVa?.accountNumber) {
+          res.status(409).json({
+            code: "PAYOUT_ACCOUNT_NOT_PROVISIONED",
+            message:
+              "Your PulsePay account is not fully provisioned yet, so we cannot send a bank transfer. " +
+              "Complete BVN verification to generate your account, then try again.",
+          });
+          return;
+        }
       }
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
@@ -3405,16 +7311,44 @@ export async function registerRoutes(
       // Get bank name from bank code
       const bankName = req.body.bankName || accountNumber;
 
+      // Idempotency replaces the old "same account number + amount within 120s"
+      // guard, which blocked paying the same person twice legitimately and, being
+      // an unlocked read outside the debit transaction, did not actually stop two
+      // simultaneous submissions. See idempotency.ts.
+      const outcome = await withIdempotency({
+        userId,
+        scope: "transfer.external",
+        clientKey: readIdempotencyKey(req),
+        request: {
+          bankCode,
+          accountNumber,
+          amount: parsed.toFixed(2),
+          narration: narration ?? null,
+        },
+        handler: async () => {
       // Create transfer record + debit wallet atomically (includes token-based fee logic)
       let TRANSFER_FEE = 0;
       let feeType = "standard";
       let total = parsed;
+      let ledgerTxId: number | null = null;
       const transfer = await db.transaction(async (tx) => {
+        // BINDING limit check — see the internal transfer route for why the
+        // middleware pre-flight is not sufficient on its own. The limit applies
+        // to the amount the customer is sending, not the fee we add on top.
+        await assertSpendWithinLimits(tx, {
+          userId,
+          walletId: wallet.id,
+          amount: parsed,
+        });
+
         // Calculate tier-based fee, atomically consuming a token if available
         const feeResult = await applyTransferFee(userId, parsed, tx);
         TRANSFER_FEE = feeResult.fee;
         feeType = feeResult.feeType;
-        total = parsed + TRANSFER_FEE;
+        // Kobo, not floats: `bank_transfers.amount` stores parsed.toFixed(2) and
+        // `fee` stores TRANSFER_FEE.toFixed(2), while the debit and the ledger row
+        // use this total — three independent roundings of one transaction.
+        total = koboToNumber(addKobo(toKobo(parsed), toKobo(TRANSFER_FEE)));
 
         // Debit wallet (amount + fee)
         const [updated] = await tx
@@ -3451,11 +7385,49 @@ export async function registerRoutes(
           referenceId: String(t.id),
           description: `Transfer fee (${feeType}, tier: ${feeResult.tierLabel}) from user ${userId}`,
         });
+
+        /*
+         * The ledger row belongs in the SAME transaction as the debit.
+         *
+         * It used to be written after the commit, via storage.createTransaction,
+         * once the provider had answered. Anything that interrupted the request in
+         * between — a crash, a redeploy, a killed container — left a wallet debited
+         * with no `transactions` row at all: no line on the customer's statement,
+         * and, because the daily-spend total is a SUM over that table, a debit that
+         * did not count towards their limit. Losing the audit trail for money that
+         * has left is strictly worse than not knowing the payout's outcome yet.
+         *
+         * Written `pending` because at this point that is the truth: the money has
+         * left the wallet and the provider has not been called. The status is
+         * updated to the settled value below, once the provider has answered.
+         */
+        const [ledgerRow] = await tx.insert(transactions).values({
+          fromWalletId: wallet.id,
+          toWalletId: null,
+          amount: total.toFixed(2),
+          type: "bank_transfer",
+          status: "pending",
+          gatewayTransactionReference: `PP-XFER-${t.id}`,
+          note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
+          ...runningBalance(updated.balance, total, "DEBIT"),
+        }).returning({ id: transactions.id });
+        ledgerTxId = ledgerRow?.id ?? null;
+
         return t;
       });
 
       // Attempt to send via the active transfer provider (9PSB; see transfers.ts)
+      //
+      // `settled` tracks what actually happened to the payout, because the wallet
+      // history row below used to be written `status: "completed"` unconditionally
+      // — even when the provider threw, and even when the user had no provisioned
+      // source account so no disbursement was attempted at all. The customer's own
+      // statement therefore asserted a completed bank transfer while
+      // `bank_transfers.status` still said `pending`. Statement, admin panel and
+      // provider disagreed about the same payment, and the one the customer sees
+      // was the one that was wrong.
       let capturedExternalRef: string | null = null;
+      let settled: "completed" | "pending" | "failed" = "pending";
       if (transfers.transferProviderEnabled) {
         try {
           // 9PSB's disbursement source is the user's provisioned 9PSB WAAS
@@ -3483,27 +7455,87 @@ export async function registerRoutes(
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
             capturedExternalRef = result.transactionReference || null;
-            await storage.updateBankTransferStatus(transfer.id, result.status === "SUCCESS" ? "completed" : "pending", result.transactionReference ?? undefined);
+            /*
+             * Honour a CONFIRMED failure as a failure.
+             *
+             * This was `result.status === "SUCCESS" ? "completed" : "pending"`,
+             * which collapsed FAILED into "pending". psb-transfers maps every
+             * response code outside 00/09 to FAILED, so a payout the provider had
+             * definitively rejected left the customer debited, the transfer
+             * "pending", and no reversal path except a human noticing. Pending
+             * means "we do not know yet"; it must not also mean "we know it
+             * failed".
+             *
+             * FAILED is routed into the existing refund-approval workflow rather
+             * than auto-credited, because auto-crediting on a provider's word is
+             * how a double refund happens. flagTransferForRefund is idempotent
+             * and only acts on a still-pending transfer.
+             */
+            if (result.status === "FAILED") {
+              settled = "failed";
+              await storage.flagTransferForRefund(
+                transfer.id,
+                "Provider rejected the payout at dispatch (confirmed FAILED response).",
+              );
+            } else {
+              settled = result.status === "SUCCESS" ? "completed" : "pending";
+              await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
+            }
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
-          // Don't fail — mark as pending for manual processing
+          // Stays `pending`: the wallet is already debited and the payout may or
+          // may not have reached 9PSB. Pending is the honest state — it is what
+          // POST /api/admin/transfers/:id/requery reconciles against the provider
+          // before anyone is allowed to refund or resend.
         }
-      } else {
-        // Dev mode: auto-complete with generated reference
+      } else if (!isProductionEnv) {
+        // Local development only: no provider credentials, so complete locally
+        // with a clearly-marked synthetic reference.
         capturedExternalRef = `PP-EXT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
+        settled = "completed";
         await storage.updateBankTransferStatus(transfer.id, "completed");
+      } else {
+        /*
+         * Production with no transfer provider configured.
+         *
+         * This branch used to run unconditionally whenever 9PSB credentials were
+         * absent: it invented a `PP-EXT-...` reference, marked the transfer
+         * "completed" and told the customer their money had been sent. Nothing
+         * had been sent. A mis-provisioned production deploy therefore booked
+         * fabricated successful payouts against real debited balances.
+         *
+         * Fail loudly instead, and flag for refund so the debit is returned
+         * through the audited approval path.
+         */
+        settled = "failed";
+        recordProviderFailure("transfers", "sendMoney", {
+          message: "No transfer provider is configured in production — payout was not attempted.",
+        });
+        await storage.flagTransferForRefund(
+          transfer.id,
+          "No transfer provider configured — payout was never attempted.",
+        );
       }
 
-      // Record transaction in wallet history
-      await storage.createTransaction({
-        fromWalletId: wallet.id,
-        toWalletId: null,
-        amount: total.toFixed(2),
-        type: "bank_transfer",
-        status: "completed",
-        note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
-      });
+      /*
+       * Settle the ledger row written inside the debit transaction.
+       *
+       * `gatewayTransactionReference` already carries the deterministic
+       * PP-XFER-<id> used as the provider reference, so this row is joinable to its
+       * bank_transfers row and a later requery can settle both.
+       *
+       * Only the status changes here. If this update is lost the row survives as
+       * `pending`, which is recoverable by reconciliation — whereas losing the
+       * insert, as the previous ordering could, lost the record of the debit.
+       */
+      if (ledgerTxId !== null) {
+        await db
+          .update(transactions)
+          .set({ status: settled })
+          .where(eq(transactions.id, ledgerTxId))
+          .catch((e) => console.error("[Transfer] Ledger status update failed:", e?.message));
+      }
 
       // Get updated wallet balance for email
       const updatedWallet = await storage.getWallet(userId);
@@ -3531,22 +7563,50 @@ export async function registerRoutes(
         .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
         .catch(() => {});
 
-      const externalRef = capturedExternalRef ?? `PP-EXT-${new Date().getFullYear()}-${transfer.id.toString().padStart(8, "0")}`;
-      res.json({
-        success: true,
-        transferId: transfer.id,
-        message: "Transfer initiated successfully",
-        receipt: {
-          reference: externalRef,
-          type: "Bank Transfer",
-          amount: parsed,
-          recipient: accountName,
-          destination: bankName || accountNumber,
-          timestamp: new Date().toISOString(),
+      const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
+          return {
+            status: 200,
+            body: {
+              success: true,
+              transferId: transfer.id,
+              status: settled,
+              // "Initiated" is accurate for both outcomes and does not overclaim:
+              // the funds have left the wallet either way, but only `completed`
+              // means the provider confirmed the payout.
+              message:
+                settled === "completed"
+                  ? "Transfer completed successfully"
+                  : "Transfer initiated — we are confirming it with the receiving bank",
+              receipt: {
+                reference: externalRef,
+                type: "Bank Transfer",
+                amount: parsed,
+                fee: TRANSFER_FEE,
+                total: total,
+                status: settled,
+                recipient: accountName,
+                destination: bankName || accountNumber,
+                timestamp: new Date().toISOString(),
+              },
+            },
+          };
         },
       });
+      res.status(outcome.status).json(outcome.body);
     } catch (e: any) {
+      if (e instanceof LimitExceededError) {
+        res.status(400).json({
+          code: e.rejection.code,
+          limit: e.rejection.limit,
+          ...(e.rejection.remaining !== undefined ? { remaining: e.rejection.remaining } : {}),
+          message: e.rejection.message,
+        });
+        return;
+      }
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Transfer failed"); return; }
       res.status(status).json({ message: e.message || "Transfer failed" });
     }
   });
@@ -3560,19 +7620,89 @@ export async function registerRoutes(
 
   // ── Virtual Card Routes (Allawee) ───────────────────────────────────────────
 
+  /**
+   * Strip payment credentials from a card row before it leaves the server.
+   *
+   * `full_card_number`, `card_cvv` and `card_pin_hash` must never appear in a
+   * list/create/update response. The PAN and CVV are available only through the
+   * owner-only, rate-limited /reveal endpoint; the PIN hash must never leave the
+   * server at all.
+   */
+  function toSafeCard(card: any) {
+    if (!card) return card;
+    const {
+      fullCardNumber: _pan,
+      fullCardNumberEncrypted: _panEnc,
+      cardCvv: _cvv,
+      cardPinHash: _pin,
+      ...safe
+    } = card;
+    return { ...safe, hasCardPin: !!card.cardPinHash };
+  }
+
+  /**
+   * GET /api/cards — the customer's cards.
+   *
+   * Two deliberate behaviours:
+   *
+   * 1. REDACTION. This used to return `db.select().from(virtualCards)` verbatim,
+   *    which shipped `full_card_number`, `card_cvv` AND `card_pin_hash` to the
+   *    browser on every poll — the schema comment claimed the PAN was "never
+   *    returned by list/detail endpoints", but it was. Sensitive credentials now
+   *    leave the server only through /reveal, which is owner-checked, rate
+   *    limited and PIN-gated.
+   * 2. ARCHIVED CARDS are excluded unless ?include=archived. Terminated cards a
+   *    customer has dismissed must not clutter the active card list, but they are
+   *    never deleted — see virtual_cards.archivedAt.
+   */
   app.get("/api/cards", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      const includeArchived = String(req.query.include ?? "") === "archived";
       const cards = await storage.getVirtualCards(userId);
-      res.json(cards);
+      const visible = includeArchived ? cards : cards.filter((c: any) => !c.archivedAt);
+      res.json(visible.map(toSafeCard));
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to load cards" });
+      internalError(res, e, "Failed to load cards");
     }
   });
 
   // GET /api/cards/:cardId/reveal — returns full card number + CVV for the owner only
   // Never logged to audit trail to avoid PCI violations. Only available to card owner.
-  app.get("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, async (req: any, res) => {
+  // financialLimiter is applied because this endpoint hands out payment credentials:
+  // it previously had no rate limit at all and could be polled freely.
+  /*
+   * POST, not GET, and PIN-gated.
+   *
+   * ## Why the method changed
+   *
+   * This has to carry a PIN in the body, and a GET with a body is not reliably
+   * transmitted. It is also not a cacheable read: it hands out payment
+   * credentials, and it must never sit in a proxy cache or a browser history entry.
+   * The GET form is kept below as a permanent 410 so an older client fails with an
+   * explanation rather than a confusing 404.
+   *
+   * ## Why the PIN is enforced HERE
+   *
+   * It was enforced only in the web client, as a gate over the whole cards
+   * section. That is not a control: it is a branch in JavaScript we ship to the
+   * customer's browser, so anyone who wanted the PAN could call this endpoint
+   * directly with nothing but a session cookie and skip it entirely. Meanwhile a
+   * customer who only wanted to check their card balance was made to type a PIN
+   * they did not need to — the worst of both, a prompt that inconveniences the
+   * honest and stops nobody.
+   *
+   * A full PAN plus CVV is spendable anywhere on the internet. That makes revealing
+   * it strictly more dangerous than the wallet transfers already behind
+   * `requirePinForDebit`, so it gets the same gate — which also means a stolen
+   * session alone is not enough to lift a customer's card credentials.
+   *
+   * `requirePinForDebit` refuses an account with no PIN configured
+   * (PIN_SETUP_REQUIRED) rather than waving it through. That is deliberate and
+   * consistent with money-out: an account that cannot authorise a debit should not
+   * be able to export a credential that authorises debits elsewhere.
+   */
+  app.post("/api/cards/:cardId/reveal", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_reveal"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -3581,29 +7711,226 @@ export async function registerRoutes(
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       if (card.status === "terminated") { res.status(403).json({ message: "Card is terminated" }); return; }
 
-      let fullNum = card.fullCardNumber;
-      let cvvVal  = card.cardCvv;
+      /*
+       * Record every reveal.
+       *
+       * The card credentials themselves are never logged — that would be the PCI
+       * violation this endpoint is careful to avoid — but the FACT of a reveal is
+       * exactly what a customer disputing a fraudulent charge needs, and what
+       * shows whether a session was used to lift a PAN.
+       */
+      logSecurityEvent("card_credentials_revealed", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: "/api/cards/:cardId/reveal",
+        details: `Full credentials revealed for card ···${card.maskedNumber?.slice(-4) ?? "????"}`,
+      }).catch(() => {});
 
-      // Retroactively generate card details for cards created before this feature
-      if (!fullNum || !cvvVal) {
-        const prefix = card.currency === "NGN" ? "5061" : "5412";
-        fullNum = prefix + Array.from({ length: 12 }, () => Math.floor(Math.random() * 10)).join("");
-        cvvVal  = Math.floor(100 + Math.random() * 900).toString();
-        await db.update(virtualCards)
-          .set({ fullCardNumber: fullNum, cardCvv: cvvVal })
-          .where(eq(virtualCards.cardId, cardId));
+      /*
+       * PAN is decrypted here and nowhere else. CVV is NOT stored (PCI DSS
+       * forbids retaining it after authorisation), so it can only come from the
+       * issuer at the moment of the request — never from our database.
+       */
+      let fullNum: string | null = null;
+      if (card.fullCardNumberEncrypted) {
+        try {
+          fullNum = decryptPii(card.fullCardNumberEncrypted);
+        } catch {
+          // Wrong/rotated key or corrupted ciphertext. Never fall back to
+          // plaintext and never fabricate digits.
+          console.error(`[VirtualCard] Could not decrypt PAN for ${cardId}`);
+          res.status(500).json({
+            message: "We could not decrypt your card details. Please contact support.",
+            code: "CARD_DECRYPT_FAILED",
+          });
+          return;
+        }
+      }
+
+      let cvvVal: string | null = null;
+      try {
+        // Live cards only: ask the issuer. Mock cards have no issuer to ask.
+        const live = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+        cvvVal = (live as any)?.cvv ?? null;
+      } catch {
+        cvvVal = null;
+      }
+
+      // NO FABRICATED CARD DETAILS. This previously invented a PAN and CVV for any
+      // card missing them, PERSISTED them, and returned them to the customer as
+      // their card credentials. Those digits belong to no card: every attempted
+      // payment fails, and the customer has been handed numbers that look real.
+      // A PAN and CVV can only come from the card issuer.
+      if (!fullNum) {
+        console.error(
+          `[VirtualCard] Card ${cardId} has no stored PAN and none can be invented. ` +
+          "It predates credential storage, or was created while the issuer was unavailable.",
+        );
+        res.status(409).json({
+          message:
+            "Full details are not available for this card. Please create a new card — " +
+            "we cannot display credentials we did not receive from the card issuer.",
+          code: "CARD_DETAILS_UNAVAILABLE",
+        });
+        return;
       }
 
       const formatted = fullNum.replace(/\D/g, "").match(/.{1,4}/g)?.join(" ") ?? fullNum;
 
+      // Cache-Control matters here: without it an intermediary or the browser
+      // could retain payment credentials on disk.
+      res.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+      res.set("Pragma", "no-cache");
       res.json({
         fullCardNumber: formatted,
-        cvv: cvvVal,
+        // Omitted rather than faked when the issuer does not supply it. The client
+        // keeps showing dots for the CVV in that case.
+        ...(cvvVal ? { cvv: cvvVal } : {}),
+        cvvAvailable: !!cvvVal,
         expiryMonth: card.expiryMonth ?? "12",
         expiryYear: card.expiryYear ?? "2028",
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reveal card details" });
+      internalError(res, e, "Failed to reveal card details");
+    }
+  });
+
+  /*
+   * The former GET form, retired.
+   *
+   * Answered explicitly rather than left to fall through to a 404, because a 404
+   * on a route that used to work reads as "your card is missing" — the most
+   * alarming possible message for a customer looking at their own card. An older
+   * client build gets a sentence that tells them what to do instead.
+   */
+  app.get("/api/cards/:cardId/reveal", isAuthenticated, (_req: any, res) => {
+    res.status(410).json({
+      code: "CARD_REVEAL_METHOD_CHANGED",
+      /*
+       * `updateRequired` so a client can render this as its own "update available"
+       * state instead of a bare error.
+       *
+       * This is the response a customer reported seeing inside a native "Error / OK"
+       * dialog. The dialog came from a build predating the change — that build called
+       * this route with GET and rendered any failure with `Alert.alert('Error', …)`.
+       * Nothing is wrong with the current client, which POSTs with a PIN or a biometric
+       * grant, and no copy change here can fix an installed binary: only a new build
+       * can. The flag is for the next time, so a client that receives this knows it is
+       * a version problem rather than a card problem.
+       */
+      updateRequired: true,
+      message:
+        "This version of the app cannot show full card details. Update PulsePay to view them.",
+    });
+  });
+
+  /**
+   * What a card costs, before the customer commits to buying one.
+   *
+   * Card creation now carries a real, non-refundable-on-success charge. Debiting
+   * a customer without having told them the price first is not acceptable, and
+   * the figure has to come from the server because the server is what sets the
+   * FX rate the USD price is converted at.
+   */
+  app.get("/api/cards/pricing", isAuthenticated, async (_req: any, res) => {
+    try {
+      const [usdIssuance, ngnIssuance, maintenance, rate] = await Promise.all([
+        cardFees.issuanceFeeNgn(db, "USD"),
+        cardFees.issuanceFeeNgn(db, "NGN"),
+        cardFees.maintenanceFeeNgn(db),
+        cardFees.ngnPerUsd(db),
+      ]);
+      res.json({
+        ngnPerUsd: rate,
+        issuance: {
+          USD: { amountNgn: usdIssuance, priced: `$${cardFees.CARD_ISSUANCE_FEE_USD}` },
+          NGN: { amountNgn: ngnIssuance, priced: `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}` },
+        },
+        maintenance: {
+          // Only USD cards are billed, so NGN is reported as free rather than omitted.
+          USD: {
+            amountNgn: maintenance,
+            priced: `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}`,
+            everyDays: cardFees.MAINTENANCE_CYCLE_DAYS,
+            freeForFirstDays: cardFees.MAINTENANCE_CYCLE_DAYS,
+          },
+          NGN: { amountNgn: 0, priced: "Free", everyDays: null, freeForFirstDays: null },
+        },
+        nonPayment: {
+          warningAfterDays: cardFees.NSF_FINAL_WARNING_DAY,
+          terminatedAfterDays: cardFees.NSF_TERMINATION_DAY,
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load card pricing");
+    }
+  });
+
+  /**
+   * GET /api/cards/fx — the live NGN→USD rate, and optionally a quote.
+   *
+   * Exists so the funding screen can show the customer what they will receive
+   * BEFORE they commit, which it previously could not: the old screen said "final
+   * USD amount shown after confirmation", because the rate lived only on the
+   * server and no endpoint exposed it. Asking someone to convert an unknown
+   * amount of money at an undisclosed rate is not a checkout flow.
+   *
+   * `effectiveRate` is returned at full precision on purpose. The client rounds
+   * it for display but must compute its preview from the unrounded value, or the
+   * preview disagrees with the server by a cent on some amounts — and a preview
+   * that disagrees with the charge is worse than no preview.
+   *
+   * This is a quote, not a reservation: it does not lock the rate. The funding
+   * request recalculates from scratch and rejects a stale preview with
+   * FX_RATE_CHANGED rather than honouring a number the customer saw minutes ago.
+   */
+  /*
+   * Staged onboarding: /api/onboarding/status, /states, /personal, /address.
+   *
+   * Registered from its own module rather than inlined here — this file is already
+   * 12k lines, and the onboarding step machine is the kind of thing that must be
+   * readable in one screen to be verifiable.
+   */
+  registerOnboardingRoutes(app, isAuthenticated, getUserId);
+
+  app.get("/api/cards/fx", isAuthenticated, async (req: any, res) => {
+    try {
+      const config = await cardFx.getFxConfig(db);
+      const raw = req.query.amountNgn;
+      const amountNgn = raw === undefined ? null : parseFloat(String(raw));
+
+      const body: Record<string, unknown> = {
+        // Names chosen to be unambiguous about which side of the spread they are.
+        baseRate: config.baseRate,
+        effectiveRate: config.effectiveRate,
+        markupRate: config.markupRate,
+        spreadIncluded: config.markupRate > 0,
+        isActive: config.isActive,
+        minFundNgn: config.minFundNgn,
+        maxFundNgn: config.maxFundNgn,
+        // How the customer-facing rate should be written: "₦1,674.75 = $1".
+        display: `₦${config.effectiveRate.toLocaleString("en-NG", { maximumFractionDigits: 2 })} = $1`,
+      };
+
+      if (amountNgn !== null && Number.isFinite(amountNgn) && amountNgn > 0) {
+        const quote = cardFx.quoteNgnToUsd(config, amountNgn);
+        const limits = cardFx.checkFundingLimits(config, amountNgn, quote.amountUsd);
+        body.quote = {
+          amountNgn: quote.amountNgn,
+          amountUsd: quote.amountUsd,
+          effectiveRate: quote.effectiveRate,
+          // The margin is deliberately NOT returned. The customer is entitled to
+          // the rate and the amount they receive; our margin on the trade is not
+          // part of that, and publishing it invites arbitrage against the spread.
+          acceptable: limits.ok,
+          rejectionCode: limits.code ?? null,
+          rejectionMessage: limits.message ?? null,
+        };
+      }
+
+      res.json(body);
+    } catch (e: any) {
+      internalError(res, e, "Could not load the exchange rate");
     }
   });
 
@@ -3636,46 +7963,236 @@ export async function registerRoutes(
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
 
-      // Ensure Allawee customer is registered before card creation (lazy guarantee)
-      if (allawee.allaweeEnabled && !user.allaweeCustomerId) {
+      /*
+       * Per-currency live-card limit.
+       *
+       * There was previously NO limit of any kind: each POST issued another real
+       * card at the provider, so a customer (or a double-tapped button) could mint
+       * cards without bound — every one of them a real payment instrument, and for
+       * USD one that accrues a $1/month maintenance fee.
+       *
+       * Terminated cards are excluded from the count, so terminating and creating
+       * a replacement always works. The limit is operator-tunable via card_settings.
+       */
+      const [limitSetting] = await db.select().from(cardSettings)
+        .where(eq(cardSettings.key, "max_live_cards_per_currency"));
+      const maxPerCurrency = Math.max(1, parseInt(limitSetting?.value ?? "1", 10) || 1);
+      const existing = await storage.getVirtualCards(userId);
+      const liveSameCurrency = existing.filter(
+        (c: any) => c.currency === normalizedCurrency && c.status !== "terminated",
+      );
+      if (liveSameCurrency.length >= maxPerCurrency) {
+        res.status(409).json({
+          code: "CARD_LIMIT_REACHED",
+          message:
+            maxPerCurrency === 1
+              ? `You already have a ${normalizedCurrency} card. Terminate it before creating another.`
+              : `You can hold at most ${maxPerCurrency} ${normalizedCurrency} cards. Terminate one before creating another.`,
+        });
+        return;
+      }
+
+      /*
+       * Ensure the issuer knows this customer before we ask it for a card.
+       *
+       * Skipped only when cards are fabricated locally, using the adapter's own
+       * predicate: with no upstream card to enable, sending the customer's BVN
+       * to the provider would disclose exactly the data KYC is strictest about
+       * for no benefit. Any other configuration reaches the provider, so this
+       * precondition must reach it too — the two decisions have to agree or
+       * creation fails at a step that had no reason to run.
+       */
+      if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
-          const customer = await allawee.createCustomer({
+          const customer = await cardIssuer.registerCardCustomer({
             firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
             bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
           });
-          await db.update(users).set({ allaweeCustomerId: customer.id, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
+          await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
           // Refresh user object
-          (user as any).allaweeCustomerId = customer.id;
-          console.log(`[Cards] Allawee customer created on-demand before card: ${customer.id}`);
+          (user as any).allaweeCustomerId = customer.customerId;
+          console.log(`[Cards] Card-issuer customer created on-demand before card: ${customer.customerId}`);
         } catch (err: any) {
-          console.error(`[Cards] Allawee customer creation failed — cannot create card:`, err.message);
-          { res.status(503).json({ message: "Card service pre-registration failed. Please try again in a moment." }); return; }
+          /*
+           * The customer keeps the generic sentence — a provider's rejection
+           * reason is not theirs to act on and can echo their own BVN back at
+           * them. The cause is recorded for admin diagnosis, because "try again
+           * in a moment" is wrong advice for a permanently rejected
+           * registration and there was previously no way to tell the two apart
+           * without server logs.
+           */
+          recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
+          console.error(
+            `[Cards] Allawee customer creation failed — cannot create card:`,
+            err?.status ?? "",
+            err?.message,
+            err?.detail ?? "",
+          );
+          res.status(503).json({
+            code: "CARD_PREREGISTRATION_FAILED",
+            message: "Card service pre-registration failed. Please try again in a moment.",
+          });
+          return;
         }
       }
 
-      const card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
-      const dbCard = await storage.createVirtualCard({
-        userId,
-        cardId: card.cardId,
-        maskedNumber: card.maskedNumber,
-        fullCardNumber: card.fullCardNumber,
-        cardCvv: card.cvv,
-        expiryMonth: card.expiryMonth,
-        expiryYear: card.expiryYear,
-        cardType: card.cardType,
-        currency: card.currency,
-        balance: card.balance,
-        nameOnCard,
-        status: card.status,
-      } as any);
-      res.json(dbCard);
+      /*
+       * ── Issuance fee ─────────────────────────────────────────────────────────
+       *
+       * There was NO issuance fee anywhere in the codebase: every card ever
+       * created was free, against a spec that prices them at $3 USD / ₦2,000 NGN.
+       *
+       * Charged BEFORE the issuer is called, and refunded if issuance then fails.
+       * That ordering is deliberate. Charging afterwards would leave a live card
+       * at the provider whenever the debit failed — a real payment instrument we
+       * never got paid for, and no way to tell it apart from a paid one. Taking
+       * the money first means the only failure mode is a refund, which is
+       * recoverable and visible on the statement.
+       */
+      const feeWallet = await getOrCreateWallet(userId);
+      const issuanceFee = await cardFees.issuanceFeeNgn(db, normalizedCurrency);
+      const feeLabel = normalizedCurrency === "NGN"
+        ? `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}`
+        : `$${cardFees.CARD_ISSUANCE_FEE_USD}`;
+
+      let feeCharged = false;
+      if (issuanceFee > 0) {
+        const [debited] = await db
+          .update(wallets)
+          .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
+          .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
+          .returning();
+        if (!debited) {
+          // The balance guard is in the WHERE clause, so this is also the
+          // concurrency answer: two simultaneous create requests cannot both
+          // pass on the same funds.
+          const shortfall = issuanceFee - parseFloat(feeWallet.balance);
+          res.status(400).json({
+            code: "INSUFFICIENT_BALANCE_FOR_CARD_FEE",
+            message:
+              `Creating a ${normalizedCurrency} card costs ${feeLabel} (₦${issuanceFee.toLocaleString("en-NG", { minimumFractionDigits: 2 })}). ` +
+              `Top up your wallet with at least ₦${Math.max(0, shortfall).toLocaleString("en-NG", { minimumFractionDigits: 2 })} and try again.`,
+            feeNgn: issuanceFee,
+          });
+          return;
+        }
+        feeCharged = true;
+        await db.insert(transactions).values({
+          fromWalletId: feeWallet.id,
+          toWalletId: null,
+          amount: issuanceFee.toFixed(2),
+          type: "card_issuance_fee",
+          status: "completed",
+          note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
+          ...runningBalance(debited.balance, issuanceFee.toFixed(2), "DEBIT"),
+        });
+      }
+
+      /** Give the fee back. Used on every path where issuance does not complete. */
+      const refundIssuanceFee = async (reason: string) => {
+        if (!feeCharged) return;
+        try {
+          await storage.creditWallet(
+            feeWallet.id,
+            issuanceFee,
+            `Refund — ${normalizedCurrency} card issuance fee (${reason})`,
+            "card_issuance_refund",
+          );
+          console.log(`[Cards] Refunded ₦${issuanceFee.toFixed(2)} issuance fee to ${userId}: ${reason}`);
+        } catch (refundErr: any) {
+          // The customer is owed money and we could not return it. This must be
+          // loud and must name the amount, because it needs manual settlement.
+          console.error(
+            `[Cards] CRITICAL: issuance fee refund FAILED for user ${userId}, amount ₦${issuanceFee.toFixed(2)} — requires manual credit:`,
+            refundErr?.message,
+          );
+        }
+      };
+
+      let card;
+      try {
+        card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
+      } catch (issueErr) {
+        await refundIssuanceFee("card could not be issued");
+        throw issueErr;
+      }
+
+      let dbCard;
+      try {
+        dbCard = await storage.createVirtualCard({
+          userId,
+          cardId: card.cardId,
+          maskedNumber: card.maskedNumber,
+          // Encrypt before it touches the database. The CVV the issuer returned is
+          // deliberately NOT persisted — PCI DSS forbids retaining it.
+          fullCardNumberEncrypted: card.fullCardNumber ? encryptPii(card.fullCardNumber) : undefined,
+          expiryMonth: card.expiryMonth,
+          expiryYear: card.expiryYear,
+          cardType: card.cardType,
+          currency: card.currency,
+          balance: card.balance,
+          nameOnCard,
+          status: card.status,
+        } as any);
+      } catch (persistErr) {
+        await refundIssuanceFee("card record could not be saved");
+        throw persistErr;
+      }
+
+      if (feeCharged) {
+        // Card-side record of the fee, so the card's own statement shows it too.
+        await db.insert(cardTransactions).values({
+          cardId: card.cardId,
+          userId,
+          amount: normalizedCurrency === "USD" ? (-cardFees.CARD_ISSUANCE_FEE_USD).toFixed(2) : (-issuanceFee).toFixed(2),
+          currency: normalizedCurrency,
+          type: "FEE",
+          status: "SUCCESS",
+          description: "Card issuance fee",
+        }).catch((e: any) => console.error(`[Cards] issuance fee card-tx insert failed for ${card.cardId}:`, e.message));
+      }
+
+      // The PAN/CVV the issuer just returned are persisted, but the response is
+      // redacted like every other card response — the client fetches credentials
+      // through /reveal so there is exactly one audited path to them.
+      res.json({ ...toSafeCard(dbCard), issuanceFeeNgn: feeCharged ? issuanceFee : 0 });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to create card" });
+      /*
+       * An issuer rejection is not a PulsePay bug and its text is not for the
+       * customer: it can echo the request (including the BVN we just sent) and
+       * reads as gibberish to them. Recorded for admin diagnosis, answered as a
+       * gateway failure so the client can tell "the issuer refused" from "we
+       * broke".
+       */
+      if (e instanceof AllaweeError) {
+        recordProviderFailure("allawee", e.operation, e);
+        console.error(`[Cards] Issuer refused card creation:`, e.status, e.message, e.detail ?? "");
+        res.status(502).json({
+          code: "ISSUER_REJECTED",
+          message: "The card issuer could not create this card right now. Please try again later or contact support.",
+        });
+        return;
+      }
+      internalError(res, e, "Failed to create card");
     }
   });
 
+  /**
+   * POST /api/cards/:cardId/freeze — EMERGENCY FREEZE.
+   *
+   * This is the button a customer presses when their phone or card has been lost
+   * or stolen, so it is deliberately cheap to reach: one call, no PIN, no extra
+   * confirmation screen. Making people authenticate a second time to protect their
+   * own card teaches them not to bother.
+   *
+   * All the sequencing lives in cards/lifecycle.ts. The important guarantee is
+   * that the card is left UNUSABLE even if Allawee cannot be reached: the status
+   * goes to `freeze_pending`, which `isUsable()` refuses, and the reconciler keeps
+   * retrying. We never tell the customer the card is frozen unless the issuer has
+   * confirmed it.
+   */
   app.post("/api/cards/:cardId/freeze", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -3683,11 +8200,41 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
-      await cardAdapter.freezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "frozen" });
-      res.json(updated);
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "FREEZE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        reason: "CUSTOMER",
+        ipAddress: getClientIp(req),
+      });
+
+      const [updated] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      const safe = toSafeCard(updated);
+
+      if (!result.ok) {
+        // 202: we have accepted responsibility for the freeze and the card is
+        // already unusable, but the issuer has not confirmed. Saying "frozen"
+        // here would be the exact lie this refactor exists to prevent.
+        res.status(202).json({
+          ...safe,
+          syncStatus: result.syncStatus,
+          message:
+            "We've blocked this card in PulsePay and it can't be used for payments. " +
+            "We're still confirming with the card issuer and will keep retrying — " +
+            "our team has been alerted.",
+        });
+        return;
+      }
+
+      res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      if (e instanceof cardLifecycle.CardLifecycleError) {
+        res.status(e.httpStatus).json({ code: e.code, message: e.message });
+        return;
+      }
+      console.error("[Cards] freeze failed:", e?.message);
+      res.status(500).json({ message: "We couldn't freeze this card just now. Please try again." });
     }
   });
 
@@ -3698,26 +8245,228 @@ export async function registerRoutes(
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
-      await cardAdapter.unfreezeCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "active" });
-      res.json(updated);
+      // A terminated card is DELETEd at the issuer and can never transact again.
+      // Without this guard, unfreeze wrote status:"active" unconditionally — so a
+      // terminated card could be resurrected in our DB while the provider had
+      // already destroyed it, presenting a dead card to the customer as usable.
+      if (card.status === "terminated") {
+        res.status(409).json({
+          message: "This card was permanently terminated and cannot be reactivated. Create a new card instead.",
+          code: "CARD_TERMINATED",
+        });
+        return;
+      }
+
+      /*
+       * Policy check lives in the lifecycle service: a customer may lift a freeze
+       * THEY chose, but not one imposed for suspected fraud, an admin risk action,
+       * a reported device compromise, PIN brute-forcing or unpaid arrears. Those
+       * freezes exist because we are not confident the person holding the
+       * credentials is the customer, so honouring this session's unfreeze would
+       * make the control decorative.
+       */
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "UNFREEZE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        ipAddress: getClientIp(req),
+      });
+
+      if (result.refusal) {
+        res.status(403).json({ code: result.refusal.code, message: result.refusal.message });
+        return;
+      }
+
+      const [updated] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      const safe = toSafeCard(updated);
+
+      if (!result.ok) {
+        // The card stays protected — we do NOT report it active on a provider
+        // failure, because the customer would then try to spend on a card the
+        // issuer still has blocked.
+        res.status(202).json({
+          ...safe,
+          syncStatus: result.syncStatus,
+          message:
+            "We've asked the card issuer to unfreeze this card but they haven't confirmed yet. " +
+            "The card stays protected until they do — please check back shortly.",
+        });
+        return;
+      }
+
+      res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
-  app.delete("/api/cards/:cardId", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /**
+   * DELETE /api/cards/:cardId — TERMINATE the card at the issuer.
+   *
+   * This is irreversible. Allawee's termination IS an HTTP DELETE /cards/{id};
+   * there is no cancel/close/reactivate operation, so a terminated card can never
+   * come back. Ordering therefore matters absolutely:
+   *
+   *     provider DELETE succeeds  →  then we record "terminated"
+   *
+   * If the provider call throws we deliberately leave our status untouched, so we
+   * never end up claiming a card is dead while the issuer still considers it live.
+   *
+   * Step-up: a customer with a transfer PIN must supply it. Terminating a payment
+   * instrument is at least as consequential as moving money, and this route
+   * previously required nothing beyond a session.
+   */
+  app.delete("/api/cards/:cardId", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
 
-      await cardAdapter.terminateCard(cardId);
-      const updated = await storage.updateVirtualCard(cardId, { status: "terminated" });
-      res.json(updated);
+      if (card.status === "terminated") {
+        // Idempotent: already terminated at the issuer, nothing more to do.
+        res.json(toSafeCard(card));
+        return;
+      }
+
+      /*
+       * The transaction-PIN gate, through `pinGate.checkPinForDebit`.
+       *
+       * This replaced a hand-written `bcrypt.compare` against `transferPinHash`,
+       * which was wrong in the three ways pinGate.ts exists to prevent:
+       *
+       *   • It was wrapped in `if (pinRec?.transferPinHash)`, so an account with NO
+       *     transaction PIN terminated a card with no verification at all — a
+       *     stolen session was sufficient. "Unset" silently meaning "unprotected"
+       *     is the exact vulnerability that module documents.
+       *   • It never checked the lockout, so an account with money-out paused for
+       *     too many wrong PINs could still be probed here, and probing was free.
+       *   • A wrong PIN did not count against the attempt budget, making this the
+       *     cheapest place in the API to guess a transaction PIN — unlimited tries,
+       *     no lockout, and a clean 401 telling you which guesses were wrong.
+       *
+       * Going through the shared gate fixes all three and means termination now
+       * accepts a biometric approval on the same terms as every other money-out
+       * action.
+       *
+       * `transferPin` is still read as well as `pin`: that is the field name the
+       * shipped mobile and web clients send here, and renaming it server-side
+       * would break termination for everyone who has not updated.
+       */
+      const terminatePin = req.body?.transferPin ?? req.body?.pin;
+      const termPinGate = await checkPinForDebit(userId, terminatePin, {
+        biometricAuthorized: consumeBiometricAuthorization(req, "card_terminate"),
+        webauthnAuthorized: consumeWebauthnAuthorization(req, "card_terminate"),
+      });
+      if (!termPinGate.ok) {
+        if (termPinGate.body.code === "WRONG_PIN") {
+          logSecurityEvent("card_terminate_bad_pin", {
+            userId,
+            endpoint: "/api/cards/:cardId",
+            severity: "medium",
+            details: `Wrong transaction PIN supplied when terminating card ending ${card.maskedNumber?.slice(-4) ?? "????"}`,
+          });
+        }
+        res.status(termPinGate.status).json(termPinGate.body);
+        return;
+      }
+
+      const termination = await cardLifecycle.transition({
+        cardId,
+        action: "TERMINATE",
+        actorType: "CUSTOMER",
+        actorId: userId,
+        ipAddress: getClientIp(req),
+      });
+
+      if (!termination.ok) {
+        /*
+         * The card is in `termination_pending` and therefore already unusable, but
+         * we must NOT report it terminated. Allawee's DELETE is the only
+         * termination operation and it is irreversible, so claiming success we
+         * have not been given would leave a live card at the issuer that PulsePay
+         * has stopped tracking.
+         */
+        const [pendingCard] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+        res.status(202).json({
+          ...toSafeCard(pendingCard),
+          syncStatus: termination.syncStatus,
+          message:
+            "This card is now blocked and cannot be used. We're still completing termination with " +
+            "the card issuer and will keep retrying — our team has been alerted.",
+        });
+        return;
+      }
+
+      const updated = await storage.updateVirtualCard(cardId, {
+        status: "terminated",
+        providerStatus: "terminated",
+        statusSyncedAt: new Date(),
+        updatedAt: new Date(),
+      } as any);
+
+      logSecurityEvent("card_terminated", {
+        userId,
+        endpoint: "/api/cards/:cardId",
+        severity: "low",
+        details: `Card ending ${card.maskedNumber?.slice(-4) ?? "????"} terminated at provider`,
+      });
+      res.json(toSafeCard(updated));
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * POST /api/cards/:cardId/archive — hide a terminated card from the active list.
+   *
+   * This is a PRESENTATION action, not a provider action and not a delete. It is
+   * only permitted once the card is already terminated at the issuer, so it can
+   * never be mistaken for "deleting" a live card. The row, its transactions and
+   * any chargeback history remain intact for reconciliation and compliance.
+   */
+  app.post("/api/cards/:cardId/archive", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      if (card.status !== "terminated") {
+        res.status(409).json({
+          message: "Only a terminated card can be removed from your list. Terminate the card first.",
+          code: "CARD_NOT_TERMINATED",
+        });
+        return;
+      }
+
+      const updated = await storage.updateVirtualCard(cardId, {
+        archivedAt: new Date(),
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
+    } catch (e: any) {
+      internalError(res, e, "Failed to archive card");
+    }
+  });
+
+  /** Restore an archived card back into the visible list. */
+  app.post("/api/cards/:cardId/unarchive", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+      const updated = await storage.updateVirtualCard(cardId, {
+        archivedAt: null,
+        updatedAt: new Date(),
+      } as any);
+      res.json(toSafeCard(updated));
+    } catch (e: any) {
+      internalError(res, e, "Failed to restore card");
     }
   });
 
@@ -3732,16 +8481,40 @@ export async function registerRoutes(
       const updated = await storage.updateVirtualCard(cardId, { alertsEnabled: next });
       res.json({ alertsEnabled: updated?.alertsEnabled ?? next });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
-  app.post("/api/cards/:cardId/fund", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  // Funding a card moves spendable value out of the wallet and onto an
+  // instrument usable anywhere, so it carries the same PIN requirement as a
+  // transfer. It previously had none — a stolen session could drain a wallet
+  // onto a USD card without ever knowing the customer's PIN.
+  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
       const { amountNgn } = req.body;
-      if (!amountNgn || parseFloat(amountNgn) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
+      /*
+       * `Number.isFinite` FIRST, and this is not pedantry.
+       *
+       * The guard was `if (!amountNgn || parseFloat(amountNgn) <= 0)`. For
+       * `amountNgn = "abc"`, `parseFloat` returns NaN, and `NaN <= 0` is **false**
+       * — every numeric comparison against NaN is false. So a non-numeric amount
+       * passed the validation that exists to stop it, and NaN travelled onward into
+       * `fundCardNgn` and into the FX quote. Downstream that becomes the string
+       * "NaN" interpolated into a `::numeric` column, which Postgres rejects
+       * mid-transaction: a debit path failing at an arbitrary point rather than at
+       * its front door, and a 500 where a 400 belongs.
+       *
+       * The sibling withdraw handler below already guards with `Number.isFinite`;
+       * this is the same check, applied before the value is trusted rather than
+       * after. A finite positive number is the only thing that may proceed.
+       */
+      const requestedFundNgn = typeof amountNgn === "number" ? amountNgn : parseFloat(String(amountNgn ?? ""));
+      if (!Number.isFinite(requestedFundNgn) || requestedFundNgn <= 0) {
+        res.status(400).json({ message: "Valid amount required" });
+        return;
+      }
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
@@ -3752,59 +8525,270 @@ export async function registerRoutes(
 
       if (card.currency === "NGN") {
         // NGN card: fund 1:1 from wallet
-        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: parseFloat(amountNgn) });
-        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
-        const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + credited).toFixed(2) as any });
-        await db.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-        { res.json(updated); return; }
+        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: requestedFundNgn });
+        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
+        // Card balance is incremented in SQL, not computed in JS from the `card`
+        // row read further up. The previous form was a read-modify-write across
+        // three unsynchronised statements: two concurrent fundings both read the
+        // same starting balance and the second overwrote the first, so one credit
+        // silently vanished while both wallet debits stood. The card credit and its
+        // cardTransactions row are now one transaction, so a card can never gain
+        // balance without a matching ledger line.
+        const updated = await db.transaction(async (tx) => {
+          const [u] = await tx.update(virtualCards)
+            .set({ balance: sql`${virtualCards.balance} + ${credited.toFixed(2)}::numeric`, updatedAt: new Date() })
+            .where(eq(virtualCards.cardId, cardId))
+            .returning();
+          await tx.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
+          return u;
+        });
+        { res.json(toSafeCard(updated)); return; }
       }
 
-      // USD card: read FX settings from DB
-      const fxRows = await db.select().from(cardSettings).where(sql`key IN ('fx_base_rate', 'fx_markup_rate')`);
-      const fxBase = parseFloat(fxRows.find((r) => r.key === "fx_base_rate")?.value || process.env.NGN_USD_RATE || "1650");
-      const fxMarkup = parseFloat(fxRows.find((r) => r.key === "fx_markup_rate")?.value || "0.015");
+      /*
+       * USD card. The conversion is computed HERE, from the operator's live
+       * configuration, and never from anything the client sent.
+       */
+      // Already validated as a finite positive number at the top of the handler.
+      const requestedNgn = requestedFundNgn;
+      const fxConfig = await cardFx.getFxConfig(db);
+      const quote = cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
 
-      const { amountUsd, effectiveRate, fxProfit } = await cardAdapter.fundCardUsd({ cardId, amountNgn: parseFloat(amountNgn), fxBaseRate: fxBase, fxMarkupRate: fxMarkup });
+      const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
+      if (!limits.ok) {
+        res.status(400).json({ code: limits.code, message: limits.message });
+        return;
+      }
 
-      await storage.debitWallet(wallet.id, parseFloat(amountNgn), `Fund USD card ···${card.maskedNumber?.slice(-4)}`, "card_funding");
-      const updated = await storage.updateVirtualCard(cardId, { balance: (parseFloat(card.balance) + amountUsd).toFixed(2) as any });
-      await storage.recordRevenue("fx_spread", fxProfit, cardId, `FX spread on card funding (rate: ${effectiveRate.toFixed(2)})`);
-      await db.insert(cardTransactions).values({ cardId, userId, amount: String(amountUsd), currency: "USD", type: "CREDIT", status: "SUCCESS", description: `Fund from ₦${parseFloat(amountNgn).toLocaleString()} at rate ${effectiveRate.toFixed(2)}` });
-      res.json(updated);
+      /*
+       * RATE-DRIFT GUARD.
+       *
+       * The client shows the customer a USD figure before they confirm. If the
+       * operator changes the rate in between, the customer would be charged
+       * against a rate they never saw. When the client tells us what it displayed
+       * and the server disagrees, refuse and hand back the fresh quote so the UI
+       * can show the new number and ask again.
+       *
+       * Optional so that non-browser callers and older clients keep working — its
+       * absence means "no preview was shown", not "any rate is acceptable".
+       */
+      const expectedUsd = req.body.expectedUsd === undefined ? null : parseFloat(req.body.expectedUsd);
+      if (expectedUsd !== null && Number.isFinite(expectedUsd) && Math.abs(expectedUsd - quote.amountUsd) >= 0.01) {
+        res.status(409).json({
+          code: "FX_RATE_CHANGED",
+          message: "The exchange rate changed while you were confirming. Please review the new amount.",
+          quote: {
+            amountNgn: quote.amountNgn,
+            amountUsd: quote.amountUsd,
+            effectiveRate: quote.effectiveRate,
+          },
+        });
+        return;
+      }
+
+      /*
+       * ORDER OF OPERATIONS: take the customer's naira FIRST, then fund at the
+       * issuer.
+       *
+       * This was the other way round. `fundCardUsd` calls Allawee and only then
+       * was `debitWallet` invoked — so a customer with an insufficient balance had
+       * their card funded at the issuer and was never charged for it. The wallet
+       * debit threw, the request 400'd, and the card carried real spendable USD
+       * that PulsePay had bought and never sold. It also left no local record at
+       * all: the `virtual_cards.balance` update came after the debit too, so
+       * PulsePay's own books showed nothing while the issuer's showed a credit.
+       *
+       * The debit is the authoritative sufficiency check (it is conditional in
+       * SQL), so it has to come before anything irreversible. If the issuer then
+       * refuses, we refund — the same shape as the issuance path, which charges
+       * its fee first and calls `refundIssuanceFee()` on provider failure.
+       */
+      const last4Usd = card.maskedNumber?.slice(-4) ?? "????";
+      await storage.debitWallet(
+        wallet.id,
+        requestedNgn,
+        `Fund USD card ···${last4Usd} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+        "card_funding",
+        { enforceLimitsForUserId: userId },
+      );
+
+      try {
+        await cardAdapter.fundCardUsdAtIssuer({ cardId, amountUsd: quote.amountUsd });
+      } catch (issuerErr: any) {
+        /*
+         * The issuer refused after we took the money. Put it back.
+         *
+         * A failed refund is worse than a failed funding, so it is logged loudly
+         * and reported distinctly rather than folded into the generic 500 — this
+         * is the one branch where a customer is left out of pocket, and it must be
+         * findable without reading provider logs.
+         */
+        try {
+          await storage.creditWallet(
+            wallet.id,
+            requestedNgn,
+            `Refund — USD card funding failed at issuer (···${last4Usd})`,
+            "reversal",
+          );
+        } catch (refundErr: any) {
+          console.error(
+            `[CardFund] CRITICAL: issuer funding failed AND refund failed for user ${userId}, card ${cardId}, ₦${requestedNgn}:`,
+            refundErr?.message,
+          );
+          recordProviderFailure("card-funding", "refundAfterIssuerFailure", refundErr);
+          res.status(500).json({
+            code: "FUNDING_FAILED_REFUND_FAILED",
+            message:
+              "Your card could not be funded and the refund did not complete. Our team has been alerted — please contact support.",
+          });
+          return;
+        }
+        recordProviderFailure("allawee", "fundVirtualCard", issuerErr);
+        res.status(502).json({
+          code: "ISSUER_REFUSED",
+          message: "The card issuer could not complete this funding. You have not been charged.",
+        });
+        return;
+      }
+
+      /*
+       * Credit the card and write the ledger line in ONE transaction, recording
+       * the rate that was actually used.
+       *
+       * The rate is stored on the row rather than looked up at read time so that
+       * a historical conversion still reports the rate it happened at after the
+       * operator changes the setting. Without this, every past conversion silently
+       * re-prices itself in the admin ledger whenever the rate moves, which makes
+       * the FX revenue figure unreconcilable.
+       */
+      const updated = await db.transaction(async (tx) => {
+        const [u] = await tx.update(virtualCards)
+          .set({ balance: sql`${virtualCards.balance} + ${quote.amountUsd.toFixed(2)}::numeric`, updatedAt: new Date() })
+          .where(eq(virtualCards.cardId, cardId))
+          .returning();
+        await tx.insert(cardTransactions).values({
+          cardId,
+          userId,
+          amount: String(quote.amountUsd),
+          currency: "USD",
+          type: "CREDIT",
+          status: "SUCCESS",
+          description: `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          sourceAmountNgn: quote.amountNgn.toFixed(2),
+          fxRate: quote.effectiveRate.toFixed(4),
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          fxSpreadNgn: quote.fxSpreadNgn.toFixed(2),
+        });
+        return u;
+      });
+
+      /*
+       * Revenue in NAIRA.
+       *
+       * The old figure was `amountNgn × markup / effectiveRate`, which is a USD
+       * amount, written into `platform_revenue.amount` next to transfer_margin and
+       * vtu_margin rows that are all naira. A ₦5,000 conversion earning ₦66.50 was
+       * booked as ₦0.04, so reported FX income was low by roughly the exchange
+       * rate itself.
+       */
+      await storage.recordRevenue(
+        "fx_spread",
+        quote.fxSpreadNgn,
+        cardId,
+        `FX spread on ₦${quote.amountNgn.toLocaleString("en-NG")} → $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+      );
+
+      /*
+       * Return the conversion, not just the card.
+       *
+       * The old response was `toSafeCard(updated)` alone, so the client was never
+       * told what rate applied or how many dollars arrived — which is why the
+       * screen had to say "final USD amount shown after confirmation". The
+       * receipt is now in the response.
+       */
+      res.json({
+        ...toSafeCard(updated),
+        conversion: {
+          amountNgn: quote.amountNgn,
+          amountUsd: quote.amountUsd,
+          effectiveRate: quote.effectiveRate,
+          baseRate: quote.baseRate,
+          markupRate: quote.markupRate,
+        },
+      });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
-      // Accept either amountUsd (USD cards) or amountNgn (NGN cards) or generic amount
+      /*
+       * Accept amountUsd (USD cards), amountNgn (NGN cards) or a bare amount —
+       * but remember WHICH, and let withdrawFromCard refuse a mismatch.
+       *
+       * The amount is debited against the card's balance in the card's own
+       * currency, so `{ "amountNgn": 50 }` against a USD card used to take fifty
+       * DOLLARS and credit the wallet about ₦82,000. The field name silently
+       * chose the unit, and nothing checked it against the card.
+       */
       const rawAmount = req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount;
+      const declaredCurrency =
+        req.body.amountUsd !== undefined ? ("USD" as const)
+        : req.body.amountNgn !== undefined ? ("NGN" as const)
+        : undefined;
       if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
+      if (!Number.isFinite(amount)) { res.status(400).json({ message: "Valid amount required" }); return; }
 
-      const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
-      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
-      if (parseFloat(card.balance) < amount) { res.status(400).json({ message: "Insufficient card balance" }); return; }
-
-      const fxRows = await db.select().from(cardSettings).where(sql`key = 'fx_base_rate'`);
-      const fxBase = parseFloat(fxRows[0]?.value || process.env.NGN_USD_RATE || "1650");
-
-      const currency = card.currency ?? "USD";
-      const { amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase });
-
-      const wallet = await getOrCreateWallet(userId);
-      const last4 = card.maskedNumber?.slice(-4) ?? "????";
-      await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
-      const newBalance = parseFloat((parseFloat(card.balance) - amount).toFixed(4));
-      const updated = await storage.updateVirtualCard(cardId, { balance: newBalance.toFixed(2) as any });
-      await db.insert(cardTransactions).values({ cardId: card.cardId, userId, amount: String(amount), currency, type: "DEBIT", status: "SUCCESS", description: `Withdraw to wallet — ₦${amountNgn.toLocaleString()} received` });
-      res.json({ card: updated, amountNgn });
+      /*
+       * The card debit, the issuer call and the wallet credit all happen inside
+       * cards/withdrawal.ts, in that order, each one atomic or reversible on
+       * failure. See its module docblock for the bug this replaced: crediting
+       * the wallet before the card's balance was atomically checked let two
+       * concurrent withdrawals against one card both succeed at crediting the
+       * wallet while only one could actually debit the card.
+       */
+      const result = await cardWithdrawal.withdrawFromCard({ userId, cardId, amount, declaredCurrency });
+      if (!result.ok) {
+        switch (result.failure.code) {
+          case "CARD_NOT_FOUND":
+            res.status(404).json({ message: "Card not found" });
+            return;
+          case "CARD_TERMINATED":
+            res.status(400).json({ message: "Card is terminated" });
+            return;
+          case "CURRENCY_MISMATCH":
+            res.status(400).json({
+              code: "CURRENCY_MISMATCH",
+              message: result.failure.message,
+              cardCurrency: result.failure.cardCurrency,
+            });
+            return;
+          case "INSUFFICIENT_CARD_BALANCE":
+            res.status(400).json({ message: "Insufficient card balance" });
+            return;
+          case "ISSUER_REFUSED":
+            res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });
+            return;
+          case "ISSUER_REFUSED_REVERSAL_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_FAILED_REVERSAL_FAILED", message: result.failure.message });
+            return;
+          case "CREDIT_FAILED":
+            res.status(500).json({ code: "WITHDRAWAL_CREDIT_FAILED", message: result.failure.message });
+            return;
+        }
+      }
+      res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -3837,7 +8821,8 @@ export async function registerRoutes(
 
       res.json({ authorization_url: init.authorizationUrl, reference: init.reference });
     } catch (e: any) {
-      res.status(503).json({ message: e.message });
+      console.error("[route] provider failure:", e?.stack ?? e?.message);
+      res.status(503).json({ message: "This service is temporarily unavailable. Please try again shortly." });
     }
   });
 
@@ -3853,37 +8838,65 @@ export async function registerRoutes(
       if (!userId) return res.redirect("/add-funds?error=invalid_reference");
 
       const amountNgn = verified.amount;
-      const noteTag = `card_ref:${ref}`;
+      const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
 
-      // Idempotency: atomically check + credit to prevent double-credit on replayed callbacks
+      /*
+       * Same credit as the webhook and the verify route: capped, fee-netted, and
+       * exactly-once on the unique marker.
+       *
+       * This path had drifted from the other two. It wrote `balance + amount`
+       * directly with no KYC balance cap, it did not deduct the inbound funding fee
+       * (so funding via the browser redirect was free while funding via the webhook
+       * was not), and its idempotency was the same non-atomic
+       * `SELECT ... WHERE note = <marker>` read.
+       */
       const wallet = await getOrCreateWallet(userId);
-      const result = await db.transaction(async (tx) => {
-        const existing = await tx.select({ id: transactions.id }).from(transactions)
-          .where(eq(transactions.note, noteTag)).limit(1);
-        if (existing.length) return { duplicate: true } as const;
+      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      const inboundFee = await computeInboundFee(amountNgn);
+      const netCredit = koboToNumber(subKobo(toKobo(amountNgn), toKobo(inboundFee)));
 
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${amountNgn.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
-          .returning();
-        if (!updated) throw new Error("Wallet not found");
-        await tx.insert(transactions).values({
-          fromWalletId: null, toWalletId: wallet.id,
-          amount: amountNgn.toFixed(2), type: "card_funding", status: "completed", note: noteTag,
-          ...runningBalance(updated.balance, amountNgn.toFixed(2), "CREDIT"),
+      try {
+        await storage.creditWallet(wallet.id, netCredit, noteTag, "card_funding", {
+          gatewayReference: ref,
+          capLimit: balanceCapFor(capUser?.kycTier),
         });
-        return { duplicate: false } as const;
-      });
-
-      if (result.duplicate) {
-        // Already credited — redirect to success so the user isn't confused
-        return res.redirect("/add-funds?success=card&amount=" + amountNgn);
+        /*
+         * After creditWallet has committed, and not awaited. Gains push, which it
+         * never had. Deduped on the gateway reference, which is what makes the credit
+         * itself idempotent — so a replayed funding callback cannot produce a second
+         * notification even if it somehow reached a second credit attempt.
+         */
+        void notifyUser({
+          userId,
+          title: "Wallet Funded ✓",
+          body: `₦${netCredit.toLocaleString("en-NG")} added to your wallet via card payment.`,
+          type: "success",
+          channelId: "transactions",
+          data: { url: "/" },
+          dedupeKey: `wallet-funded:${ref}`,
+        });
+      } catch (err: any) {
+        if (isDuplicateCreditMarker(err)) {
+          // Another path got there first. That is the correct outcome, not an error.
+          console.log(`[Flutterwave callback] ${ref} already credited via another path`);
+        } else if (err?.message === "CAP_EXCEEDED") {
+          console.error(`[Flutterwave callback] ⛔ CAP BREACH ref=${ref} user=${userId} — NOT credited, manual reconciliation required.`);
+          return res.redirect("/add-funds?error=kyc_balance_cap");
+        } else {
+          throw err;
+        }
       }
 
-      storage.createNotification({ userId, title: "Wallet Funded ✓", body: `₦${amountNgn.toLocaleString("en-NG")} added to your wallet via card payment.`, type: "success" }).catch(() => {});
-      res.redirect("/add-funds?success=card&amount=" + amountNgn);
+      /*
+       * No amount in the redirect.
+       *
+       * This is an unauthenticated URL and the beneficiary comes from the provider's
+       * verified metadata, not from the query string — so a caller who learned
+       * somebody else's reference could not steal the money, but the redirect told
+       * them how much that person had just funded. The client reads the balance from
+       * the API, where there is a session behind the answer.
+       */
+      res.redirect("/add-funds?success=card");
     } catch (e: any) {
       console.error("[Flutterwave callback]", e);
       res.redirect("/add-funds?error=server_error");
@@ -3891,21 +8904,185 @@ export async function registerRoutes(
   });
 
   // ── Card Settings API (admin) ──────────────────────────────────────────────
+  /**
+   * GET /api/admin/cards/pci-status — verify card credential storage.
+   *
+   * Reports COUNTS ONLY, never a PAN, CVV or ciphertext. Exists so the PCI
+   * posture can be confirmed against the live database rather than inferred from
+   * the fact that a migration ran: `plaintextPan` and `storedCvv` must both be 0.
+   */
+  app.get("/api/admin/cards/pci-status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const result: any = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE full_card_number IS NOT NULL AND full_card_number <> '')::int AS plaintext_pan,
+          COUNT(*) FILTER (WHERE card_cvv IS NOT NULL AND card_cvv <> '')::int AS stored_cvv,
+          COUNT(*) FILTER (WHERE full_card_number_encrypted IS NOT NULL)::int AS encrypted_pan
+        FROM virtual_cards
+      `);
+      const row = (result?.rows ?? result ?? [])[0] ?? {};
+      const plaintextPan = Number(row.plaintext_pan ?? 0);
+      const storedCvv = Number(row.stored_cvv ?? 0);
+      res.json({
+        totalCards: Number(row.total ?? 0),
+        encryptedPan: Number(row.encrypted_pan ?? 0),
+        plaintextPan,
+        storedCvv,
+        compliant: plaintextPan === 0 && storedCvv === 0,
+        notes: "plaintextPan and storedCvv must both be 0. CVV is never stored (PCI DSS); PAN is AES-256-GCM at rest.",
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to read card PCI status");
+    }
+  });
+
   app.get("/api/admin/card-settings", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
   });
 
-  app.patch("/api/admin/card-settings/:key", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  /**
+   * PATCH /api/admin/card-settings/:key — change a card setting.
+   *
+   * Hardened to match `PATCH /api/admin/controls/:key`, which validates its key
+   * and value and writes an audit entry. This route previously did none of that:
+   * it accepted any key name, wrote `String(value)` unvalidated, and logged
+   * nothing.
+   *
+   * That mattered most for the FX rate. `fx_base_rate = "abc"` was accepted, and
+   * every reader's `parseFloat` fallback then quietly rescued it to 1650 — so the
+   * operator saw their value saved, the panel displayed it, and customers
+   * converted at a rate nobody had chosen. A typo in the spread was worse:
+   * `fx_markup_rate = 15` (meaning 15%) is a 1500% spread, and nothing said so.
+   *
+   * Super-admin, because this is the price of money.
+   */
+  app.patch("/api/admin/card-settings/:key", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { key } = req.params;
       const { value } = req.body;
-      if (!value) { res.status(400).json({ message: "Value required" }); return; }
-      await db.update(cardSettings).set({ value: String(value), updatedAt: new Date(), updatedBy: getUserId(req) }).where(eq(cardSettings.key, key));
+      if (value === undefined || value === null || String(value).trim() === "") {
+        res.status(400).json({ message: "Value required" });
+        return;
+      }
+
+      /*
+       * The key must be one we recognise — but for FX keys, it need not already
+       * exist.
+       *
+       * `db.update(...).where(key = ...)` silently no-ops on an unknown key, so a
+       * typo previously returned 200 with an empty body and changed nothing,
+       * indistinguishable from success. Requiring the row to pre-exist fixed that
+       * but created a different trap: the optional limits (`fx_min_fund_ngn`,
+       * `fx_max_fund_ngn`) are deliberately unseeded, because an absent row means
+       * "no limit". So the admin panel offered fields that could never be saved.
+       *
+       * The whitelist is what protects against typos, not the row's existence, so
+       * a known FX key is upserted and anything else must already exist.
+       */
+      const [existing] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
+      if (!existing && !cardFx.isFxSettingKey(key)) {
+        res.status(404).json({
+          message: `Unknown card setting "${key}"`,
+          hint: "Compare against GET /api/admin/card-settings.",
+        });
+        return;
+      }
+
+      const validation = cardFx.validateFxSetting(key, value);
+      if (!validation.ok) {
+        res.status(400).json({ message: validation.error });
+        return;
+      }
+
+      const next = String(value).trim();
+      if (existing) {
+        await db.update(cardSettings)
+          .set({ value: next, updatedAt: new Date(), updatedBy: getUserId(req) })
+          .where(eq(cardSettings.key, key));
+      } else {
+        await db.insert(cardSettings).values({
+          key,
+          value: next,
+          description: "Set from the admin panel",
+          updatedAt: new Date(),
+          updatedBy: getUserId(req),
+        });
+      }
       const [updated] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
+
+      // The rate is a financial control; who changed it and from what has to be
+      // answerable later.
+      await auditLog(req, "CARD_SETTING_UPDATE", "card_setting", key, {
+        from: existing?.value ?? null,
+        to: next,
+        created: !existing,
+      });
+
       res.json(updated);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * GET /api/admin/cards/fx-conversions — the FX ledger and what it earned.
+   *
+   * Reads the rate SNAPSHOT stored on each row, not the current setting, so a
+   * historical conversion keeps reporting the rate it actually happened at. A
+   * ledger that re-prices itself when the operator changes the rate cannot be
+   * reconciled against the revenue it produced.
+   */
+  app.get("/api/admin/cards/fx-conversions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
+      const rows = await db
+        .select({
+          id: cardTransactions.id,
+          reference: cardTransactions.providerRef,
+          cardId: cardTransactions.cardId,
+          userId: cardTransactions.userId,
+          firstName: users.firstName,
+          lastName: users.lastName,
+          email: users.email,
+          amountUsd: cardTransactions.amount,
+          amountNgn: cardTransactions.sourceAmountNgn,
+          fxRate: cardTransactions.fxRate,
+          fxBaseRate: cardTransactions.fxBaseRate,
+          fxMarkupRate: cardTransactions.fxMarkupRate,
+          fxSpreadNgn: cardTransactions.fxSpreadNgn,
+          status: cardTransactions.status,
+          createdAt: cardTransactions.createdAt,
+        })
+        .from(cardTransactions)
+        .leftJoin(users, eq(users.id, cardTransactions.userId))
+        .where(sql`${cardTransactions.currency} = 'USD' AND ${cardTransactions.type} = 'CREDIT' AND ${cardTransactions.sourceAmountNgn} IS NOT NULL`)
+        .orderBy(desc(cardTransactions.createdAt))
+        .limit(limit);
+
+      const totalNgn = rows.reduce((s, r) => s + parseFloat(r.amountNgn ?? "0"), 0);
+      const totalUsd = rows.reduce((s, r) => s + parseFloat(r.amountUsd ?? "0"), 0);
+      const totalSpreadNgn = rows.reduce((s, r) => s + parseFloat(r.fxSpreadNgn ?? "0"), 0);
+
+      res.json({
+        conversions: rows.map((r) => ({
+          ...r,
+          customer: [r.firstName, r.lastName].filter(Boolean).join(" ") || r.email || r.userId,
+          // A reference the admin can quote back to a customer. providerRef is
+          // null for internal credits, so fall back to the ledger id.
+          reference: r.reference ?? `CTX-${r.id}`,
+        })),
+        totals: {
+          count: rows.length,
+          ngnConverted: parseFloat(totalNgn.toFixed(2)),
+          usdCredited: parseFloat(totalUsd.toFixed(2)),
+          fxSpreadNgn: parseFloat(totalSpreadNgn.toFixed(2)),
+        },
+        note: "Rates shown are the rates each conversion was executed at, not the current rate.",
+      });
+    } catch (e: any) {
+      internalError(res, e);
     }
   });
 
@@ -3923,7 +9100,14 @@ export async function registerRoutes(
   
   // ── Card PIN management ──────────────────────────────────────────────────────
   // POST /api/cards/:cardId/pin/set — set or change card PIN (requires transfer PIN verify)
-  app.post("/api/cards/:cardId/pin/set", isAuthenticated, async (req: any, res) => {
+  /*
+   * Setting a card PIN spends transfer-PIN attempts (see checkPinForDebit below),
+   * so it has to be rate-limited like the routes that move money. It was behind
+   * isAuthenticated alone, leaving only the blanket 120/minute-per-IP general
+   * limiter between a stolen session and a walk through all 10,000 four-digit
+   * transfer PINs — on a route nobody would think to watch for that.
+   */
+  app.post("/api/cards/:cardId/pin/set", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -3939,12 +9123,53 @@ export async function registerRoutes(
       );
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
 
-      // Require transfer PIN to authorise card PIN change (security gate)
-      if (transferPin) {
-        const pinResult = await verifyTransferPin(userId, transferPin);
-        if (!pinResult.valid && !pinResult.noPinSet) {
-          { res.status(401).json({ code: "WRONG_PIN", message: "Incorrect transfer PIN.", attemptsLeft: pinResult.attemptsLeft }); return; }
-        }
+      /*
+       * Require the transfer PIN to authorise a card PIN change.
+       *
+       * This was `if (transferPin) { ...verify... }` — an authorisation gate the
+       * caller could switch off by omitting the field. A stolen session could
+       * therefore set the PIN on a victim's card and use it at an ATM or POS
+       * without ever knowing any of their PINs. It also treated `noPinSet` as a
+       * pass, the same defect the transfer routes had.
+       *
+       * checkPinForDebit is unconditional and refuses when no PIN is configured.
+       */
+      const cardPinGate = await checkPinForDebit(userId, transferPin);
+      if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
+
+      /*
+       * The card PIN must not be the transaction PIN.
+       *
+       * This is a blast-radius rule, not a strength rule. The transaction PIN
+       * authorises money leaving the wallet; the card PIN gets typed into ATM
+       * keypads and handed to POS terminals. Setting them the same means every
+       * terminal the customer taps has been given the code that moves their money,
+       * and a skimmer becomes a wallet compromise rather than a card compromise.
+       *
+       * Compared against the STORED HASH rather than against `req.body.transferPin`.
+       * That matters: `checkPinForDebit` also accepts a biometric or passkey grant
+       * in place of the PIN, so on those paths `transferPin` is absent and a
+       * plaintext comparison would silently skip the check — exactly the shape of
+       * the `if (transferPin)` bug this route already had once.
+       *
+       * Client-side enforcement is impossible here by design: no client has the
+       * transaction-PIN hash, and none should.
+       */
+      const [pinOwner] = await db
+        .select({ transferPinHash: users.transferPinHash })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (pinOwner?.transferPinHash && (await bcrypt.compare(pin, pinOwner.transferPinHash))) {
+        logSecurityEvent("card_pin_rejected_same_as_transfer_pin", {
+          userId,
+          ipAddress: getClientIp(req),
+          details: `Refused card PIN equal to transaction PIN for card ${cardId}`,
+        });
+        res.status(400).json({
+          code: "CARD_PIN_SAME_AS_TRANSACTION_PIN",
+          message: CARD_PIN_MUST_DIFFER_MESSAGE,
+        });
+        return;
       }
 
       const hash = await bcrypt.hash(pin, 12);
@@ -3953,14 +9178,31 @@ export async function registerRoutes(
         .where(eq(virtualCards.cardId, cardId));
 
       logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
-      res.json({ success: true, message: "Card PIN set successfully." });
+      /*
+       * Weak PINs are reported, not refused.
+       *
+       * Deliberate, and consistent with the transaction PIN: refusing would mean
+       * rejecting a PIN a customer may already have set through another path, and
+       * the shared policy module records the reasoning. The advisory is returned so
+       * a client that did not run the check locally still has something true to say.
+       */
+      res.json({
+        success: true,
+        message: "Card PIN set successfully.",
+        weakPinWarning: describePinWeakness(pin),
+      });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to set card PIN." });
+      internalError(res, e, "Failed to set card PIN.");
     }
   });
 
   // POST /api/cards/:cardId/pin/verify — verify card PIN (for payments, ATM)
-  app.post("/api/cards/:cardId/pin/verify", isAuthenticated, async (req: any, res) => {
+  //
+  // Rate-limited like the money routes: this is a four-digit secret that authorises
+  // spending, and it was behind isAuthenticated alone — only the blanket
+  // 120/minute-per-IP general limiter stood between a stolen session and all
+  // 10,000 combinations.
+  app.post("/api/cards/:cardId/pin/verify", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -3980,13 +9222,50 @@ export async function registerRoutes(
       );
 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
-      if (card.status === "frozen") { res.status(403).json({ message: "Card is frozen." }); return; }
+      // Any non-active state — frozen, terminated, or a pending transition — means
+      // the card must not authorise a payment.
+      if (!isCardUsable(card.status)) {
+        res.status(403).json({ code: "CARD_NOT_USABLE", message: cardStatusMessage(card.status) });
+        return;
+      }
       if (!card.cardPinHash) { res.status(400).json({ noPinSet: true, message: "No card PIN set. Please set a PIN first." }); return; }
 
-      // Check lockout (3 wrong attempts → freeze card)
-      if ((card.cardPinAttempts ?? 0) >= 3) {
-        await db.update(virtualCards).set({ status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        { res.status(403).json({ message: "Card frozen due to too many wrong PIN attempts. Contact support." }); return; }
+      /*
+       * Lockout after 3 wrong attempts.
+       *
+       * This used to be a bare `db.update(virtualCards).set({ status: "frozen" })`
+       * with NO Allawee call at all. The customer was told the card was frozen
+       * while it remained unblocked at the issuer — so the card was still spendable
+       * by exactly the person who had just been brute-forcing its PIN. That is the
+       * worst possible instance of local/provider divergence.
+       *
+       * It now goes through the lifecycle service, which blocks the card at Allawee
+       * and records PIN_LOCKOUT as the reason so the customer cannot simply
+       * unfreeze it from the same session.
+       */
+      if ((card.cardPinAttempts ?? 0) >= CARD_PIN_ATTEMPT_LIMIT) {
+        await cardLifecycle.transition({
+          cardId,
+          action: "FREEZE",
+          actorType: "SYSTEM",
+          actorId: "SYSTEM",
+          reason: "PIN_LOCKOUT",
+          note: `Card PIN entered incorrectly ${card.cardPinAttempts} times`,
+          ipAddress: getClientIp(req),
+        }).catch((e: any) => console.error(`[Cards] PIN lockout freeze failed for ${cardId}:`, e?.message));
+
+        logSecurityEvent("card_auto_frozen", {
+          userId,
+          endpoint: "/api/cards/:cardId/pin/verify",
+          severity: "high",
+          details: `Card ${cardId} frozen after ${card.cardPinAttempts} wrong PIN attempts`,
+        });
+
+        res.status(403).json({
+          code: "CARD_PIN_LOCKED",
+          message: "This card has been frozen after too many incorrect PIN attempts. Reset your card PIN or contact support@pulsepay.com.ng.",
+        });
+        return;
       }
 
       const match = await bcrypt.compare(pin, card.cardPinHash);
@@ -3995,16 +9274,68 @@ export async function registerRoutes(
         { res.json({ valid: true }); return; }
       }
 
-      const newAttempts = (card.cardPinAttempts ?? 0) + 1;
-      if (newAttempts >= 3) {
-        await db.update(virtualCards).set({ cardPinAttempts: newAttempts, status: "frozen" }).where(eq(virtualCards.cardId, cardId));
-        { res.status(403).json({ valid: false, message: "Card frozen: 3 wrong PIN attempts.", attemptsLeft: 0 }); return; }
+      /*
+       * Count the attempt in Postgres, not from the row read above.
+       *
+       * `(card.cardPinAttempts ?? 0) + 1` was computed from a value read before a
+       * bcrypt comparison, so simultaneous wrong PINs all read the same count and
+       * wrote the same value back. Three-strikes on a four-digit PIN is the entire
+       * defence here; held at 1, all 10,000 were reachable.
+       */
+      const [bumped] = await db
+        .update(virtualCards)
+        .set({ cardPinAttempts: sql`${virtualCards.cardPinAttempts} + 1` })
+        .where(eq(virtualCards.cardId, cardId))
+        .returning({ cardPinAttempts: virtualCards.cardPinAttempts });
+      const newAttempts = bumped?.cardPinAttempts ?? CARD_PIN_ATTEMPT_LIMIT;
+
+      if (newAttempts >= CARD_PIN_ATTEMPT_LIMIT) {
+        /*
+         * Freeze through the lifecycle service, which blocks the card at Allawee.
+         *
+         * This branch used to write `status: "frozen"` straight to our own table.
+         * The docblock above describes that exact defect as fixed — but only the
+         * OTHER branch, the one reached on a subsequent request, was. An attacker
+         * who stopped after the third wrong PIN left the card marked frozen here
+         * and still live at the issuer: the customer sees a frozen card while it
+         * remains spendable by the person who was just guessing its PIN.
+         */
+        await cardLifecycle
+          .transition({
+            cardId,
+            action: "FREEZE",
+            actorType: "SYSTEM",
+            actorId: "SYSTEM",
+            reason: "PIN_LOCKOUT",
+            note: `Card PIN entered incorrectly ${newAttempts} times`,
+            ipAddress: getClientIp(req),
+          })
+          .catch((e: any) =>
+            console.error(`[Cards] PIN lockout freeze failed for ${cardId}:`, e?.message),
+          );
+
+        logSecurityEvent("card_auto_frozen", {
+          userId,
+          endpoint: "/api/cards/:cardId/pin/verify",
+          severity: "high",
+          details: `Card ${cardId} frozen after ${newAttempts} wrong PIN attempts`,
+        });
+
+        {
+          res.status(403).json({
+            valid: false,
+            code: "CARD_PIN_LOCKED",
+            message: "Card frozen after too many incorrect PIN attempts. Reset your card PIN or contact support@pulsepay.com.ng.",
+            attemptsLeft: 0,
+          });
+          return;
+        }
       }
 
-      await db.update(virtualCards).set({ cardPinAttempts: newAttempts }).where(eq(virtualCards.cardId, cardId));
-      res.status(401).json({ valid: false, attemptsLeft: 3 - newAttempts, message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.` });
+      const attemptsLeft = CARD_PIN_ATTEMPT_LIMIT - newAttempts;
+      res.status(401).json({ valid: false, attemptsLeft, message: `Incorrect PIN. ${attemptsLeft} attempt(s) remaining.` });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to verify card PIN." });
+      internalError(res, e, "Failed to verify card PIN.");
     }
   });
 
@@ -4029,7 +9360,7 @@ export async function registerRoutes(
       logSecurityEvent("card_controls_updated", { userId, ipAddress: getClientIp(req), details: `Card controls updated: ${JSON.stringify(updates)}` });
       res.json({ success: true, ...updates });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to update card controls." });
+      internalError(res, e, "Failed to update card controls.");
     }
   });
 
@@ -4042,9 +9373,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
-      const tokens = await cardAdapter.getMerchantTokens(cardId);
+      const tokens = await cardAdapter.getMerchantTokens(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
       res.json(tokens);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/cards/:cardId/merchant-tokens/:tokenId — revoke a merchant token
@@ -4060,7 +9391,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
       if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
 
       // PCI DSS / CBN Security audit event — log masked merchant identity, never card credentials
       logSecurityEvent("card_token_revoked", {
@@ -4073,7 +9404,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json({ success: true, merchantName: result.merchantName });
     } catch (e: any) {
       const status = e.message?.includes("not found") ? 404 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -4089,7 +9423,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
       if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId);
+      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
 
       // Security event: admin override with both admin ID and user ID
       logSecurityEvent("card_token_revoked", {
@@ -4104,7 +9438,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
 
       res.json({ success: true, merchantName: result.merchantName });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── PCI DSS Card Compliance Infrastructure ──────────────────────────────────
@@ -4202,7 +9536,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       }
 
       res.json({ transactions: txs, cards: safeCards, disputes });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Chargeback Dispute Management ─────────────────────────────────────────
@@ -4216,7 +9550,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (userId) query = query.where(eq(cardChargebacks.userId, userId));
       const disputes = await query.orderBy(desc(cardChargebacks.createdAt)).limit(100);
       res.json(disputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // POST /api/admin/card-disputes — initiate chargeback dispute query
@@ -4247,7 +9581,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
 
       res.status(201).json(dispute);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // PATCH /api/admin/card-disputes/:id — update dispute status/notes (support admin)
@@ -4266,7 +9600,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [updated] = await db.update(cardChargebacks).set(updates).where(eq(cardChargebacks.id, parseInt(id))).returning();
       await auditLog(req, "CHARGEBACK_UPDATED", "card_chargeback", id, { updates });
       res.json(updated);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // POST /api/admin/card-transactions/:id/reverse — manual wallet credit (Finance Admin only)
@@ -4278,42 +9612,40 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!reason) { res.status(400).json({ message: "Reversal reason is required." }); return; }
       const adminId = getUserId(req);
 
-      const [tx] = await db.select().from(cardTransactions).where(eq(cardTransactions.id, parseInt(id)));
-      if (!tx) { res.status(404).json({ message: "Card transaction not found." }); return; }
-      if (tx.type === "REVERSAL") { res.status(400).json({ message: "This transaction is already a reversal." }); return; }
+      /*
+       * The claim, the FX rate lookup, the wallet credit and the new REVERSAL
+       * row all happen inside cards/reversal.ts. See its module docblock for the
+       * bug this replaced: two admins reversing the same transaction at once, or
+       * one double-click, could both credit the wallet for one original debit.
+       */
+      const result = await reverseCardTransaction({ txId: parseInt(id), adminId, reason });
+      if (!result.ok) {
+        switch (result.failure.code) {
+          case "NOT_FOUND":
+            res.status(404).json({ message: "Card transaction not found." });
+            return;
+          case "ALREADY_REVERSAL":
+            res.status(400).json({ message: "This transaction is already a reversal." });
+            return;
+          case "NOT_REVERSIBLE":
+            res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." });
+            return;
+          case "ALREADY_REVERSED":
+            res.status(409).json({ message: "This transaction has already been reversed." });
+            return;
+        }
+      }
 
-      // Only reverse DEBIT transactions
-      if (tx.type !== "DEBIT" && tx.type !== "FEE") { res.status(400).json({ message: "Only DEBIT or FEE transactions can be reversed." }); return; }
+      await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { amountNgn: result.amountNgn, reason, adminId });
+      await logCardAdminView(req, result.userId, `manual reversal of card tx #${id}: ${reason}`);
 
-      const amountNgn = tx.currency === "USD"
-        ? parseFloat(tx.amount) * 1650  // Use approximate rate for reversals; production should pull live FX
-        : parseFloat(tx.amount);
-
-      // Credit back to user's wallet
-      const wallet = await getOrCreateWallet(tx.userId);
-      await storage.creditWallet(wallet.id, amountNgn, `Manual reversal: ${reason}`, "reversal");
-
-      // Record the reversal as a new card transaction entry
-      await db.insert(cardTransactions).values({
-        cardId: tx.cardId,
-        userId: tx.userId,
-        amount: tx.amount,
-        currency: tx.currency,
-        type: "REVERSAL",
-        status: "SUCCESS",
-        description: `Reversal of tx #${tx.id}: ${reason}`,
-        providerRef: tx.providerRef,
-      });
-
-      // Reversal recorded in card_transactions and wallet credit above — no global bell notification
-
-      await auditLog(req, "CARD_REVERSAL", "card_transaction", id, { originalTx: tx.id, amountNgn, reason, adminId });
-      await logCardAdminView(req, tx.userId, `manual reversal of card tx #${id}: ${reason}`);
-
-      res.json({ success: true, amountNgn, message: `₦${amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
+      res.json({ success: true, amountNgn: result.amountNgn, message: `₦${result.amountNgn.toLocaleString("en-NG")} credited to user wallet.` });
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
@@ -4344,11 +9676,26 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
       res.status(201).json(vault);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
-  app.post("/api/vault/:id/deposit", isAuthenticated, checkSuspension, requireService("vault_enabled"), requireKycVerified, async (req: any, res) => {
+  // Rate-limited like the other debits. It moves money out of the wallet, and was
+  // reachable at the blanket 120/minute-per-IP rate.
+  /*
+   * `requireNoLockout` added: a vault deposit is a wallet DEBIT and was the only
+   * one without it.
+   *
+   * The money stays the customer's, so this is not a drain path — but locking funds
+   * behind a 2.5% early-break penalty while a PIN restriction is in force is exactly
+   * the kind of griefing the restriction exists to prevent, and a debit that ignores
+   * the restriction is a debit somebody will later copy for one that does drain.
+   *
+   * The withdrawal side deliberately does NOT gain this: it credits the wallet, and
+   * refusing a customer their own money back while they are locked out would be a
+   * restriction working against the person it protects.
+   */
+  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -4410,11 +9757,64 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.json(updated);
     } catch (e: any) {
       const status = e.message?.startsWith("Insufficient") ? 400 : 500;
-      res.status(status).json({ message: e.message });
+      // The 4xx branch carries the business message it classified; the 5xx
+      // branch is an unanticipated failure and says only that.
+      if (status === 500) { internalError(res, e, "Something went wrong. Please try again."); return; }
+      res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
 
-  app.post("/api/vault/:id/withdraw", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /**
+   * What breaking this vault would cost, BEFORE it is broken.
+   *
+   * Withdrawal is irreversible and takes no body, so until this existed the only
+   * way for a customer to find out the penalty was to incur it. The response is
+   * computed by `quoteVaultBreak`, the same pure function the withdrawal itself
+   * uses, so the quote and the charge cannot disagree.
+   *
+   * Read-only and owner-scoped. Deliberately no `isLocked` short-circuit: a
+   * matured vault correctly quotes a zero penalty, which is exactly what the
+   * confirmation screen needs to say.
+   */
+  app.get("/api/vault/:id/withdraw-preview", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const vaultId = parseInt(req.params.id);
+      if (!Number.isFinite(vaultId)) { res.status(400).json({ message: "Invalid vault id" }); return; }
+
+      const [vault] = await db
+        .select()
+        .from(vaultSavings)
+        .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)));
+      if (!vault) { res.status(404).json({ message: "Vault not found" }); return; }
+      if (vault.isBroken) { res.status(409).json({ message: "This vault has already been withdrawn" }); return; }
+
+      const quote = quoteVaultBreak({
+        savedAmount: vault.savedAmount,
+        isLocked: vault.isLocked,
+        lockUntil: vault.lockUntil,
+      });
+
+      res.json({
+        vaultId: vault.id,
+        name: vault.name,
+        saved: quote.saved,
+        penalty: quote.penalty,
+        payout: quote.payout,
+        isEarlyBreak: quote.isEarlyBreak,
+        penaltyRate: quote.penaltyRate,
+        penaltyRateLabel: VAULT_EARLY_BREAK_PENALTY_LABEL,
+        lockUntil: quote.lockUntil ? quote.lockUntil.toISOString() : null,
+        message: quote.isEarlyBreak
+          ? `Breaking this lock early means a ${VAULT_EARLY_BREAK_PENALTY_LABEL} penalty of ₦${quote.penalty.toLocaleString("en-NG", { minimumFractionDigits: 2 })}. You'll receive ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`
+          : `Your lock has matured, so there's no penalty. You'll receive the full ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not price this withdrawal");
+    }
+  });
+
+  app.post("/api/vault/:id/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -4432,27 +9832,61 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
+      /*
+       * The listed rows are the most recent 200; the totals are NOT.
+       *
+       * This previously summed only the fetched page and labelled the result
+       * "total", so the dashboard reported the revenue of the last 200 events as
+       * lifetime revenue — a figure that silently stopped growing once the table
+       * passed 200 rows. Totals are now aggregated in SQL over the whole table,
+       * and the row list is explicitly described as a recent sample.
+       */
       const rows = await db.select().from(platformRevenue).orderBy(desc(platformRevenue.createdAt)).limit(200);
-      // `total` is GROSS fees collected. It overstates profit, because we also
-      // pay the provider per transaction — so report cost and net alongside it.
-      // Module 5A: exact kobo sums. Adding NUMERIC strings as floats compounds a
-      // little representation error per row, so large ledgers report skewed totals.
-      const total = koboToNumber(sumKobo(rows.map((r) => r.amount)));
-      const totalWholesaleCost = koboToNumber(sumKobo(rows.map((r) => r.wholesaleCost)));
-      // Rows predating the margin columns have no recorded cost; treat their
-      // gross fee as net rather than silently counting them as zero profit.
-      const totalNetMargin = koboToNumber(
-        sumKobo(rows.map((r) => (r.netMargin != null ? r.netMargin : r.amount))),
-      );
+      const [totals] = await db
+        .select({
+          gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
+          cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
+          // Rows predating the margin columns have no recorded cost; treat their
+          // gross fee as net rather than silently counting them as zero profit.
+          net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(platformRevenue);
+
+      const gross = Number(totals?.gross ?? 0);
       res.json({
         rows,
-        total: total.toFixed(2),
-        totalGross: total.toFixed(2),
-        totalWholesaleCost: totalWholesaleCost.toFixed(2),
-        totalNetMargin: totalNetMargin.toFixed(2),
+        rowsAreRecentSample: true,
+        totalRowCount: Number(totals?.count ?? 0),
+        // `total` retained for existing callers; it is GROSS, and overstates
+        // profit because we also pay the provider per transaction.
+        total: gross.toFixed(2),
+        totalGross: gross.toFixed(2),
+        totalWholesaleCost: Number(totals?.cost ?? 0).toFixed(2),
+        totalNetMargin: Number(totals?.net ?? 0).toFixed(2),
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * GET /api/admin/financial-position — the platform's money, separated by kind.
+   *
+   * Four independent sections with no total spanning them, because customer funds
+   * are a liability and platform income is revenue; a figure that adds them
+   * flatters the business and is the sort of thing that becomes a regulatory
+   * finding. Every value carries the query that produced it, since the figures this
+   * replaces were wrong in ways the UI gave no way to notice.
+   *
+   * See src/adminFinance.ts for what each number means and why.
+   */
+  app.get("/api/admin/financial-position", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+    try {
+      res.json(await financialPosition());
+    } catch (e: any) {
+      console.error("[GET /api/admin/financial-position] Error:", e?.message);
+      res.status(500).json({ message: "Could not compute the financial position." });
     }
   });
 
@@ -4519,7 +9953,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4534,10 +9968,21 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * whether lengths meet the minimums the code enforces.
    */
   app.get("/api/admin/diag/security-config", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    res.json(computeSecurityConfig(process.env, {
-      enabled: flutterwave.flutterwaveEnabled,
-      isLive: flutterwave.flutterwaveIsLive,
-    }));
+    res.json(computeSecurityConfig(
+      process.env,
+      {
+        enabled: flutterwave.flutterwaveEnabled,
+        isLive: flutterwave.flutterwaveIsLive,
+      },
+      {
+        enabled: allawee.allaweeEnabled,
+        isLive: (process.env.ALLAWEE_API_KEY ?? "").startsWith("live_"),
+      },
+      {
+        provider: StorageService.providerName,
+        durable: StorageService.isDurable,
+      },
+    ));
   });
 
   app.get("/api/admin/controls", isAuthenticated, isAdminMiddleware, async (_req, res) => {
@@ -4545,7 +9990,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const controls = await storage.getAllControls();
       res.json(controls);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4570,7 +10015,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "CONTROL_UPDATE", "control", key, { key, value: validated.value, description });
       res.json(updated);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4580,16 +10025,26 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const banner = await storage.getActiveBanner();
       res.json(banner ?? null);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   app.get("/api/marketing/active-banners", async (_req, res) => {
     try {
       const banners = await storage.getActiveBanners();
+      /*
+       * Same reasoning as the pricing tiers: identical for every visitor, unauthenticated,
+       * no customer data. This one is fetched on EVERY dashboard load on both clients
+       * purely to drive a promo carousel, so it was competing for bandwidth with the
+       * balance on a 3G connection.
+       *
+       * Two minutes rather than five — a banner is the thing marketing most wants to be
+       * able to pull down quickly.
+       */
+      res.setHeader("Cache-Control", "public, max-age=120, s-maxage=120, stale-while-revalidate=300");
       res.json(banners);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4599,7 +10054,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       res.json(await storage.getAllBanners());
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4618,7 +10073,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title: title || "(image banner)" });
       res.status(201).json(banner);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4641,7 +10096,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_DELETE", "banner", String(id));
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4652,7 +10107,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_ACTIVATE", "banner", String(id));
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4662,7 +10117,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
       res.json({ success: true });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4722,8 +10177,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         reachable: allaweeReachable,
         error: allaweeError,
       },
+      /*
+       * Reported by capability, not by vendor. The key `resend` is kept so the
+       * existing admin UI does not break, but it no longer means "Resend" — it
+       * means "the configured email provider can send", whichever that is. The
+       * provider name is alongside it for diagnostics.
+       */
+      email: {
+        provider: activeEmailProviderName(),
+        enabled: emailDeliverable(),
+        inboundEnabled: inboundEmailEnabled(),
+      },
       resend: {
-        enabled: !!process.env.RESEND_API_KEY,
+        enabled: emailDeliverable(),
       },
       environment: process.env.NODE_ENV || "development",
     });
@@ -4785,7 +10251,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
       res.json(shaped);
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
@@ -4805,201 +10271,322 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // ── Lookup user by virtual account number (for internal PulsePay transfers) ──
-  app.get("/api/users/by-account", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.get("/api/users/by-account", isAuthenticated, checkSuspension, accountLookupLimiter, async (req: any, res) => {
     try {
       const { accountNumber } = req.query;
       if (!accountNumber || String(accountNumber).length < 10) {
         { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
-      const result = await storage.getVirtualAccountByNumber(String(accountNumber));
+      /*
+       * Attribution, so it must refuse when ambiguous rather than name a customer.
+       * `resolveAccountOwner` returns null both when nothing matches and when several
+       * active rows do, and the 404 below is the right answer to either: we cannot
+       * tell the caller whose account this is, so we do not.
+       */
+      const ownerId = await storage.resolveAccountOwner(String(accountNumber));
+      const result = ownerId ? await storage.getVirtualAccountByNumber(String(accountNumber)) : undefined;
       if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
       if (result.user.id === callerId) {
         { res.status(400).json({ message: "You cannot transfer to yourself" }); return; }
       }
+      /*
+       * No email.
+       *
+       * This route used to return `email: result.user.email` alongside the
+       * name — an account-number lookup handing back the target customer's
+       * email address to anyone who could resolve their account number, which
+       * nothing in the client ever read. A name and an account number are what
+       * the transfer flow needs to confirm the recipient; the email is not, and
+       * it is materially more useful to whoever is scraping account numbers
+       * than the name alone.
+       */
       res.json({
         userId: result.user.id,
         firstName: result.user.firstName,
         lastName: result.user.lastName,
-        email: result.user.email,
         accountName: result.accountName,
         accountNumber: result.accountNumber,
         bankName: result.bankName,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Lookup failed" });
+      internalError(res, e, "Lookup failed");
     }
   });
 
   // ── Vault Cron: auto-sweep matured vaults every hour ─────────────────────
   (function startVaultCron() {
-    async function sweepMaturedVaults() {
+    /*
+     * The sweep itself lives in vault/sweep.ts, where the claim and the credit are
+     * one transaction. It used to be inline here as two separate statements, and
+     * a crash between them left a vault marked complete with no credit written —
+     * permanently invisible to later runs, because the selection filters on
+     * `is_completed = false`. See the docblock in that module.
+     */
+    let running = false;
+
+    async function runSweep(trigger: string) {
+      // A pass that outlives the interval must not be joined by the next one.
+      // Overlapping passes are safe (the per-vault claim refuses a second payout)
+      // but they waste connections re-attempting work already in flight.
+      if (running) {
+        console.warn(`[VaultSweep] ${trigger} skipped — previous pass still running`);
+        return;
+      }
+      running = true;
       try {
-        const now = new Date();
-        // Find locked, non-broken, non-completed vaults whose lockUntil has passed
-        const matured = await db
-          .select()
-          .from(vaultSavings)
-          .where(
-            and(
-              eq(vaultSavings.isLocked, true),
-              eq(vaultSavings.isBroken, false),
-              eq(vaultSavings.isCompleted, false),
-              sql`${vaultSavings.lockUntil} <= ${now.toISOString()}`
-            )
+        const outcome = await sweepMaturedVaults();
+        if (outcome.scanned > 0) {
+          console.log(
+            `[VaultSweep] ${trigger}: ${outcome.credited} paid out (₦${outcome.creditedAmount.toFixed(2)}), ` +
+              `${outcome.skipped} already settled, ${outcome.failed} failed of ${outcome.scanned} due`,
           );
-
-        for (const vault of matured) {
-          try {
-            const saved = parseFloat(vault.savedAmount);
-            if (saved <= 0) continue;
-
-            // Payout is principal only — no interest
-            const payout = saved;
-
-            // Mark vault as completed
-            await db
-              .update(vaultSavings)
-              .set({ isCompleted: true })
-              .where(eq(vaultSavings.id, vault.id));
-
-            // Credit wallet with saved principal
-            const wallet = await storage.getWallet(vault.userId);
-            if (wallet) {
-              await storage.creditWallet(wallet.id, payout, `Vault matured: ${vault.name}`, "vault_maturity");
-              console.log(`[VaultCron] Swept vault ${vault.id} (${vault.name}) → ₦${payout} to wallet ${wallet.id}`);
-            }
-          } catch (err: any) {
-            console.error(`[VaultCron] Error sweeping vault ${vault.id}:`, err.message);
-          }
-        }
-        if (matured.length > 0) {
-          console.log(`[VaultCron] Processed ${matured.length} matured vault(s)`);
         }
       } catch (err: any) {
-        console.error("[VaultCron] Sweep error:", err.message);
+        console.error(`[VaultSweep] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
       }
     }
 
-    // Run once on boot (catch any vaults matured while server was down)
-    sweepMaturedVaults();
-    // Then run every hour
-    setInterval(sweepMaturedVaults, 60 * 60 * 1000);
-    console.log("[VaultCron] Started — checking every hour");
+    // Run once on boot (catch any vaults matured while the server was down).
+    void runSweep("boot");
+    setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
+    console.log("[VaultSweep] Started — checking every hour");
   })();
 
-  // ── Card Maintenance Cron: $1/month fee + NSF escalation pipeline ─────────
+  // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──
   (function startCardMaintenanceCron() {
-    const FX_RATE_NGN_PER_USD = 1600; // approximate; charged from NGN wallet
+    /**
+     * One card's maintenance charge, as a single atomic claim-and-debit.
+     *
+     * The old version called `storage.debitWallet` and then, in a SEPARATE
+     * statement, set `lastMaintenanceDate`. A crash or restart between the two
+     * meant the customer had paid but the card did not know it, so the next run
+     * charged them again. There was also no idempotency key and no claim, so two
+     * overlapping runs could both charge the same cycle.
+     *
+     * Claiming the cycle and moving the money now happen in ONE transaction. The
+     * conditional UPDATE is the claim: it can succeed at most once per cycle. If
+     * the wallet cannot cover the fee the transaction throws and rolls back, which
+     * releases the claim for free — no compensating write to get wrong.
+     *
+     * Returns "charged" | "nsf" | "already" so the caller decides what to tell
+     * the customer.
+     */
+    async function chargeMaintenance(opts: {
+      card: typeof virtualCards.$inferSelect;
+      walletId: number;
+      feeNgn: number;
+      dueAt: Date;
+      now: Date;
+      restoreFromNsfFreeze: boolean;
+    }): Promise<"charged" | "nsf" | "already"> {
+      const { card, walletId, feeNgn, dueAt, now, restoreFromNsfFreeze } = opts;
+      try {
+        return await db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .update(virtualCards)
+            .set({
+              lastMaintenanceDate: now,
+              nsfDay: 0,
+              // A card frozen for non-payment becomes usable again the moment the
+              // arrears are settled. A card the CUSTOMER froze must stay frozen,
+              // which is why this is conditional on it having been an NSF freeze.
+              ...(restoreFromNsfFreeze ? { status: "active" as const } : {}),
+            })
+            .where(
+              and(
+                eq(virtualCards.id, card.id),
+                or(
+                  isNull(virtualCards.lastMaintenanceDate),
+                  lt(virtualCards.lastMaintenanceDate, dueAt),
+                ),
+              ),
+            )
+            .returning();
+          if (!claimed) return "already";
+
+          // Balance guard lives in the WHERE clause, so a concurrent debit cannot
+          // let this overdraw the wallet.
+          const [debited] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${feeNgn.toFixed(2)}::numeric` })
+            .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${feeNgn.toFixed(2)}::numeric`)
+            .returning();
+          if (!debited) throw new Error("CARD_FEE_NSF");
+
+          await tx.insert(transactions).values({
+            fromWalletId: walletId,
+            toWalletId: null,
+            amount: feeNgn.toFixed(2),
+            type: "card_maintenance_fee",
+            status: "completed",
+            note: `Card maintenance fee ($${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}) — ···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`,
+            ...runningBalance(debited.balance, feeNgn.toFixed(2), "DEBIT"),
+          });
+
+          await tx.insert(cardTransactions).values({
+            cardId: card.cardId,
+            userId: card.userId,
+            amount: (-cardFees.CARD_MAINTENANCE_FEE_USD).toFixed(2),
+            currency: "USD",
+            type: "FEE",
+            status: "SUCCESS",
+            description: "Monthly card maintenance fee",
+          });
+
+          return "charged";
+        });
+      } catch (e: any) {
+        if (e?.message === "CARD_FEE_NSF") return "nsf";
+        throw e;
+      }
+    }
 
     async function runCardMaintenance() {
       try {
         const now = new Date();
-        const allCards = await db.select().from(virtualCards).where(eq(virtualCards.status, "active"));
+        /*
+         * Frozen cards MUST be included.
+         *
+         * The old query selected only `status = 'active'`. Since the escalation
+         * froze the card partway through, a frozen card stopped matching on the
+         * next run and could never reach termination — every non-paying card
+         * stalled frozen forever, and the "terminated after 30 days" email was
+         * unreachable code. Terminated cards are excluded, being genuinely final.
+         */
+        const allCards = await db
+          .select()
+          .from(virtualCards)
+          .where(inArray(virtualCards.status, [...cardFees.MAINTENANCE_ELIGIBLE_STATUSES]));
+
+        // One rate read per run rather than per card, and from the same
+        // operator-controlled setting that card funding uses.
+        const feeNgn = await cardFees.maintenanceFeeNgn(db);
 
         for (const card of allCards) {
           try {
-            // ── Calendar billing: anchor to card creation date ───────────────
-            // First 30 days are free. After that, charge once per 30-day cycle.
-            // This is idempotent — safe to run multiple times per day.
-            const cardCreatedAt = new Date(card.createdAt!);
-            const msSinceCreation = now.getTime() - cardCreatedAt.getTime();
-            const daysSinceCreation = Math.floor(msSinceCreation / (24 * 60 * 60 * 1000));
-            const currentCycle = Math.floor(daysSinceCreation / 30); // 0 = free first 30 days
-            if (currentCycle < 1) continue; // Skip — card is still in the free period
+            // Per spec, only USD cards carry a maintenance fee. The old cron had
+            // no currency filter and billed NGN cards a dollar-denominated fee.
+            if (!cardFees.attractsMaintenanceFee(card.currency)) continue;
 
-            const thisCycleStart = new Date(cardCreatedAt.getTime() + currentCycle * 30 * 24 * 60 * 60 * 1000);
-            const lastFee = card.lastMaintenanceDate ? new Date(card.lastMaintenanceDate) : null;
-            const needsFeeCharge = !lastFee || lastFee < thisCycleStart;
+            const { dueAt, daysOverdue, isBillable } = cardFees.cycleInfo(
+              new Date(card.createdAt!),
+              now,
+            );
+            if (!isBillable) continue; // still inside the free first 30 days
+            if (cardFees.isCycleAlreadyCharged(card.lastMaintenanceDate, dueAt)) continue;
 
-            if (needsFeeCharge) {
-              const feeNGN = FX_RATE_NGN_PER_USD; // $1 monthly fee
-              const wallet = await storage.getWallet(card.userId);
+            // Never auto-debit an unverified wallet (defence-in-depth: cards
+            // require Tier 2 to create, but an admin downgrade could regress).
+            const [owner] = await db
+              .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
+              .from(users)
+              .where(eq(users.id, card.userId));
+            const ownerVerified = (owner?.kycTier ?? 0) >= 1 || owner?.bvnVerified === true;
+            if (!ownerVerified) continue; // defer the fee until re-verified
 
-              // Never auto-debit an unverified wallet (defence-in-depth: cards
-              // require Tier 2 to create, but an admin downgrade could regress).
-              const [owner] = await db
-                .select({ kycTier: users.kycTier, bvnVerified: users.bvnVerified })
-                .from(users)
-                .where(eq(users.id, card.userId));
-              const ownerVerified = (owner?.kycTier ?? 0) >= 1 || owner?.bvnVerified === true;
-              if (!ownerVerified) continue; // defer the fee until re-verified
+            const wallet = await storage.getWallet(card.userId);
+            if (!wallet) continue;
 
-              if (wallet && parseFloat(wallet.balance) >= feeNGN) {
-                // Sufficient funds — charge fee
-                await storage.debitWallet(wallet.id, feeNGN, "Monthly card maintenance fee ($1)", "card_maintenance_fee");
-                await db.update(virtualCards)
-                  .set({ lastMaintenanceDate: now, nsfDay: 0 })
-                  .where(eq(virtualCards.id, card.id));
+            const outcome = await chargeMaintenance({
+              card,
+              walletId: wallet.id,
+              feeNgn,
+              dueAt,
+              now,
+              restoreFromNsfFreeze: card.status === "frozen" && (card.nsfDay ?? 0) > 0,
+            });
 
-                await db.insert(cardTransactions).values({
-                  cardId: card.cardId,
-                  userId: card.userId,
-                  amount: "-1.00",
-                  currency: "USD",
-                  type: "FEE",
-                  status: "SUCCESS",
-                  description: "Monthly card maintenance fee",
-                });
+            if (outcome === "already") continue;
 
-                console.log(`[CardMaint] Charged $1 fee for card ${card.cardId} (user ${card.userId})`);
-              } else {
-                // NSF — start / advance escalation pipeline
-                const currentNsfDay = card.nsfDay ?? 0;
+            if (outcome === "charged") {
+              console.log(
+                `[CardMaint] Charged $${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toFixed(2)}) for card ${card.cardId}` +
+                  (card.status === "frozen" ? " — card reinstated after arrears settled" : ""),
+              );
+              continue;
+            }
 
-                if (currentNsfDay === 0) {
-                  // Day 1 — first NSF notice
-                  await db.update(virtualCards).set({ nsfDay: 1 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Action Required: Card Maintenance Fee Due",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card monthly maintenance fee of <strong>$1 (₦${feeNGN.toLocaleString()})</strong> is due but your wallet balance is insufficient.</p><p>Please top up your wallet to avoid card suspension.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 1 — email sent for card ${card.cardId}`);
-                } else if (currentNsfDay === 1) {
-                  // Day 3 follow-up
-                  await db.update(virtualCards).set({ nsfDay: 3 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Reminder: Card Maintenance Fee Still Unpaid",
-                    `<p>Hi there,</p><p>Your virtual card maintenance fee is still unpaid. Please top up your wallet with at least ₦${feeNGN.toLocaleString()} to keep your card active.</p><p>Your card will be suspended in 4 days if this is not resolved.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 3 — reminder sent for card ${card.cardId}`);
-                } else if (currentNsfDay === 3) {
-                  // Day 7 final warning
-                  await db.update(virtualCards).set({ nsfDay: 7 }).where(eq(virtualCards.id, card.id));
-                  notifyUser(card.userId,
-                    "Final Warning: Card Will Be Suspended Tomorrow",
-                    `<p>Hi there,</p><p><strong>Final notice:</strong> Your virtual card will be suspended tomorrow if the $1 maintenance fee remains unpaid.</p><p>Top up your wallet immediately to prevent suspension.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 7 — final warning for card ${card.cardId}`);
-                } else if (currentNsfDay === 7) {
-                  // Day 14 — freeze card
-                  await db.update(virtualCards).set({ nsfDay: 14, status: "frozen" }).where(eq(virtualCards.id, card.id));
-                  if (allawee.allaweeEnabled) {
-                    try { await allawee.freezeCard(card.cardId); } catch (e: any) {
-                      console.error(`[CardMaint] Allawee freeze failed for ${card.cardId}:`, e.message);
-                    }
-                  }
-                  notifyUser(card.userId,
-                    "Your Virtual Card Has Been Suspended",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>suspended</strong> due to an unpaid maintenance fee.</p><p>Top up your wallet and contact support to reinstate your card.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 14 — card FROZEN: ${card.cardId}`);
-                } else if (currentNsfDay === 14) {
-                  // Day 30 — hard terminate
-                  await db.update(virtualCards).set({ nsfDay: 30, status: "terminated" }).where(eq(virtualCards.id, card.id));
-                  if (allawee.allaweeEnabled) {
-                    try { await allawee.terminateCard(card.cardId); } catch (e: any) {
-                      console.error(`[CardMaint] Allawee terminate failed for ${card.cardId}:`, e.message);
-                    }
-                  }
-                  notifyUser(card.userId,
-                    "Your Virtual Card Has Been Terminated",
-                    `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after 30 days of unpaid maintenance fees.</p><p>You may create a new card after topping up your wallet.</p><p>PulsePay Team</p>`
-                  );
-                  console.log(`[CardMaint] NSF Day 30 — card TERMINATED: ${card.cardId}`);
-                }
-              }
+            // ── Non-payment ──────────────────────────────────────────────────
+            // Stage is derived from REAL days overdue, so the dates in these
+            // emails are the dates that actually apply. The old pipeline advanced
+            // one step per run, reaching "day 30" in five days.
+            const stage = cardFees.nsfStageFor(daysOverdue);
+            if (!stage) continue;
+
+            const announcedDay = card.nsfDay ?? 0;
+            const stageDay = cardFees.nsfDayForStage(stage);
+            // Only act when this stage is newer than the last one announced, so a
+            // daily run does not repeat the same warning.
+            if (stageDay <= announcedDay && stage !== "terminate") continue;
+
+            const remaining = cardFees.daysUntilTermination(daysOverdue);
+            const feeLabel = `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})`;
+
+            if (stage === "notice") {
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              emailUser(card.userId,
+                "Action Required: Card Maintenance Fee Due",
+                `<p>Hi there,</p><p>Your PulsePay virtual card maintenance fee of <strong>${feeLabel}</strong> is due, but your wallet balance is not enough to cover it.</p><p>Please top up your wallet. If the fee is still unpaid after ${cardFees.NSF_TERMINATION_DAY} days, the card will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF notice (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "reminder") {
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              emailUser(card.userId,
+                "Reminder: Card Maintenance Fee Still Unpaid",
+                `<p>Hi there,</p><p>Your virtual card maintenance fee of <strong>${feeLabel}</strong> is still unpaid.</p><p>Top up your wallet within the next <strong>${remaining} day${remaining === 1 ? "" : "s"}</strong> to keep your card. After that it will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF reminder (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "final_warning") {
+              /*
+               * Freeze here, three days before termination, so the customer has a
+               * clear signal AND time to act. The card remains selectable by this
+               * cron, which is what makes termination reachable.
+               *
+               * This used to write `status: 'frozen'` FIRST and then call Allawee
+               * inside a try whose catch was a console.error — so a provider outage
+               * left the card recorded as frozen in PulsePay while it was still
+               * live at the issuer, with no alert and nothing to reconcile from.
+               * Routing it through the lifecycle service inverts that: the card
+               * goes to freeze_pending (already unusable), the provider is called,
+               * and a failure is recorded as a sync failure with a retry rather
+               * than swallowed.
+               */
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              await cardLifecycle.transition({
+                cardId: card.cardId,
+                action: "FREEZE",
+                actorType: "SYSTEM",
+                actorId: "SYSTEM",
+                reason: "NSF",
+                note: `Maintenance fee ${daysOverdue} days overdue`,
+              }).catch((e: any) => console.error(`[CardMaint] NSF freeze failed for ${card.cardId}:`, e?.message));
+              emailUser(card.userId,
+                `Final Warning: Card Will Be Terminated in ${remaining} Day${remaining === 1 ? "" : "s"}`,
+                `<p>Hi there,</p><p><strong>Your card has been suspended</strong> because the maintenance fee of ${feeLabel} is ${daysOverdue} days overdue.</p><p>It will be <strong>permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"}</strong>. Top up your wallet before then and your card will be reinstated automatically.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF final warning + freeze (day ${daysOverdue}) for card ${card.cardId}`);
+            } else if (stage === "terminate") {
+              if (card.status === "terminated") continue;
+              // Same inversion as the freeze branch: termination is irreversible at
+              // Allawee, so PulsePay must not record it until the issuer confirms.
+              await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              await cardLifecycle.transition({
+                cardId: card.cardId,
+                action: "TERMINATE",
+                actorType: "SYSTEM",
+                actorId: "SYSTEM",
+                reason: "NSF",
+                note: `Maintenance fee unpaid ${daysOverdue} days — automatic termination`,
+              }).catch((e: any) => console.error(`[CardMaint] NSF terminate failed for ${card.cardId}:`, e?.message));
+              emailUser(card.userId,
+                "Your Virtual Card Has Been Terminated",
+                `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees.</p><p>You can create a new card once your wallet is funded.</p><p>PulsePay Team</p>`,
+              );
+              console.log(`[CardMaint] NSF termination (day ${daysOverdue}) for card ${card.cardId}`);
             }
           } catch (err: any) {
             console.error(`[CardMaint] Error processing card ${card.cardId}:`, err.message);
@@ -5026,6 +10613,132 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     scheduleDailyAt2AM();
   })();
 
+  /*
+   * ── Support SLA breach watcher ────────────────────────────────────────────
+   *
+   * A target nobody is told about when it is missed is not a target. This stamps
+   * `sla_breached_at` the moment a deadline passes unmet, and alerts the support
+   * leads once per case.
+   *
+   * Stamping matters beyond the alert: once a case reaches RESOLVED the SLA
+   * evaluates as MET, so without a persisted stamp a late case that was eventually
+   * answered would report as having always been on time — and the breach rate
+   * would read zero however bad the backlog had been.
+   *
+   * Every 10 minutes. The tightest target is one hour (urgent), so this is fine
+   * enough to catch a breach well inside the window in which it still matters.
+   */
+  (function startSupportSlaWatcher() {
+    const INTERVAL_MS = 10 * 60 * 1000;
+    let running = false;
+
+    async function sweep() {
+      if (running) return;
+      running = true;
+      try {
+        const open = await db
+          .select()
+          .from(supportTickets)
+          .where(
+            and(
+              notInArray(supportTickets.status, ["RESOLVED", "CLOSED"]),
+              isNull(supportTickets.slaBreachedAt),
+            ),
+          )
+          .limit(500);
+
+        const now = new Date();
+        for (const ticket of open) {
+          const sla = evaluateSupportSla(ticket as any, now);
+          if (!sla.firstResponseBreached && !sla.resolutionBreached) continue;
+
+          await db
+            .update(supportTickets)
+            .set({ slaBreachedAt: now })
+            .where(eq(supportTickets.id, ticket.id));
+
+          // Internal only. Telling the customer "we have breached our SLA" invites
+          // a complaint about the complaint; they get the honest wording from
+          // customerSlaMessage instead, and someone senior gets told to pick it up.
+          void alertSupportSlaBreach(
+            ticket as any,
+            sla.firstResponseBreached ? "first_response" : "resolution",
+          ).catch(() => {});
+
+          console.warn(
+            `[SupportSLA] ${ticket.reference} breached ${sla.firstResponseBreached ? "first-response" : "resolution"} target (priority ${ticket.priority})`,
+          );
+        }
+      } catch (e: any) {
+        console.error("[SupportSLA] sweep failed:", e?.message);
+      } finally {
+        running = false;
+      }
+    }
+
+    setTimeout(() => {
+      sweep();
+      setInterval(sweep, INTERVAL_MS);
+    }, 90_000);
+    console.log(`[SupportSLA] Breach watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
+  })();
+
+  /*
+   * ── Card ↔ Allawee reconciliation cron ────────────────────────────────────
+   *
+   * The mechanism that makes "fail into a pending state" recoverable instead of
+   * permanent. Any card whose sync status is not CONFIRMED, or which is stuck in a
+   * transition, gets re-checked against the issuer once its backoff has elapsed:
+   *
+   *   - the operation actually landed and the response was lost → settled, no
+   *     second provider call
+   *   - the provider genuinely has not moved → the operation is re-issued
+   *     (block/unblock are idempotent at Allawee, and a deleted card stays deleted)
+   *   - the provider disagrees with a settled state → the issuer is authoritative
+   *     about its own card, so PulsePay is corrected and a divergence event raised
+   *
+   * Runs every 5 minutes rather than daily: a card sitting in freeze_pending is an
+   * unusable card, and a customer waiting to spend should not wait until 2am.
+   */
+  (function startCardSyncReconciliationCron() {
+    const INTERVAL_MS = 5 * 60 * 1000;
+    let running = false;
+
+    async function reconcileOnce() {
+      // Overlap guard: a slow provider must not have two passes retrying the same
+      // card and doubling the attempt counter.
+      if (running) return;
+      running = true;
+      try {
+        const stuck = await cardLifecycle.findCardsNeedingSync(50);
+        if (!stuck.length) return;
+        console.log(`[CardSync] Reconciling ${stuck.length} card(s) whose issuer state is unconfirmed`);
+        for (const card of stuck) {
+          try {
+            const outcome = await cardLifecycle.retryPendingCard(card.cardId);
+            if (outcome.result !== "settled") {
+              console.warn(`[CardSync] ${card.cardId}: ${outcome.result} (local=${outcome.localStatus}, provider=${outcome.providerStatus ?? "?"})`);
+            }
+          } catch (e: any) {
+            console.error(`[CardSync] ${card.cardId} reconcile threw:`, e?.message);
+          }
+        }
+      } catch (e: any) {
+        console.error("[CardSync] Reconciliation pass failed:", e?.message);
+      } finally {
+        running = false;
+      }
+    }
+
+    // Deliberately delayed rather than immediate, so a boot storm does not hit the
+    // provider while migrations and route registration are still settling.
+    setTimeout(() => {
+      reconcileOnce();
+      setInterval(reconcileOnce, INTERVAL_MS);
+    }, 60_000);
+    console.log(`[CardSync] Reconciliation cron scheduled — every ${INTERVAL_MS / 60000} minutes`);
+  })();
+
   // ── Admin 2FA OTP ──────────────────────────────────────────────────────────
   // In-memory store: userId -> { code, expiresAt, attempts }
   // In-memory map of userId -> OTP verified expiry timestamp (ms)
@@ -5034,14 +10747,68 @@ const adminVerifiedMap = new Map<string, number>();
 
 const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts: number }>();
 
+  /**
+   * Resolve the admin for an OTP-step request.
+   *
+   * Identity must be PROVEN, either by the session cookie or by the signed
+   * challenge token minted at password login. It used to fall back to a user id
+   * taken from the request body or an `x-user-id` header, justified by a comment
+   * saying the DB lookup below made it safe — but that lookup proves the
+   * NAMED ACCOUNT is an admin, not that the CALLER is. The password factor was
+   * therefore optional: knowing an admin's user id was enough to have an OTP sent
+   * to their mailbox and then guess six digits, and a correct guess minted an
+   * 8-hour admin bearer token. See admin-token.ts.
+   */
+  const resolveAdminOtpSubject = (req: any): string | null => {
+    const fromSession = getUserId(req);
+    if (fromSession) return fromSession;
+    const header = (req.headers["x-admin-challenge"] as string | undefined)?.trim();
+    const claim = verifyAdminChallengeToken(header || (typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : undefined));
+    return claim?.userId ?? null;
+  };
+
   app.post("/api/admin/otp/send", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
-      // Accept userId from session OR request body (cross-origin fallback)
-      // This is safe because we verify the user is an admin via DB lookup below.
-      const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/otp/send",
+          details: "OTP send attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+
+      /*
+       * A passkey holder may not fall back to SMS/email OTP.
+       *
+       * This is what makes WebAuthn the PRIMARY factor rather than an additional option.
+       * Leaving both live means an attacker with a stolen password picks the phishable
+       * one, and the hardware factor protects nobody. When enforcement is on, an
+       * administrator with no passkey is refused here too — they must enrol, because a
+       * silent fallback would make the setting decorative.
+       */
+      const factor = await secondFactorFor(userId);
+      if (factor !== "otp") {
+        logSecurityEvent("admin_otp_refused_passkey_required", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: factor === "passkey"
+            ? "OTP refused: this administrator holds a passkey and must use it"
+            : "OTP refused: passkey enforcement is on and this administrator has none enrolled",
+        }).catch(() => {});
+        res.status(403).json({
+          code: factor === "passkey" ? "ADMIN_WEBAUTHN_REQUIRED" : "ADMIN_WEBAUTHN_ENROLMENT_REQUIRED",
+          message: factor === "passkey"
+            ? "Sign in with your security key or device passkey."
+            : "A passkey is required for admin access. Ask a super-admin to enrol you.",
+        });
+        return;
+      }
       if (!user.email) { res.status(400).json({ message: "No email on admin account" }); return; }
 
       // Rate-limit: don't send more than one OTP per 60s
@@ -5050,7 +10817,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(429).json({ message: "An OTP was already sent recently. Please wait before requesting another." }); return; }
       }
 
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
       adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
       // Also persist to DB so code survives container restarts
       await db.update(users).set({ adminOtpCode: code, adminOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000) } as any).where(eq(users.id, userId));
@@ -5071,27 +10838,87 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
         </div>`;
 
-      if (process.env.RESEND_API_KEY) {
+      /*
+       * Provider-agnostic, and no longer able to hand out the admin OTP.
+       *
+       * This branched on `process.env.RESEND_API_KEY` and returned `dev_code` — a
+       * valid admin second factor — in the response when it was absent. Switching
+       * EMAIL_PROVIDER away from Resend would have unset that key and reduced admin
+       * 2FA to "ask the server for the code", defeating the entire second factor on
+       * the most privileged account in the system.
+       */
+      if (emailDeliverable()) {
         await sendEmail({ to: user.email, subject: "PulsePay Admin OTP — " + code, html: otpHtml });
         { res.json({ sent: true }); return; }
       }
 
-      // Dev mode — no email, return code directly
-      console.log(`[ADMIN 2FA DEV] OTP for ${user.email}: ${code}`);
+      /*
+       * The undeliverable path must not write the code anywhere.
+       *
+       * There used to be a `console.log("[ADMIN 2FA DEV] OTP for <email>: <code>")`
+       * here, and it ran BEFORE the production check below. So on a production
+       * deployment whose email provider was unconfigured or briefly failing, the
+       * second factor for the most privileged account on the platform was printed
+       * to the log stream next to the address it belonged to. Log access is a much
+       * wider circle than admin access, and it is not an authentication boundary.
+       *
+       * Outside production the code still comes back in the response body, which is
+       * where a developer can actually use it and where it is not retained.
+       */
+      if (isProductionEnv) {
+        console.error("[admin 2fa] OTP email could not be delivered — no email provider configured.");
+        { res.status(503).json({ message: "Could not send your verification code. Contact your administrator." }); return; }
+      }
       { res.json({ sent: true, dev_code: code }); return; }
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   app.post("/api/admin/otp/verify", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
     try {
-      // Accept userId from session OR request body (cross-origin fallback)
-      // Safe because we verify the user is an admin via DB lookup before proceeding.
-      const userId = getUserId(req) || req.body?.userId || req.headers["x-user-id"];
-      if (!userId) { res.status(401).json({ message: "Not authenticated" }); return; }
+      // Same requirement as otp/send: the password factor must already be proven,
+      // otherwise this route is a standalone 6-digit login to the admin console.
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/otp/verify",
+          details: "OTP verify attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+
+      /*
+       * A passkey holder may not fall back to SMS/email OTP.
+       *
+       * This is what makes WebAuthn the PRIMARY factor rather than an additional option.
+       * Leaving both live means an attacker with a stolen password picks the phishable
+       * one, and the hardware factor protects nobody. When enforcement is on, an
+       * administrator with no passkey is refused here too — they must enrol, because a
+       * silent fallback would make the setting decorative.
+       */
+      const factor = await secondFactorFor(userId);
+      if (factor !== "otp") {
+        logSecurityEvent("admin_otp_refused_passkey_required", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: factor === "passkey"
+            ? "OTP refused: this administrator holds a passkey and must use it"
+            : "OTP refused: passkey enforcement is on and this administrator has none enrolled",
+        }).catch(() => {});
+        res.status(403).json({
+          code: factor === "passkey" ? "ADMIN_WEBAUTHN_REQUIRED" : "ADMIN_WEBAUTHN_ENROLMENT_REQUIRED",
+          message: factor === "passkey"
+            ? "Sign in with your security key or device passkey."
+            : "A passkey is required for admin access. Ask a super-admin to enrol you.",
+        });
+        return;
+      }
 
       const { code } = req.body;
       if (!code) { res.status(400).json({ message: "OTP code required" }); return; }
@@ -5120,7 +10947,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       if (stored.code !== code.trim()) {
-        const adminIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ?? req.ip ?? "unknown";
+        // getClientIp uses req.ip (trust-proxy aware). Keying this counter off the
+        // left-most X-Forwarded-For made the block trivially evadable: the proxy
+        // appends, so the caller chose the key and could pick a fresh one per attempt.
+        const adminIp = getClientIp(req) || "unknown";
         recordAdminFailedAttempt(adminIp);
         { res.status(400).json({ message: `Invalid code. ${5 - stored.attempts} attempt${5 - stored.attempts === 1 ? "" : "s"} remaining.` }); return; }
       }
@@ -5130,18 +10960,38 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // across the redirect to /admin because the cross-origin session cookie
       // update races with the frontend navigation.
       adminOtpStore.delete(userId);
-      // THREE-LAYER verification storage for maximum reliability:
-      // 1. DB column — survives restarts, new containers, session loss (PRIMARY)
-      // 2. In-memory map — fast lookup within same process instance
-      // 3. Session flag — backward compat
+      /*
+       * The completed second factor becomes a cookie of its own.
+       *
+       * There used to be three parallel records of this one fact — the
+       * `adminOtpVerifiedAt` column, an in-memory `adminVerifiedMap`, and an
+       * `adminOtpVerified` flag on the CUSTOMER's session — and `isAdminMiddleware`
+       * accepted any one of them. Three sources meant the strictest was decorative,
+       * and the session flag put admin capability on a cookie that every consumer
+       * endpoint receives.
+       *
+       * `pulse_admin_session` replaces all three. It is scoped to `Path=/api/admin`,
+       * so the browser never attaches it to a consumer route, and it carries its own
+       * signed expiry and idle stamp so neither can be extended by the client.
+       *
+       * The DB column is still written, because the admin list in the console shows
+       * when each administrator last completed two-factor — but it is no longer
+       * ACCEPTED as proof of anything.
+       */
       const otpVerifiedAt = new Date();
       await db.update(users)
         .set({ adminOtpVerifiedAt: otpVerifiedAt } as any)
         .where(eq(users.id, userId));
-      adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
-      (req.session as any).adminOtpVerified = true;
-      (req.session as any).adminLastActivity = Date.now();
-      req.session.save(() => {});
+
+      if (!setAdminSessionCookie(res, req, userId)) {
+        // No adequately strong SESSION_SECRET: the cookie cannot be signed, so admin
+        // access is unavailable rather than grantable without a second factor.
+        console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
+        { res.status(503).json({
+          code: "ADMIN_SESSION_UNAVAILABLE",
+          message: "The admin console is unavailable. Contact your administrator.",
+        }); return; }
+      }
       // Issue a signed bearer token for cross-origin admin calls (Safari/iOS
       // block the third-party session cookie). Null when SESSION_SECRET is
       // missing or too weak to sign with — in that case cross-origin admin
@@ -5149,18 +10999,203 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const adminToken = issueAdminToken(userId);
       res.json({ verified: true, userId, adminToken });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
-  // ── Admin session status check (lightweight ping — used by frontend after OTP verify) ──
-  app.get("/api/admin/session", async (req: any, res) => {
+  /*
+   * ── Admin WebAuthn: enrolment ───────────────────────────────────────────────
+   *
+   * Behind the full admin gate, so enrolling a second key requires a session that is
+   * already two-factor complete. That leaves a deliberate bootstrap problem: the FIRST
+   * passkey has to be enrolled while OTP is still available to that administrator, which
+   * is why admin_webauthn_required defaults to off and is switched on only once everyone
+   * holds one.
+   */
+  app.post("/api/admin/webauthn/register/options", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      // Accept userId from session OR query param (cross-origin fallback).
-      // When the admin portal is on the same origin as the backend, the session
-      // cookie carries the userId. When cross-origin (Vercel→Railway), the frontend
-      // passes userId as a query param and we verify via the in-memory adminVerifiedMap.
-      const userId = getUserId(req) || (req.query?.userId as string | undefined);
+      const userId = getUserId(req);
+      const [me] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      const options = await adminWebauthn.beginRegistration(userId, me?.email ?? userId);
+      res.json({ options, expiresInMs: ADMIN_CHALLENGE_TTL_MS });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/webauthn/register/verify", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const result = await adminWebauthn.completeRegistration(userId, req.body?.response, req.body?.deviceLabel);
+      if (!result.ok) {
+        logSecurityEvent("admin_webauthn_register_fail", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Admin passkey registration failed: ${result.reason}`,
+        }).catch(() => {});
+        res.status(400).json({ code: "WEBAUTHN_REGISTRATION_FAILED", reason: result.reason });
+        return;
+      }
+      await auditLog(req, "ADMIN_WEBAUTHN_REGISTER", "user", userId, { deviceLabel: result.deviceLabel });
+      res.json({ success: true, deviceLabel: result.deviceLabel });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.get("/api/admin/webauthn/credentials", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [credentials, factor] = await Promise.all([
+        adminWebauthn.listCredentials(userId),
+        secondFactorFor(userId),
+      ]);
+      // The console needs to know which factor it should be offering, and it must come
+      // from the server rather than be inferred from the presence of a list.
+      res.json({ credentials, secondFactor: factor, enforcementOn: await getControlBool("admin_webauthn_required") });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.delete("/api/admin/webauthn/credentials/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid credential id" }); return; }
+      /*
+       * Removing the last passkey while enforcement is on would lock this administrator
+       * out with no way back in through the product. Refused with an explanation rather
+       * than allowed and regretted.
+       */
+      const enforcementOn = await getControlBool("admin_webauthn_required");
+      const existing = await adminWebauthn.listCredentials(userId);
+      if (enforcementOn && existing.length <= 1) {
+        res.status(409).json({
+          code: "WEBAUTHN_LAST_CREDENTIAL",
+          message: "This is your only passkey and a passkey is required for admin access. Enrol another device first.",
+        });
+        return;
+      }
+      const result = await adminWebauthn.revokeCredential(userId, id);
+      if (!result.ok) { res.status(404).json({ message: "Not found" }); return; }
+      await auditLog(req, "ADMIN_WEBAUTHN_REVOKE", "user", userId, { credentialRowId: id, remaining: result.remaining });
+      res.json({ success: true, remaining: result.remaining });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * ── Admin WebAuthn: login ───────────────────────────────────────────────────
+   *
+   * NOT behind isAdminMiddleware — there is no admin session yet; that is what this
+   * ceremony creates. The password factor must already be proven, which is exactly the
+   * requirement the OTP routes have, so the same subject resolver is used: a session, or
+   * the signed challenge token minted at password login. Never a user id from the body.
+   */
+  app.post("/api/admin/webauthn/login/options", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) {
+        logSecurityEvent("admin_suspicious", {
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: "Passkey login attempted without a session or a valid password-step challenge token",
+        }).catch(() => {});
+        res.status(401).json({ message: "Sign in with your password first." });
+        return;
+      }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      const options = await adminWebauthn.beginAuthentication(userId);
+      if (!options) {
+        res.status(409).json({ code: "WEBAUTHN_NOT_ENROLLED", message: "No passkey is registered for this account." });
+        return;
+      }
+      res.json({ options, expiresInMs: ADMIN_CHALLENGE_TTL_MS });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/webauthn/login/verify", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) { res.status(401).json({ message: "Sign in with your password first." }); return; }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+
+      const result = await adminWebauthn.completeAuthentication(userId, req.body?.response);
+      if (!result.ok) {
+        recordAdminFailedAttempt(getClientIp(req) || "unknown");
+        logSecurityEvent("admin_webauthn_auth_fail", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          // counter_regressed is the cloned-authenticator signal and deserves to be
+          // distinguishable in the log, even though the caller is told nothing.
+          details: `Admin passkey authentication failed: ${result.reason}`,
+        }).catch(() => {});
+        res.status(401).json({ code: "WEBAUTHN_FAILED", message: "That passkey could not be verified." });
+        return;
+      }
+
+      /*
+       * From here this is the OTP verify success path, deliberately identical: the
+       * second factor is complete, so the same signed admin cookie and the same
+       * cross-origin bearer token are issued. Two different ways of recording "2FA done"
+       * is how the weaker one ends up being the one that counts.
+       */
+      const verifiedAt = new Date();
+      await db.update(users).set({ adminOtpVerifiedAt: verifiedAt } as any).where(eq(users.id, userId));
+      if (!setAdminSessionCookie(res, req, userId)) {
+        console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
+        res.status(503).json({
+          code: "ADMIN_SESSION_UNAVAILABLE",
+          message: "The admin console is unavailable. Contact your administrator.",
+        });
+        return;
+      }
+      const adminToken = issueAdminToken(userId);
+      logSecurityEvent("admin_webauthn_auth_ok", {
+        userId,
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details: `Admin second factor completed with a passkey${result.deviceLabel ? ` (${result.deviceLabel})` : ""}`,
+      }).catch(() => {});
+      res.json({ verified: true, userId, adminToken, factor: "passkey" });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * Which factor should the login screen ask for?
+   *
+   * Answered after the password step, from the server, so the console never has to guess
+   * — and so an administrator sees "use your security key" instead of an OTP box that
+   * will refuse them.
+   */
+  app.post("/api/admin/second-factor", adminOtpLimiter, adminIpBlockCheck, async (req: any, res) => {
+    try {
+      const userId = resolveAdminOtpSubject(req);
+      if (!userId) { res.status(401).json({ message: "Sign in with your password first." }); return; }
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ message: "Admin only" }); return; }
+      res.json({ factor: await secondFactorFor(userId) });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * ── Admin session status check (lightweight ping, used after OTP verify) ──
+   *
+   * Identity comes from the session, or from the signed X-Admin-Token via
+   * `resolveAdminCrossOriginAuth` — never from a query parameter.
+   *
+   * It used to read `req.query.userId` as a cross-origin fallback with no
+   * authentication middleware at all, which made this an unauthenticated oracle:
+   * anyone could ask "is this user id an admin, is it a super-admin, and is their
+   * OTP window open" for any id, and enumerate the platform's administrators.
+   * Worse, for a super-admin `otpVerified` is true unconditionally, so the write
+   * below primed the in-memory `adminVerifiedMap` — an unauthenticated caller
+   * could hold an administrator's OTP window open indefinitely.
+   *
+   * The cross-origin case is already solved properly by the HMAC bearer token
+   * (admin-token.ts), which is why the query parameter had no job left to do.
+   */
+  app.get("/api/admin/session", resolveAdminCrossOriginAuth, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
       if (!userId) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
       const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
       if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ ok: false, reason: "not_admin" }); return; }
@@ -5172,19 +11207,48 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // 1. DB: adminOtpVerifiedAt within last 8 hours (survives restarts)
       // 2. In-memory map (fast, same process)
       // 3. Session flag (backward compat)
-      const dbVerifiedAt: Date | null = (fullUser as any)?.adminOtpVerifiedAt ?? null;
-      const dbVerified = dbVerifiedAt
-        ? (Date.now() - new Date(dbVerifiedAt).getTime()) < 8 * 60 * 60 * 1000
-        : false;
-      const mapExpiry = adminVerifiedMap.get(userId) ?? 0;
-      const mapVerified = Date.now() < mapExpiry;
-      const sessionVerified = !!(req.session as any).adminOtpVerified;
-      const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;
-      if (otpVerified) {
-        (req.session as any).adminLastActivity = Date.now();
-        if (!mapVerified) adminVerifiedMap.set(userId, Date.now() + 8 * 60 * 60 * 1000);
-      }
-      { res.json({ ok: otpVerified, isSuperAdmin, userId }); return; }
+      /*
+       * One source of truth: the admin session cookie.
+       *
+       * This read four — the DB column, an in-memory map, a session flag, and
+       * `isSuperAdmin` on its own — and OR'd them together, so a super-admin was
+       * reported as two-factor-verified having never completed it, and the console
+       * therefore rendered for them straight off a customer login.
+       */
+      const adminSession = readAdminSessionForRequest(req);
+      const adminClaim = adminSession.claim;
+      const otpVerified = !!adminClaim && adminClaim.userId === userId;
+      /*
+       * The reason travels with the answer.
+       *
+       * Without it the console can only say "sign in again", which is what it said —
+       * repeatedly, to an administrator whose address had rotated — with no way for anyone
+       * to tell an expired session from a terminated binding from a cookie the browser
+       * never stored. This endpoint already refuses to answer anybody who has not proven
+       * they hold an admin account, so naming the reason discloses nothing further.
+       */
+      const reason = otpVerified
+        ? undefined
+        : adminSession.ok && adminClaim
+          ? "wrong_user"
+          : adminSession.ok
+            ? "absent"
+            : adminSession.reason;
+
+      /*
+       * Report the session state. Do not renew it.
+       *
+       * This used to set `adminLastActivity = Date.now()` and re-arm the in-memory
+       * eight-hour OTP entry on every call. The admin console polls this endpoint
+       * to decide whether to show the console — so the 30-minute inactivity
+       * timeout enforced in isAdminMiddleware could never fire. An admin console
+       * left open on an unattended machine stayed authorised indefinitely, and the
+       * timeout appeared to work in code review while being unreachable in practice.
+       *
+       * Activity is now recorded only by isAdminMiddleware, i.e. only when an
+       * admin actually does something. A status poll is not activity.
+       */
+      { res.json({ ok: otpVerified, isSuperAdmin, userId, reason, ipDrift: adminSession.ipDrift === true }); return; }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }
@@ -5214,27 +11278,1830 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         `NIN verified: ${u.ninVerified ? "Yes" : "No"}`,
       ].join(" | ");
 
-      const reply = await askAssistant(message, context, true);
-      res.json({ reply });
+      const result = await AIService.askGeneralAssistant({
+        message,
+        context,
+        isAuthenticated: true,
+      });
+      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
       console.error("[PulseAssist] Error:", e.message);
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat for immediate help." });
+      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please use our live chat for immediate help." });
     }
   });
 
-  // GET /api/ai/status — lets frontend know if PulseAssist is available
-  app.get("/api/ai/status", (_req, res) => {
-    res.json({ available: geminiEnabled, model: geminiEnabled ? "gemini-2.5-flash" : null });
+  /*
+   * GET /api/ai/status — is the assistant actually usable right now?
+   *
+   * Reports observed reachability, not "a credential exists": an earlier version
+   * answered `available: true` whenever an API key was set, so the support screen
+   * kept promising an assistant that was failing every request. `configured`
+   * preserves the environment-level signal for diagnostics.
+   *
+   * Neither the provider name nor the model is returned. This route is
+   * unauthenticated (the pre-login support screen calls it), the customer has no
+   * use for either, and naming the vendor and model version tells an attacker
+   * what to research. Admins get both from /api/admin/diag/ai-health.
+   */
+  app.get("/api/ai/status", async (_req, res) => {
+    const health = await AIService.health();
+    res.json({
+      available: health.reachable,
+      configured: health.configured,
+      degraded: health.configured && !health.reachable,
+      lastFailureAt: health.lastFailureAt,
+    });
   });
+
+  /**
+   * GET /api/admin/diag/ai-health — why the assistant is down.
+   *
+   * The customer-facing status route says only whether the model is reachable.
+   * Diagnosing *why* (expired key, exhausted quota, revoked model access)
+   * otherwise requires server logs, which the operator may not have to hand.
+   */
+  app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json({
+      ...(await AIService.health()),
+      config: AIService.configSummary(),
+      /*
+       * WHICH credential variables the process can actually see.
+       *
+       * `configured: false` alone is undiagnosable — it was the entire symptom of
+       * PulseAssist being dead on the live platform while AWS had, as far as the
+       * operator knew, been "connected". Names and booleans only; no secret value is
+       * read or returned.
+       */
+      credentials: aiConfig.credentialDiagnostics,
+    });
+  });
+
+  /**
+   * GET /api/admin/diag/storage — where identity documents actually go.
+   *
+   * The counterpart to /api/admin/diag/ai-health, and it exists for the same
+   * reason: an operator who has "added the AWS variables" and still sees
+   * documents disappear has nothing to act on. `durable: false` names the
+   * variables that were looked for and which spellings were found, so a
+   * misnamed bucket variable is a one-request diagnosis rather than a day.
+   *
+   * Admin-only because it names the bucket. Presence booleans, never a value.
+   */
+  app.get("/api/admin/diag/storage", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    res.json({
+      provider: StorageService.providerName,
+      durable: StorageService.isDurable,
+      /*
+       * Spelled out rather than left implicit: "local-disk" reads like a working
+       * configuration, and on Railway it is a data-loss bug.
+       */
+      warning: StorageService.isDurable
+        ? null
+        : "Documents are on the container filesystem and will be destroyed on the next deploy or restart.",
+      credentials: storageConfig.credentialDiagnostics,
+    });
+  });
+
+  /**
+   * POST /api/admin/diag/storage/self-test — prove the bucket is usable.
+   *
+   * Configuration diagnostics can only report which variables are present. They
+   * cannot tell a correct key pair from one whose IAM policy omits PutObject, or
+   * a bucket name from one that lives in another region — and every one of those
+   * looks identical from outside until a customer's document is lost. This does a
+   * real put/get/delete against a reserved `_selftest` prefix and reports which
+   * step failed.
+   *
+   * POST because it writes. Super-admin because it is an outbound side effect.
+   */
+  app.post("/api/admin/diag/storage/self-test", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const result = await StorageService.selfTest();
+      res.status(result.ok ? 200 : 503).json(result);
+    } catch (e: any) {
+      res.status(500).json({ ok: false, message: e?.message ?? "Self-test failed to run" });
+    }
+  });
+
+  /**
+   * GET /api/admin/diag/rate-limits — is rate limiting actually in force?
+   *
+   * The same gap the storage and email self-tests close. A limiter that has quietly
+   * stopped limiting is indistinguishable from a working one unless you can see its
+   * counters, which is how the per-process MemoryStore survived: every limiter read
+   * as a correct strict rule, and eight requests against a limit of five returned
+   * `201 201 201 201 429 201 201 201`.
+   *
+   * Two different faults produce that symptom, and only the keys tell them apart:
+   *   • a counter that is not shared between instances — the same key appears with
+   *     a count lower than the number of requests sent;
+   *   • an unstable client key — a new key per request, each with one hit.
+   */
+  app.get("/api/admin/diag/rate-limits", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const snapshot = await rateLimitCounterSnapshot();
+    res.json({
+      ...snapshot,
+      // What THIS request resolved to, so the key derivation is checkable directly.
+      callerSeenAs: {
+        reqIp: req.ip ?? null,
+        forwardedFor: req.headers["x-forwarded-for"] ?? null,
+        trustProxy: req.app?.get?.("trust proxy") ?? null,
+      },
+      note:
+        "A key whose hits are lower than the number of requests you sent means the counter is not shared. " +
+        "A new key per request means the client key is not stable.",
+    });
+  });
+
+  /**
+   * POST /api/admin/diag/email/self-test — prove mail can actually be delivered.
+   *
+   * The same gap the storage self-test closes, for email. Configuration
+   * diagnostics can only report that RESEND_API_KEY is present; they cannot tell
+   * a working key from a revoked one, or a verified sending domain from one whose
+   * DNS records were never finished. Both look identical from outside until a
+   * customer never receives a verification code.
+   *
+   * That is not hypothetical: every signup silently failed while readiness
+   * reported `email: configured`, because Resend was refusing each send with
+   * 403 "the pulsepay.com.ng domain is not verified" and nothing surfaced it.
+   *
+   * Sends one real message and returns the provider's own words on failure, so
+   * that fixing the DNS can be confirmed without registering a throwaway account
+   * to see whether an email arrives.
+   *
+   * Body: `{ "to": "you@example.com" }`, defaulting to EMAIL_FROM's own address.
+   * POST because it has an outbound side effect. Super-admin for the same reason.
+   */
+  app.post("/api/admin/diag/email/self-test", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    const { emailConfig } = await import("../email/config.js");
+    const { sendEmail, activeEmailProviderName } = await import("../email/send.js");
+
+    // EMAIL_FROM is "Name <addr@host>"; the bare address is the safe default
+    // recipient, because it is a mailbox the operator demonstrably controls.
+    const fromRaw = emailConfig.from;
+    const fallback = fromRaw.match(/<([^>]+)>/)?.[1] ?? fromRaw;
+    const to = typeof req.body?.to === "string" && req.body.to.includes("@") ? req.body.to.trim() : fallback;
+
+    const stamp = new Date().toISOString();
+    const result = await sendEmail({
+      to,
+      subject: `PulsePay email self-test — ${stamp}`,
+      html:
+        `<p>This is a PulsePay deliverability self-test.</p>` +
+        `<p>If you are reading it, outbound email works: the provider accepted the ` +
+        `message and it reached a real inbox.</p>` +
+        `<p>Requested at ${stamp}.</p>`,
+    });
+
+    res.status(result.ok ? 200 : 503).json({
+      ok: result.ok,
+      provider: activeEmailProviderName(),
+      from: fromRaw,
+      to,
+      providerMessageId: result.providerMessageId,
+      skipped: result.skipped ?? null,
+      // Verbatim. A summarised provider error is what made this undiagnosable.
+      error: result.error ?? null,
+      message: result.ok
+        ? "The provider accepted the message. Confirm it arrives in the inbox — acceptance is not delivery."
+        : "The provider refused the message. Its exact words are in `error`.",
+    });
+  });
+
+  /**
+   * POST /api/admin/kyc/docs/backfill — copy pre-S3 documents into the bucket.
+   *
+   * The same routine as `dist/migrate_kyc_docs_to_s3.mjs`, over HTTP, because on
+   * Railway there is no convenient shell and the window in which this can still
+   * be run is bounded by how long the old volume survives.
+   *
+   * Defaults to a DRY RUN. `?apply=true` performs it. Super-admin only: it reads
+   * every KYC document and writes to object storage.
+   */
+  app.post("/api/admin/kyc/docs/backfill", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    const apply = req.query.apply === "true" || req.body?.apply === true;
+    try {
+      const { migrateKycDocsToS3 } = await import("../migrate_kyc_docs_to_s3.js");
+      const outcomes = await migrateKycDocsToS3(apply);
+      const count = (status: string) => outcomes.filter((o: any) => o.status === status).length;
+      res.json({
+        applied: apply,
+        total: outcomes.length,
+        migrated: count("migrated"),
+        alreadyMigrated: count("already-migrated"),
+        alreadyInBucket: count("already-in-bucket"),
+        /*
+         * Surfaced as its own field, not folded into a total.
+         *
+         * These are documents the database still references but whose bytes an
+         * earlier redeploy already destroyed. They are unrecoverable, and the
+         * affected customers have to be asked to re-upload — so the operator needs
+         * the list, not a count buried in a summary.
+         */
+        fileMissing: outcomes.filter((o: any) => o.status === "file-missing"),
+        failed: outcomes.filter((o: any) => o.status === "failed"),
+        note: apply
+          ? "Documents copied to the bucket and kyc_doc_path rewritten."
+          : "DRY RUN — nothing was written. Re-send with ?apply=true to perform it.",
+      });
+    } catch (e: any) {
+      res.status(400).json({ message: e?.message ?? "Backfill failed" });
+    }
+  });
+
+  /**
+   * GET /api/admin/diag/provider-errors — the most recent upstream refusals.
+   *
+   * Customers see a deliberately generic sentence when a provider refuses, so
+   * without this the operator cannot distinguish an expired credential from a
+   * rejected BVN from an outage — all three previously surfaced as one 503 that
+   * advised retrying. In-memory and bounded; messages are scrubbed of digit
+   * runs and credentials before they are stored.
+   */
+  app.get("/api/admin/diag/provider-errors", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    const failures = recentProviderFailures();
+    res.json({ count: failures.length, failures });
+  });
+
+  /*
+   * GET /api/admin/diag/webhook-failures — inbound credits that were never applied.
+   *
+   * Every inbound webhook that fails to credit does so silently by design: the
+   * provider was already acknowledged with 200 before the credit ran, so a
+   * failure cannot be reported back to it. Previously the only trace was a
+   * console line, and a "retry" cron that flipped a status column nothing read.
+   * A customer's deposit could therefore go missing with no queryable record.
+   *
+   * Two independent lists, because they fail differently:
+   *
+   *   released   — webhook_logs rows whose mutex was freed after a failed
+   *                attempt. The provider's own retry may still fix these, so a
+   *                recent entry is not yet a problem. One older than the
+   *                provider's retry window is money that needs reconciling.
+   *
+   *   exhausted  — webhook_queue rows past 5 attempts. Nothing further will
+   *                happen to these on its own.
+   *
+   * Also reports indeterminate outbound payments, so the one screen covers both
+   * directions of unreconciled money.
+   */
+  app.get("/api/admin/diag/webhook-failures", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      const released = await db
+        .select({
+          id: webhookLogs.id,
+          provider: webhookLogs.provider,
+          eventRef: webhookLogs.eventRef,
+          reason: webhookLogs.eventType,
+          at: webhookLogs.processedAt,
+        })
+        .from(webhookLogs)
+        .where(and(eq(webhookLogs.status, "failed"), sql`${webhookLogs.eventRef} LIKE 'released:%'`))
+        .orderBy(desc(webhookLogs.processedAt))
+        .limit(100);
+
+      const exhausted = await db
+        .select({
+          id: webhookQueue.id,
+          provider: webhookQueue.provider,
+          attempts: webhookQueue.attempts,
+          lastError: webhookQueue.lastError,
+          payload: webhookQueue.payload,
+          createdAt: webhookQueue.createdAt,
+        })
+        .from(webhookQueue)
+        .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 5`))
+        .orderBy(desc(webhookQueue.createdAt))
+        .limit(100);
+
+      // Outbound counterpart: payments whose provider outcome is unknown and
+      // which are deliberately blocked from being retried. See idempotency.ts.
+      const indeterminatePayments = await countIndeterminateKeys();
+
+      res.json({
+        released: {
+          count: released.length,
+          note: "Mutex freed after a failed credit. A provider retry may still recover these.",
+          items: released.map((r) => ({
+            ...r,
+            // Strip the release prefix so the original provider ref is readable.
+            eventRef: String(r.eventRef).replace(/^released:\d+:/, ""),
+          })),
+        },
+        exhausted: {
+          count: exhausted.length,
+          note: "Past 5 attempts. These will not recover on their own.",
+          items: exhausted,
+        },
+        indeterminatePayments: {
+          count: indeterminatePayments,
+          note: "Outbound payments with an unconfirmed provider outcome, blocked from retry until reconciled.",
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to read webhook failures");
+    }
+  });
+
+  /*
+   * 9PSB identity diagnostics — sandbox only, super-admin only.
+   *
+   * An identity failure passes through two translation layers before a route
+   * sees it (psb-waas throws, then classifyProviderError rewrites), so all that
+   * survives is a response code. Diagnosing "why does verify-otp answer 41"
+   * needs the unedited envelope: which reference the provider echoed, whether it
+   * dispatched an OTP, what its own message said.
+   *
+   * Constrained deliberately:
+   *   - super-admin session only, and only while ALLOW_TEST_MODE=true, so this
+   *     cannot exist as a BVN lookup oracle on a live deployment
+   *   - touches no user row and grants no tier — it cannot verify anybody
+   *   - the submitted BVN/NIN is never logged or stored
+   */
+  /*
+   * ALLOWLISTED: this reads the raw flag on purpose, and is exempt from the
+   * "never guard on ALLOW_TEST_MODE alone" rule enforced by
+   * __tests__/test-mode-gate.test.ts.
+   *
+   * That rule exists for switches that FABRICATE state — a skipped OTP, a fixed
+   * OTP, a wallet credited with no payment. This route fabricates nothing: it is
+   * super-admin only, touches no user row, grants no tier, and forwards a real
+   * BVN to 9PSB to read back the provider's own answer. It is a troubleshooting
+   * tool that is MORE useful in production than in sandbox, because production is
+   * where the confusing provider responses happen.
+   *
+   * If this is ever changed to write to a user row, it must move to
+   * `testModeAllowed` and come off the allowlist.
+   */
+  const psbIdentityDiagGuard = (_req: any, res: any, next: any) => {
+    if (process.env.ALLOW_TEST_MODE !== "true") {
+      res.status(403).json({
+        code: "DIAG_DISABLED",
+        message: "9PSB identity diagnostics are available only while ALLOW_TEST_MODE=true.",
+      });
+      return;
+    }
+    next();
+  };
+
+  app.post(
+    "/api/admin/diag/psb/identity-initiate",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, nin, phoneNo, type, transactionRef } = req.body ?? {};
+      if (!bvn && !nin) { res.status(400).json({ message: "Supply bvn or nin" }); return; }
+      if (!phoneNo) { res.status(400).json({ message: "phoneNo is required" }); return; }
+      const ref = String(transactionRef || `DIAG${Date.now().toString(36)}`);
+      const body: Record<string, unknown> = {
+        transactionRef: ref,
+        phoneNo: String(phoneNo),
+        type: type === "FACIAL" ? "FACIAL" : "OTP",
+      };
+      if (bvn) body.bvn = String(bvn);
+      if (nin) body.nin = String(nin);
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/identity/initiate", body);
+        res.json({
+          sentRef: ref,
+          // Field names only — never the values, which are identity data.
+          sentFields: Object.keys(body),
+          baseUrl: (() => { try { return psbWaas.psbBaseUrlInUse(); } catch (e: any) { return `UNRESOLVED: ${e?.message ?? "PSB_BASE_URL not set"}`; } })(),
+          ...raw,
+        });
+      } catch (e: any) {
+        res.status(502).json({ error: e?.message ?? String(e), sentRef: ref });
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/diag/psb/identity-verify-otp",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { transactionRef, otp } = req.body ?? {};
+      if (!transactionRef || !otp) {
+        res.status(400).json({ message: "transactionRef and otp are required" });
+        return;
+      }
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/identity/verify-otp", {
+          transactionRef: String(transactionRef),
+          otp: String(otp),
+        });
+        res.json({ sentRef: String(transactionRef), ...raw });
+      } catch (e: any) {
+        res.status(502).json({ error: e?.message ?? String(e) });
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/open-wallet-gender-probe
+   *
+   * Send 9PSB an `open_wallet` request with **no gender** and return their unedited
+   * answer.
+   *
+   * ## Why this has to exist
+   *
+   * 9PSB asked us (2026-08-29) to "share the payload and response body" for the gender
+   * rejection, and we could not — because there is no response body. Our own code
+   * refuses first: `provisionPsbWallet` throws `GENDER_REQUIRED` when the verified BVN
+   * record carries no gender, since §3 lists the field as mandatory and guessing a
+   * customer's gender is not acceptable. So the request is never sent, 9PSB never sees
+   * it, and neither of us has the artefact the other is asking for.
+   *
+   * The only way to produce one is to deliberately send a gender-less request. That is
+   * this endpoint, and it answers the question either way:
+   *
+   *   • 9PSB rejects it  → we have the exact response body to forward to them
+   *   • 9PSB ACCEPTS it  → the field is not actually mandatory with a BVN, and we can
+   *                        stop blocking these customers today
+   *
+   * The second outcome is the reason this is worth building rather than waiting. It is
+   * currently our most frequent provisioning failure: a customer completes identity
+   * verification and is left with no account number, over a field they cannot influence.
+   *
+   * ## Why it is safe
+   *
+   * `open_wallet` is a state change at the provider — it opens a real wallet — so this
+   * is constrained hard:
+   *
+   *   - Super-admin session AND `ALLOW_TEST_MODE=true`, so it cannot be reached on a
+   *     live deployment at all.
+   *   - The BVN is supplied by the operator in the request body. It is never read from a
+   *     customer row, so this cannot be pointed at a real customer by accident, and the
+   *     intended input is one of 9PSB's own sandbox test BVNs.
+   *   - The tracking reference is prefixed `GENDERPROBE`, so if a wallet IS created it is
+   *     immediately identifiable to both sides as a diagnostic.
+   *   - Writes nothing to our database. No user row, no virtual_accounts row. A wallet
+   *     created here is a sandbox wallet 9PSB holds and we do not — which is exactly
+   *     what we want, since adopting it would be a real provisioning.
+   *   - The BVN, date of birth, name and address are never logged, and the response is
+   *     scrubbed before it is returned.
+   */
+  app.post(
+    "/api/admin/diag/psb/open-wallet-gender-probe",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, dateOfBirth, lastName, otherNames, phoneNo, email, placeOfBirth, address } =
+        req.body ?? {};
+
+      /*
+       * `gender` is the variable under test, so the caller chooses it explicitly:
+       *
+       *   omitted     — the original question: is the field truly mandatory?
+       *   0           — Male, per §3. The value we suspect is being REJECTED.
+       *   1           — Female, per §3. The value we believe works.
+       *   "M" / "0"   — string forms, in case their validator wants a string.
+       *
+       * Sent verbatim, with no normalisation through `toPsbGender`, because the whole
+       * point is to learn what 9PSB accepts on the wire. Normalising would fold the
+       * variants back into one another and make the experiment impossible.
+       */
+      const rawGender = req.body?.gender;
+      const genderSupplied = rawGender !== undefined && rawGender !== null && rawGender !== "";
+
+      if (!bvn || !/^\d{11}$/.test(String(bvn))) {
+        res.status(400).json({
+          code: "BVN_REQUIRED",
+          message:
+            "Supply an 11-digit BVN — use one of 9PSB's sandbox test BVNs, never a real " +
+            "customer's. This probe deliberately sends an invalid request and may open a " +
+            "sandbox wallet against whatever BVN it is given.",
+        });
+        return;
+      }
+      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
+        res.status(400).json({
+          code: "DOB_REQUIRED",
+          message: "dateOfBirth is required in dd/MM/yyyy form, which is what §3 specifies.",
+        });
+        return;
+      }
+
+      /*
+       * Built here rather than through `psbWaas.openWallet`, because that function's whole
+       * job is to refuse an invalid request — it would reject a gender-less body before it
+       * reached the wire, which is the correct behaviour and the opposite of what this
+       * probe needs. `rawWaasCall` sends exactly what it is given and interprets nothing.
+       */
+      const trackingRef = `GENDERPROBE${Date.now().toString(36).toUpperCase()}`;
+      const body: Record<string, unknown> = {
+        bvn: String(bvn),
+        dateOfBirth: String(dateOfBirth),
+        /*
+         * Present only when the caller asked for it, and then exactly as given — a
+         * JSON number stays a number, a string stays a string.
+         *
+         * The suspected defect is that 9PSB's validator treats the integer `0` as
+         * "absent" (a falsy check), which would reject every MALE customer while
+         * females succeed. `JSON.stringify({gender: 0})` emits `{"gender":0}`, so the
+         * field is genuinely on the wire — which is what makes this a fair test of
+         * their validation rather than of our serialisation.
+         */
+        ...(genderSupplied ? { gender: rawGender } : {}),
+        lastName: String(lastName ?? "PROBE"),
+        otherNames: String(otherNames ?? "DIAGNOSTIC"),
+        phoneNo: String(phoneNo ?? ""),
+        transactionTrackingRef: trackingRef,
+        placeOfBirth: String(placeOfBirth ?? ""),
+        address: String(address ?? ""),
+        email: String(email ?? ""),
+      };
+
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/open_wallet", body);
+
+        /*
+         * Did 9PSB accept a request with no gender? Read from their envelope the same way
+         * `waasRequest` does, so this verdict cannot disagree with how the rest of the
+         * system reads a 9PSB success.
+         */
+        const envelope: any = raw.body ?? {};
+        const status = String(envelope?.status ?? "").toUpperCase();
+        const responseCode = envelope?.responseCode ?? envelope?.data?.responseCode ?? "";
+        const accepted =
+          raw.ok &&
+          (status === "SUCCESS" || responseCode === "00" || responseCode === "0");
+
+        res.json({
+          trackingRef,
+          /*
+           * Field NAMES only, plus the fact that gender was omitted. The values are a
+           * BVN, a date of birth and a name — none of which belongs in a response body an
+           * operator will copy into an email.
+           */
+          sentFields: Object.keys(body),
+          /*
+           * Echoed back with its JSON type, because "we sent 0" and "we sent \"0\"" are
+           * different claims and the distinction is the point of the whole exercise.
+           */
+          genderSent: genderSupplied
+            ? { value: rawGender, jsonType: typeof rawGender, onTheWire: JSON.stringify(rawGender) }
+            : null,
+          httpStatus: raw.httpStatus,
+          providerAccepted: accepted,
+          verdict: accepted
+            ? genderSupplied
+              ? `9PSB ACCEPTED gender=${JSON.stringify(rawGender)}. This value works. ` +
+                "A SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
+              : "9PSB ACCEPTED an open_wallet request with NO gender at all, which " +
+                "contradicts their statement that the field is mandatory. Get it confirmed " +
+                "in writing. A SANDBOX WALLET WAS PROBABLY CREATED."
+            : genderSupplied
+              ? `9PSB REJECTED gender=${JSON.stringify(rawGender)} (JSON ${typeof rawGender}). ` +
+                "If 0 is rejected but 1 is accepted, their validator is treating the integer " +
+                "zero as a missing field — which would reject every MALE customer. Send them " +
+                "the envelope below and both results."
+              : "9PSB REJECTED the request with no gender, consistent with the field being " +
+                "mandatory. Now re-run with gender=1 and gender=0 to find out whether BOTH " +
+                "documented values are actually accepted.",
+          providerResponse: JSON.parse(
+            scrubProviderMessage(JSON.stringify(raw.body ?? null)),
+          ),
+        });
+      } catch (e: any) {
+        // A transport failure, not a provider verdict — say so rather than implying 9PSB
+        // rejected anything.
+        res.status(502).json({
+          trackingRef,
+          error: scrubProviderMessage(String(e?.message ?? e)),
+          verdict:
+            "The request did not reach a verdict — this is a transport or auth failure, " +
+            "not 9PSB's answer about gender.",
+        });
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/performance — the slowest endpoints since this process started.
+   *
+   * ## Why this exists
+   *
+   * Nothing measured HTTP latency, so there was no way to answer "which endpoint is slow?"
+   * except by guessing. That makes a performance effort unfalsifiable: you cannot tell an
+   * optimisation that worked from one that did nothing.
+   *
+   * Ranked by AVERAGE, not total. Total ranks by popularity — the wallet endpoint would
+   * always come first simply because it is called most. Average identifies what is slow
+   * per call, which is what a customer actually experiences. `maxMs` sits alongside it
+   * because an endpoint that is usually fast and occasionally terrible is a different
+   * problem from one that is uniformly slow, and an average hides that entirely.
+   *
+   * In-process and reset by every deploy, deliberately. This is a "what is slow right
+   * now" tool, not a metrics store; persisting it would mean a table, a write on every
+   * request, and a retention policy — all to answer a question this answers for free.
+   *
+   * Admin-only. It exposes no customer data: route PATTERNS only, never a populated URL,
+   * which in this product can contain an account number or a user id.
+   */
+  app.get(
+    "/api/admin/diag/performance",
+    isAuthenticated,
+    isAdminMiddleware,
+    (_req, res) => {
+      const totals = timingTotals();
+      res.json({
+        ...totals,
+        slowThresholdMs: Number(process.env.SLOW_REQUEST_LOG_MS ?? 1000),
+        note:
+          "Averages since this process started; a deploy resets them. Ranked by average " +
+          "duration, so the top entries are slow PER CALL rather than merely popular.",
+        slowest: timingReport(30),
+      });
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/psb/open-wallet-payload/:userId
+   *
+   * The `open_wallet` request we WOULD send for a real, existing customer —
+   * reconstructed from their stored record, and NOT sent anywhere.
+   *
+   * ## Why this and not the probe
+   *
+   * 9PSB asked to see the payload we pass. The probe next door sends a synthetic request
+   * with values an operator typed in, which answers "what does 9PSB accept" but not "what
+   * did you actually send for this customer". This answers the second question, with the
+   * customer's real `transactionTrackingRef` — the value 9PSB can look up in their own
+   * logs, which is what makes the answer checkable on their side rather than a claim on
+   * ours.
+   *
+   * It is also the only safe way to inspect an ALREADY-PROVISIONED customer. 9PSB key
+   * wallets on the BVN and answer "A Wallet Already Exists For This User" when one is
+   * open, so replaying `open_wallet` for a verified customer would return a duplicate
+   * error and tell us nothing about gender validation. This makes no provider call at
+   * all: it reads what is stored, applies the same conversions the real path applies, and
+   * shows the result.
+   *
+   * ## The most useful thing it reports
+   *
+   * Whether `toPsbGender` can resolve this customer's gender at all. That single fact
+   * separates the two failure modes that have been conflated throughout this
+   * investigation:
+   *
+   *   • cannot resolve → OUR code refuses and never calls 9PSB. The customer's stored
+   *                      record has no usable gender. 9PSB have never seen a request.
+   *   • resolves to 0/1 → we DO call, with that value, and any rejection is 9PSB's
+   *                      validation. If 0 is refused and 1 is accepted, their check is
+   *                      treating the integer zero as a missing field.
+   *
+   * ## Privacy
+   *
+   * The payload carries a BVN, a date of birth, an address and a phone number. Values are
+   * MASKED unless an administrator is looking at their own account — which is both the
+   * intended use here and the one case where there is no third party to protect. Formats
+   * are preserved through the mask so 9PSB can still verify the shape.
+   */
+  app.get(
+    "/api/admin/diag/psb/open-wallet-payload/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * Unmasked only for one's own record. An administrator inspecting another
+         * customer gets shapes, which is enough to answer 9PSB's question — they hold the
+         * values already, and what is in dispute is the format and the gender code.
+         */
+        const isSelf = req.user?.id === userId;
+
+        /** Preserve the shape, hide the content. */
+        const mask = (v: string | null | undefined, kind: "digits" | "date" | "text"): string => {
+          const s = String(v ?? "");
+          if (!s) return "";
+          if (isSelf) return s;
+          if (kind === "digits") return s.slice(0, 2) + "X".repeat(Math.max(0, s.length - 2));
+          // Year retained: it is the part that proves the dd/MM/yyyy ordering is right.
+          if (kind === "date") return s.replace(/^\d{2}\/\d{2}\//, "XX/XX/");
+          return `<${s.length} chars>`;
+        };
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+
+        /*
+         * The same conversions the real path applies, called the same way, so this cannot
+         * report a format the live code would not actually produce. Both throw rather than
+         * guess, and the throw is the interesting result — so each is captured rather than
+         * allowed to fail the request.
+         */
+        let dateOfBirth: string | null = null;
+        let dateOfBirthError: string | null = null;
+        try {
+          dateOfBirth = toPsbDateOfBirth(String((user as any).dateOfBirth ?? ""));
+        } catch (e: any) {
+          dateOfBirthError = String(e?.message ?? e);
+        }
+
+        let gender: number | null = null;
+        let genderError: string | null = null;
+        try {
+          gender = toPsbGender((user as any).gender);
+        } catch (e: any) {
+          genderError = String(e?.message ?? e);
+        }
+
+        // Identical to provisionPsbWallet: PP + the user id, stripped and uppercased.
+        const provisionRef = `PP${userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()}`;
+        const surname = (user as any).lastName || "";
+        const first = (user as any).firstName || "";
+        const middle = (user as any).middleName || "";
+
+        const existing = await storage.getVirtualAccount(userId);
+
+        res.json({
+          userId,
+          masked: !isSelf,
+          /*
+           * Would we even reach 9PSB for this customer? The question the whole gender
+           * investigation turns on.
+           */
+          wouldSendToProvider: Boolean(storedBvn) && gender !== null && dateOfBirth !== null,
+          blockedBy: [
+            storedBvn ? null : "no stored BVN",
+            genderError ? `gender: ${genderError}` : null,
+            dateOfBirthError ? `dateOfBirth: ${dateOfBirthError}` : null,
+          ].filter(Boolean),
+          /** What our code resolved the stored gender to, and from what. */
+          genderResolution: {
+            storedValue: (user as any).gender ?? null,
+            sentValue: gender,
+            jsonType: gender === null ? null : typeof gender,
+            onTheWire: gender === null ? null : JSON.stringify(gender),
+            note:
+              gender === null
+                ? "Our code cannot map this customer's stored gender, so open_wallet is " +
+                  "NEVER called for them. 9PSB have not seen a request — the rejection is ours."
+                : gender === 0
+                  ? "Sent as the JSON integer 0 (male), per §3. This is the value we suspect " +
+                    "9PSB's validation treats as a missing field."
+                  : "Sent as the JSON integer 1 (female), per §3.",
+          },
+          /** The request body, in the field order the client builds it. */
+          payload: {
+            bvn: mask(storedBvn, "digits"),
+            dateOfBirth: dateOfBirthError ? `<INVALID: ${dateOfBirthError}>` : mask(dateOfBirth, "date"),
+            gender,
+            lastName: mask(surname, "text"),
+            otherNames: mask([first, middle].filter(Boolean).join(" "), "text"),
+            phoneNo: mask((user as any).phone ?? (user as any).phoneNumber ?? "", "digits"),
+            // Not masked, and deliberately so: it identifies the attempt in 9PSB's logs
+            // and contains no personal data — it is derived from an opaque internal id.
+            transactionTrackingRef: provisionRef,
+            placeOfBirth: mask((user as any).placeOfBirth ?? "", "text"),
+            address: mask((user as any).address ?? "", "text"),
+            email: mask((user as any).email ?? "", "text"),
+          },
+          /** Context 9PSB will ask for. */
+          currentState: {
+            kycTier: (user as any).kycTier ?? 0,
+            hasVirtualAccount: Boolean(existing?.accountNumber),
+            accountNumber: existing?.accountNumber ?? null,
+            lastProvisioningError: (user as any).walletProvisioningError ?? null,
+          },
+          /*
+           * Stated because it is the trap in using a verified account for a gender test.
+           * 9PSB key wallets on the BVN, so replaying open_wallet here returns
+           * "A Wallet Already Exists For This User" and reveals nothing about gender.
+           */
+          note: existing?.accountNumber
+            ? "This customer ALREADY has a wallet. 9PSB key on the BVN, so re-sending " +
+              "open_wallet for them would return a duplicate-wallet error, not a gender " +
+              "verdict. Use the gender probe with an unused sandbox BVN to test values."
+            : "This customer has no wallet yet.",
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to reconstruct the open_wallet payload.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/webhook-credential
+   *
+   * Generate the Basic auth credential 9PSB asked for, and report the exact URL to give
+   * them.
+   *
+   * ## Why the app generates this rather than a person
+   *
+   * 9PSB require a webhook URL, a Basic auth username and a "strong, not in plain text"
+   * password, sent privately. The password has to be created somewhere, and every
+   * convenient option is a bad one: typing one by hand produces something guessable,
+   * pasting it through a chat or an AI session puts it in a transcript that outlives it,
+   * and a random website generator means trusting an unknown third party with a
+   * credential that authenticates money notifications.
+   *
+   * So it is generated here, with `crypto.randomBytes`, shown once, and never stored or
+   * logged. This endpoint reads no secret — it only produces one — which is why it is
+   * safe in a way that an endpoint revealing the CURRENT credential would not be.
+   *
+   * ## What it deliberately does not do
+   *
+   * It does not save the value anywhere. The operator copies it into
+   * `PSB_WEBHOOK_PASSWORD` on the api-server service and sends the same value to 9PSB;
+   * until both of those happen the credential does not exist as far as the system is
+   * concerned. Persisting it here would mean holding a secret in the database that also
+   * has to be in the environment — two copies, one of which nobody would remember to
+   * rotate.
+   */
+  app.post(
+    "/api/admin/diag/psb/webhook-credential",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        /*
+         * Base64url over 24 random bytes: 32 characters, ~192 bits, and alphanumeric plus
+         * `-_` only.
+         *
+         * Punctuation is avoided on purpose. The credential travels as
+         * `Authorization: Basic base64(user:pass)`, and a colon in the password would
+         * corrupt the split on any server that parses it naively — including, possibly,
+         * theirs. There is no security cost: 192 bits of entropy is far beyond what any
+         * character-class requirement is trying to buy.
+         */
+        const password = randomBytes(24).toString("base64url");
+
+        /*
+         * The URL is derived from the request this admin is currently making, not from a
+         * configured value, because the thing we want to hand 9PSB is the host that
+         * demonstrably works — the one the operator just reached the admin panel on.
+         * A hardcoded or env-derived host is exactly how a webhook gets registered
+         * against a domain that no longer serves traffic.
+         */
+        const host = String(req.get("x-forwarded-host") || req.get("host") || "").trim();
+        const proto = String(req.get("x-forwarded-proto") || req.protocol || "https")
+          .split(",")[0]
+          .trim();
+        const base = host ? `${proto}://${host}` : "https://<your-api-host>";
+
+        res.json({
+          username: "pulsepay-psb-webhook",
+          password,
+          webhookUrl: `${base}/api/webhooks/psb`,
+          eventUrls: {
+            inboundCredit: `${base}/api/webhooks/psb?event=transfer`,
+            accountUpgrade: `${base}/api/webhooks/psb?event=account-upgrade`,
+            reversal: `${base}/api/webhooks/psb?event=reversal`,
+          },
+          reachabilityProbe: `${base}/api/webhooks/psb/ping`,
+          /*
+           * Whether the endpoint is live RIGHT NOW. Reports only presence, never the
+           * configured values — an endpoint that echoed the current credential back to a
+           * browser would be a far worse idea than one that generates a new one.
+           */
+          currentlyConfigured: {
+            username: Boolean(process.env.PSB_WEBHOOK_USERNAME),
+            password: Boolean(process.env.PSB_WEBHOOK_PASSWORD),
+          },
+          nextSteps: [
+            "Copy the password now — it is not stored anywhere and will not be shown again.",
+            "Set PSB_WEBHOOK_USERNAME and PSB_WEBHOOK_PASSWORD on the api-server service, " +
+              "then redeploy. They are read at startup, so a running container will not pick " +
+              "them up.",
+            "Send the URL and username to 9PSB (JanetKalu), and the password by a separate " +
+              "channel — not the shared integration thread.",
+            "Ask 9PSB for the source IP addresses their callbacks come from. Our endpoint is " +
+              "IP-restricted ahead of Basic auth, so without them the callbacks would be " +
+              "rejected before the credential is checked.",
+            "Until the endpoint is configured it rejects every webhook, which is the safe " +
+              "direction — no callback is ever accepted unauthenticated.",
+          ],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to generate a webhook credential.");
+      }
+    },
+  );
+
+  /*
+   * 9PSB VAS read-only diagnostics (admin only).
+   *
+   * The bills chain — categories, billers, input fields, validate — is exercised
+   * only in the middle of a customer payment, so there was no way to check that
+   * the provider integration works without spending money. That left the whole
+   * bills path unverified against the live provider.
+   *
+   * These four are read-only: they resolve billers and validate a customer
+   * identifier, and none of them can vend or debit anything. The VAS doc's own
+   * sandbox identifiers (electricity 12345678910, betting 34382, cable
+   * 7032691481) make the chain testable end to end short of payment. Validation
+   * is also genuinely useful in production support, where "is this meter number
+   * real" is asked constantly.
+   */
+  app.get("/api/admin/diag/psb/vas/categories", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    try {
+      res.json({ categories: await psbVas.getCategories() });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.get("/api/admin/diag/psb/vas/billers/:categoryId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      res.json({ billers: await psbVas.getCategoryBillers(String(req.params.categoryId)) });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.get("/api/admin/diag/psb/vas/fields/:billerId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+    try {
+      res.json({ fields: await psbVas.getBillerFields(String(req.params.billerId)) });
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  app.post("/api/admin/diag/psb/vas/validate", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const { billerId, customerId, itemId, amount } = req.body ?? {};
+    if (!billerId || !customerId) {
+      res.status(400).json({ message: "billerId and customerId are required" });
+      return;
+    }
+    try {
+      const result = await psbVas.validateBillerInputs({
+        billerId: String(billerId),
+        customerId: String(customerId),
+        ...(itemId ? { itemId: String(itemId) } : {}),
+        ...(amount !== undefined ? { amount: Number(amount) } : {}),
+      });
+      res.json(result);
+    } catch (e: any) {
+      res.status(502).json({ error: e?.message ?? String(e) });
+    }
+  });
+
+  /** Which 9PSB identity configuration is live, without exposing any secret. */
+  app.get("/api/admin/diag/psb/config", isAuthenticated, isSuperAdminMiddleware, (_req, res) => {
+    const fingerprint = (v: string | undefined) =>
+      v ? { set: true, length: v.length, last4: v.slice(-4) } : { set: false };
+    res.json({
+      baseUrl: (() => { try { return psbWaas.psbBaseUrlInUse(); } catch (e: any) { return `UNRESOLVED: ${e?.message ?? "PSB_BASE_URL not set"}`; } })(),
+      waasEnabled: psbWaas.psbWaasEnabled,
+      username: fingerprint(process.env.PSB_WAAS_USERNAME),
+      clientId: fingerprint(process.env.PSB_WAAS_CLIENT_ID),
+      passwordSet: !!process.env.PSB_WAAS_PASSWORD,
+      clientSecretSet: !!process.env.PSB_WAAS_CLIENT_SECRET,
+      vasBaseUrl: process.env.PSB_VAS_BASE_URL ?? "(falls back to PSB_BASE_URL)",
+      // Whether test mode is ACTIVE, not merely requested. Reporting the raw flag
+      // told an operator on production that test mode was on when the environment
+      // gate refuses it, which is the opposite of what a diagnostic is for.
+      allowTestMode: testModeAllowed,
+      allowTestModeRequestedButRefused: testModeRequestedButRefused,
+      /*
+       * Whether the sandbox self-approval field is active. Reported as the EFFECTIVE
+       * value, not the raw variable: in production the code refuses it, and a
+       * diagnostic that said "on" while the sender omits the field is worse than no
+       * diagnostic. Same reasoning as allowTestMode directly above.
+       */
+      upgradeApprovalStatusActive: upgradeApprovalStatusConfigured(),
+    });
+  });
+
+  /*
+   * POST /api/admin/diag/psb/simulate-upgrade-webhook
+   *
+   * Replay one of 9PSB's documented upgrade webhooks against our own endpoint.
+   * Non-production only. See ../psbWebhookSimulator.ts for the reasoning.
+   *
+   * 9PSB's instruction was literal — "Please simulate this on your end" — because their
+   * sandbox never approves an upgrade. Without this, the Completed and Declined branches
+   * of the Tier 2 flow have never run against a real delivery, and those branches grant
+   * a tier, raise a balance cap, unlock a virtual card and re-rate compliance risk.
+   * Their first execution should not be against a live customer at go-live.
+   *
+   * Body: { event: "upgrade_completed" | "upgrade_declined", accountNumber, tier?, reason? }
+   *
+   * No money events. A tool that fabricates an inbound credit creates naira from
+   * nothing, and the only thing between a non-production build of that and a production
+   * one is an environment variable.
+   */
+  app.post(
+    "/api/admin/diag/psb/simulate-upgrade-webhook",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const event = String(req.body?.event ?? "");
+        if (event !== "upgrade_completed" && event !== "upgrade_declined") {
+          res.status(400).json({
+            code: "UNSUPPORTED_EVENT",
+            message:
+              'event must be "upgrade_completed" or "upgrade_declined". Credit and reversal ' +
+              "events are deliberately not simulatable — fabricating an inbound credit " +
+              "would create money from nothing.",
+          });
+          return;
+        }
+
+        const tier = req.body?.tier === 3 ? 3 : 2;
+
+        /*
+         * Audited BEFORE the delivery, not after.
+         *
+         * This writes a row into the webhook receipt log that looks like a genuine 9PSB
+         * delivery. The audit entry is the only thing that distinguishes "we replayed
+         * this" from "the provider sent this", so it must exist even if the simulated
+         * delivery then fails or times out.
+         */
+        await auditLog(req, "ADMIN_PSB_WEBHOOK_SIMULATED", "user", req.body?.accountNumber ?? null, {
+          event,
+          tier: event === "upgrade_completed" ? tier : undefined,
+          accountNumber: req.body?.accountNumber,
+        });
+
+        const result = await simulatePsbUpgradeWebhook({
+          event,
+          accountNumber: String(req.body?.accountNumber ?? ""),
+          tier,
+          reason: req.body?.reason,
+        });
+
+        res.json({
+          ...result,
+          note:
+            "Delivered to this server's own /api/webhooks/psb over the loopback with real " +
+            "Basic Auth, so authentication, the receipt log, the idempotency mutex and the " +
+            "confirm() step all ran. Only the caller differs from a genuine 9PSB delivery. " +
+            "Check the customer's tier, and GET /api/admin/diag/psb/upgrade-status/:userId " +
+            "to see what 9PSB themselves now report.",
+        });
+      } catch (e: any) {
+        if (e instanceof SimulationRefused) {
+          // A refusal is not a failure of the simulation — it is the guard working, and
+          // it must not be reported as a 500 that invites a retry.
+          res.status(403).json({ code: "SIMULATION_REFUSED", message: e.message });
+          return;
+        }
+        internalError(res, e, "Failed to simulate the upgrade webhook");
+      }
+    },
+  );
+
+  /*
+   * GET /api/admin/diag/psb/upgrade-status/:userId
+   *
+   * Ask 9PSB, right now, what became of a customer's Tier 2 upgrade — and show the
+   * raw answer.
+   *
+   * ## Why this exists
+   *
+   * "I am stuck on Tier 2" and "9PSB has not approved my upgrade" look identical from
+   * every screen PulsePay has. Before this, establishing which one you were looking at
+   * meant reading server logs, and the scheduled reconciler only speaks up when the
+   * answer is terminal or the review is a fortnight old.
+   *
+   * This returns the provider's own envelope verbatim alongside our classification of
+   * it, so three questions are answerable in one request: does 9PSB have this upgrade
+   * at all, what do they say its status is, and does OUR classifier agree. A
+   * disagreement between the last two is the bug that once granted Tier 2 on an
+   * unreviewed upgrade, so both are shown rather than just the verdict.
+   *
+   * READ-ONLY on purpose. It changes no KYC state even when 9PSB reports an approval:
+   * the reconciler applies terminal outcomes within fifteen minutes through the same
+   * code path the webhook uses, and a diagnostic that also promotes customers is a
+   * second promotion path to keep correct. Use the KYC Tier Override to act.
+   *
+   * Super-admin, because the response contains a raw provider envelope.
+   */
+  app.get(
+    "/api/admin/diag/psb/upgrade-status/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+
+        const [user] = await db
+          .select({
+            id: users.id,
+            kycTier: users.kycTier,
+            identityStatus: users.identityStatus,
+            ninVerified: users.ninVerified,
+            kycRejectionReason: users.kycRejectionReason,
+            updatedAt: users.updatedAt,
+          })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!user) {
+          res.status(404).json({ message: "User not found" });
+          return;
+        }
+
+        const [va] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, userId));
+
+        const ours = {
+          kycTier: user.kycTier,
+          identityStatus: user.identityStatus,
+          ninVerified: user.ninVerified,
+          kycRejectionReason: user.kycRejectionReason,
+          pendingSince: user.identityStatus === "PENDING" ? user.updatedAt : null,
+          accountNumber: va?.accountNumber ?? null,
+        };
+
+        if (!va?.accountNumber) {
+          // `upgrade_status` is keyed on the account number, so there is nothing to ask.
+          res.json({
+            ours,
+            provider: null,
+            verdict: "NO_VIRTUAL_ACCOUNT",
+            explanation:
+              "This customer has no virtual account, so 9PSB cannot be asked about an " +
+              "upgrade. The scheduled reconciler skips them for the same reason.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            ours,
+            provider: null,
+            verdict: "PROVIDER_NOT_CONFIGURED",
+            explanation:
+              "9PSB WaaS credentials are not configured in this environment, so no " +
+              "status enquiry can be made.",
+          });
+          return;
+        }
+
+        const raw = await psbWaas.upgradeStatus(va.accountNumber);
+
+        /*
+         * Read through the SAME extractor the reconciler uses, so this diagnostic
+         * cannot quietly disagree with the job it exists to explain — including on the
+         * `data.message` over `data.status` precedence that once caused a false
+         * approval.
+         */
+        const reported = extractUpgradeStatus(raw);
+        const outcome = classifyUpgradeStatus(reported);
+
+        res.json({
+          ours,
+          provider: {
+            // Verbatim, because this is the artefact to forward to 9PSB when their
+            // answer and their documentation disagree.
+            raw,
+            statusFieldRead: reported ?? null,
+            // Shown so the trap is visible rather than folded away: data.status reads
+            // "Successful" while an upgrade is still pending, and is deliberately
+            // never consulted.
+            dataStatusIgnored: (raw as any)?.data?.status ?? null,
+          },
+          verdict: outcome,
+          explanation: {
+            approved:
+              "9PSB reports this upgrade as APPROVED. The reconciler will apply it " +
+              "within 15 minutes, granting the tier through the same path the webhook " +
+              "uses. No action needed.",
+            declined:
+              "9PSB reports this upgrade as DECLINED. The reconciler will record that " +
+              "and clear the review, after which the customer can correct and resubmit.",
+            pending:
+              "9PSB still has this upgrade under review. Nothing on our side is stuck — " +
+              "we are waiting on them. In the sandbox this can remain Pending " +
+              "indefinitely; to unblock a customer now, use the KYC Tier Override.",
+            unrecognised:
+              "9PSB returned a status we do not recognise. If this is how they now " +
+              "spell an approval, every upgraded customer is stuck on Tier 1 — add it " +
+              "to classifyUpgradeStatus in webhooks/handleInboundWebhook.ts.",
+          }[outcome],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to query the upgrade status");
+      }
+    },
+  );
 
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
       const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const reply = await askAssistant(message, undefined, false);
-      res.json({ reply });
+      const result = await AIService.askGeneralAssistant({ message, isAuthenticated: false });
+      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
     } catch (e: any) {
-      res.status(500).json({ reply: "PulseAssist is temporarily unavailable. Please use our live chat or WhatsApp support." });
+      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please email support@pulsepay.com.ng and our team will pick it up." });
+    }
+  });
+
+  // ── Fin — financial intelligence chat ────────────────────────────────────
+  const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });
+
+  /**
+   * GET /api/ai/fin/conversation — the customer's saved thread.
+   *
+   * Fin conversations used to live in React state and nowhere else: leaving the
+   * screen, refreshing, or opening the app on another device wiped them. This
+   * restores the thread the customer left.
+   */
+  app.get("/api/ai/fin/conversation", isAuthenticated, async (req: any, res) => {
+    try {
+      const conversation = await loadActiveConversation(getUserId(req));
+      res.json(
+        conversation ?? { id: null, title: null, turns: [] },
+      );
+    } catch (e: any) {
+      console.error("[Fin] Could not load the conversation:", e?.message);
+      // An empty thread is the safe answer: the customer can still ask something,
+      // and a 500 would make Fin look broken when only the history is unavailable.
+      res.json({ id: null, title: null, turns: [], unavailable: true });
+    }
+  });
+
+  /**
+   * GET /api/ai/fin/conversations — the customer's conversation history.
+   *
+   * Ownership is enforced in the query, not checked after the fact. A list endpoint
+   * that fetches broadly and filters in application code is one careless refactor
+   * away from leaking, and this is somebody's financial conversation history.
+   */
+  app.get("/api/ai/fin/conversations", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json({ conversations: await listConversations(getUserId(req)) });
+    } catch (e: any) {
+      console.error("[Fin] Could not list conversations:", e?.message);
+      res.json({ conversations: [], unavailable: true });
+    }
+  });
+
+  /**
+   * GET /api/ai/fin/conversation/:id — one earlier conversation.
+   *
+   * 404 when the id belongs to another customer, deliberately not 403: confirming
+   * that a conversation exists but is not yours hands over information the caller
+   * did not have.
+   */
+  app.get("/api/ai/fin/conversation/:id", isAuthenticated, async (req: any, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "Invalid conversation id" });
+      return;
+    }
+    try {
+      const conversation = await loadConversationById(getUserId(req), id);
+      if (!conversation) {
+        res.status(404).json({ message: "Conversation not found" });
+        return;
+      }
+      res.json(conversation);
+    } catch (e: any) {
+      internalError(res, e, "Could not load that conversation");
+    }
+  });
+
+  /**
+   * POST /api/ai/fin/conversation/:id/open — resume an earlier conversation.
+   *
+   * Makes it the active thread so the next message continues it, rather than
+   * copying it into a new one. Same 404-not-403 reasoning as above.
+   */
+  app.post("/api/ai/fin/conversation/:id/open", isAuthenticated, async (req: any, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "Invalid conversation id" });
+      return;
+    }
+    try {
+      const userId = getUserId(req);
+      const reopened = await reopenConversation(userId, id);
+      if (!reopened) {
+        res.status(404).json({ message: "Conversation not found" });
+        return;
+      }
+      res.json(await loadConversationById(userId, id));
+    } catch (e: any) {
+      internalError(res, e, "Could not open that conversation");
+    }
+  });
+
+  /**
+   * POST /api/ai/fin/conversation/new — start a fresh thread.
+   *
+   * Closes the current one rather than deleting it. A customer who escalates
+   * tomorrow may need what they said today, and "I have moved on from this thread"
+   * is not the same instruction as "destroy this".
+   */
+  app.post("/api/ai/fin/conversation/new", isAuthenticated, async (req: any, res) => {
+    try {
+      await startNewConversation(getUserId(req));
+      res.json({ success: true, turns: [] });
+    } catch (e: any) {
+      internalError(res, e, "Could not start a new conversation");
+    }
+  });
+
+  app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
+    try {
+      const { message, history } = req.body;
+      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
+
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ reply: "Wallet not found." }); return; }
+
+      /*
+       * The window has to cover the questions the product actually asks.
+       *
+       * This was 30 days, which made "am I spending more than last month?" —
+       * offered as a suggested prompt in the UI — unanswerable, because a full
+       * previous calendar month is never inside a rolling 30-day window. Anchored
+       * to the start of the PREVIOUS Lagos month instead, so both this month and
+       * last month are always complete, and widened to 400 rows to match.
+       *
+       * Scoped via the same walletStatementScope() predicate
+       * storage.getTransactions() uses — a raw `from = w OR to = w` filter
+       * double-counts internal transfers, since both legs of the double-entry
+       * carry both wallet ids.
+       */
+      const now = new Date();
+      const windowStart = startOfPreviousLagosMonth(now);
+      const recentTxs = await db
+        .select()
+        .from(transactions)
+        .where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, windowStart)))
+        .orderBy(desc(transactions.createdAt))
+        .limit(400);
+
+      /*
+       * The route's job is to decide WHICH of the customer's records Fin may see.
+       * Everything after that — prompt, provider, model, redaction, degradation —
+       * belongs to the AI layer, so switching provider never touches this file.
+       */
+      const context = buildFinancialContext({
+        balance: wallet.balance,
+        currency: "NGN",
+        periodLabel: `${lagosMonthName(windowStart)} to date`,
+        transactions: recentTxs,
+        // More rows listed individually now that the window is wider: the model
+        // needs enough detail to explain a category, not just total it.
+        recentLimit: 40,
+        now,
+      });
+
+      /*
+       * History comes from the SERVER's record of the conversation, not the client.
+       *
+       * The thread used to live only in React state, so it vanished on refresh and
+       * was never sent back — Fin answered every question with no memory of the one
+       * before it. Reading it here also means a client cannot fabricate a history to
+       * steer the answer, and the same thread is available on another device.
+       */
+      const conversationId = await getOrCreateActiveConversation(userId);
+      const existing = await loadActiveConversation(userId);
+      const priorTurns = existing ? historyForModel(existing.turns) : [];
+
+      await appendTurn(userId, conversationId, { role: "user", text: String(message).slice(0, 4000) });
+      await titleIfUnset(userId, conversationId, String(message));
+
+      const result = await AIService.analyzeFinancialData({
+        message: String(message),
+        context,
+        history: priorTurns,
+      });
+
+      await appendTurn(userId, conversationId, {
+        role: "assistant",
+        text: result.reply,
+        degraded: result.degraded,
+      });
+
+      /*
+       * No escalation, and nothing filed on the customer's behalf.
+       *
+       * This block used to read an `[ESCALATE]` flag off the reply, open a support
+       * ticket, and link the conversation to it. It was removed on the product owner's
+       * instruction: Fin is a tool for understanding your own money, and a customer who
+       * asks a question should get an answer rather than a case number and an
+       * acknowledgement email they did not ask for. Support has its own front door, and
+       * the customer decides when to use it.
+       *
+       * The prompt now tells Fin to say plainly when a matter needs a person to look at
+       * the account, and where in the app to raise it — without claiming anything has
+       * been opened.
+       */
+
+      /*
+       * `provider` and `model` are deliberately not returned. The customer has no
+       * use for them and they would tell an attacker which vendor and model
+       * version to research. Admins get them from /api/admin/diag/ai-health.
+       */
+      res.json({
+        reply: result.reply,
+        ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
+      });
+    } catch (e: any) {
+      /*
+       * Reaching here means PulsePay failed before the AI layer was asked —
+       * a database read, most likely. AIService.analyzeFinancialData does not
+       * throw: a model failure comes back as a degraded reply carrying the
+       * customer's real figures, so it never lands in this branch.
+       */
+      console.error("[Fin] money-chat failed before analysis:", e?.message ?? e);
+      res.status(503).json({
+        reply: "Fin can't reach your account data right now. Please try again shortly.",
+        degraded: true,
+        reason: "DATA_UNAVAILABLE",
+      });
+    }
+  });
+
+  // ── Money Intelligence APIs ───────────────────────────────────────────────
+
+  app.get("/api/money/summary", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const period = String(req.query.period || "this-month");
+      const now = new Date();
+      let start: Date;
+      let periodLabel: string;
+      let prevStart: Date;
+      let prevEnd: Date;
+
+      switch (period) {
+        case "last-month": {
+          start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          const end = new Date(now.getFullYear(), now.getMonth(), 1);
+          periodLabel = start.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+          prevEnd = start;
+          break;
+        }
+        case "3-months":
+          start = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+          periodLabel = "Last 3 months";
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+          prevEnd = start;
+          break;
+        case "6-months":
+          start = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+          periodLabel = "Last 6 months";
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+          prevEnd = start;
+          break;
+        case "all":
+          start = new Date(2020, 0, 1);
+          periodLabel = "All time";
+          prevStart = new Date(2020, 0, 1);
+          prevEnd = new Date(2020, 0, 1);
+          break;
+        default: // this-month
+          start = new Date(now.getFullYear(), now.getMonth(), 1);
+          periodLabel = now.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
+          prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          prevEnd = start;
+          break;
+      }
+
+      /*
+       * ── Both range scans, in parallel, projecting only what is read ──────────
+       *
+       * Three wastes were stacked here. The arithmetic below is left byte-for-byte
+       * identical, deliberately, because it produces figures a customer reads.
+       *
+       * 1. `select()` fetched ALL FIFTEEN columns of every transaction in the period —
+       *    references, balance snapshots, notes, admin ids — when the loops read exactly
+       *    five. For `period=all` that is the entire ledger, twice.
+       *
+       * 2. `orderBy(desc(createdAt))` sorted the whole result set for a loop that sums
+       *    it. Order cannot affect a total, so the sort was pure cost.
+       *
+       * 3. The two queries ran SEQUENTIALLY and are completely independent — one covers
+       *    the period, the other the period before it. On a 3G client that was a second
+       *    round trip of latency for nothing.
+       *
+       * What is NOT changed: the credit/internal/status classification stays in
+       * JavaScript. Expressing those three predicates as SQL aggregates would be faster
+       * again, and would risk silently altering a customer's spending figures if any of
+       * them were transcribed even slightly differently. Not a trade worth making for a
+       * screen that is already fast once the scan is indexed and the payload is five
+       * columns.
+       */
+      const summaryColumns = {
+        status: transactions.status,
+        direction: transactions.direction,
+        type: transactions.type,
+        amount: transactions.amount,
+        createdAt: transactions.createdAt,
+      };
+      /** The five columns the summary loops read. Named so the empty case can be typed. */
+      type SummaryRow = {
+        status: string;
+        direction: string | null;
+        type: string;
+        amount: string;
+        createdAt: Date | null;
+      };
+
+      const [allTxs, prevTxs] = await Promise.all([
+        db.select(summaryColumns).from(transactions).where(
+          and(
+            storage.walletStatementScope(wallet.id),
+            gte(transactions.createdAt, start)
+          )
+        ),
+        /*
+         * "all" has no meaningful previous period — prevStart and prevEnd are both the
+         * 2020 floor — so the query is skipped rather than run to return nothing.
+         */
+        period !== "all"
+          ? db.select(summaryColumns).from(transactions).where(
+              and(
+                storage.walletStatementScope(wallet.id),
+                gte(transactions.createdAt, prevStart),
+                lte(transactions.createdAt, prevEnd)
+              )
+            )
+          : Promise.resolve<SummaryRow[]>([]),
+      ]);
+
+      // Compute totals
+      let moneyIn = 0;
+      let moneyOut = 0;
+      const categoryMap: Record<string, { total: number; count: number }> = {};
+
+      for (const tx of allTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+
+        if (isCredit) {
+          moneyIn += amount;
+        } else {
+          moneyOut += amount;
+          const cat = tx.type || "other";
+          if (!categoryMap[cat]) categoryMap[cat] = { total: 0, count: 0 };
+          categoryMap[cat].total += amount;
+          categoryMap[cat].count++;
+        }
+      }
+
+      const categoryBreakdown = Object.entries(categoryMap)
+        .map(([category, v]) => ({
+          category,
+          label: category.replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase()),
+          total: Math.round(v.total * 100) / 100,
+          count: v.count,
+          percentage: moneyOut > 0 ? Math.round((v.total / moneyOut) * 100) : 0,
+        }))
+        .sort((a, b) => b.total - a.total);
+
+      // Previous period comparison
+      let previousPeriodOut = 0;
+      {
+        // `prevTxs` is already resolved above (empty for period="all"), so the same guard
+        // is expressed by the array being empty rather than by a second query.
+        for (const tx of prevTxs) {
+          if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+          const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+          const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+          if (isInternal || isCredit) continue;
+          previousPeriodOut += Math.abs(Number(tx.amount) || 0);
+        }
+      }
+
+      const changePercent = previousPeriodOut > 0
+        ? Math.round(((moneyOut - previousPeriodOut) / previousPeriodOut) * 100)
+        : 0;
+      const direction = changePercent > 0 ? "up" : changePercent < 0 ? "down" : "same";
+
+      // Daily average
+      const daysDiff = Math.max(1, Math.ceil((now.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+      const dailyAverage = Math.round((moneyOut / daysDiff) * 100) / 100;
+
+      res.json({
+        moneyIn: Math.round(moneyIn * 100) / 100,
+        moneyOut: Math.round(moneyOut * 100) / 100,
+        net: Math.round((moneyIn - moneyOut) * 100) / 100,
+        periodLabel,
+        transactionCount: allTxs.length,
+        dailyAverage,
+        categoryBreakdown,
+        periodComparison: {
+          previousPeriodOut: Math.round(previousPeriodOut * 100) / 100,
+          changePercent,
+          direction,
+          // Whether a prior period with spending actually existed. Without this the
+          // client cannot tell "no history to compare yet" (a new account) from
+          // "spent exactly the same as last period" — both otherwise collapse to
+          // changePercent 0 / direction "same", which rendered as a bare "—".
+          hasPrevious: previousPeriodOut > 0,
+        },
+      });
+    } catch (e: any) {
+      console.error("[MoneySummary] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money summary" });
+    }
+  });
+
+  app.get("/api/money/trends", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const months = Math.min(12, Math.max(1, parseInt(String(req.query.months)) || 6));
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
+
+      const allTxs = await db.select().from(transactions).where(
+        and(
+          storage.walletStatementScope(wallet.id),
+          gte(transactions.createdAt, start)
+        )
+      ).orderBy(desc(transactions.createdAt));
+
+      // Group by month
+      const monthMap: Record<string, { moneyIn: number; moneyOut: number }> = {};
+      for (let i = 0; i < months; i++) {
+        const d = new Date(now.getFullYear(), now.getMonth() - months + 1 + i, 1);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        monthMap[key] = { moneyIn: 0, moneyOut: 0 };
+      }
+
+      for (const tx of allTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+        const d = tx.createdAt ? new Date(tx.createdAt) : null;
+        if (!d || isNaN(d.getTime())) continue;
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        if (!monthMap[key]) continue;
+
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        if (isCredit) {
+          monthMap[key].moneyIn += amount;
+        } else {
+          monthMap[key].moneyOut += amount;
+        }
+      }
+
+      const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const trends = Object.entries(monthMap)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([key, v]) => {
+          const [yr, mo] = key.split("-");
+          return {
+            month: MONTH_NAMES[parseInt(mo) - 1],
+            year: parseInt(yr),
+            moneyIn: Math.round(v.moneyIn * 100) / 100,
+            moneyOut: Math.round(v.moneyOut * 100) / 100,
+            net: Math.round((v.moneyIn - v.moneyOut) * 100) / 100,
+          };
+        });
+
+      res.json({ trends });
+    } catch (e: any) {
+      console.error("[MoneyTrends] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money trends" });
+    }
+  });
+
+  app.get("/api/money/insights", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const now = new Date();
+      const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
+      const recentTxs = await db.select().from(transactions).where(
+        and(
+          storage.walletStatementScope(wallet.id),
+          gte(transactions.createdAt, lastMonthStart)
+        )
+      ).orderBy(desc(transactions.createdAt));
+
+      // Split into this month and last month
+      let thisMonthOut = 0;
+      let lastMonthOut = 0;
+      const thisMonthCategories: Record<string, number> = {};
+      const lastMonthCategories: Record<string, number> = {};
+      let thisMonthDays = Math.max(1, Math.ceil((now.getTime() - thisMonthStart.getTime()) / (1000 * 60 * 60 * 24)));
+
+      for (const tx of recentTxs) {
+        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
+        if (isInternal) continue;
+        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
+        if (isCredit) continue;
+
+        const amount = Math.abs(Number(tx.amount) || 0);
+        const d = tx.createdAt ? new Date(tx.createdAt) : null;
+        if (!d || isNaN(d.getTime())) continue;
+
+        if (d >= thisMonthStart) {
+          thisMonthOut += amount;
+          const cat = tx.type || "other";
+          thisMonthCategories[cat] = (thisMonthCategories[cat] || 0) + amount;
+        } else {
+          lastMonthOut += amount;
+          const cat = tx.type || "other";
+          lastMonthCategories[cat] = (lastMonthCategories[cat] || 0) + amount;
+        }
+      }
+
+      const insights: { type: string; title: string; description: string; icon: string }[] = [];
+
+      // Insight 1: spending change
+      if (lastMonthOut > 0) {
+        const change = Math.round(((thisMonthOut - lastMonthOut) / lastMonthOut) * 100);
+        if (change > 10) {
+          insights.push({
+            type: "spending_change",
+            title: "Spending is up",
+            description: `You have spent ${change}% more this month compared to last month. Consider reviewing your expenses.`,
+            icon: "trending-up",
+          });
+        } else if (change < -10) {
+          insights.push({
+            type: "spending_change",
+            title: "Great savings!",
+            description: `You have spent ${Math.abs(change)}% less this month compared to last month. Keep it up!`,
+            icon: "trending-down",
+          });
+        }
+      }
+
+      // Insight 2: top category
+      const topCat = Object.entries(thisMonthCategories).sort((a, b) => b[1] - a[1])[0];
+      if (topCat) {
+        const pct = thisMonthOut > 0 ? Math.round((topCat[1] / thisMonthOut) * 100) : 0;
+        const catLabel = topCat[0].replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase());
+        insights.push({
+          type: "top_category",
+          title: `${catLabel} leads spending`,
+          description: `${catLabel} accounts for ${pct}% of your spending this month at ${formatAmount(topCat[1])}.`,
+          icon: "pie-chart",
+        });
+      }
+
+      // Insight 3: daily average
+      const dailyAvg = thisMonthOut / thisMonthDays;
+      insights.push({
+        type: "saving_tip",
+        title: "Daily spending pace",
+        description: `You are averaging ${formatAmount(dailyAvg)} per day this month. ${dailyAvg > 5000 ? "Try setting a daily budget to save more." : "Your daily spending is well controlled."}`,
+        icon: "calculator",
+      });
+
+      res.json({ insights });
+    } catch (e: any) {
+      console.error("[MoneyInsights] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch money insights" });
+    }
+  });
+
+  // ── Transaction Details ──────────────────────────────────────────────────
+  app.get("/api/transactions/:id", isAuthenticated, async (req: any, res, next: any) => {
+    /*
+     * A transaction id is always numeric, so anything else belongs to a sibling
+     * sub-route registered later in this file and must be allowed to fall through.
+     *
+     * This was a hardcoded `req.params.id === "statement"` check, which made the
+     * exemption a list every future sub-route had to remember to join.
+     * /api/transactions/statement.pdf did not, so the PDF statement endpoint was
+     * shadowed by this handler and answered "Invalid transaction ID" — a 400 that
+     * looked like a client error rather than a routing collision.
+     */
+    if (!/^\d+$/.test(String(req.params.id))) { return next(); }
+    try {
+      const userId = getUserId(req);
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
+
+      const txId = parseInt(req.params.id);
+      if (isNaN(txId)) { res.status(400).json({ message: "Invalid transaction ID" }); return; }
+
+      const [tx] = await db.select().from(transactions).where(and(eq(transactions.id, txId), storage.walletStatementScope(wallet.id)));
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      res.json(tx);
+    } catch (e: any) {
+      console.error("[TransactionDetails] Error:", e.message);
+      res.status(500).json({ message: "Failed to fetch transaction details" });
     }
   });
 
@@ -5266,10 +13133,45 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       await setTransferPin(userId, pin);
+
       logSecurityEvent("pin_set", { userId, ipAddress: getClientIp(req), details: hasExistingPin ? "Transfer PIN changed" : "Transfer PIN set for first time" });
-      res.json({ success: true, hasPin: true, message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully." });
+
+      /*
+       * Hold outgoing transfers for 12 hours, and revoke every OTHER session —
+       * but only when a PIN was REPLACED, not when one is being set for the
+       * first time.
+       *
+       * Setting an initial PIN is part of onboarding: a customer who has just
+       * chosen their first PIN in order to make their first transfer must not be
+       * told to come back tomorrow, and there is no "other session" risk to a
+       * credential that did not previously exist. Changing an existing PIN is
+       * the step an attacker takes before draining an account, and that is what
+       * the hold — and the session revocation now bundled into it via
+       * `applyTransferHold` — is for. The current session is kept: this is an
+       * authenticated action by whoever is holding it right now.
+       */
+      let holdUntil: Date | null = null;
+      if (hasExistingPin) {
+        holdUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_CHANGED, {
+          ip: getClientIp(req),
+          currentSid: String((req as any).sessionID ?? "") || undefined,
+        });
+      }
+
+      res.json({
+        success: true,
+        hasPin: true,
+        message: hasExistingPin ? "PIN updated successfully." : "PIN set successfully.",
+        ...(holdUntil
+          ? {
+              transferHoldUntil: holdUntil.toISOString(),
+              transferHoldMessage:
+                "For your security, transfers are paused for 12 hours after a PIN change. Everything else works as normal.",
+            }
+          : {}),
+      });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to set PIN." });
+      internalError(res, e, "Failed to set PIN.");
     }
   });
 
@@ -5279,7 +13181,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await db.insert(otpVerifications).values({ email: u.email, code, expiresAt });
@@ -5292,7 +13194,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       logSecurityEvent("pin_reset_otp_sent", { userId, ipAddress: getClientIp(req), details: `PIN reset OTP sent to ${maskedEmail}` });
       res.json({ sent: true, maskedEmail });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to send reset code." });
+      internalError(res, e, "Failed to send reset code.");
     }
   });
 
@@ -5313,9 +13215,36 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
       await setTransferPin(userId, newPin);
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
-      res.json({ success: true, message: "PIN reset successfully." });
+
+      /*
+       * A PIN reset is the highest-risk of the credential changes: it needs only
+       * access to the customer's email, and it clears the four-attempt lockout that
+       * would otherwise stand between a stolen session and the money. It always
+       * takes the hold.
+       *
+       * `currentSid` is deliberately OMITTED — this used to be the one credential
+       * change in the app that revoked no sessions at all. If the request in
+       * front of us is an attacker who reached this endpoint with a stolen
+       * session and their own access to the OTP mailbox, keeping "the current
+       * session" alive would mean the reset accomplishes nothing: the attacker
+       * both set the new PIN and kept the session that can use it. Proof of an
+       * emailed OTP is not proof that this session belongs to the account
+       * holder, so nothing is exempted — every session, including this one,
+       * dies, and whoever is legitimate signs back in with the PIN they just set.
+       */
+      const resetHoldUntil = await applyTransferHold(userId, TRANSFER_HOLD_REASON.PIN_RESET, {
+        ip: getClientIp(req),
+      });
+
+      res.json({
+        success: true,
+        message: "PIN reset successfully.",
+        transferHoldUntil: resetHoldUntil.toISOString(),
+        transferHoldMessage:
+          "For your security, transfers are paused for 12 hours after a PIN reset. Everything else works as normal.",
+      });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to reset PIN." });
+      internalError(res, e, "Failed to reset PIN.");
     }
   });
 
@@ -5336,7 +13265,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "User's PIN cleared. They will be prompted to set a new one." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to trigger PIN reset." });
+      internalError(res, e, "Failed to trigger PIN reset.");
     }
   });
 
@@ -5363,7 +13292,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "Account unlocked. User must set a new Transfer PIN on next transfer attempt." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to unblock account." });
+      internalError(res, e, "Failed to unblock account.");
     }
   });
 
@@ -5373,7 +13302,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const adminId = getUserId(req);
       const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
-      await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0 }).where(eq(users.id, userId));
+      await db.update(users).set({ isLoginBlocked: false, passwordAttempts: 0, loginBlockedUntil: null }).where(eq(users.id, userId));
       await db.insert(adminAuditTrails).values({
         adminId,
         adminEmail: adminUser?.email || null,
@@ -5384,7 +13313,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
       res.json({ success: true, message: "Login access restored for user." });
     } catch (e: any) {
-      res.status(500).json({ message: e.message || "Failed to unlock login." });
+      internalError(res, e, "Failed to unlock login.");
     }
   });
 
@@ -5394,14 +13323,33 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/sessions", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      // Explicit column list: `sessionToken` is the Express session id. Returning
+      // it handed the browser a live, replayable credential for every one of the
+      // customer's devices, so a single XSS would have escalated to full account
+      // takeover across all of them. Revocation is by row id, so the client has
+      // no need for the token. `isCurrent` is resolved here rather than by
+      // comparing tokens client-side, for the same reason.
+      const currentToken = req.session?.id ?? "";
       const rows = await db
-        .select()
+        .select({
+          id: activeSessions.id,
+          deviceInfo: activeSessions.deviceInfo,
+          ipAddress: activeSessions.ipAddress,
+          lastActive: activeSessions.lastActive,
+          createdAt: activeSessions.createdAt,
+          sessionToken: activeSessions.sessionToken,
+        })
         .from(activeSessions)
         .where(eq(activeSessions.userId, userId))
         .orderBy(desc(activeSessions.lastActive))
         .limit(20);
-      res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+      res.json(
+        rows.map(({ sessionToken, ...safe }) => ({
+          ...safe,
+          isCurrent: sessionToken === currentToken,
+        })),
+      );
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/sessions/:id — revoke a specific session
@@ -5453,7 +13401,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.execute(sql`DELETE FROM sessions WHERE sid = ${row.sessionToken}`);
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `Session ${req.params.id} revoked by user` });
       res.json({ success: true, message: "Session revoked." });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // DELETE /api/sessions (all except current)
@@ -5472,16 +13420,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       logSecurityEvent("session_revoked", { userId, ipAddress: getClientIp(req), details: `${toRevoke.length} other session(s) revoked` });
       res.json({ success: true, revoked: toRevoke.length });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── RBAC Admin Role Management ────────────────────────────────────────────────
 
-  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isSupportAdmin / isCardAdmin flags
+  // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isComplianceAdmin / isSupportAdmin / isCardAdmin flags
   app.patch("/api/admin/users/:userId/rbac", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
-      const { isFinanceAdmin, isSupportAdmin, isCardAdmin } = req.body;
+      const { isFinanceAdmin, isSupportAdmin, isCardAdmin, isComplianceAdmin } = req.body;
       const adminId = getUserId(req);
 
       const [target] = await db.select().from(users).where(eq(users.id, userId));
@@ -5492,12 +13440,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (typeof isFinanceAdmin === "boolean") updates.isFinanceAdmin = isFinanceAdmin;
       if (typeof isSupportAdmin === "boolean") updates.isSupportAdmin = isSupportAdmin;
       if (typeof isCardAdmin === "boolean") updates.isCardAdmin = isCardAdmin;
+      if (typeof isComplianceAdmin === "boolean") updates.isComplianceAdmin = isComplianceAdmin;
       if (Object.keys(updates).length === 0) { res.status(400).json({ message: "No valid RBAC flags provided." }); return; }
 
       await db.update(users).set(updates).where(eq(users.id, userId));
       await auditLog(req, "RBAC_UPDATE", "user", userId, { updates, updatedBy: adminId });
       res.json({ success: true, updates });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // GET /api/admin/users/:userId/cards — list user's virtual cards (card admin access)
@@ -5506,7 +13455,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
       res.json(cards);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // GET /api/admin/users/:userId/card-transactions — list user's card txs (card admin access)
@@ -5515,7 +13464,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { userId } = req.params;
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, userId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Security Events (Admin monitoring) ───────────────────────────────────────
@@ -5534,7 +13483,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const rows = await query.orderBy(desc(securityEvents.createdAt)).limit(limit).offset(offset);
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Security Verification Suite (Super-Admin) ─────────────────────────────────
@@ -5543,7 +13492,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const report = await runVerificationSuite();
       res.json(report);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ══ Admin Audit Log ══════════════════════════════════════════════════════════
@@ -5556,32 +13505,92 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .limit(limit + offset);
       const paged = rows.reverse().slice(offset, offset + limit);
       return res.json({ logs: paged });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // ══ Guest Support Chat (pre-login visitors) ════════════════════════════════
+  /*
+   * A guest has no account, so the session id is the only thing protecting the
+   * thread — and it was chosen by the client. Whoever posted first decided how
+   * guessable their own conversation was, and a caller who picked "aaaaaaaa…"
+   * (or reused a value from another visitor) got a thread anyone could read
+   * through GET /api/support/guest/:sessionId. That endpoint's shape check
+   * enforces a length and charset, which is not the same as entropy.
+   *
+   * The id is now minted here from a CSPRNG and returned to the caller.
+   * Continuing an existing thread requires an id that this server already issued,
+   * so a client can neither invent one nor adopt somebody else's.
+   */
   app.post("/api/support/guest", async (req: any, res) => {
     try {
-      const { message, guestName, guestEmail, sessionId } = req.body;
-      if (!message?.trim() || !sessionId) return res.status(400).json({ message: "Message and sessionId required" });
+      const { message, guestName, guestEmail, sessionId } = req.body ?? {};
+      if (!message?.trim()) return res.status(400).json({ message: "Message required" });
+
+      let thread: string;
+      if (sessionId) {
+        const existing = await db
+          .select({ sessionId: guestSupportMessages.sessionId })
+          .from(guestSupportMessages)
+          .where(eq(guestSupportMessages.sessionId, String(sessionId)))
+          .limit(1);
+        if (!existing.length) {
+          logSecurityEvent("idor_attempt", {
+            endpoint: "/api/support/guest",
+            severity: "medium",
+            details: "Rejected a client-invented guest support session id",
+          });
+          return res.status(400).json({ code: "INVALID_SESSION", message: "Unknown support session." });
+        }
+        thread = String(sessionId);
+      } else {
+        thread = randomBytes(24).toString("base64url");
+      }
+
       const [row] = await db.insert(guestSupportMessages).values({
-        sessionId,
+        sessionId: thread,
         guestName: guestName?.trim() || "Guest",
         guestEmail: guestEmail?.trim() || null,
         message: message.trim(),
         isAdminReply: false,
         isRead: false,
       }).returning();
-      return res.json({ success: true, id: row.id });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+      return res.json({ success: true, id: row.id, sessionId: thread });
+    } catch (e: any) { return internalError(res, e); }
   });
 
+  /*
+   * SECURITY: this was completely unauthenticated with no ownership check.
+   *
+   * `sessionId` comes straight from the URL, so anyone could read any guest
+   * support thread by iterating or guessing session ids — and those threads hold
+   * whatever a visitor typed about their account, along with their name and email.
+   *
+   * A guest by definition has no account to authenticate as, so the session id IS
+   * the bearer secret. It is now required to look like one: long and
+   * high-entropy rather than a guessable value, which stops enumeration of short
+   * or sequential ids. Responses are no-store so a shared browser does not retain
+   * someone else's conversation, and a rejected attempt is recorded.
+   *
+   * Long term this surface should go: /api/support/contact already creates a real
+   * case with a reference, and guest_support_messages has no reply path — an admin
+   * can only mark it read.
+   */
   app.get("/api/support/guest/:sessionId", async (req: any, res) => {
     try {
+      const sessionId = String(req.params.sessionId ?? "");
+      if (sessionId.length < 24 || !/^[A-Za-z0-9_-]+$/.test(sessionId)) {
+        logSecurityEvent("idor_attempt", {
+          endpoint: "/api/support/guest/:sessionId",
+          severity: "medium",
+          details: `Rejected guest thread read for an implausible session id (length ${sessionId.length})`,
+        });
+        return res.status(400).json({ code: "INVALID_SESSION", message: "Invalid support session." });
+      }
+      res.setHeader("Cache-Control", "private, no-store");
       const rows = await db.select().from(guestSupportMessages)
-        .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
+        .where(eq(guestSupportMessages.sessionId, sessionId));
       return res.json({ messages: rows.sort((a,b) => +new Date(a.createdAt||0) - +new Date(b.createdAt||0)) });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   app.get("/api/admin/guest-support", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
@@ -5603,7 +13612,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         createdAt: msgs[0]?.createdAt,
       }));
       return res.json({ threads: threadList.reverse() });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // NOTE: Landing-page emails are answered from the support@ inbox, not in-app.
@@ -5613,7 +13622,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(guestSupportMessages).set({ isRead: true })
         .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
       return res.json({ success: true });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // ── Webhook source-IP allowlist enforcement ───────────────────────────────
@@ -5637,7 +13646,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         success: true,
         message: `Webhook IP allowlist enabled for ${ips.length} IP(s). Also set WEBHOOK_IP_ALLOWLIST_ENABLED=true in Railway to persist across restarts.`,
       });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
 
@@ -5648,7 +13657,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!action || !category) return res.status(400).json({ message: "action and category required" });
       await logAdminAction(req, { action, category, targetId, details });
       return res.json({ success: true });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
   // 22-point security audit suite (super-admin only)
@@ -5656,7 +13665,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const report = await runAuditSuite();
       res.json(report);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Notifications ──────────────────────────────────────────────────────────
@@ -5673,8 +13682,22 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/pricing/tiers", async (_req, res) => {
     try {
       const tiers = await getPricingTiers();
+      /*
+       * Cacheable, because it is the same answer for everybody and it changes when an
+       * admin edits pricing — not per request and not per customer.
+       *
+       * Unauthenticated and carries no customer data, so `public` is safe here in a way it
+       * would not be on any authenticated route. `s-maxage` lets a CDN absorb it entirely;
+       * `stale-while-revalidate` means the refresh happens behind a served response rather
+       * than in front of one, so a customer never waits for it.
+       *
+       * Five minutes: long enough to remove this from the critical path of a cold load,
+       * short enough that a pricing correction is live before anybody has to ask why it
+       * is not.
+       */
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
       res.json(tiers);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** GET /api/admin/pricing-tiers — admin: all tiers including inactive */
@@ -5682,7 +13705,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);
       res.json(tiers);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /**
@@ -5700,7 +13723,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         issues,
         note: "Amounts matching no tier fall back to the outbound_fee_flat_rate control, floored at the 9PSB wholesale cost.",
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** POST /api/admin/pricing-tiers — super-admin only: create a new tier */
@@ -5723,7 +13746,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }).returning();
       await auditLog(req, "PRICING_TIER_CREATE", "control", String(tier.id), { label, minAmount, maxAmount, standardFee, tokenFee });
       res.status(201).json(tier);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** PATCH /api/admin/pricing-tiers/:id — super-admin only: update a tier */
@@ -5744,7 +13767,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!updated) { res.status(404).json({ message: "Tier not found" }); return; }
       await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);
       res.json(updated);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** DELETE /api/admin/pricing-tiers/:id — super-admin only: remove a tier */
@@ -5754,12 +13777,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.delete(adminPricingTiers).where(eq(adminPricingTiers.id, tierId));
       await auditLog(req, "PRICING_TIER_DELETE", "control", String(tierId), {});
       res.json({ success: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Referral System ─────────────────────────────────────────────────────────
 
-  /** GET /api/user/referral — user's referral code, token balance, and stats */
+  /**
+   * GET /api/user/referral — the customer's own code, cash reward figures and stats.
+   *
+   * `rewardPerSideNgn` is served from the server-side control so the screen never
+   * has to hardcode the amount, and `stats.earned` / `stats.earnedNgn` let the UI
+   * distinguish "qualified, being reviewed before crediting" from "failed" — a
+   * customer whose reward is sitting in `earned` must not be told it did not work.
+   */
   app.get("/api/user/referral", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5768,18 +13798,54 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .from(users).where(eq(users.id, userId));
       if (!userRow) { res.status(404).json({ message: "User not found" }); return; }
 
-      const userReferrals = await db.select().from(referrals).where(eq(referrals.referrerId, userId));
-      const pending = userReferrals.filter(r => r.status === "pending").length;
-      const completed = userReferrals.filter(r => r.status === "completed").length;
-      const totalTokensEarned = userReferrals.reduce((sum, r) => sum + (r.tokensAwarded ?? 0), 0);
+      /*
+       * Issue a code here if the account has none.
+       *
+       * Codes were minted only inside the signup handler, so any account that
+       * predates the referral feature — or that was created by a seed, an admin,
+       * or the OIDC path — had `referral_code = NULL` permanently. This endpoint
+       * returned that null honestly and both apps rendered "No referral code
+       * found", which is what was reported as the referral code not showing.
+       *
+       * `ensureReferralCode` is idempotent and race-safe, so the code a customer
+       * sees here is the same one on every subsequent load and the same one their
+       * friend's `?ref=` link resolves to.
+       */
+      const referralCode = userRow.referralCode ?? (await ensureReferralCode(userId));
+
+      const [stats, rewardPerSideNgn, fundingThresholdNgn, programmeEnabled] = await Promise.all([
+        getUserReferralStats(userId),
+        getReferralRewardNgn(),
+        getFundingThresholdNgn(),
+        isReferralProgrammeEnabled(),
+      ]);
 
       res.json({
-        referralCode: userRow.referralCode,
+        referralCode,
+        /*
+         * Whether the promotion is running.
+         *
+         * Sent so the apps can stop advertising a reward the operator has switched off.
+         * The code itself is still returned and still works: the relationship is
+         * recorded while the programme is paused, and settles if it is switched back on.
+         */
+        programmeEnabled,
+        // Retained for the transfer flow, which still shows a token balance. The
+        // referral reward no longer mints tokens.
         freeTransferTokens: userRow.freeTransferTokens,
-        stats: { pending, completed, totalTokensEarned },
-        shareLink: `https://pulsepay.com.ng/register?ref=${userRow.referralCode}`,
+        rewardPerSideNgn,
+        fundingThresholdNgn,
+        stats,
+        /*
+         * Only a real code produces a link. Interpolating a null yielded
+         * `?ref=null`, a link that looks valid, is shareable, and silently
+         * credits nobody — worse than having no link at all.
+         */
+        shareLink: referralCode
+          ? `https://pulsepay.com.ng/signup?ref=${referralCode}`
+          : null,
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   /** GET /api/pricing/fee-preview?amount=&userId= — preview fee without consuming token */
@@ -5790,32 +13856,175 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const result = await previewTransferFee(userId, amount);
       res.json(result);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
-  /** GET /api/admin/referrals — admin: all referrals with user details */
-  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  /*
+   * ── Admin referral console ────────────────────────────────────────────────
+   *
+   * The reads are `isAdminMiddleware`. The two routes that decide the fate of a
+   * cash reward — approve and reject — additionally require
+   * `isFinanceAdminMiddleware`, the same stack as PATCH
+   * /api/admin/users/:userId/balance, because approving a referral moves real
+   * money into two customer wallets.
+   *
+   * `/summary` and `/search` are declared before any `/:id` route so a literal
+   * path segment can never be captured as an id.
+   */
+
+  /** GET /api/admin/referrals/summary — totals earned, paid, outstanding, remaining budget */
+  app.get("/api/admin/referrals/summary", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
-      const rows = await db.execute(sql`
-        SELECT
-          r.id, r.status, r.completed_at, r.tokens_awarded, r.created_at,
-          ru.email AS referrer_email, ru.first_name AS referrer_first, ru.last_name AS referrer_last,
-          ru.referral_code,
-          re.email AS referee_email, re.first_name AS referee_first, re.last_name AS referee_last
-        FROM referrals r
-        JOIN users ru ON r.referrer_id = ru.id
-        JOIN users re ON r.referee_id = re.id
-        ORDER BY r.created_at DESC
-        LIMIT 200
-      `);
-      const [budgetCap] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_reward_budget_cap'`) as unknown as any[];
-      const [tokensAwarded] = await db.execute(sql`SELECT value FROM bank_controls WHERE key = 'referral_tokens_awarded'`) as unknown as any[];
+      res.json(await getReferralSummary());
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/admin/referrals/search?code=PPXXXXXX
+   * Resolve a referral code to the OWNER's name/email plus everyone who signed up
+   * with it, each with their milestone and payout status.
+   */
+  app.get("/api/admin/referrals/search", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const code = String(req.query.code ?? "").trim();
+      if (!code) { res.status(400).json({ message: "A referral code is required" }); return; }
+      const { owner, referrals: rows } = await findReferralsByCode(code);
+      if (!owner) {
+        res.status(404).json({ message: `No customer owns the referral code "${code.toUpperCase()}".` });
+        return;
+      }
+      const counts = { pending: 0, earned: 0, paid: 0, rejected: 0, legacySettled: 0 };
+      for (const row of rows) {
+        if (row.status === STATUS_PENDING) counts.pending++;
+        else if (row.status === STATUS_EARNED) counts.earned++;
+        else if (row.status === STATUS_PAID) counts.paid++;
+        else if (row.status === STATUS_REJECTED) counts.rejected++;
+        else if (row.status === STATUS_LEGACY_SETTLED) counts.legacySettled++;
+      }
       res.json({
-        referrals: rows,
-        budgetCap: parseInt(String(budgetCap?.value ?? "10000"), 10),
-        tokensAwarded: parseInt(String(tokensAwarded?.value ?? "0"), 10),
+        owner: {
+          id: owner.id,
+          name: [owner.firstName, owner.lastName].filter(Boolean).join(" ") || owner.email || owner.id,
+          firstName: owner.firstName,
+          lastName: owner.lastName,
+          email: owner.email,
+          referralCode: owner.referralCode,
+          joinedAt: owner.createdAt,
+        },
+        counts,
+        signups: rows,
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /** GET /api/admin/referrals?status=earned&limit=200 — list/filter all referrals */
+  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const rawStatus = String(req.query.status ?? "").trim();
+      if (rawStatus && rawStatus !== "all" && !isReferralStatus(rawStatus)) {
+        res.status(400).json({ message: `Unknown status "${rawStatus}"`, validStatuses: REFERRAL_STATUSES });
+        return;
+      }
+      const limit = parseInt(String(req.query.limit ?? "200"), 10);
+      const rows = await listReferrals({
+        status: rawStatus && rawStatus !== "all" ? rawStatus : undefined,
+        limit: Number.isFinite(limit) ? limit : 200,
+      });
+      res.json({ referrals: rows, summary: await getReferralSummary() });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * POST /api/admin/referrals/:id/approve — pay BOTH sides.
+   *
+   * Idempotent: payReferral takes a row lock and only pays a referral still in
+   * `earned`, so a double-clicked button returns 409 ALREADY_PAID having moved
+   * nothing. The amount is read from the referral row, never from this request.
+   */
+  app.post("/api/admin/referrals/:id/approve", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const referralId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
+      const adminId = getUserId(req);
+      const result = await payReferral(referralId, { approvedBy: adminId });
+      if (!result.ok) {
+        await auditLog(req, "REFERRAL_PAYOUT_DECLINED_BY_SYSTEM", "referral", String(referralId), {
+          adminId, reason: result.reason,
+        });
+        res.status(result.reason === "NOT_FOUND" ? 404 : 409).json({ message: result.message, reason: result.reason });
+        return;
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_APPROVED", "referral", String(referralId), {
+        adminId,
+        amountPerSideNgn: result.amountPerSideNgn,
+        totalPaidNgn: result.totalPaidNgn,
+        referrerId: result.referrerId,
+        refereeId: result.refereeId,
+        referrerTransactionId: result.referrerTransactionId,
+        refereeTransactionId: result.refereeTransactionId,
+      });
+      res.json({ success: true, ...result });
+    } catch (e: any) { internalError(res, e, "Failed to pay referral"); }
+  });
+
+  /** POST /api/admin/referrals/:id/reject — record a reason, pay nothing */
+  app.post("/api/admin/referrals/:id/reject", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const referralId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!reason) { res.status(400).json({ message: "A rejection reason is required" }); return; }
+      const adminId = getUserId(req);
+      const result = await rejectReferral(referralId, { rejectedBy: adminId, reason });
+      if (!result.ok) {
+        res.status(result.reason === "NOT_FOUND" ? 404 : 409).json({ message: result.message, reason: result.reason });
+        return;
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_REJECTED", "referral", String(referralId), { adminId, reason });
+      res.json({ success: true, referralId });
+    } catch (e: any) { internalError(res, e, "Failed to reject referral"); }
+  });
+
+  /**
+   * POST /api/admin/referrals/approve-batch — work the whole `earned` queue.
+   *
+   * Still operator-initiated. Each referral is paid in its own transaction so one
+   * failure (a missing wallet, an exhausted budget) does not roll back the
+   * referrals that were paid successfully, and every outcome is reported back and
+   * audit-logged individually.
+   */
+  app.post("/api/admin/referrals/approve-batch", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
+      if (!rawIds || rawIds.length === 0) { res.status(400).json({ message: "ids (array of referral ids) is required" }); return; }
+      if (rawIds.length > 100) { res.status(400).json({ message: "Approve at most 100 referrals at a time" }); return; }
+      const ids = rawIds.map((v: any) => parseInt(String(v), 10)).filter((n: number) => Number.isFinite(n));
+      if (ids.length === 0) { res.status(400).json({ message: "No valid referral ids supplied" }); return; }
+
+      const adminId = getUserId(req);
+      const paid: any[] = [];
+      const skipped: any[] = [];
+      for (const referralId of ids) {
+        const result = await payReferral(referralId, { approvedBy: adminId });
+        if (result.ok) {
+          paid.push(result);
+          await auditLog(req, "REFERRAL_PAYOUT_APPROVED", "referral", String(referralId), {
+            adminId, batch: true,
+            amountPerSideNgn: result.amountPerSideNgn,
+            totalPaidNgn: result.totalPaidNgn,
+            referrerId: result.referrerId,
+            refereeId: result.refereeId,
+          });
+        } else {
+          skipped.push({ referralId, reason: result.reason, message: result.message });
+        }
+      }
+      await auditLog(req, "REFERRAL_PAYOUT_BATCH", "referral", undefined, {
+        adminId, requested: ids.length, paidCount: paid.length, skippedCount: skipped.length,
+        totalPaidNgn: paid.reduce((sum, r) => sum + r.totalPaidNgn, 0),
+      });
+      res.json({ success: true, paidCount: paid.length, skippedCount: skipped.length, paid, skipped });
+    } catch (e: any) { internalError(res, e, "Failed to approve referrals"); }
   });
 
   /** PATCH /api/admin/users/:id/adjust-tokens — super-admin only: manually add/remove tokens */
@@ -5832,16 +14041,50 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
       await auditLog(req, "TOKEN_ADJUST", "user", targetUserId, { adminId, delta, reason: reason || "Manual adjustment", newBalance: updated.freeTransferTokens });
       res.json({ success: true, freeTransferTokens: updated.freeTransferTokens });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.get("/api/notifications", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
-      const items = await storage.getNotifications(userId);
+      /*
+       * `?limit=` so a caller that only needs the recent few does not pay for fifty.
+       * The web header dropdown shows a handful and drives the new-notification toasts;
+       * it has no use for the fiftieth row. Capped in the storage layer.
+       */
+      const requested = Number(req.query?.limit);
+      const items = await storage.getNotifications(
+        userId,
+        Number.isFinite(requested) ? requested : undefined,
+      );
       res.json(items);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/notifications/unread-count — one integer, instead of fifty rows.
+   *
+   * Both clients rendered a badge by fetching the full notification list and counting the
+   * unread ones in JavaScript. Mobile said so in a comment ("the backend has no count
+   * endpoint, so the list is fetched and counted"), and web did the same in `Layout.tsx` —
+   * which wraps EVERY authenticated page and re-fetched on a 30-second interval for the
+   * whole session.
+   *
+   * So the steadiest background drain in the product was downloading fifty rows of
+   * notification bodies, every thirty seconds, to display a number. This returns the
+   * number.
+   *
+   * `COUNT(*)` against the new `notifications (user_id, created_at DESC)` index, so it is
+   * an index scan rather than a read of the rows themselves.
+   */
+  app.get("/api/notifications/unread-count", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      const count = await storage.getUnreadNotificationCount(userId);
+      res.json({ count });
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.patch("/api/notifications/read-all", isAuthenticated, async (req, res) => {
@@ -5850,7 +14093,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.markAllNotificationsRead(userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   app.patch("/api/notifications/:id/read", isAuthenticated, async (req, res) => {
@@ -5861,7 +14104,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
       await storage.markNotificationRead(id, userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Delete a single notification (called from app when user dismisses)
@@ -5873,7 +14116,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (isNaN(id)) { res.status(400).json({ message: "Invalid notification id" }); return; }
       await storage.deleteNotification(userId, id);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notification" }); }
+    } catch (e: any) { internalError(res, e, "Failed to delete notification"); }
   });
 
   // Delete ALL notifications for this user
@@ -5883,7 +14126,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
       await storage.deleteAllNotifications(userId);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message || "Failed to delete notifications" }); }
+    } catch (e: any) { internalError(res, e, "Failed to delete notifications"); }
   });
 
   app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
@@ -5896,22 +14139,47 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         type: z.enum(["info", "success", "warning", "alert"]).default("info"),
       });
       const data = schema.parse(req.body);
-      const pushPayload = { title: data.title, body: data.body, url: "/" };
+
+      /*
+       * A broadcast is now enqueued, not sent inline.
+       *
+       * The previous version issued one createNotification per user and then one
+       * webpush.sendNotification per subscription, unbounded, inside the request — so
+       * a broadcast to the whole user table held an admin HTTP request open for the
+       * duration and hit the provider with no concurrency limit. Queueing hands both
+       * problems to the worker, which chunks at 100 and limits concurrency.
+       *
+       * The dedupe prefix carries a timestamp so two deliberate sends of the same
+       * wording are two broadcasts, while a double-clicked Send button within the same
+       * request is one.
+       */
+      const broadcastId = `admin-broadcast:${Date.now()}`;
+
       if (data.target === "user") {
         if (!data.userId) { res.status(400).json({ message: "userId required for target=user" }); return; }
-        await storage.createNotification({ userId: data.userId, title: data.title, body: data.body, type: data.type });
-        const subs = await storage.getPushSubscriptions(data.userId);
-        // allSettled: one bad push subscription must not reject the whole batch
-        await Promise.allSettled(subs.map((s) => sendWebPush(s, pushPayload)));
-        res.json({ ok: true, sent: 1 });
+        const outcome = await notifyUser({
+          userId: data.userId,
+          title: data.title,
+          body: data.body,
+          type: data.type,
+          channelId: "general",
+          data: { url: "/" },
+          dedupeKey: `${broadcastId}:${data.userId}`,
+        });
+        res.json({ ok: true, sent: 1, queued: outcome.queued });
       } else {
         const allUsers = await storage.getAllUsers();
-        await Promise.allSettled(allUsers.map(u => storage.createNotification({ userId: u.id, title: data.title, body: data.body, type: data.type })));
-        const allSubs = await storage.getAllPushSubscriptions();
-        await Promise.allSettled(allSubs.map((s) => sendWebPush(s, pushPayload)));
-        res.json({ ok: true, sent: allUsers.length });
+        const outcome = await notifyAllUsers(allUsers.map((u) => u.id), {
+          title: data.title,
+          body: data.body,
+          type: data.type,
+          channelId: "general",
+          data: { url: "/" },
+          dedupeKeyPrefix: broadcastId,
+        });
+        res.json({ ok: true, sent: allUsers.length, queued: outcome.queued });
       }
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Web Push ────────────────────────────────────────────────────────────────
@@ -5946,7 +14214,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
       const unique = Array.from(seen.values());
       res.json(unique);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: delete a notification broadcast — removes from ALL user inboxes
@@ -5963,7 +14231,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         and(eq(notifications.title, target.title), eq(notifications.body, target.body))
       );
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  // Admin: delete a notification for a specific user only
+  app.delete("/api/admin/notifications/:id/user/:userId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      const targetUserId = req.params.userId;
+      if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
+      if (!targetUserId) { res.status(400).json({ message: "Missing userId" }); return; }
+      // Verify the notification exists and belongs to this user, then delete by ID
+      const [target] = await db.select({ id: notifications.id, userId: notifications.userId })
+        .from(notifications).where(and(eq(notifications.id, id), eq(notifications.userId, targetUserId)));
+      if (!target) { res.status(404).json({ message: "Notification not found" }); return; }
+      // Delete only the specific notification by its ID
+      await db.delete(notifications).where(
+        and(
+          eq(notifications.id, id),
+          eq(notifications.userId, targetUserId)
+        )
+      );
+      res.json({ ok: true });
+    } catch (e: any) { internalError(res, e); }
   });
 
 
@@ -5991,7 +14281,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
 
       res.json({ ok: true, dispute });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // User: Get their own disputes
@@ -6003,7 +14293,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));
       res.json(myDisputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: List ALL disputes
@@ -6033,7 +14323,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .leftJoin(users, eq(disputes.userId, users.id))
         .orderBy(desc(disputes.createdAt));
       res.json(allDisputes);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // Admin: Update dispute status + notes
@@ -6093,32 +14383,70 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ ok: true, dispute: updated });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/push/vapid-key", (_req, res) => {
-    const pub = VAPID_PUBLIC || (globalThis as any).__ephemeralVapidPublic || "";
-    res.json({ publicKey: pub });
-  });
-
-  app.post("/api/push/subscribe", isAuthenticated, async (req: any, res) => {
+  /*
+   * ── Expo push device registration ──────────────────────────────────────────
+   *
+   * Replaces GET /api/push/vapid-key, POST /api/push/subscribe and
+   * DELETE /api/push/unsubscribe. There is no key-exchange step: an Expo token is
+   * obtained by the client from Expo, so the server only has to be told about it.
+   *
+   * The mobile client already posts exactly this body, so this contract is fixed by
+   * the shipped app — see lib/notifications.ts in artifacts/pulsepay-mobile.
+   */
+  app.post("/api/push/expo-token", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { endpoint, keys } = req.body;
-      if (!endpoint || !keys?.p256dh || !keys?.auth) { res.status(400).json({ message: "Invalid subscription" }); return; }
-      await storage.savePushSubscription(userId, { endpoint, p256dh: keys.p256dh, auth: keys.auth });
-      res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+      const { token, platform, deviceId } = req.body ?? {};
+
+      /*
+       * Validated rather than stored on trust. An unsendable token is not harmless: it
+       * would sit in the table consuming five delivery attempts per notification,
+       * forever, and produce a `MessageTooBig`-style error that looks like a server
+       * fault rather than a bad row.
+       */
+      if (!isExpoPushToken(token)) {
+        res.status(400).json({ message: "A valid Expo push token is required.", code: "INVALID_PUSH_TOKEN" });
+        return;
+      }
+      if (platform !== "ios" && platform !== "android") {
+        res.status(400).json({ message: "platform must be ios or android.", code: "INVALID_PLATFORM" });
+        return;
+      }
+
+      await storage.savePushDevice({
+        userId,
+        token,
+        platform,
+        deviceId: typeof deviceId === "string" && deviceId.length <= 128 ? deviceId : null,
+      });
+
+      // `configured` reports whether EXPO_ACCESS_TOKEN is set. Surfaced so a client
+      // can tell "registered" from "registered but this deployment cannot send".
+      res.json({ ok: true, deliveryConfigured: pushConfig.configured });
+    } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/push/unsubscribe", isAuthenticated, async (req: any, res) => {
+  /*
+   * Unregister on sign-out.
+   *
+   * Deleted rather than disabled, and scoped by user id: a shared handset must not keep
+   * delivering the previous customer's transaction alerts, and one account must not be
+   * able to unregister another's device.
+   */
+  app.delete("/api/push/expo-token", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { endpoint } = req.body;
-      if (!endpoint) { res.status(400).json({ message: "endpoint required" }); return; }
-      await storage.deletePushSubscription(userId, endpoint);
+      const { token } = req.body ?? {};
+      if (typeof token !== "string" || token.length === 0) {
+        res.status(400).json({ message: "token required" });
+        return;
+      }
+      await storage.deletePushDevice(userId, token);
       res.json({ ok: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── User: Card Transactions (card-specific, isolated from main wallet feed) ──
@@ -6127,11 +14455,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const userId = getUserId(req);
       const cardId = parseInt(req.params.cardId);
       if (isNaN(cardId)) { res.status(400).json({ message: "Invalid cardId" }); return; }
-      const [card] = await db.select({ id: virtualCards.id, userId: virtualCards.userId, allaweeCardId: virtualCards.cardId }).from(virtualCards).where(eq(virtualCards.id, cardId));
-      if (!card || card.userId !== userId) { res.status(403).json({ message: "Card not found" }); return; }
+      /*
+       * Scope the lookup in SQL, and answer 404 for a card that is not ours.
+       *
+       * This was the one card route that fetched on `id` alone and compared
+       * ownership afterwards, and the one that answered 403. Neither was
+       * exploitable — nothing happened between the read and the check — but "403
+       * for someone else's row, 404 for a row that does not exist" tells a caller
+       * which card ids are real, and every sibling route puts the owner in the
+       * WHERE clause precisely so that an ownership check can never be forgotten.
+       */
+      const [card] = await db
+        .select({ id: virtualCards.id, allaweeCardId: virtualCards.cardId })
+        .from(virtualCards)
+        .where(and(eq(virtualCards.id, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
       res.json(txs);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Gateway Inflow Tracking ────────────────────────────────────────────
@@ -6162,7 +14503,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const uniqueUsers = 0; // transactions table uses wallet IDs, not userId directly
 
       res.json({ inflows, summary: { total: totalInflow, count: inflows.length, uniqueUsers, days } });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Velocity Limits (read + update) ────────────────────────────────────
@@ -6176,13 +14517,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (categoryCode) { res.json(await bills.listBillers(String(categoryCode))); return; }
       { res.json(await bills.getBillerCategories()); return; }
     } catch (err: any) {
-      res.status(502).json({ message: err.message || "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
+      console.error("[route] provider failure:", err?.stack ?? err?.message);
+      res.status(502).json({ message: "Failed to load the bills catalog. Ensure VAS/Bills Payment is activated for your 9PSB (or Flutterwave) account." });
     }
   });
 
   app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try { res.json(await bills.getProductMap()); }
-    catch (err: any) { res.status(500).json({ message: err.message || "Failed to load bills mapping" }); }
+    catch (err: any) { internalError(res, err, "Failed to load bills mapping"); }
   });
 
   app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
@@ -6191,7 +14533,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await bills.setProductMap(map);
       res.json({ success: true, map: await bills.getProductMap() });
     } catch (err: any) {
-      res.status(500).json({ message: err.message || "Failed to save bills mapping" });
+      internalError(res, err, "Failed to save bills mapping");
     }
   });
 
@@ -6200,10 +14542,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
       const rows = await db.select().from(bankControls).where(inArray(bankControls.key, velKeys));
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
-  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.VELOCITY_LIMITS_UPDATE), async (req: any, res) => {
     try {
       const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
@@ -6212,11 +14554,147 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       await db.update(bankControls).set({ value, updatedAt: new Date() }).where(eq(bankControls.key, key));
       await auditLog(req, "VELOCITY_UPDATE", "system", key, { value });
       res.json({ success: true, key, value });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /*
+   * ── The dual-control queue ──────────────────────────────────────────────────
+   *
+   * Without these three routes the control would be unusable: drafts would accumulate
+   * where nobody could see them, and the only visible effect of the feature would be
+   * that balance adjustments stopped working.
+   *
+   * Any admin may LIST the queue — seeing that a colleague has requested something is
+   * not itself a privilege, and hiding the queue from the person who needs to chase it
+   * is how a control gets bypassed by a phone call. Approving is where the role check
+   * lives.
+   */
+  app.get("/api/admin/pending-actions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const state = typeof req.query.state === "string" ? req.query.state.toUpperCase() : "OPEN";
+      const rows = await db.select().from(adminPendingActions)
+        .where(state === "ALL" ? undefined : state === "OPEN"
+          ? inArray(adminPendingActions.state, ["PENDING", "APPROVED"])
+          : eq(adminPendingActions.state, state))
+        .orderBy(desc(adminPendingActions.requestedAt))
+        .limit(200);
+      const now = Date.now();
+      const me = getUserId(req);
+      res.json(rows.map((r: any) => ({
+        ...r,
+        // Computed rather than stored: a row does not update itself at its expiry, and
+        // showing an expired draft as actionable invites a pointless approval.
+        isExpired: new Date(r.expiresAt).getTime() <= now,
+        // The console needs this to grey out its own drafts instead of offering an
+        // Approve button that will always be refused.
+        isOwnRequest: r.requestedBy === me,
+      })));
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/pending-actions/:id/approve", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
+      const approverId = getUserId(req);
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      if (!row) { res.status(404).json({ message: "Not found" }); return; }
+
+      const target = nextState(row.state, "approve");
+      if (!target) { res.status(409).json({ message: `Cannot approve a request that is ${row.state}.` }); return; }
+      if (new Date(row.expiresAt).getTime() <= Date.now()) {
+        res.status(409).json({ message: "This request has expired. Ask for it to be submitted again." });
+        return;
+      }
+
+      const approver = await storage.getUserById(approverId);
+      const verdict = canApprove({ requestedBy: row.requestedBy, approverRole: approverRoleFor(row.actionKey) }, {
+        id: approverId,
+        isSuperAdmin: approver?.isSuperAdmin,
+        isFinanceAdmin: approver?.isFinanceAdmin,
+        isComplianceAdmin: approver?.isComplianceAdmin,
+      });
+      if (!verdict.ok) {
+        logSecurityEvent("admin_dual_control_refused", {
+          userId: approverId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: verdict.reason === "self_approval"
+            ? `Admin attempted to approve their own ${row.actionKey} request`
+            : `Admin lacks the role required to approve ${row.actionKey}`,
+        }).catch(() => {});
+        res.status(verdict.reason === "self_approval" ? 409 : 403).json({
+          message: verdict.reason === "self_approval"
+            ? "You cannot approve your own request. A second administrator must review it."
+            : "You do not hold the role required to approve this request.",
+        });
+        return;
+      }
+
+      /*
+       * Conditional on the state we read, so two approvers racing cannot both write.
+       * The loser gets the 409 below, which is accurate: by then it IS already approved.
+       */
+      const updated = await db.update(adminPendingActions)
+        .set({
+          state: target,
+          approvedBy: approverId,
+          approvedByEmail: approver?.email ?? null,
+          approvedAt: new Date(),
+          decidedAt: new Date(),
+        })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, row.state)))
+        .returning();
+      if (updated.length === 0) { res.status(409).json({ message: "This request was just decided by someone else." }); return; }
+
+      await auditLog(req, "DUAL_CONTROL_APPROVE", row.targetType ?? "admin_action", String(id), {
+        actionKey: row.actionKey,
+        requestedBy: row.requestedBy,
+      });
+      res.json({ success: true, id, state: target });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  app.post("/api/admin/pending-actions/:id/reject", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
+      const adminId = getUserId(req);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 500) : null;
+      const [row] = await db.select().from(adminPendingActions).where(eq(adminPendingActions.id, id));
+      if (!row) { res.status(404).json({ message: "Not found" }); return; }
+      const target = nextState(row.state, "reject");
+      if (!target) { res.status(409).json({ message: `Cannot reject a request that is ${row.state}.` }); return; }
+      /*
+       * The requester MAY withdraw their own draft. Rejection removes a permission
+       * rather than granting one, so the two-person rule does not apply — and an admin
+       * who cannot cancel their own mistake will simply leave it in the queue.
+       */
+      const updated = await db.update(adminPendingActions)
+        .set({ state: target, rejectedBy: adminId, rejectionReason: reason, decidedAt: new Date() })
+        .where(and(eq(adminPendingActions.id, id), eq(adminPendingActions.state, row.state)))
+        .returning();
+      if (updated.length === 0) { res.status(409).json({ message: "This request was just decided by someone else." }); return; }
+      await auditLog(req, "DUAL_CONTROL_REJECT", row.targetType ?? "admin_action", String(id), {
+        actionKey: row.actionKey,
+        reason,
+      });
+      res.json({ success: true, id, state: target });
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Admin: Provider Float / Balance Monitor ───────────────────────────────────
-  app.get("/api/admin/provider-float", isAuthenticated, isFinanceAdminMiddleware, async (_req, res) => {
+  /*
+   * The only one of the finance routes that omitted isAdminMiddleware.
+   *
+   * isFinanceAdminMiddleware checks a role flag and nothing else — the admin OTP
+   * freshness window and the 30-minute inactivity timeout both live in
+   * isAdminMiddleware. Every sibling reads
+   * `isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware`; this one
+   * reached the platform's total customer liability, 30-day inflow/outflow and
+   * float position on a role flag alone, with no second factor and no idle expiry.
+   */
+  app.get("/api/admin/provider-float", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       // Total funds users hold across all wallets
       const walletRows = await db.select({ balance: wallets.balance }).from(wallets);
@@ -6252,7 +14730,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         walletCount: walletRows.length,
         timestamp: new Date().toISOString(),
       });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Item 11: Float Monitor — 4-hour cron + low-balance alert emails ─────────
@@ -6408,15 +14886,33 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     async function processFailedQueueItems() {
       try {
         // Retry items that failed but haven't exceeded 5 attempts
-        const stale = await db.select().from(webhookQueue)
-          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} < 5`))
-          .limit(10);
-        if (stale.length > 0) {
-          console.log(`[WebhookQueue] Retrying ${stale.length} failed webhook(s)`);
-          for (const item of stale) {
-            await db.update(webhookQueue).set({ status: "pending", lastError: null }).where(eq(webhookQueue.id, item.id));
-            // The item is now available for the next check cycle
-          }
+        // NOTE ON RECOVERY, 2026-08-12.
+        //
+        // This loop used to flip failed rows back to "pending" and log
+        // "Retrying N failed webhook(s)", with a comment saying the item was "now
+        // available for the next check cycle". No such cycle exists: nothing in
+        // this codebase consumes webhook_queue. The table is write-only, so the
+        // log line asserted a recovery that never ran, and a dropped inbound
+        // credit looked handled.
+        //
+        // Recovery is now the provider's own retry, which works because
+        // handleInboundWebhook releases the (provider, event_ref) mutex on
+        // failure instead of holding it — see markLog() there. Rather than
+        // rebuild a queue consumer that duplicates the provider's retry
+        // semantics, this reports what is genuinely unrecovered so it can be
+        // reconciled. Surfaced by GET /api/admin/diag/webhook-failures.
+        const unrecovered = await db.select({ id: webhookQueue.id })
+          .from(webhookQueue)
+          // 10, matching 9PSB's documented retry budget (WaaS v3.1 §9). At 5 we
+          // reported events as unrecoverable while the provider was still retrying.
+          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 10`))
+          .limit(50);
+        if (unrecovered.length > 0) {
+          console.warn(
+            `[WebhookQueue] ${unrecovered.length} inbound event(s) exhausted provider ` +
+            `retries (10 per WaaS v3.1 §9) and were never credited — manual reconciliation required. ` +
+            `See /api/admin/diag/webhook-failures.`,
+          );
         }
         // Mark items stuck in "processing" for > 10 minutes as failed
         const stuckCutoff = new Date(Date.now() - 10 * 60 * 1000);
@@ -6546,7 +15042,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
       const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
       res.json(reports);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── PATCH /api/admin/float-threshold — Update float alert threshold ─────────
@@ -6559,7 +15055,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .onConflictDoUpdate({ target: bankControls.key, set: { value: String(val), updatedAt: new Date() } });
       await auditLog(req, "FLOAT_THRESHOLD_UPDATE", "system", "float_alert_threshold_usd", { threshold: val });
       res.json({ success: true, threshold: val });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── GET /api/admin/export — CSV export for Users, Transactions, Revenue ──────
@@ -6597,7 +15093,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.send(csv);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── POST /api/admin/temporary-invites — super-admin only ─────────────────
@@ -6617,7 +15113,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const url = `${domain}/demo?token=${token}`;
       await auditLog(req, "INVITE_GENERATED", "system", "temporary_invites", { recipientName: recipientName.trim(), expiresAt, hours: h });
       res.json({ url, token, recipientName: recipientName.trim(), expiresAt });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── GET /api/admin/temporary-invites — list all temporary invites ─────────
@@ -6625,7 +15121,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const rows = await db.select().from(temporaryInvites).orderBy(desc(temporaryInvites.createdAt)).limit(100);
       res.json(rows);
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── DELETE /api/admin/temporary-invites/:id — revoke a temporary invite ──
@@ -6633,7 +15129,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       await db.delete(temporaryInvites).where(eq(temporaryInvites.id, parseInt(req.params.id)));
       res.json({ success: true });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── POST /api/invites/validate — public token gate ────────────────────────
@@ -6657,13 +15153,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ valid: true, recipientName: invite.recipientName });
-    } catch (e: any) { res.status(500).json({ message: e.message }); }
+    } catch (e: any) { internalError(res, e); }
   });
 
   // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
   // Step 1: Initialize — returns a testMode ref, or a real hosted-checkout URL.
   // Routed through PaymentService → FlutterwaveAdapter (no raw fetch calls here).
-  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, async (req: any, res) => {
+  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
@@ -6690,7 +15186,31 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         publicKey: init.publicKey,
         amount: numAmount,
       }); return; }
-    } catch (e: any) { res.status(503).json({ message: e.message }); }
+    } catch (e: any) {
+      console.error("[fund-card/initialize] provider failure:", e?.stack ?? e?.message);
+
+      // Differentiate error causes for actionable client messages
+      const flwErr = e instanceof flutterwave.FlutterwaveError
+        ? e
+        : (e?.originalError instanceof flutterwave.FlutterwaveError ? e.originalError : null);
+
+      if (flwErr) {
+        if (flwErr.httpStatus === 503 && /not configured/i.test(flwErr.message)) {
+          res.status(503).json({ message: "Flutterwave is not configured", code: "PROVIDER_NOT_CONFIGURED" });
+          return;
+        }
+        if (flwErr.httpStatus === 0) {
+          res.status(503).json({ message: "Could not reach the payment provider. Please try again.", code: "PROVIDER_NETWORK_ERROR" });
+          return;
+        }
+        if (flwErr.httpStatus >= 400 && flwErr.httpStatus < 500) {
+          res.status(502).json({ message: `Flutterwave rejected the request: ${flwErr.message}`, code: "PROVIDER_REJECTED" });
+          return;
+        }
+      }
+
+      res.status(503).json({ message: "Card funding is temporarily unavailable. Please try again shortly." });
+    }
   });
 
   // Step 2: Verify — validates payment and credits wallet
@@ -6705,7 +15225,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let creditAmount = parseFloat(amount || "0");
 
       if (isTestMode) {
-        if (process.env.ALLOW_TEST_MODE !== "true") {
+        // Credits a wallet with no payment behind it, so it needs the
+        // environment guard as well as the flag. `isTestMode` keys off the
+        // provider being unconfigured, which is not by itself a statement about
+        // where this is running.
+        if (!testModeAllowed) {
           { res.status(503).json({ message: "Card funding is not available. Payment provider not configured." }); return; }
         }
         // Test mode — cap at ₦1,000,000 and validate amount
@@ -6718,9 +15242,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (verified.status !== "success") {
           { res.status(400).json({ message: "Payment not confirmed. Please complete payment first." }); return; }
         }
-        // Ownership check: the reference must have been initialized by this user
+        /*
+         * Ownership: the reference must have been initialized by this caller.
+         *
+         * This was `if (ownerUserId && ownerUserId !== userId)`. The leading
+         * truthiness test made the check optional — a verification response that
+         * carried no `meta.userId` skipped it entirely and credited whoever
+         * presented the reference. We set `metadata: { userId, fundingType }` at
+         * /initialize, but "the provider always echoes our metadata back" is an
+         * assumption about someone else's API, and the consequence of it being
+         * wrong is one customer's payment landing in another's wallet.
+         *
+         * Missing metadata now falls back to the account fingerprint we build into
+         * the reference ourselves at /initialize (`PP-CARD-<ts>-<userId[0..8]>-<rand>`),
+         * so the check can never be skipped, and the fallback is recorded because
+         * absent metadata means the provider contract has changed.
+         */
         const ownerUserId = verified.metadata?.userId as string | undefined;
-        if (ownerUserId && ownerUserId !== userId) {
+        const referenceOwnerTag = String(reference).split("-")[3] ?? "";
+        const ownsReference = ownerUserId
+          ? ownerUserId === userId
+          : referenceOwnerTag.length > 0 && referenceOwnerTag === userId.slice(0, 8);
+
+        if (!ownerUserId) {
+          logSecurityEvent("provider_metadata_missing", {
+            userId,
+            endpoint: "/api/wallet/fund-card/verify",
+            severity: "medium",
+            details: `Card verification for ${reference} returned no metadata.userId — fell back to the reference fingerprint`,
+          }).catch(() => {});
+        }
+        if (!ownsReference) {
+          logSecurityEvent("idor_attempt", {
+            userId,
+            endpoint: "/api/wallet/fund-card/verify",
+            severity: "high",
+            details: `Attempted to claim card payment reference ${reference} belonging to another account`,
+          }).catch(() => {});
           { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
         creditAmount = verified.amount; // already converted from kobo → NGN inside adapter
@@ -6728,36 +15286,56 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
 
-      // Atomic idempotency check + credit to prevent race conditions
-      const noteTag = `card_ref:${reference}`;
+      /*
+       * Credit through storage.creditWallet, like every other inbound path.
+       *
+       * The hand-rolled transaction this replaces had two defects.
+       *
+       * It called itself an "atomic idempotency check + credit", but a
+       * `SELECT ... WHERE note = <marker>` followed by an INSERT is not exclusion
+       * under READ COMMITTED. Three paths can credit one card funding — this route,
+       * the browser redirect callback, and the Flutterwave webhook — and all three
+       * used that same read. The wallet row lock serialised their writes; it did not
+       * stop both from having already decided "not yet credited". The marker now has
+       * a unique index behind it (see migrate_wallet_integrity.ts) and a collision
+       * means the money is already in, which is success.
+       *
+       * More seriously, it wrote `balance + amount` with a bare
+       * `WHERE id = <wallet>` and no KYC balance cap. Every other credit path
+       * enforces one — creditWallet folds it into the same locked UPDATE, the
+       * webhook resolves it with balanceCapFor and hard-fails on CAP_EXCEEDED, the
+       * internal transfer applies the recipient's. So a Tier 0 wallet capped at
+       * ₦20,000 could be filled to ₦1,000,000 per funding through this route, and
+       * the money was then spendable through paths that check the size of each
+       * payment but never where the balance came from.
+       */
+      const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
       const wallet = await getOrCreateWallet(userId);
+      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+      const capLimit = balanceCapFor(capUser?.kycTier);
 
-      const result = await db.transaction(async (tx) => {
-        const existing = await tx.select({ id: transactions.id }).from(transactions)
-          .where(eq(transactions.note, noteTag)).limit(1);
-        if (existing.length) return { duplicate: true } as const;
-
-        // Lock wallet row and credit atomically
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [updated] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${creditAmount.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
-          .returning();
-        if (!updated) throw new Error("Wallet not found");
-        const [txRecord] = await tx.insert(transactions).values({
-          fromWalletId: null,
-          toWalletId: wallet.id,
-          amount: creditAmount.toFixed(2),
-          type: "card_funding",
-          status: "completed",
-          note: noteTag,
-          ...runningBalance(updated.balance, creditAmount.toFixed(2), "CREDIT"),
-        }).returning();
-        return { duplicate: false, transaction: txRecord, wallet: updated } as const;
-      });
-
-      if (result.duplicate) { res.status(409).json({ message: "This payment has already been credited." }); return; }
+      let result: { transaction?: { id: number }; wallet: { balance: string } };
+      try {
+        const credited = await storage.creditWallet(
+          wallet.id,
+          creditAmount,
+          noteTag,
+          "card_funding",
+          { gatewayReference: String(reference), capLimit },
+        );
+        result = { transaction: credited.transaction, wallet: credited.wallet };
+      } catch (err: any) {
+        if (isDuplicateCreditMarker(err)) {
+          { res.status(409).json({ message: "This payment has already been credited." }); return; }
+        }
+        if (err?.message === "CAP_EXCEEDED") {
+          { res.status(400).json({
+            code: "KYC_BALANCE_CAP_EXCEEDED",
+            message: `This would take your balance past the ₦${(capLimit ?? 0).toLocaleString("en-NG")} limit for your verification tier. Complete the next KYC tier to raise it.`,
+          }); return; }
+        }
+        throw err;
+      }
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -6770,75 +15348,187 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
-    } catch (e: any) { { res.status(500).json({ message: e.message }); return; } }
+    } catch (e: any) { { internalError(res, e); return; } }
   });
 
   // ── Bank Statement Request ────────────────────────────────────────────────
-  app.post("/api/transactions/statement", isAuthenticated, async (req: any, res) => {
+  /*
+   * POST /api/transactions/statement — email the statement as a PDF.
+   *
+   * Two things were wrong here.
+   *
+   * It promised a PDF and sent an HTML table. The response said `{ ok: true }`,
+   * the UI said "will be emailed as a PDF", and the customer received a web page
+   * in an email body — not something they can hand to a landlord or an accountant.
+   * It now attaches the same document /api/transactions/statement.pdf serves.
+   *
+   * It also selected rows with `from_wallet_id = w OR to_wallet_id = w`. An
+   * internal PulsePay transfer is a double entry whose two rows BOTH carry that
+   * wallet on both sides, so that predicate returns each transfer twice and the
+   * emailed statement double-counted every wallet-to-wallet transfer. There is a
+   * dedicated regression test for exactly this predicate
+   * (payment/__tests__/internal-transfer-double-count.test.ts) because it has
+   * shipped twice before; this endpoint was a third occurrence that bypassed
+   * storage.walletStatementScope(). Going through assembleStatement() means there
+   * is now one query shape behind every statement surface.
+   */
+  app.post("/api/transactions/statement", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const { email, month, year } = req.body;
-      if (!email || !month || !year) return res.status(400).json({ message: "email, month, year required" });
-      // Fetch user transactions for the given month
-      const start = new Date(year, month - 1, 1);
-      const end   = new Date(year, month, 0, 23, 59, 59);
-      const userWallet = await storage.getWallet(userId!);
-      const txns = userWallet
-        ? await db.select().from(transactions)
-          .where(and(
-            sql`(${transactions.fromWalletId} = ${userWallet.id} OR ${transactions.toWalletId} = ${userWallet.id})`,
-            gte(transactions.createdAt, start),
-            lte(transactions.createdAt, end)
-          ))
-          .orderBy(desc(transactions.createdAt))
-        : [];
+      /*
+       * `email` is accepted and ignored — and must NOT be required.
+       *
+       * This validated `if (!email || !month || !year)` while the code twenty lines
+       * below deliberately overrides whatever address was sent, because the body's
+       * `email` used to be passed straight to sendEmail and was an account-data
+       * exfiltration path: a stolen session could have a full statement — balances,
+       * counterparties, account number — delivered anywhere.
+       *
+       * So the route demanded a field it refuses to honour. Every request from the
+       * web app, which correctly stopped sending it, failed with
+       * "email, month, year required" — a validation error naming a field the server
+       * would have thrown away. The statement feature was simply unusable.
+       *
+       * Still accepted in the body so an older mobile build that sends it does not
+       * break; still ignored, for the reason above.
+       */
+      const { startDate, endDate, month, year } = req.body ?? {};
+      /*
+       * One resolver, shared with GET /api/transactions/statement.pdf.
+       *
+       * This route used to accept only `{ month, year }` and enforce no span limit,
+       * while the download route accepted a free `startDate`/`endDate` and capped it
+       * at 800 days. Same feature, two contracts, two different limits. Everything
+       * about the period — parsing, Lagos boundaries, the inverted-range check, the
+       * future check and the 12-month cap — now lives in resolveStatementPeriod, so
+       * emailing and downloading cannot drift apart again.
+       *
+       * `month`/`year` still resolves, for the Android build already on testers'
+       * phones that has no idea this changed.
+       */
+      const period = resolveStatementPeriod({ startDate, endDate, month, year });
+      if (!period.ok) {
+        return res.status(400).json({ code: period.code, message: period.message });
+      }
+
+      /*
+       * Deliver to the registered address, not to whatever the request asked for.
+       *
+       * The body's `email` was passed straight to sendEmail, so an authenticated
+       * session could have a full statement — balances, counterparties, account
+       * number — delivered to any address at all. That is an account-data
+       * exfiltration path that needs nothing more than a stolen session.
+       */
       const user = await storage.getUserById(userId!);
-      const monthName = ["January","February","March","April","May","June","July","August","September","October","November","December"][month-1];
-      // Build plain-text statement (PDF generation would require a service; for now we send HTML email)
-      const rows = txns.map((t, i) => {
-        const incoming = t.type === "topup" || t.type === "credit";
-        const sign = incoming ? "+" : "-";
-        const amt = parseFloat(String(t.amount));
-        return `<tr style="border-bottom:1px solid #eee">
-          <td style="padding:8px 4px;font-size:12px;color:#555">${i+1}</td>
-          <td style="padding:8px 4px;font-size:12px">${t.createdAt ? new Date(t.createdAt).toLocaleDateString("en-NG") : ""}</td>
-          <td style="padding:8px 4px;font-size:12px;text-transform:capitalize">${t.type}</td>
-          <td style="padding:8px 4px;font-size:12px">${t.note || "-"}</td>
-          <td style="padding:8px 4px;font-size:12px;color:${incoming?"#16a34a":"#dc2626"};font-weight:600;text-align:right">${sign}&#8358;${amt.toLocaleString("en-NG",{minimumFractionDigits:2})}</td>
-          <td style="padding:8px 4px;font-size:12px;text-align:right;text-transform:capitalize">${t.status || "completed"}</td>
-        </tr>`;
-      }).join("");
-      const html = `<!DOCTYPE html><html><body style="font-family:sans-serif;max-width:700px;margin:auto;padding:24px">
-        <div style="border-bottom:3px solid #4f46e5;padding-bottom:16px;margin-bottom:24px">
-          <h1 style="margin:0;color:#4f46e5;font-size:22px">PulsePay</h1>
-          <p style="margin:4px 0 0;color:#666;font-size:13px">Account Statement — ${monthName} ${year}</p>
-        </div>
-        <table style="width:100%;border-collapse:collapse;margin-bottom:16px">
-          <tr><td style="font-size:13px;color:#555;padding:4px 0">Account Name:</td><td style="font-size:13px;font-weight:600;padding:4px 0">${user?.firstName || ""} ${user?.lastName || ""}</td></tr>
-          <tr><td style="font-size:13px;color:#555;padding:4px 0">Email:</td><td style="font-size:13px;padding:4px 0">${user?.email || ""}</td></tr>
-          <tr><td style="font-size:13px;color:#555;padding:4px 0">Period:</td><td style="font-size:13px;padding:4px 0">${monthName} ${year}</td></tr>
-          <tr><td style="font-size:13px;color:#555;padding:4px 0">Generated:</td><td style="font-size:13px;padding:4px 0">${new Date().toLocaleString("en-NG")}</td></tr>
-        </table>
-        ${txns.length === 0 ? '<p style="color:#888;text-align:center;padding:32px">No transactions found for this period.</p>' : `
-        <table style="width:100%;border-collapse:collapse">
-          <thead><tr style="background:#f1f5f9">
-            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">#</th>
-            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Date</th>
-            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Type</th>
-            <th style="padding:8px 4px;text-align:left;font-size:11px;color:#888">Description</th>
-            <th style="padding:8px 4px;text-align:right;font-size:11px;color:#888">Amount</th>
-            <th style="padding:8px 4px;text-align:right;font-size:11px;color:#888">Status</th>
-          </tr>${rows}</table>`}
-        <div style="margin-top:32px;padding-top:16px;border-top:1px solid #eee;font-size:11px;color:#999;text-align:center">
-          This statement was generated automatically by PulsePay · pulsepay.com.ng<br>
-          For disputes, contact support@pulsepay.com.ng
-        </div>
-      </body></html>`;
-      // Send email
-      const { sendEmail } = await import("../email");
-      await sendEmail({ to: email, subject: `PulsePay Statement — ${monthName} ${year}`, html });
-      return res.json({ ok: true, count: txns.length });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+      const destination = user?.email;
+      if (!destination) {
+        return res.status(400).json({ message: "No verified email address on your account." });
+      }
+
+      /*
+       * Period boundaries in LAGOS time, not the server's — see lagosDayStart and
+       * lagosMonthRange. `new Date(y, m - 1, 1)` is midnight in whatever timezone the
+       * container runs in, and Railway runs UTC, so an August statement used to cover
+       * 01 Aug 01:00 to 01 Sept 00:59 Lagos: mislabelled, and genuinely missing the
+       * first hour of the 1st while including the first hour of the next month, so
+       * two consecutive statements did not reconcile against each other.
+       */
+      const { from: start, to: end } = period;
+      const periodLabel = statementPeriodLabel(start, end);
+
+      const data = await issueStatement({ userId: userId!, from: start, to: end });
+
+      // Buffered rather than streamed: it has to become an email attachment, and the
+      // period is bounded by the same row cap and 12-month limit as the PDF route.
+      const chunks: Buffer[] = [];
+      const sink = new (await import("node:stream")).Writable({
+        write(chunk: any, _enc: any, cb: any) { chunks.push(Buffer.from(chunk)); cb(); },
+      });
+      const finished = new Promise<void>((resolve, reject) => {
+        sink.on("finish", () => resolve());
+        sink.on("error", reject);
+      });
+      renderStatementPdf(data, sink);
+      await finished;
+      const pdf = Buffer.concat(chunks);
+
+      /*
+       * The email is a covering note, not a second copy of the statement.
+       *
+       * It used to rebuild the whole transaction list as an HTML table from
+       * `data.rows`, which meant the same figures were formatted twice by two
+       * different code paths — and the HTML one had no balance column, so the table
+       * in the email and the table in the PDF could disagree while both claimed to
+       * be the statement. The attachment is the statement; the body says what is
+       * attached and summarises it.
+       */
+      const html = statementDeliveryEmailHtml({
+        customerName: data.customer.name,
+        periodLabel,
+        accountNumber: data.account.accountNumber,
+      });
+
+      /*
+       * Refuse rather than send a "statement" with no statement in it.
+       *
+       * sendEmail drops attachments and carries on when the active provider cannot
+       * carry them — correct for the thirty alert call sites that must never fail a
+       * payment, wrong here. On this route the attachment IS the deliverable, and an
+       * email saying "your statement is attached" with nothing attached is worse
+       * than an error the customer can act on.
+       */
+      if (!emailAttachmentsSupported()) {
+        console.error("[POST /api/transactions/statement] active email provider cannot carry attachments");
+        return res.status(503).json({
+          code: "STATEMENT_EMAIL_UNAVAILABLE",
+          message: "Emailed statements are temporarily unavailable. Please download your statement instead.",
+        });
+      }
+
+      const filename = statementFilename(start, end);
+      const sent = await sendEmail({
+        to: destination,
+        subject: `PulsePay Statement of Account — ${periodLabel}`,
+        html,
+        attachments: [{ filename, content: pdf, contentType: "application/pdf" }],
+      });
+
+      /*
+       * Report the delivery outcome honestly.
+       *
+       * `sendEmail` never throws — around thirty alert call sites depend on that —
+       * so returning `{ ok: true }` unconditionally told the customer their
+       * statement was on its way whether or not anything had been sent. The route
+       * that generates a document on request is one where the caller genuinely needs
+       * to know.
+       */
+      if (!sent?.ok) {
+        console.error(`[POST /api/transactions/statement] delivery failed: ${sent?.error ?? "unknown"}`);
+        return res.status(502).json({
+          code: "STATEMENT_NOT_SENT",
+          message: "Your statement was generated but could not be emailed. Please try again shortly, or download it instead.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        count: data.totals.count,
+        sentTo: destination,
+        filename,
+        bytes: pdf.length,
+        verificationReference: data.verificationReference ?? null,
+        // Echo the period actually used, so a client that sent a legacy month/year —
+        // or one whose future end date got clamped — can show what was really issued.
+        period: {
+          startDate: lagosYmd(start),
+          endDate: lagosYmd(data.period.to),
+          label: periodLabel,
+        },
+      });
+    } catch (e: any) {
+      console.error("[POST /api/transactions/statement] Error:", e?.message);
+      return res.status(500).json({ message: "Could not send your statement. Please try again." });
+    }
   });
 
   // ── Statement API (JSON, paginated) — mirrors 9PSB statement structure ──────
@@ -6893,28 +15583,141 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // ── Support Ticket — Transfer to Another Admin ────────────────────────────
-  app.post("/api/support/:messageId/transfer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  /*
+   * GET /api/transactions/statement.pdf — Statement of Account.
+   *
+   * Streamed rather than buffered, and capped, so one customer asking for five
+   * years of history cannot hold the process's memory hostage. The JSON sibling
+   * above remains the interface for bulk export.
+   *
+   * `startDate`/`endDate` are `YYYY-MM-DD` and are resolved against Lagos day
+   * boundaries by the same `resolveStatementPeriod` the email route uses; omit both
+   * for the last full calendar month.
+   */
+  app.get("/api/transactions/statement.pdf", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
-      const { messageId } = req.params;
-      const { targetAdminId, note } = req.body;
-      if (!targetAdminId) return res.status(400).json({ message: "targetAdminId required" });
-      const fromAdmin = getUserId(req);
-      const [updated] = await db.update(supportMessages)
-        .set({ assignedAdminId: targetAdminId, transferNote: note || null, updatedAt: new Date() } as any)
-        .where(eq(supportMessages.id, parseInt(messageId)))
-        .returning();
-      if (!updated) return res.status(404).json({ message: "Ticket not found" });
-      await logAdminAction(req, {
-        action: "TICKET_TRANSFERRED",
-        category: "CHAT",
-        targetId: messageId,
-        details: { from: fromAdmin, to: targetAdminId, note },
-      });
-      return res.json({ ok: true, ticket: updated });
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+      const userId = getUserId(req);
+
+      /*
+       * Same resolver as the email route.
+       *
+       * This route had its own parser: `new Date(String(v))`, midnight-to-midnight in
+       * the container's timezone, and an 800-day cap the email route did not share.
+       * So the two buttons on the same screen accepted different periods and allowed
+       * different maximums, and neither agreed with Lagos day boundaries — a range
+       * ending "20 August" stopped at 00:59 Lagos on the 20th and silently dropped
+       * almost the whole day.
+       *
+       * When no range is given the period defaults to the last full calendar month,
+       * which is what a customer asking for "my statement" almost always means.
+       */
+      const now = new Date();
+      const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const fallback = lagosMonthRange(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1);
+
+      const hasRange = Boolean(req.query.startDate || req.query.endDate);
+      const period = hasRange
+        ? resolveStatementPeriod({ startDate: req.query.startDate, endDate: req.query.endDate }, now)
+        : ({ ok: true, ...fallback } as const);
+      if (!period.ok) {
+        res.status(400).json({ code: period.code, message: period.message });
+        return;
+      }
+      const { from, to } = period;
+
+      const data = await issueStatement({ userId, from, to });
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${statementFilename(from, to)}"`);
+      // A statement is per-customer and per-period; a shared cache must never
+      // hand one customer's statement to another.
+      res.setHeader("Cache-Control", "private, no-store");
+
+      renderStatementPdf(data, res);
+    } catch (e: any) {
+      console.error("[GET /api/transactions/statement.pdf] Error:", e?.message);
+      // Headers may already be sent once the stream has started; a partial PDF
+      // plus a JSON error body would corrupt the download.
+      if (!res.headersSent) {
+        res.status(500).json({ message: "Could not generate your statement. Please try again." });
+      } else {
+        res.end();
+      }
+    }
   });
 
+  /*
+   * Account deletion lifecycle cron.
+   *
+   * Restricts accounts whose cancellation window has closed, then marks restricted
+   * accounts whose retention has expired as eligible for erasure. It deliberately
+   * does NOT erase: destroying financial records is irreversible and legally
+   * consequential, so it stays a deliberate administrative act rather than
+   * something a scheduler does unattended.
+   */
+  {
+    const runDeletionLifecycle = async () => {
+      try {
+        const r = await processDeletionLifecycle();
+        if (r.restricted > 0 || r.markedEligible > 0) {
+          console.log(
+            `[AccountLifecycle] Restricted ${r.restricted} account(s); ` +
+            `${r.markedEligible} now eligible for erasure (awaiting an administrator).`,
+          );
+        }
+      } catch (e: any) {
+        console.error("[AccountLifecycle] Lifecycle run failed:", e?.message);
+      }
+    };
+    setTimeout(runDeletionLifecycle, 60_000);
+    setInterval(runDeletionLifecycle, 6 * 60 * 60 * 1000);
+  }
+
+  /*
+   * GET /api/admin/retention-policy — what is kept, for how long, and why.
+   *
+   * Exposed rather than buried in a comment because the periods are configuration,
+   * so the only trustworthy answer to "what is our retention policy" is the one
+   * read from the running system. An unconfigured category reports as indefinite,
+   * which is the honest description of what the code will then do.
+   */
+  app.get("/api/admin/retention-policy", isAuthenticated, isAdminMiddleware, (_req, res) => {
+    const policy = retentionPolicy();
+    const unconfigured = policy.filter((c) => !c.erasedAtRestriction && c.months === null);
+    res.json({
+      cancellationWindowDays: cancellationWindowDays(),
+      categories: policy.map((c) => ({
+        ...c,
+        retention: c.erasedAtRestriction
+          ? "Erased when the account is restricted"
+          : c.months === null
+            ? "Indefinite — not configured"
+            : `${c.months} month(s)`,
+      })),
+      erasureEligibilityDate: computeRetentionUntil(new Date()),
+      warnings: unconfigured.length
+        ? [
+            `${unconfigured.length} retained category(ies) have no configured period, ` +
+            `so no account will ever become eligible for erasure. Set ` +
+            unconfigured.map((c) => c.envVar).join(", ") +
+            ` once your compliance obligations are confirmed.`,
+          ]
+        : [],
+    });
+  });
+
+  /** Accounts in the closure lifecycle — the Deleted/Retention area. */
+  app.get("/api/admin/accounts/lifecycle", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const state = typeof req.query.state === "string" ? req.query.state : undefined;
+      const accounts = await listLifecycleAccounts(state as any);
+      res.json({ count: accounts.length, accounts });
+    } catch (e: any) {
+      internalError(res, e, "Failed to load lifecycle accounts");
+    }
+  });
+
+  // ── Support Ticket — Transfer to Another Admin ────────────────────────────
   // Get all admins for transfer dropdown
   app.get("/api/admin/members", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
@@ -6923,12 +15726,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         firstName: users.firstName, lastName: users.lastName,
         isSuperAdmin: users.isSuperAdmin,
         isFinanceAdmin: users.isFinanceAdmin,
+        isComplianceAdmin: users.isComplianceAdmin,
         isSupportAdmin: users.isSupportAdmin,
         isCardAdmin: users.isCardAdmin,
       }).from(users).where(eq(users.isAdmin, true));
       const currentId = getUserId(req);
       return res.json(admins.filter(a => a.id !== currentId));
-    } catch (e: any) { return res.status(500).json({ message: e.message }); }
+    } catch (e: any) { return internalError(res, e); }
   });
 
 
@@ -7018,7 +15822,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── Compliance Admin Routes (super-admin only) ──────────────────────────────
 
   // GET /api/admin/compliance/users — paginated user compliance list
-  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
       const limit = Math.min(50, parseInt(req.query.limit as string) || 20);
@@ -7082,12 +15886,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       });
     } catch (e: any) {
       console.error("[Compliance] GET /users error:", e);
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // PATCH /api/admin/compliance/users/:id/override — manual risk rating override
-  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { riskRating, reason } = req.body;
@@ -7119,12 +15923,1196 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, riskRating });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // GET /api/admin/compliance/audit-logs — paginated compliance audit log
-  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  // ── Admin: card risk controls ───────────────────────────────────────────────
+  //
+  // PulsePay carries its own fraud and customer-protection responsibility, so an
+  // authorised risk officer must be able to act on a card without waiting for the
+  // customer. Before this there was NO admin card freeze of any kind.
+  //
+  // Every route here goes through cards/lifecycle.ts, so an admin cannot change a
+  // status without the Allawee call being attempted, and every action is recorded
+  // with the admin's identity, the reason, the previous and new state, the exact
+  // provider operation and the provider's response. There are no silent
+  // administrative changes.
+
+  /** A reason is mandatory. An unexplained freeze is indistinguishable from abuse. */
+  function requireReason(req: any, res: any): string | null {
+    const reason = String(req.body?.reason ?? "").trim();
+    if (reason.length < 5) {
+      res.status(400).json({
+        code: "REASON_REQUIRED",
+        message: "A reason of at least 5 characters is required and will be recorded in the audit trail.",
+      });
+      return null;
+    }
+    return reason;
+  }
+
+  app.post("/api/admin/cards/:cardId/freeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "FREEZE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        reason: "ADMIN_RISK",
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_FREEZE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card frozen and confirmed with the issuer."
+          : `Card blocked in PulsePay and unusable, but the issuer has NOT confirmed (${result.syncStatus}). Automatic retry scheduled — treat this card as possibly still live at Allawee until sync is CONFIRMED.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      internalError(res, e);
+    }
+  });
+
+  app.post("/api/admin/cards/:cardId/unfreeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      // overridePolicy: lifting a risk freeze is exactly what an admin is for. The
+      // customer-facing route refuses these; this one is the review path.
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "UNFREEZE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        note: reason,
+        overridePolicy: true,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_UNFREEZE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card unfrozen and confirmed with the issuer."
+          : `The issuer has not confirmed the unfreeze (${result.syncStatus}). The card remains protected and unusable until they do.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Admin termination. Irreversible — Allawee's only termination operation is
+   * DELETE /cards/{id}, with no reactivate — so this requires super-admin on top
+   * of the card-admin role, and an explicit acknowledgement.
+   */
+  app.post("/api/admin/cards/:cardId/terminate", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      if (req.body?.acknowledgeIrreversible !== true) {
+        res.status(400).json({
+          code: "ACKNOWLEDGEMENT_REQUIRED",
+          message: "Termination is irreversible at the issuer. Send acknowledgeIrreversible: true to confirm.",
+        });
+        return;
+      }
+      const { cardId } = req.params;
+      const adminId = getUserId(req);
+
+      const result = await cardLifecycle.transition({
+        cardId,
+        action: "TERMINATE",
+        actorType: "ADMIN",
+        actorId: adminId,
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+      await auditLog(req, "ADMIN_CARD_TERMINATE", "card", cardId, { reason, providerConfirmed: result.ok });
+
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      res.status(result.ok ? 200 : 202).json({
+        card: toSafeCard(card),
+        providerConfirmed: result.ok,
+        syncStatus: result.syncStatus,
+        message: result.ok
+          ? "Card terminated at the issuer."
+          : `Card blocked in PulsePay, but termination is NOT confirmed at the issuer (${result.syncStatus}). Automatic retry scheduled.`,
+      });
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Everything a risk officer needs about one card in a single response: state,
+   * sync health, the freeze provenance, the full lifecycle trail, recent card
+   * transactions, and the customer's fraud alerts.
+   */
+  app.get("/api/admin/cards/:cardId/risk", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const { cardId } = req.params;
+      const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      const [owner] = await db
+        .select({
+          id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
+          kycTier: users.kycTier, riskRating: users.riskRating, accountType: users.accountType,
+          isSuspended: users.isSuspended,
+        })
+        .from(users).where(eq(users.id, card.userId));
+
+      const [history, cardTxns, alerts] = await Promise.all([
+        cardLifecycle.cardHistory(cardId, 100),
+        db.select().from(cardTransactions).where(eq(cardTransactions.cardId, cardId))
+          .orderBy(desc(cardTransactions.createdAt)).limit(50),
+        db.select().from(fraudAlerts).where(eq(fraudAlerts.userId, card.userId))
+          .orderBy(desc(fraudAlerts.createdAt)).limit(20),
+      ]);
+
+      res.json({
+        card: toSafeCard(card),
+        state: {
+          status: card.status,
+          label: cardCustomerLabel(card.status),
+          usable: isCardUsable(card.status),
+          syncStatus: card.syncStatus,
+          syncAttempts: card.syncAttempts,
+          syncLastError: card.syncLastError,
+          syncNextRetryAt: card.syncNextRetryAt,
+          pendingOperation: card.pendingOperation,
+          providerStatus: card.providerStatus,
+          statusSyncedAt: card.statusSyncedAt,
+          freezeReason: card.freezeReason,
+          frozenBy: card.frozenBy,
+          frozenAt: card.frozenAt,
+          // The one thing a risk officer must not have to work out themselves.
+          divergenceRisk: card.syncStatus !== "CONFIRMED",
+        },
+        customer: owner ?? null,
+        lifecycle: history,
+        transactions: cardTxns,
+        fraudAlerts: alerts.map((a) => ({
+          id: a.id, score: a.score, decision: a.decision, action: a.action,
+          amount: a.amount === null ? null : Number(a.amount),
+          ruleCodes: (() => { try { return JSON.parse(a.ruleCodes); } catch { return []; } })(),
+          signals: (() => { try { return JSON.parse(a.signals); } catch { return null; } })(),
+          createdAt: a.createdAt,
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** Cards whose PulsePay state is not confirmed against Allawee. */
+  app.get("/api/admin/cards/sync-health", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
+    try {
+      const [counts] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE sync_status = 'CONFIRMED')::int AS confirmed,
+          COUNT(*) FILTER (WHERE sync_status = 'PENDING')::int   AS pending,
+          COUNT(*) FILTER (WHERE sync_status = 'FAILED')::int    AS failed,
+          COUNT(*) FILTER (WHERE sync_status = 'UNKNOWN')::int   AS unknown,
+          COUNT(*) FILTER (WHERE status IN ('freeze_pending','unfreeze_pending','termination_pending'))::int AS in_transition
+        FROM virtual_cards
+      `) as unknown as any[];
+
+      const diverged = await db
+        .select({
+          cardId: virtualCards.cardId, userId: virtualCards.userId, status: virtualCards.status,
+          syncStatus: virtualCards.syncStatus, providerStatus: virtualCards.providerStatus,
+          syncAttempts: virtualCards.syncAttempts, syncLastError: virtualCards.syncLastError,
+          syncNextRetryAt: virtualCards.syncNextRetryAt, pendingOperation: virtualCards.pendingOperation,
+          statusSyncedAt: virtualCards.statusSyncedAt,
+        })
+        .from(virtualCards)
+        .where(ne(virtualCards.syncStatus, "CONFIRMED"))
+        .orderBy(desc(virtualCards.syncAttempts))
+        .limit(200);
+
+      res.json({
+        counts: {
+          total: counts?.total ?? 0,
+          confirmed: counts?.confirmed ?? 0,
+          pending: counts?.pending ?? 0,
+          failed: counts?.failed ?? 0,
+          unknown: counts?.unknown ?? 0,
+          inTransition: counts?.in_transition ?? 0,
+        },
+        // Non-empty means at least one card's real state at Allawee is not what
+        // PulsePay believes. Never hidden.
+        needsAttention: diverged,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** Force an immediate reconciliation of one card against Allawee. */
+  app.post("/api/admin/cards/:cardId/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const outcome = await cardLifecycle.retryPendingCard(req.params.cardId);
+      await auditLog(req, "ADMIN_CARD_RECONCILE", "card", req.params.cardId, outcome);
+      res.json(outcome);
+    } catch (e: any) {
+      if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Lost or compromised device.
+   *
+   * Freezing the card alone is not enough: whoever has the device may still hold a
+   * live session, and could unfreeze the card, change the PIN, or move money. This
+   * does all of it in one action — freeze every live card at Allawee, revoke every
+   * session, and force re-authentication.
+   */
+  app.post("/api/admin/users/:userId/device-compromise", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+
+      const [target] = await db.select({ id: users.id, email: users.email }).from(users).where(eq(users.id, userId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      const frozen = await cardLifecycle.freezeAllCardsForUser({
+        userId,
+        actorType: "ADMIN",
+        actorId: adminId,
+        reason: "DEVICE_COMPROMISE",
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+
+      // Kill every session so the device holder is logged out immediately, and
+      // force a PIN reset so a PIN they may have observed is useless.
+      const revoked = await db.delete(activeSessions).where(eq(activeSessions.userId, userId)).returning({ id: activeSessions.id });
+      await db.update(users).set({ forcesPinReset: true, updatedAt: new Date() }).where(eq(users.id, userId));
+
+      logSecurityEvent("device_compromise_reported", {
+        userId,
+        endpoint: "/api/admin/users/:userId/device-compromise",
+        severity: "critical",
+        details: `Reported by admin ${adminId}. ${frozen.length} card(s) frozen, ${revoked.length} session(s) revoked. Reason: ${reason}`,
+      });
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "DEVICE_COMPROMISE_RESPONSE",
+        provider: "SYSTEM",
+        payload: {
+          subjectUserId: userId, reason,
+          cardsFrozen: frozen.map((f) => ({ status: f.status, providerConfirmed: f.ok })),
+          sessionsRevoked: revoked.length,
+        },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, "DEVICE_COMPROMISE_RESPONSE", "user", userId, { reason, cardsFrozen: frozen.length, sessionsRevoked: revoked.length });
+
+      emailUser(
+        userId,
+        "We've secured your PulsePay account",
+        `<p>We were told your device may have been lost or compromised, so we've protected your account:</p>
+         <ul><li>Your cards have been frozen</li><li>You've been signed out on every device</li><li>You'll be asked to set a new transaction PIN</li></ul>
+         <p>Sign in again to regain access. If you did not report this, contact support@pulsepay.com.ng immediately.</p><p>PulsePay Team</p>`,
+      );
+
+      const unconfirmed = frozen.filter((f) => !f.ok).length;
+      res.json({
+        ok: true,
+        cardsFrozen: frozen.length,
+        cardsAwaitingIssuerConfirmation: unconfirmed,
+        sessionsRevoked: revoked.length,
+        pinResetForced: true,
+        ...(unconfirmed > 0
+          ? { warning: `${unconfirmed} card(s) are blocked in PulsePay but not yet confirmed frozen at the issuer. Automatic retry is scheduled — check /api/admin/cards/sync-health.` }
+          : {}),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  // ── Admin: Vault visibility ─────────────────────────────────────────────────
+  //
+  // There were previously NO /api/admin/vault* routes of any kind. Customer money
+  // locked in vaults — a real balance-sheet liability, and the subject of the
+  // early-break penalty that is booked as platform revenue — was invisible to
+  // operations. Support could not answer "how much do I have locked and when does
+  // it mature", and nobody could reconcile vault liability against the wallet
+  // balances it came out of.
+  //
+  // READ-ONLY, deliberately. There is no admin endpoint to break a customer's
+  // vault or waive a penalty: that would move customer money on an admin's word,
+  // and the customer-facing withdrawal path already books the penalty correctly.
+  // Visibility was the gap; write access was not asked for and would be the more
+  // dangerous thing to add.
+
+  /** Portfolio-level vault position. */
+  app.get("/api/admin/vault/summary", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+    try {
+      const [totals] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int                                                              AS all_vaults,
+          COUNT(*) FILTER (WHERE NOT is_broken AND NOT is_completed)::int             AS active_vaults,
+          COUNT(*) FILTER (WHERE is_locked AND lock_until > now()
+                             AND NOT is_broken AND NOT is_completed)::int             AS locked_vaults,
+          COUNT(*) FILTER (WHERE is_broken)::int                                      AS broken_vaults,
+          COUNT(*) FILTER (WHERE is_completed)::int                                   AS completed_vaults,
+          COUNT(*) FILTER (WHERE is_locked AND lock_until <= now()
+                             AND NOT is_broken AND NOT is_completed)::int             AS matured_awaiting_sweep,
+          -- Only open vaults are a liability. Broken and completed vaults have
+          -- already been paid back into the wallet, so counting them would report
+          -- the same naira twice.
+          COALESCE(SUM(saved_amount) FILTER (WHERE NOT is_broken AND NOT is_completed), 0) AS liability
+        FROM vault_savings
+      `) as unknown as any[];
+
+      const [penalties] = await db.execute(sql`
+        SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0) AS total
+        FROM platform_revenue WHERE type = 'vault_break_penalty'
+      `) as unknown as any[];
+
+      res.json({
+        counts: {
+          all: totals?.all_vaults ?? 0,
+          active: totals?.active_vaults ?? 0,
+          locked: totals?.locked_vaults ?? 0,
+          broken: totals?.broken_vaults ?? 0,
+          completed: totals?.completed_vaults ?? 0,
+          // A non-zero figure here that does not clear within the hour means the
+          // maturity sweep is not running.
+          maturedAwaitingSweep: totals?.matured_awaiting_sweep ?? 0,
+        },
+        customerFunds: {
+          lockedLiability: Number(totals?.liability ?? 0),
+          note: "Customer money held in open vaults. A liability, not revenue. Excludes broken and completed vaults, whose funds are already back in the wallet.",
+        },
+        breakPenalties: {
+          count: penalties?.count ?? 0,
+          total: Number(penalties?.total ?? 0),
+          rate: VAULT_EARLY_BREAK_PENALTY_LABEL,
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** Individual vaults, filterable, with the owner attached. */
+  app.get("/api/admin/vault/list", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const offset = (page - 1) * limit;
+      const status = (req.query.status as string) || "active";
+
+      const filters: any[] = [];
+      if (status === "active") filters.push(sql`NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "locked") filters.push(sql`v.is_locked AND v.lock_until > now() AND NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "matured") filters.push(sql`v.is_locked AND v.lock_until <= now() AND NOT v.is_broken AND NOT v.is_completed`);
+      else if (status === "broken") filters.push(sql`v.is_broken`);
+      else if (status === "completed") filters.push(sql`v.is_completed`);
+      if (req.query.userId) filters.push(sql`v.user_id = ${req.query.userId}`);
+      const where = filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``;
+
+      const rows = await db.execute(sql`
+        SELECT v.id, v.user_id, v.name, v.target_amount, v.saved_amount, v.lock_until,
+               v.is_locked, v.is_broken, v.is_completed, v.created_at,
+               u.email, u.first_name, u.last_name
+        FROM vault_savings v
+        LEFT JOIN users u ON u.id = v.user_id
+        ${where}
+        ORDER BY v.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const [countRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS total FROM vault_savings v ${where}
+      `) as unknown as any[];
+
+      res.json({
+        vaults: rows.map((r: any) => {
+          // Quoted with the SAME function the customer-facing preview and the
+          // withdrawal itself use, so an admin advising a customer on the phone
+          // cannot quote a different penalty from the one they will be charged.
+          const quote = quoteVaultBreak({
+            savedAmount: r.saved_amount,
+            isLocked: r.is_locked,
+            lockUntil: r.lock_until,
+          });
+          return {
+            id: r.id,
+            userId: r.user_id,
+            owner: {
+              email: r.email,
+              name: [r.first_name, r.last_name].filter(Boolean).join(" ") || null,
+            },
+            name: r.name,
+            targetAmount: Number(r.target_amount),
+            savedAmount: quote.saved,
+            lockUntil: r.lock_until,
+            isLocked: r.is_locked,
+            isBroken: r.is_broken,
+            isCompleted: r.is_completed,
+            createdAt: r.created_at,
+            // Only meaningful while the vault is open.
+            ifBrokenNow: r.is_broken || r.is_completed
+              ? null
+              : { penalty: quote.penalty, payout: quote.payout, isEarlyBreak: quote.isEarlyBreak },
+          };
+        }),
+        total: parseInt(countRow?.total ?? "0", 10),
+        page,
+        limit,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  // ── Business (KYB) verification ─────────────────────────────────────────────
+  //
+  // A business account has NO PulsePay balance or spend ceiling, which makes
+  // approval the most consequential decision in the product. The split below is
+  // the point: the customer-facing endpoint records an APPLICATION and grants
+  // nothing at all. Only the admin route writes users.account_type.
+  //
+  // Nothing here lets a customer change their own limits. There is deliberately
+  // no endpoint that accepts an accountType from the client.
+
+  /** The signed-in customer's own KYB application, if any. */
+  app.get("/api/business/verification", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [application] = await db
+        .select()
+        .from(businessVerifications)
+        .where(eq(businessVerifications.userId, userId))
+        .orderBy(desc(businessVerifications.createdAt))
+        .limit(1);
+
+      const [user] = await db
+        .select({ accountType: users.accountType, kycTier: users.kycTier })
+        .from(users)
+        .where(eq(users.id, userId));
+
+      const effective = limitsFor({ tier: user?.kycTier, accountType: user?.accountType });
+
+      res.json({
+        accountType: normalizeAccountType(user?.accountType),
+        application: application
+          ? {
+              id: application.id,
+              businessName: application.businessName,
+              registrationNumber: application.registrationNumber,
+              tin: application.tin,
+              status: application.status,
+              reviewNote: application.reviewNote,
+              reviewedAt: application.reviewedAt,
+              createdAt: application.createdAt,
+            }
+          : null,
+        // What actually applies right now, so the customer is never guessing.
+        limits: {
+          label: effective.label,
+          perTransaction: Number.isFinite(effective.perTransaction) ? effective.perTransaction : null,
+          daily: Number.isFinite(effective.daily) ? effective.daily : null,
+          balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+          perTransactionLabel: formatLimit(effective.perTransaction),
+          dailyLabel: formatLimit(effective.daily),
+          balanceCapLabel: formatLimit(effective.balanceCap),
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load business verification");
+    }
+  });
+
+  /**
+   * Submit a KYB application.
+   *
+   * Writes a PENDING row and NOTHING else. In particular it does not touch
+   * users.account_type, so submitting does not raise a single limit. Tier 2
+   * (NIN) is required first, because a business is still operated by a verified
+   * individual and approving a company whose director is unverified would defeat
+   * the individual KYC chain entirely.
+   */
+  app.post("/api/business/verification", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db
+        .select({ kycTier: users.kycTier, accountType: users.accountType })
+        .from(users)
+        .where(eq(users.id, userId));
+
+      if (normalizeAccountType(user?.accountType) === "BUSINESS") {
+        res.status(409).json({ code: "ALREADY_BUSINESS", message: "This account is already verified as a business." });
+        return;
+      }
+      if ((user?.kycTier ?? 0) < 2) {
+        res.status(403).json({
+          code: "KYC_TIER_REQUIRED",
+          requiredTier: 2,
+          message: "Complete Tier 2 (NIN) verification before applying for a business account.",
+        });
+        return;
+      }
+
+      const { businessName, registrationNumber, tin, businessType, incorporationDate, businessAddress, directors, documents } = req.body ?? {};
+      if (!businessName?.trim() || !registrationNumber?.trim()) {
+        res.status(400).json({ message: "Business name and CAC registration number are required." });
+        return;
+      }
+
+      // One open application at a time, enforced by a partial unique index too.
+      const [existingOpen] = await db
+        .select({ id: businessVerifications.id, status: businessVerifications.status })
+        .from(businessVerifications)
+        .where(
+          and(
+            eq(businessVerifications.userId, userId),
+            inArray(businessVerifications.status, ["PENDING", "UNDER_REVIEW"]),
+          ),
+        );
+      if (existingOpen) {
+        res.status(409).json({
+          code: "APPLICATION_IN_PROGRESS",
+          message: "You already have a business verification under review. We'll email you when it's decided.",
+          applicationId: existingOpen.id,
+        });
+        return;
+      }
+
+      const [created] = await db
+        .insert(businessVerifications)
+        .values({
+          userId,
+          businessName: businessName.trim(),
+          registrationNumber: registrationNumber.trim(),
+          tin: tin?.trim() || null,
+          businessType: businessType?.trim() || null,
+          incorporationDate: incorporationDate?.trim() || null,
+          businessAddress: businessAddress?.trim() || null,
+          directors: directors ? JSON.stringify(directors) : null,
+          documents: documents ? JSON.stringify(documents) : null,
+          status: "PENDING",
+        })
+        .returning();
+
+      await logComplianceAudit({
+        actorId: userId,
+        actionType: "BUSINESS_VERIFICATION_SUBMITTED",
+        provider: "SYSTEM",
+        payload: { applicationId: created.id, businessName: created.businessName, registrationNumber: created.registrationNumber },
+        severity: "INFO",
+      });
+
+      res.status(201).json({
+        id: created.id,
+        status: created.status,
+        message: "Business verification submitted. Our compliance team will review it and email you the outcome.",
+        // Explicit, so nobody builds a client that assumes submitting is enough.
+        limitsChanged: false,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not submit business verification");
+    }
+  });
+
+  /** Pending KYB queue. */
+  app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const status = (req.query.status as string) || "PENDING";
+      const rows = await db
+        .select()
+        .from(businessVerifications)
+        .where(status === "all" ? sql`true` : eq(businessVerifications.status, status))
+        .orderBy(desc(businessVerifications.createdAt))
+        .limit(200);
+
+      const userIds = [...new Set(rows.map((r) => r.userId))];
+      const owners = userIds.length
+        ? await db
+            .select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, kycTier: users.kycTier, accountType: users.accountType, riskRating: users.riskRating })
+            .from(users)
+            .where(inArray(users.id, userIds))
+        : [];
+      const byId = new Map(owners.map((o) => [o.id, o]));
+
+      res.json({
+        verifications: rows.map((r) => ({
+          ...r,
+          directors: (() => { try { return r.directors ? JSON.parse(r.directors) : null; } catch { return r.directors; } })(),
+          documents: (() => { try { return r.documents ? JSON.parse(r.documents) : null; } catch { return r.documents; } })(),
+          owner: byId.get(r.userId) ?? null,
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Approve or reject a KYB application.
+   *
+   * The ONLY path that writes users.account_type. Approval removes every PulsePay
+   * balance and spend ceiling for that customer, so it requires super-admin, is
+   * recorded in the compliance trail, and states in its response exactly which
+   * controls remain in force — because "unlimited" is the word most likely to be
+   * misread as "unchecked".
+   */
+  app.post("/api/admin/business/verifications/:id/decide", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid application id" }); return; }
+
+      const { decision, note } = req.body ?? {};
+      if (decision !== "APPROVED" && decision !== "REJECTED") {
+        res.status(400).json({ message: "decision must be APPROVED or REJECTED" });
+        return;
+      }
+      if (decision === "REJECTED" && !note?.trim()) {
+        // A rejection the customer cannot act on just generates a support ticket.
+        res.status(400).json({ message: "A note explaining the rejection is required." });
+        return;
+      }
+
+      const adminId = getUserId(req);
+
+      const result = await db.transaction(async (tx) => {
+        // Conditional claim: an application can only be decided from an open
+        // state, so two admins clicking at once cannot both apply a decision.
+        const [decided] = await tx
+          .update(businessVerifications)
+          .set({
+            status: decision,
+            reviewNote: note?.trim() || null,
+            reviewedBy: adminId,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(businessVerifications.id, id),
+              inArray(businessVerifications.status, ["PENDING", "UNDER_REVIEW"]),
+            ),
+          )
+          .returning();
+        if (!decided) return null;
+
+        if (decision === "APPROVED") {
+          await tx
+            .update(users)
+            .set({ accountType: "BUSINESS", updatedAt: new Date() })
+            .where(eq(users.id, decided.userId));
+        }
+        return decided;
+      });
+
+      if (!result) {
+        res.status(409).json({ message: "This application has already been decided." });
+        return;
+      }
+
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: decision === "APPROVED" ? "BUSINESS_VERIFICATION_APPROVED" : "BUSINESS_VERIFICATION_REJECTED",
+        provider: "SYSTEM",
+        payload: {
+          applicationId: id,
+          subjectUserId: result.userId,
+          businessName: result.businessName,
+          registrationNumber: result.registrationNumber,
+          note: note ?? null,
+          // Record what the grant actually did, so an auditor reading this row
+          // alone can see that limits were lifted.
+          accountTypeSet: decision === "APPROVED" ? "BUSINESS" : null,
+        },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, `BUSINESS_VERIFICATION_${decision}`, "user", result.userId, { applicationId: id, note: note ?? null });
+
+      emailUser(
+        result.userId,
+        decision === "APPROVED" ? "Your PulsePay business account is verified" : "About your business verification",
+        decision === "APPROVED"
+          ? `<p>Good news — <strong>${result.businessName}</strong> is now verified on PulsePay.</p><p>Your wallet no longer has a balance or daily transfer ceiling. Transactions are still checked for fraud and compliance as normal, and your provider's own limits continue to apply.</p><p>PulsePay Team</p>`
+          : `<p>We couldn't verify <strong>${result.businessName}</strong> yet.</p><p><strong>Reason:</strong> ${note?.trim()}</p><p>You can correct this and submit again from Profile → Business Verification.</p><p>PulsePay Team</p>`,
+      );
+
+      res.json({
+        ok: true,
+        applicationId: id,
+        decision,
+        accountType: decision === "APPROVED" ? "BUSINESS" : "INDIVIDUAL",
+        // Spelled out because "unlimited" is routinely misread as "unchecked".
+        stillEnforced: decision === "APPROVED"
+          ? [
+              "Fraud and transaction-risk scoring (never consults account type)",
+              "Compliance blocks (BLOCKED accounts cannot transact)",
+              "Wallet balance arithmetic",
+              "Provider-side transaction limits",
+              "Admin suspension, restriction and service toggles",
+              "CBN 24-hour device-change ceiling",
+            ]
+          : [],
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not record decision");
+    }
+  });
+
+  /**
+   * Submit an approved business to 9PSB for corporate onboarding.
+   *
+   * Deliberately a SEPARATE, admin-triggered step rather than something the
+   * approval does automatically. 9PSB's corporate submission is a large multipart
+   * payload with directors, signatories and up to fourteen documents; if the
+   * bundle is incomplete they answer with a generic validation failure. Firing it
+   * implicitly from approval would mean an admin approves a business, sees success,
+   * and only discovers days later that the provider never accepted it.
+   *
+   * Uses 9PSB's documented operations only: POST /api/v1/corporates/submit and
+   * GET /api/v1/corporates/status?tin=. Nothing invented.
+   */
+  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
+      if (!application) { res.status(404).json({ message: "Application not found" }); return; }
+
+      if (application.status !== "APPROVED") {
+        res.status(409).json({
+          code: "NOT_APPROVED",
+          message: "Approve the application internally before submitting it to 9PSB.",
+        });
+        return;
+      }
+      if (!application.tin) {
+        // 9PSB keys corporate status lookups on the TIN. Without one there is no
+        // way to ever ask them what happened to the submission.
+        res.status(400).json({
+          code: "TIN_REQUIRED",
+          message: "A Tax Identification Number is required — 9PSB keys corporate status on the TIN.",
+        });
+        return;
+      }
+      if (!psbWaas.psbWaasEnabled) {
+        res.status(503).json({ code: "PROVIDER_UNAVAILABLE", message: "9PSB is not configured." });
+        return;
+      }
+
+      const directors = (() => { try { return JSON.parse(application.directors ?? "[]"); } catch { return []; } })();
+      const signatories = (() => { try { return JSON.parse(req.body?.accountSignatories ?? "null") ?? directors; } catch { return directors; } })();
+      if (!Array.isArray(directors) || directors.length === 0) {
+        res.status(400).json({
+          code: "DIRECTORS_REQUIRED",
+          message: "At least one director with a BVN is required for corporate onboarding.",
+        });
+        return;
+      }
+
+      const psbRes = await psbWaas.corporateSubmitRaw({
+        taxIDNo: application.tin,
+        businessName: application.businessName,
+        email: req.body?.email ?? "",
+        phoneNo: req.body?.phoneNo ?? "",
+        address: application.businessAddress ?? "",
+        industrialSector: req.body?.industrialSector ?? "",
+        businessType: application.businessType ?? "",
+        contactPersonFirstName: req.body?.contactPersonFirstName ?? "",
+        contactPersonLastName: req.body?.contactPersonLastName ?? "",
+        dateIncorporated: application.incorporationDate ?? undefined,
+        registrationNumber: application.registrationNumber,
+        directors,
+        accountSignatories: signatories,
+        documents: req.body?.documents,
+      });
+
+      const text = await psbRes.text();
+      let payload: any;
+      try { payload = JSON.parse(text); } catch { payload = { raw: text.slice(0, 800) }; }
+
+      await db.update(businessVerifications).set({
+        providerRef: payload?.data?.reference ?? payload?.reference ?? application.tin,
+        // Verbatim, so an operator sees exactly what 9PSB said rather than our
+        // interpretation of it.
+        providerStatus: psbRes.ok
+          ? String(payload?.finalStatus ?? payload?.status ?? "SUBMITTED").toUpperCase()
+          : `FAILED: ${String(payload?.message ?? psbRes.status).slice(0, 200)}`,
+        updatedAt: new Date(),
+      }).where(eq(businessVerifications.id, id));
+
+      await logComplianceAudit({
+        actorId: getUserId(req),
+        actionType: "CORPORATE_SUBMITTED_TO_PROVIDER",
+        provider: "PSB",
+        payload: { applicationId: id, tin: application.tin, httpStatus: psbRes.status, providerMessage: payload?.message ?? null },
+        severity: psbRes.ok ? "INFO" : "WARNING",
+      });
+      await auditLog(req, "CORPORATE_SUBMITTED_TO_PROVIDER", "business_verification", String(id), { tin: application.tin, ok: psbRes.ok });
+
+      res.status(psbRes.ok ? 200 : 502).json({
+        ok: psbRes.ok,
+        httpStatus: psbRes.status,
+        provider: payload,
+        message: psbRes.ok
+          ? "Submitted to 9PSB. Poll the status endpoint or wait for the corporate-account webhook."
+          : "9PSB rejected the submission. Their response is included verbatim — correct the bundle and resubmit.",
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** Ask 9PSB what happened to a corporate submission. */
+  app.get("/api/admin/business/verifications/:id/provider-status", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
+      if (!application?.tin) { res.status(400).json({ code: "TIN_REQUIRED", message: "No TIN on this application." }); return; }
+      if (!psbWaas.psbWaasEnabled) { res.status(503).json({ message: "9PSB is not configured." }); return; }
+
+      const status = await psbWaas.corporateStatus(application.tin);
+
+      await db.update(businessVerifications).set({
+        providerStatus: status.finalStatus || application.providerStatus,
+        updatedAt: new Date(),
+      }).where(eq(businessVerifications.id, id));
+
+      res.json({
+        finalStatus: status.finalStatus,
+        accountNumber: status.accountNumber,
+        accountName: status.accountName,
+        // Surfaced rather than swallowed: this is the only thing that tells an
+        // operator WHICH document 9PSB refused.
+        declinedItems: status.declinedItems ?? null,
+        members: status.members ?? null,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Revoke business status.
+   *
+   * Needed because approval is otherwise irreversible, which would make a
+   * mistaken or compromised approval permanent. Returns the account to individual
+   * tier limits immediately — `assertSpendWithinLimits` re-reads account_type
+   * inside the debit transaction, so this takes effect on the very next payment.
+   */
+  app.post("/api/admin/business/:userId/revoke", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const { note } = req.body ?? {};
+      if (!note?.trim()) { res.status(400).json({ message: "A note explaining the revocation is required." }); return; }
+
+      const [user] = await db.select({ accountType: users.accountType }).from(users).where(eq(users.id, userId));
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+      if (normalizeAccountType(user.accountType) !== "BUSINESS") {
+        res.status(409).json({ message: "This account is not a business account." });
+        return;
+      }
+
+      await db.update(users).set({ accountType: "INDIVIDUAL", updatedAt: new Date() }).where(eq(users.id, userId));
+
+      await logComplianceAudit({
+        actorId: getUserId(req),
+        actionType: "BUSINESS_VERIFICATION_REVOKED",
+        provider: "SYSTEM",
+        payload: { subjectUserId: userId, note: note.trim() },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, "BUSINESS_VERIFICATION_REVOKED", "user", userId, { note: note.trim() });
+
+      res.json({ ok: true, userId, accountType: "INDIVIDUAL" });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  // ── Fraud monitoring ────────────────────────────────────────────────────────
+  //
+  // Before this, PulsePay had no fraud queue at all: nothing detected suspicious
+  // payments and so there was nothing to review. These routes are the operator
+  // side of fraud/engine.ts.
+  //
+  // Both fraud tables are append-only, enforced by a database trigger. That
+  // shapes the API: an alert is never edited, and its current disposition is the
+  // newest row in fraud_alert_reviews. "Who cleared this, when, and why" therefore
+  // survives a later change of mind, which is the whole point of an audit trail.
+
+  /**
+   * The review queue.
+   *
+   * Defaults to alerts with no review yet, because an alert nobody has looked at
+   * is the only kind that is actually outstanding. `status=all` shows history.
+   */
+  app.get("/api/admin/fraud/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const offset = (page - 1) * limit;
+      const status = (req.query.status as string) || "open";
+      const decision = req.query.decision as string | undefined;
+
+      const filters: any[] = [];
+      if (status === "open") filters.push(sql`r.id IS NULL`);
+      else if (status === "reviewed") filters.push(sql`r.id IS NOT NULL`);
+      if (decision === "BLOCK" || decision === "REVIEW") {
+        filters.push(sql`a.decision = ${decision}`);
+      }
+      const where = filters.length
+        ? sql`WHERE ${sql.join(filters, sql` AND `)}`
+        : sql``;
+
+      // Latest review per alert via a lateral join, so an alert reviewed twice
+      // shows its most recent disposition rather than appearing twice.
+      const rows = await db.execute(sql`
+        SELECT a.id, a.user_id, a.wallet_id, a.action, a.amount, a.counterparty,
+               a.rule_codes, a.score, a.decision, a.signals, a.ip_address, a.created_at,
+               u.email, u.first_name, u.last_name, u.risk_rating, u.kyc_tier,
+               r.id AS review_id, r.outcome, r.action_taken, r.admin_id AS reviewed_by,
+               r.created_at AS reviewed_at, r.note AS review_note
+        FROM fraud_alerts a
+        LEFT JOIN users u ON u.id = a.user_id
+        LEFT JOIN LATERAL (
+          SELECT * FROM fraud_alert_reviews rr
+          WHERE rr.alert_id = a.id
+          ORDER BY rr.created_at DESC, rr.id DESC
+          LIMIT 1
+        ) r ON true
+        ${where}
+        ORDER BY a.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `) as unknown as any[];
+
+      const [countRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS total
+        FROM fraud_alerts a
+        LEFT JOIN LATERAL (
+          SELECT id FROM fraud_alert_reviews rr WHERE rr.alert_id = a.id LIMIT 1
+        ) r ON true
+        ${where}
+      `) as unknown as any[];
+
+      res.json({
+        alerts: rows.map((r: any) => ({
+          id: r.id,
+          userId: r.user_id,
+          customer: {
+            email: r.email,
+            name: [r.first_name, r.last_name].filter(Boolean).join(" ") || null,
+            riskRating: r.risk_rating,
+            kycTier: r.kyc_tier,
+          },
+          action: r.action,
+          amount: r.amount === null ? null : Number(r.amount),
+          counterparty: r.counterparty,
+          ruleCodes: (() => { try { return JSON.parse(r.rule_codes); } catch { return []; } })(),
+          score: r.score,
+          decision: r.decision,
+          // The evidence. An alert without it cannot be judged or tuned.
+          signals: (() => { try { return JSON.parse(r.signals); } catch { return null; } })(),
+          ipAddress: r.ip_address,
+          createdAt: r.created_at,
+          review: r.review_id
+            ? {
+                outcome: r.outcome,
+                actionTaken: r.action_taken,
+                reviewedBy: r.reviewed_by,
+                reviewedAt: r.reviewed_at,
+                note: r.review_note,
+              }
+            : null,
+        })),
+        total: parseInt(countRow?.total ?? "0", 10),
+        page,
+        limit,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** Queue counters plus the rules that are firing most, for tuning. */
+  app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
+    try {
+      const [counts] = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE decision = 'BLOCK')::int AS blocked,
+          COUNT(*) FILTER (WHERE decision = 'REVIEW')::int AS flagged,
+          COUNT(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS last24h,
+          COALESCE(SUM(amount) FILTER (WHERE decision = 'BLOCK'), 0) AS amount_blocked
+        FROM fraud_alerts
+      `) as unknown as any[];
+
+      const [openRow] = await db.execute(sql`
+        SELECT COUNT(*)::int AS open
+        FROM fraud_alerts a
+        WHERE NOT EXISTS (SELECT 1 FROM fraud_alert_reviews r WHERE r.alert_id = a.id)
+      `) as unknown as any[];
+
+      /*
+       * Which rules fire most, and how often each is dismissed as a false
+       * positive. A rule with a high false-positive rate is blocking real
+       * customers, and without this figure nobody would know which one to loosen.
+       */
+      const ruleRows = await db.execute(sql`
+        SELECT rule_code,
+               COUNT(*)::int AS fired,
+               COUNT(*) FILTER (WHERE outcome = 'FALSE_POSITIVE')::int AS false_positives
+        FROM (
+          SELECT a.id,
+                 json_array_elements_text(a.rule_codes::json) AS rule_code,
+                 (SELECT rr.outcome FROM fraud_alert_reviews rr
+                  WHERE rr.alert_id = a.id ORDER BY rr.created_at DESC, rr.id DESC LIMIT 1) AS outcome
+          FROM fraud_alerts a
+        ) x
+        GROUP BY rule_code
+        ORDER BY fired DESC
+      `) as unknown as any[];
+
+      res.json({
+        totals: {
+          all: counts?.total ?? 0,
+          blocked: counts?.blocked ?? 0,
+          flagged: counts?.flagged ?? 0,
+          last24h: counts?.last24h ?? 0,
+          amountBlocked: Number(counts?.amount_blocked ?? 0),
+          awaitingReview: openRow?.open ?? 0,
+        },
+        rules: ruleRows.map((r: any) => ({
+          code: r.rule_code,
+          fired: r.fired,
+          falsePositives: r.false_positives,
+          falsePositiveRate: r.fired > 0 ? Number((r.false_positives / r.fired).toFixed(3)) : 0,
+        })),
+        thresholds: { block: fraudEngine.BLOCK_THRESHOLD, review: fraudEngine.REVIEW_THRESHOLD },
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Record a decision about an alert.
+   *
+   * An INSERT, never an UPDATE — the alert and every prior review are immutable.
+   * The optional account action is applied here so that "we decided X" and "so we
+   * did Y" are one auditable step rather than two things an admin might do
+   * inconsistently.
+   */
+  app.post("/api/admin/fraud/alerts/:id/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const alertId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(alertId)) { res.status(400).json({ message: "Invalid alert id" }); return; }
+
+      const { outcome, actionTaken = "NONE", note } = req.body ?? {};
+      const VALID_OUTCOMES = ["CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED", "MONITORING"];
+      const VALID_ACTIONS = ["NONE", "BLOCK_USER", "UNBLOCK_USER", "RESTRICT", "CONTACT_CUSTOMER"];
+      if (!VALID_OUTCOMES.includes(outcome)) {
+        res.status(400).json({ message: `outcome must be one of: ${VALID_OUTCOMES.join(", ")}` });
+        return;
+      }
+      if (!VALID_ACTIONS.includes(actionTaken)) {
+        res.status(400).json({ message: `actionTaken must be one of: ${VALID_ACTIONS.join(", ")}` });
+        return;
+      }
+
+      const [alert] = await db.select().from(fraudAlerts).where(eq(fraudAlerts.id, alertId));
+      if (!alert) { res.status(404).json({ message: "Alert not found" }); return; }
+
+      const adminId = getUserId(req);
+
+      await db.insert(fraudAlertReviews).values({
+        alertId,
+        adminId,
+        outcome,
+        actionTaken,
+        note: typeof note === "string" && note.trim() ? note.trim() : null,
+      });
+
+      // Blocking or clearing a customer is the consequential part, so it is
+      // recorded in the compliance trail as well as the fraud one.
+      if (actionTaken === "BLOCK_USER") {
+        await db.update(users).set({ riskRating: "BLOCKED", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      } else if (actionTaken === "UNBLOCK_USER") {
+        // Back to LOW, not to whatever it was before: an admin has looked at this
+        // and judged it clean, and leaving it HIGH would keep the customer's next
+        // payment one borderline rule away from another block.
+        await db.update(users).set({ riskRating: "LOW", failedVerificationCount: 0, updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      } else if (actionTaken === "RESTRICT") {
+        await db.update(users).set({ riskRating: "HIGH", updatedAt: new Date() }).where(eq(users.id, alert.userId));
+      }
+
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "FRAUD_ALERT_REVIEWED",
+        provider: "SYSTEM",
+        payload: { alertId, subjectUserId: alert.userId, outcome, actionTaken, note: note ?? null },
+        severity: outcome === "CONFIRMED_FRAUD" ? "CRITICAL" : "INFO",
+      });
+      await auditLog(req, "FRAUD_ALERT_REVIEWED", "user", alert.userId, { alertId, outcome, actionTaken });
+
+      res.json({ ok: true, alertId, outcome, actionTaken });
+    } catch (e: any) {
+      internalError(res, e, "Could not record review");
+    }
+  });
+
+  /** Every alert raised against one customer, newest first. */
+  app.get("/api/admin/fraud/users/:userId/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(fraudAlerts)
+        .where(eq(fraudAlerts.userId, req.params.userId))
+        .orderBy(desc(fraudAlerts.createdAt))
+        .limit(200);
+      res.json({
+        alerts: rows.map((a) => ({
+          ...a,
+          amount: a.amount === null ? null : Number(a.amount),
+          ruleCodes: (() => { try { return JSON.parse(a.ruleCodes); } catch { return []; } })(),
+          signals: (() => { try { return JSON.parse(a.signals); } catch { return null; } })(),
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -7163,12 +17151,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         limit,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // GET /api/admin/compliance/transactions — risk-flagged transaction ledger
-  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
 
@@ -7226,12 +17214,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // GET /api/admin/compliance/str-export — Suspicious Transaction Reports (NFIU format)
-  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const format = (req.query.format as string) || "json";
       const preview = req.query.preview === "1";
@@ -7322,12 +17310,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         format,
       });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // GET /api/admin/compliance/documents — document vault list (super-admin only for consistency)
-  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req, res) => {
     try {
       const docs = await db
         .select()
@@ -7335,12 +17323,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .orderBy(complianceDocuments.uploadedAt);
       res.json({ documents: docs });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
   // POST /api/admin/compliance/documents — add a compliance document record
-  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { title, category, version, fileUrl, notes } = req.body;
       if (!title?.trim()) { res.status(400).json({ message: "title required" }); return; }
@@ -7366,12 +17354,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       res.json({ ok: true, document: doc });
     } catch (e: any) {
-      res.status(500).json({ message: e.message });
+      internalError(res, e);
     }
   });
 
     // Set up WebSocket chat server
-  setupChatWebSocket(httpServer);
+  /*
+   * The live-chat WebSocket server was started here. It carried the chat-room
+   * transport for the support system that cases replaced, and with the rooms API
+   * and its only two clients gone it had no consumer — while still accepting
+   * connections and relaying messages between users and admins. Removed with the
+   * rest of that system; case replies go through the ticket API, which is
+   * authenticated per request and leaves an auditable trail.
+   */
 
 
   // ── Uptime Monitor ────────────────────────────────────────────────────────

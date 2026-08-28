@@ -5,8 +5,11 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * Several missing environment variables fail SILENTLY:
  *   - no TERMII_API_KEY   → sendSms() returns early; OTPs never send, no error
- *   - no RESEND_API_KEY   → sendEmail() returns early; same
- *   - no VAPID keys       → ephemeral keys per boot; push subs die every deploy
+ *   - no email credentials for the provider EMAIL_PROVIDER names → sendEmail()
+ *     returns early; same. Reported by capability, not by vendor, so this stays
+ *     true after a provider switch.
+ *   - no EXPO_ACCESS_TOKEN → push still sends, unauthenticated, so anyone who learns
+ *     a device token could send to it too
  *   - no PSB_VAS_DEBIT_ACCOUNT → VAS keys authenticate fine, then every airtime/
  *     data/electricity/cable vend throws at purchase time
  *
@@ -20,6 +23,9 @@
 /** Captured once at module load, so it reflects this process, not the request. */
 const PROCESS_STARTED_AT = new Date().toISOString();
 
+import { isTestModeAllowed, isTestModeRefused, providerUrlWarnings } from "./env";
+import { recentProviderFailures } from "./providerDiag";
+
 export type ReadinessCheck =
   | "database"
   | "psbWaas"
@@ -30,9 +36,14 @@ export type ReadinessCheck =
   | "flutterwave"
   | "flutterwaveWebhookSecret"
   | "email"
+  | "inboundEmail"
   | "sms"
   | "pushNotifications"
-  | "kycEncryption";
+  | "androidAppLinks"
+  | "appleUniversalLinks"
+  | "kycEncryption"
+  | "documentStorage"
+  | "aiAssistant";
 
 export interface CheckImpact {
   envVars: string[];
@@ -83,9 +94,29 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks: "Flutterwave webhooks are rejected, so card funding never settles.",
     blocking: true,
   },
+  /*
+   * Email is reported by capability, not by vendor.
+   *
+   * `envVars` names the variable the CURRENTLY CONFIGURED provider needs, chosen at
+   * request time — see computeReadiness. Hardcoding RESEND_API_KEY here meant the
+   * readiness report would keep demanding a Resend key after a provider switch, and
+   * would report a correctly-configured deployment as broken.
+   */
   email: {
-    envVars: ["RESEND_API_KEY"],
-    breaks: "All email is silently skipped.",
+    envVars: ["EMAIL_PROVIDER", "RESEND_API_KEY"],
+    breaks: "All email is silently skipped — no OTPs, no support acknowledgements, no alerts.",
+    blocking: false,
+  },
+  inboundEmail: {
+    envVars: ["RESEND_WEBHOOK_SECRET"],
+    breaks:
+      "Customers cannot open or reply to a support case by email — inbound mail is rejected unverified.",
+    blocking: false,
+  },
+  aiAssistant: {
+    envVars: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+    breaks:
+      "The assistant answers nothing — every AI reply falls back to the generic unavailable message. AI_PROVIDER names a provider whose credentials are not reachable by the server process.",
     blocking: false,
   },
   sms: {
@@ -94,13 +125,50 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     blocking: false,
   },
   pushNotifications: {
-    envVars: ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY"],
-    breaks: "Ephemeral keys are regenerated each boot, so push subscriptions break on every deploy.",
+    envVars: ["EXPO_ACCESS_TOKEN"],
+    breaks:
+      "Push is sent unauthenticated. Expo still accepts it, but so would anyone else who learns a device token — and tokens are not secrets, they travel through our own API.",
+    blocking: false,
+  },
+  /*
+   * Reported separately per platform, because the two values arrive at different times:
+   * the Android fingerprint can be read out of the Play Console as soon as the app is
+   * uploaded, while the Apple team id needs a Developer account. One combined flag would
+   * read "not configured" for months after Android was actually done.
+   */
+  androidAppLinks: {
+    envVars: ["ANDROID_APP_CERT_FINGERPRINTS"],
+    breaks:
+      "/.well-known/assetlinks.json answers 404, so Android App Links never verify and an https://pulsepay.com.ng/app link opens the browser instead of the app.",
+    blocking: false,
+  },
+  appleUniversalLinks: {
+    envVars: ["APPLE_APP_TEAM_ID"],
+    breaks:
+      "/.well-known/apple-app-site-association answers 404, so iOS Universal Links never verify and an https://pulsepay.com.ng/app link opens Safari instead of the app.",
     blocking: false,
   },
   kycEncryption: {
     envVars: ["KYC_ENCRYPTION_KEY"],
     breaks: "KYC PII may fall back to insecure encryption.",
+    blocking: true,
+  },
+  /*
+   * Document storage is reported by DURABILITY, not by whether a provider exists.
+   *
+   * Local disk is always available, so a check that asked "is storage configured"
+   * would report this as ready on every deployment — which is precisely the bug
+   * being fixed. Railway's filesystem is ephemeral, so with no bucket every
+   * uploaded identity document is destroyed on the next deploy while the database
+   * keeps pointing at it. Nothing errors; the evidence is just gone, and the KYC
+   * queue shows applications an admin cannot action.
+   *
+   * Blocking, because losing AML records is not a degraded feature.
+   */
+  documentStorage: {
+    envVars: ["KYC_S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+    breaks:
+      "KYC identity documents are written to the container filesystem and are DESTROYED on the next deploy or restart.",
     blocking: true,
   },
 };
@@ -117,8 +185,66 @@ export interface ProviderFlags {
   allaweeEnabled: boolean;
   flutterwaveEnabled: boolean;
   emailConfigured: boolean;
+  /** Inbound email: a provider that supports receiving AND a signing secret. */
+  inboundEmailConfigured: boolean;
+  /** Name of the active email provider, or null when misconfigured. Diagnostic. */
+  emailProvider: string | null;
+  /** Why the configured email provider could not be resolved, if it could not. */
+  emailProviderProblem: string | null;
   smsConfigured: boolean;
-  vapidConfigured: boolean;
+  expoPushConfigured: boolean;
+  /**
+   * Deep-link association documents, per platform.
+   *
+   * Computed in deepLinks/config so this module cannot drift from the check the route
+   * actually makes — the same reason the payment and document-storage flags are passed
+   * in rather than recomputed here. A value that is present but malformed counts as
+   * unconfigured, because a wrong fingerprint is worse than none: Android caches a
+   * failed verification.
+   */
+  androidAppLinksConfigured: boolean;
+  appleUniversalLinksConfigured: boolean;
+  /** The AI provider reports itself configured (credentials resolvable). */
+  /**
+   * Whether the ACTIVE AI provider is configured — not whether any provider is.
+   *
+   * The first version of this flag was `bedrock.configured || gemini.configured`,
+   * which reported the assistant as ready whenever EITHER provider had credentials.
+   * On the live deployment that produced a readiness report saying `aiAssistant:
+   * configured` while /api/ai/status said `configured: false`, because AI_PROVIDER
+   * names Bedrock, Bedrock has no credentials, and an unused Gemini key was
+   * satisfying the check. A readiness report that contradicts the health endpoint is
+   * worse than no readiness report.
+   */
+  aiConfigured: boolean;
+  /** Which AI provider is active. Diagnostic. */
+  aiProvider: string;
+  /** Credential source for the active provider: explicit-keys | ambient-role | none. */
+  aiCredentialSource: string;
+  /**
+   * Whether stored documents SURVIVE a redeploy — not whether a provider exists.
+   *
+   * Computed in src/storage so this module cannot drift from the real check, for
+   * the same reason the payment flags are passed in.
+   */
+  documentStorageDurable: boolean;
+  /** Which storage provider is active: s3 | local-disk. Diagnostic. */
+  documentStorageProvider: string;
+}
+
+/**
+ * Whether the fixed sandbox phone code would be accepted, given this environment.
+ *
+ * Mirrors `sandboxPhoneCode()` in contactVerification.ts rather than importing it,
+ * because every other check in this file is a pure function of the `env` object it
+ * is passed — which is what lets the readiness report be tested against a
+ * hypothetical environment rather than only the live one.
+ */
+function sandboxPhoneOtpIsActive(env: NodeJS.ProcessEnv): boolean {
+  // Active whenever there is no SMS provider: the code defaults rather than
+  // requiring configuration, because phone verification is mandatory and a
+  // deployment with neither could not open an account at all.
+  return !(env.TERMII_API_KEY ?? "").trim();
 }
 
 export interface ReadinessReport {
@@ -126,6 +252,45 @@ export interface ReadinessReport {
   nodeEnv: string;
   nodeEnvNormalised: string;
   nodeEnvHasStrayWhitespace: boolean;
+  /** Switches that make the platform serve fabricated data instead of real. */
+  fabricatedDataSwitches: {
+    mockVirtualCards: boolean;
+    testModeWalletFunding: boolean;
+    /** ALLOW_TEST_MODE is set, but this is production so the shortcuts are refused. */
+    testModeRequestedButRefused: boolean;
+    /**
+     * A fixed phone verification code is being accepted instead of a real SMS.
+     *
+     * Unlike the switches above this one is NOT gated on non-production, because
+     * phone verification is mandatory and there is no SMS provider yet — so it is
+     * live on this host. Reported here so its presence can never be a surprise.
+     * Setting TERMII_API_KEY turns it off automatically.
+     */
+    sandboxPhoneOtpActive: boolean;
+    anyActive: boolean;
+  };
+  /** Provider base URLs that look like sandbox hosts or use plaintext http. */
+  providerUrlWarnings: string[];
+  /** Which email provider is active and what it can do. Diagnostic only. */
+  email: {
+    provider: string | null;
+    outbound: boolean;
+    inbound: boolean;
+    problem: string | null;
+    /** The provider's own words the last time it refused a send, if it has. */
+    lastFailure: { at: string; operation: string; message: string } | null;
+  };
+  /** Which AI provider is active and whether it is configured. Diagnostic only. */
+  ai: {
+    provider: string;
+    configured: boolean;
+    credentialSource: string;
+  };
+  /** Where documents go and whether they persist. No bucket name — see note. */
+  documentStorage: {
+    provider: string;
+    durable: boolean;
+  };
   /** Which build is actually serving — see the note in computeReadiness(). */
   deployment: { commit: string; branch: string; startedAt: string; uptimeSeconds: number };
   features: Record<string, boolean>;
@@ -146,9 +311,14 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     flutterwave: flags.flutterwaveEnabled,
     flutterwaveWebhookSecret: !!env.FLW_SECRET_HASH,
     email: flags.emailConfigured,
+    inboundEmail: flags.inboundEmailConfigured,
     sms: flags.smsConfigured,
-    pushNotifications: flags.vapidConfigured,
+    pushNotifications: flags.expoPushConfigured,
+    androidAppLinks: flags.androidAppLinksConfigured,
+    appleUniversalLinks: flags.appleUniversalLinksConfigured,
     kycEncryption: !!env.KYC_ENCRYPTION_KEY,
+    documentStorage: flags.documentStorageDurable,
+    aiAssistant: flags.aiConfigured,
   };
 
   const checks = Object.fromEntries(
@@ -157,10 +327,101 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
 
   const missing = (Object.keys(configured) as ReadinessCheck[])
     .filter((k) => !configured[k])
-    .map((k) => ({ check: k, ...READINESS_IMPACT[k] }));
+    .map((k) => {
+      const impact = READINESS_IMPACT[k];
+      /*
+       * Name the variable the ACTIVE provider actually needs.
+       *
+       * Telling an operator who has set EMAIL_PROVIDER=pulseassist to go and set
+       * RESEND_API_KEY is worse than saying nothing — it sends them to fix the
+       * wrong thing. When the configured provider cannot be resolved at all, the
+       * problem is the provider name, so that is what gets reported.
+       */
+      if (k === "email" && flags.emailProviderProblem) {
+        return { check: k, ...impact, envVars: ["EMAIL_PROVIDER"], breaks: flags.emailProviderProblem };
+      }
+      /*
+       * Same rule for storage: if the operator explicitly asked for local disk,
+       * telling them to set a bucket is the wrong instruction — the bucket may
+       * already be set and being overridden. Name the override.
+       */
+      if (k === "documentStorage") {
+        const forced = (env.DOCUMENT_STORAGE ?? env.STORAGE_PROVIDER ?? "").trim().toLowerCase();
+        if (forced === "local" || forced === "local-disk" || forced === "disk") {
+          return {
+            check: k,
+            ...impact,
+            envVars: ["DOCUMENT_STORAGE"],
+            breaks:
+              "DOCUMENT_STORAGE forces local disk, so KYC documents are DESTROYED on the next deploy. " +
+              "Remove that variable to use the configured bucket.",
+          };
+        }
+      }
+      return { check: k, ...impact };
+    });
 
   return {
     ready: missing.length === 0,
+
+    /**
+     * Which courier is carrying email, and whether inbound is safe to accept.
+     *
+     * Diagnostic only. Nothing in the support system branches on this — it exists
+     * so that "why did no acknowledgement go out" is answerable in one request
+     * without shell access.
+     */
+    email: {
+      provider: flags.emailProvider,
+      outbound: flags.emailConfigured,
+      inbound: flags.inboundEmailConfigured,
+      problem: flags.emailProviderProblem,
+
+      /**
+       * The last thing the provider actually said, when it refused.
+       *
+       * `outbound: true` means only that a credential is present, and a present
+       * API key is not a working one. During a real outage this block reported
+       * `provider: resend, outbound: true, problem: null` while Resend was
+       * answering 403 "the domain is not verified" to every single send —
+       * so the one report built to answer "why did no mail go out" confidently
+       * said nothing was wrong.
+       *
+       * Read from the in-memory failure buffer, so it costs nothing and cannot
+       * itself fail. Absence of a failure here is not proof of deliverability;
+       * `POST /api/admin/diag/email/self-test` is how that gets proven.
+       */
+      lastFailure: (() => {
+        const recent = recentProviderFailures().find((f) => f.provider === "email");
+        return recent ? { at: recent.at, operation: recent.operation, message: recent.message } : null;
+      })(),
+    },
+
+    /**
+     * Which AI provider is active and whether IT is configured.
+     *
+     * Names and booleans only, never a key. Reported here because "the assistant is
+     * down and I have connected AWS" is otherwise unanswerable from outside the
+     * container — which is exactly how PulseAssist stayed dead on the live platform.
+     */
+    ai: {
+      provider: flags.aiProvider,
+      configured: flags.aiConfigured,
+      credentialSource: flags.aiCredentialSource,
+    },
+
+    /**
+     * Where identity documents go, and whether they survive a redeploy.
+     *
+     * Names and booleans only — the bucket name is NOT here. It is not a secret
+     * in the way a key is, but this endpoint is unauthenticated and naming a
+     * bucket to the internet invites people to probe it. Admins get the bucket
+     * from /api/admin/diag/storage.
+     */
+    documentStorage: {
+      provider: flags.documentStorageProvider,
+      durable: flags.documentStorageDurable,
+    },
     // Surfaced because NODE_ENV drives cookie flags (SameSite/Secure), HSTS and
     // logging, and Railway does not set it automatically — a wrong value here is
     // a real misconfiguration that is otherwise invisible from outside.
@@ -169,6 +430,48 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     nodeEnv: JSON.stringify(env.NODE_ENV ?? null),
     nodeEnvNormalised: (env.NODE_ENV ?? "").trim().toLowerCase() || "(unset)",
     nodeEnvHasStrayWhitespace: (env.NODE_ENV ?? "") !== (env.NODE_ENV ?? "").trim(),
+
+    // Any switch that makes the platform serve fabricated instead of real data.
+    // Surfaced unauthenticated and on purpose: "is anything on this platform
+    // fake right now?" must be answerable in one request, because the failure
+    // mode is silent by nature. These are booleans, not secrets.
+    //
+    // `testModeWalletFunding` reports whether test mode is ACTIVE, which is not
+    // the same as whether it was requested. It previously read the flag alone, so
+    // a production deployment with a stray ALLOW_TEST_MODE=true reported
+    // fabricated data as active when — after the environment gate was added — it
+    // is refused. Both facts are now reported separately: an operator needs to
+    // know the shortcuts are off, AND that their flag is doing nothing.
+    fabricatedDataSwitches: {
+      mockVirtualCards: env.ALLOW_MOCK_CARDS === "true",
+      testModeWalletFunding: isTestModeAllowed(env),
+      testModeRequestedButRefused: isTestModeRefused(env),
+      sandboxPhoneOtpActive: sandboxPhoneOtpIsActive(env),
+      /*
+       * Deliberately EXCLUDES the sandbox phone code.
+       *
+       * `anyActive` means "financial data is being fabricated" — mock cards, wallet
+       * funding without a real payment. The sandbox phone code fabricates no money;
+       * it is a verification bypass, which is a different category of risk with a
+       * different remedy. Folding it in here would make `anyActive` true on a
+       * deployment where nothing about the money is fake, and the flag would stop
+       * meaning anything. It is reported on its own field above instead.
+       */
+      anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
+    },
+
+    /*
+     * GO-LIVE: is any provider pointing somewhere it should not be?
+     *
+     * PSB_BASE_URL defaulted to 9PSB's sandbox IP over plain HTTP, so a missing
+     * variable in production silently sent every wallet, transfer and bill
+     * operation to a test host — which answers exactly like the live one, so
+     * nothing looked wrong. The boot now refuses that outright; this reports it
+     * from outside the container so it can be checked BEFORE anyone cuts over.
+     *
+     * Non-empty here means do not go live.
+     */
+    providerUrlWarnings: providerUrlWarnings(env),
 
     // WHICH BUILD IS ACTUALLY RUNNING.
     //
@@ -192,6 +495,9 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       virtualCards: configured.allawee,
       otpDelivery: configured.sms || configured.email,
+      // Tier 3 needs somewhere durable to keep the proof-of-address document.
+      // Without it the upload succeeds and the evidence is gone by review time.
+      kycTier3Review: configured.database && configured.documentStorage,
     },
     checks,
     missing,
@@ -206,10 +512,39 @@ export interface SecurityConfigReport {
   nodeEnv: string;
   testModeEnabled: boolean;
   adminPortalKeySet: boolean;
+  /** Whether the admin panel is restricted to its own hostname. */
+  adminHostConfigured: boolean;
   adminResetSecretSet: boolean;
   sessionSecretSet: boolean;
   kycEncryptionKeySet: boolean;
   flutterwaveMode: "live" | "test" | "unconfigured";
+  /**
+   * What a card request actually does.
+   *
+   * "fabricated" — invented locally, cannot transact (ALLOW_MOCK_CARDS=true).
+   * "provider-live" — real issuance against a live_ key.
+   * "provider-test" — reaches Allawee, which serves its test environment because
+   *   the key is a test key. Still a real API call, so contract errors surface
+   *   here; it is not local mocking.
+   * "disabled" — no key; issuance fails rather than inventing a card.
+   *
+   * Reported because readiness shows `allawee: configured: true` for three of
+   * these four, and they differ in whether a customer's card request touches
+   * live financial infrastructure.
+   */
+  allaweeMode: "provider-live" | "provider-test" | "fabricated" | "disabled";
+  /**
+   * What actually happens to an uploaded identity document.
+   *
+   * "s3" — written to object storage; survives a redeploy.
+   * "local-disk-ephemeral" — written to the container filesystem in production,
+   *   where it is destroyed on the next deploy. Silent data loss.
+   * "local-disk" — the same thing outside production, where it is expected.
+   *
+   * In this report rather than the public one because it names a concrete way to
+   * make customer KYC evidence disappear.
+   */
+  documentStorageMode: "s3" | "local-disk" | "local-disk-ephemeral";
   corsOrigins: string;
   warnings: string[];
   productionSafe: boolean;
@@ -224,6 +559,8 @@ export interface SecurityConfigReport {
 export function computeSecurityConfig(
   env: NodeJS.ProcessEnv,
   flutterwave: { enabled: boolean; isLive: boolean },
+  allawee: { enabled: boolean; isLive: boolean } = { enabled: false, isLive: false },
+  documentStorage: { provider: string; durable: boolean } = { provider: "local-disk", durable: false },
 ): SecurityConfigReport {
   const sessionSecret = env.SESSION_SECRET ?? "";
   const kycKey = env.KYC_ENCRYPTION_KEY ?? "";
@@ -238,17 +575,24 @@ export function computeSecurityConfig(
       "Acceptable for sandbox testing; remove it before taking real customer money.",
     );
   }
-  // adminPortalKeyGuard is imported in app.ts but never mounted, so ADMIN_PORTAL_KEY
-  // has no effect whether or not it is set. Say so plainly rather than implying
-  // protection that does not exist — a security control everyone believes is on is
-  // worse than a known gap. It also cannot work as written for a browser SPA: the
-  // key would have to ship inside the JS bundle, where it is public by definition.
+  // adminPortalKeyGuard and its ADMIN_PORTAL_KEY are now DELETED rather than
+  // described as ineffective — a control that does not run should not be in the tree
+  // at all. Hostname separation (ADMIN_HOST) and the pulse_admin_session cookie
+  // replace it, and both actually execute.
   if (env.ADMIN_PORTAL_KEY) {
     warnings.push(
-      "ADMIN_PORTAL_KEY is set but has NO effect — adminPortalKeyGuard is never mounted. " +
-      "It also cannot secure a browser-based admin portal, since the key would ship in the " +
-      "client bundle. Admin routes are protected by session + OTP + admin flags instead. " +
-      "Safe to delete this variable.",
+      "ADMIN_PORTAL_KEY is set but is no longer read by anything — adminPortalKeyGuard has " +
+      "been removed. Set ADMIN_HOST to restrict the admin panel to its own hostname, and " +
+      "delete this variable."
+    );
+  }
+  // Hostname separation is opt-in, so its absence is worth reporting: without it the
+  // admin panel is served from the same host as the customer app.
+  if (!(env.ADMIN_HOST ?? "").trim()) {
+    warnings.push(
+      "ADMIN_HOST is unset — /admin, /admin-login and /api/admin/* are served from the same " +
+      "host as the customer app. Set it (e.g. admin.pulsepay.com.ng) so the customer origin " +
+      "returns 404 for the admin surface."
     );
   }
   if (!sessionSecret) {
@@ -265,15 +609,74 @@ export function computeSecurityConfig(
   if (flutterwave.enabled && !flutterwave.isLive) {
     warnings.push("Flutterwave is using a TEST key — card charges are not real. Expected during sandbox testing.");
   }
+  // Fabricated-data switches. These must be impossible to leave on by accident:
+  // mock card issuance previously activated silently on any non-`live_` Allawee
+  // key, so the entire virtual-card product was fake while diagnostics reported
+  // the provider as healthy.
+  if (env.ALLOW_MOCK_CARDS === "true") {
+    warnings.push(
+      "ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED. The PAN and CVV shown to " +
+      "customers belong to no real card and cannot transact. Remove before production.",
+    );
+  }
+  /*
+   * Which issuing environment cards point at, and whether it agrees with the
+   * rest of the platform.
+   *
+   * A live issuing key alongside a test-mode funding bypass is the dangerous
+   * combination: the operator believes the deployment is a sandbox because
+   * payments are test-mode, while every card request reaches real issuing
+   * infrastructure. Neither readiness nor this report said which environment
+   * cards used, so there was no way to notice either way.
+   */
+  if (allawee.enabled && allawee.isLive && (testMode || (flutterwave.enabled && !flutterwave.isLive))) {
+    warnings.push(
+      "MIXED ENVIRONMENTS — ALLAWEE_API_KEY is a LIVE issuing key while the rest of the " +
+      "platform is in test mode. Card requests reach real issuing infrastructure. Use an " +
+      "Allawee test key for sandbox work, or take the platform out of test mode.",
+    );
+  }
+
+  /*
+   * Silent, permanent loss of AML records is the most severe thing this report
+   * can find, so it is worded as bluntly as it deserves.
+   *
+   * Deliberately keyed on `durable` rather than on the provider name: a
+   * deployment with S3 selected but a bucket it cannot write to is not durable
+   * either, and the operator needs to hear about that in the same sentence.
+   */
+  if (isProd && !documentStorage.durable) {
+    warnings.push(
+      "KYC DOCUMENTS ARE NOT DURABLE — identity documents are written to the container " +
+      "filesystem, which Railway destroys on every deploy and restart. Uploaded passports, " +
+      "licences and utility bills are being permanently lost while the database keeps " +
+      "pointing at them, and these are AML records with a retention obligation. " +
+      "Set KYC_S3_BUCKET and verify with POST /api/admin/diag/storage/self-test.",
+    );
+  }
 
   return {
     nodeEnv: env.NODE_ENV ?? "(unset)",
     testModeEnabled: testMode,
     adminPortalKeySet: !!env.ADMIN_PORTAL_KEY,
+    adminHostConfigured: !!(env.ADMIN_HOST ?? "").trim(),
     adminResetSecretSet: !!resetSecret,
     sessionSecretSet: !!sessionSecret,
     kycEncryptionKeySet: !!kycKey,
     flutterwaveMode: flutterwave.enabled ? (flutterwave.isLive ? "live" : "test") : "unconfigured",
+    allaweeMode: env.ALLOW_MOCK_CARDS === "true"
+      ? "fabricated"
+      : !allawee.enabled
+        ? "disabled"
+        : allawee.isLive
+          ? "provider-live"
+          : "provider-test",
+    documentStorageMode:
+      documentStorage.provider === "s3" && documentStorage.durable
+        ? "s3"
+        : isProd
+          ? "local-disk-ephemeral"
+          : "local-disk",
     corsOrigins: env.CORS_ORIGINS ?? "(unset)",
     warnings,
     productionSafe: warnings.length === 0,

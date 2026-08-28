@@ -1,3 +1,4 @@
+import { lazyProviderBaseUrl } from "./env";
 /**
  * 9PSB VAS (Value Added Services) raw client — bill payments & topup.
  *
@@ -13,14 +14,64 @@
  * updated"), confidential internal doc.
  */
 
-const PSB_VAS_BASE_URL = process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+// Same sandbox-fallback hazard as psb-waas.ts: a missing variable in production
+// would have pointed bill payments at a test host that answers like the live one.
+const psbVasBaseUrl = lazyProviderBaseUrl(
+  "PSB_VAS_BASE_URL",
+  () => process.env.PSB_VAS_BASE_URL || process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
 const PSB_VAS_API_KEY = process.env.PSB_VAS_API_KEY;
 const PSB_VAS_SECRET_KEY = process.env.PSB_VAS_SECRET_KEY;
 // The 9PSB account to debit for topup/bills. Falls back to the shared WAAS
 // operational account if a dedicated VAS debit account isn't configured.
-const PSB_VAS_DEBIT_ACCOUNT = process.env.PSB_VAS_DEBIT_ACCOUNT || process.env.PSB_WAAS_DEBIT_ACCOUNT;
+/**
+ * Trim surrounding whitespace from an account number read out of the environment.
+ *
+ * NODE_ENV on this deployment was once literally "production " — one trailing
+ * space, invisible in the dashboard, which silently disabled the cookie Secure
+ * flag, HSTS and the CORS allowlist. The same copy-paste artefact on a debit
+ * account would send "1100011303 " to 9PSB and fail every single vend with an
+ * opaque provider error, while a naive `!!value` check still reported it as
+ * configured. Normalise on read, and surface the problem (see
+ * psbVasDebitAccountIssue) rather than letting it fail at spend time.
+ */
+function normalizeAccountNumber(raw: string | undefined): string | undefined {
+  const v = (raw ?? "").trim();
+  return v === "" ? undefined : v;
+}
+
+const PSB_VAS_DEBIT_ACCOUNT =
+  normalizeAccountNumber(process.env.PSB_VAS_DEBIT_ACCOUNT) ??
+  normalizeAccountNumber(process.env.PSB_WAAS_DEBIT_ACCOUNT);
 
 export const psbVasEnabled = !!(PSB_VAS_API_KEY && PSB_VAS_SECRET_KEY);
+
+/**
+ * A description of any problem with the configured debit account, or null when it
+ * looks well-formed. Deliberately never includes the account number itself — the
+ * diagnostics endpoint that surfaces this is unauthenticated.
+ *
+ * 9PSB account numbers are not all 10 digits (their own Postman collection uses
+ * both `1100021246` and `10180006` as debit accounts), so an unusual length is
+ * reported as a caution rather than treated as invalid. Non-digit characters,
+ * however, are always wrong.
+ */
+export const psbVasDebitAccountIssue: string | null = (() => {
+  const raw = process.env.PSB_VAS_DEBIT_ACCOUNT ?? process.env.PSB_WAAS_DEBIT_ACCOUNT;
+  if (raw === undefined || raw.trim() === "") return null; // absent, not malformed
+  const trimmed = raw.trim();
+  if (raw !== trimmed) {
+    return "value has surrounding whitespace — it is being trimmed, but fix the variable";
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return "value contains non-digit characters; a 9PSB account number is digits only";
+  }
+  if (trimmed.length < 8 || trimmed.length > 10) {
+    return `value is ${trimmed.length} digits; 9PSB account numbers are typically 8-10 — verify with 9PSB`;
+  }
+  return null;
+})();
 
 /**
  * Whether a debit account is configured for VAS vending.
@@ -78,7 +129,7 @@ async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbVasEnabled) throw new Error("9PSB VAS credentials not configured");
 
-  const res = await fetch(`${PSB_VAS_BASE_URL}/identity/api/v1/authenticate`, {
+  const res = await fetch(`${psbVasBaseUrl()}/identity/api/v1/authenticate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: PSB_VAS_API_KEY, password: PSB_VAS_SECRET_KEY }),
@@ -126,7 +177,7 @@ async function getToken(): Promise<string> {
 
 async function vasRequest<T = any>(method: string, path: string, body?: object, retried = false): Promise<T> {
   const token = await getToken();
-  const res = await fetch(`${PSB_VAS_BASE_URL}${path}`, {
+  const res = await fetch(`${psbVasBaseUrl()}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,

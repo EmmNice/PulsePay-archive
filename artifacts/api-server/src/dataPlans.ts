@@ -1,0 +1,417 @@
+/**
+ * The mobile data catalogue, from the provider rather than from a hardcoded list.
+ *
+ * ## What was wrong
+ *
+ * Three separate problems met in this one flow.
+ *
+ * **The catalogue was invented.** The plans the customer saw lived in a constant
+ * inside a React page — five MTN bundles at prices that were never right for long,
+ * with locally-invented ids like `"mtn-3"`. The mobile app carried a *different*
+ * hardcoded list with different ids and different prices. Neither id means anything
+ * to 9PSB, whose catalogue is keyed by its own `productId`, so `"MTN:mtn-3"` could
+ * never resolve at the provider.
+ *
+ * **The purchase was broken.** The web page posted `{ network, phoneNumber, planId }`
+ * while the contract requires `amount` as well, so zod rejected every single web
+ * data purchase before it reached the handler.
+ *
+ * **The price came from the client.** `POST /api/data/topup` did
+ * `parseFloat(input.amount)` and debited that, with no server-side plan to check it
+ * against. A caller could ask for the 20GB plan and name their own price.
+ *
+ * ## What this does
+ *
+ * 9PSB already exposes the real catalogue — `GET /vas/api/v1/topup/dataPlans?phone=`
+ * — and the wrapper for it (`psbVas.getDataPlans`) had been sitting in the codebase
+ * unused. This module makes it the source of truth: the catalogue is fetched,
+ * normalised, cached briefly, and the price for a purchase is read from it rather
+ * than from the request body.
+ *
+ * ## Honest unavailability
+ *
+ * When the VAS credentials are absent the catalogue is genuinely unknown, and this
+ * says so rather than falling back to a stale hardcoded list. Showing prices we
+ * cannot honour is how a customer gets debited for a bundle that never arrives —
+ * and the plans previously shown could not have been fulfilled at all.
+ *
+ * ## Why plans are keyed by phone number
+ *
+ * 9PSB derives the network from the MSISDN, so the catalogue call takes a phone
+ * number, not a network name. That is also a useful property: the plans shown are
+ * the plans that number can actually buy.
+ */
+import * as psbVas from "./psb-vas.js";
+import { recordProviderFailure } from "./providerDiag.js";
+
+/** How PulsePay describes a bundle to its own clients. */
+export interface NormalisedDataPlan {
+  /** The PROVIDER's product id. The only id that can complete a purchase. */
+  planId: string;
+  /** e.g. "1GB", "500MB" — as the provider names it, in full. */
+  size: string;
+  /**
+   * The size alone, for the big text on a tile: "135MB" out of
+   * "135MB (WhatsApp, Twitter, Facebook,TikTok, snapchat, Telegram,Instagram, Threads
+   * and GloTV)".
+   *
+   * The provider packs the whole marketing description into one field, and rendering
+   * it raw as a tile title produced eight-line cards a customer could not scan. The
+   * headline and the detail are split here rather than in each client so both show the
+   * same thing and neither has to parse provider prose.
+   */
+  headline: string;
+  /** Whatever the provider said beyond the size, or null. Rendered small, or on tap. */
+  detail: string | null;
+  /** e.g. "30 Days", "1 Day". */
+  validity: string;
+  /** Validity as a number of days, or null when the provider's wording is unparseable. */
+  days: number | null;
+  /** Naira, as a number, derived from the provider's amount. */
+  price: number;
+  /** Coarse grouping, kept for compatibility. Prefer `bucket`. */
+  cadence: DataPlanCadence;
+  /** The duration group a customer picks from. */
+  bucket: DataPlanBucketId;
+  /** Provider's own label, kept for display when it says more than size alone. */
+  label: string;
+}
+
+export type DataPlanCadence = "daily" | "weekly" | "monthly" | "extended";
+
+/**
+ * The duration groups a customer chooses between.
+ *
+ * Finer than `cadence` deliberately. `cadence` put every 1-, 2- and 3-day plan into a
+ * single "daily" bucket, so a screen built on it could not offer "1 day" and "2 days"
+ * as separate choices — and every plan for every duration was rendered at once, which
+ * is the long unreadable dump this replaces. A bank asks for the duration first and
+ * then shows what is available for it.
+ */
+export type DataPlanBucketId = "day1" | "day2_3" | "weekly" | "monthly" | "extended";
+
+export interface DataPlanBucket {
+  id: DataPlanBucketId;
+  /** The tab label. */
+  label: string;
+  /** Secondary text, so a customer knows what falls inside the group. */
+  hint: string;
+  /** How many plans are in it. Clients drop empty groups rather than showing dead tabs. */
+  count: number;
+}
+
+/** Display order and copy for the groups. Defined once, server-side, so clients agree. */
+const BUCKET_DEFS: readonly { id: DataPlanBucketId; label: string; hint: string }[] = [
+  { id: "day1", label: "1 day", hint: "24 hours" },
+  { id: "day2_3", label: "2–3 days", hint: "A couple of days" },
+  { id: "weekly", label: "Weekly", hint: "4 to 10 days" },
+  { id: "monthly", label: "Monthly", hint: "About a month" },
+  { id: "extended", label: "Longer", hint: "Over two months" },
+];
+
+export interface DataPlanCatalogue {
+  /** False when the provider could not be asked; `plans` is then empty. */
+  available: boolean;
+  /** Why it is unavailable, for the client to show and an admin to read. */
+  reason?: string;
+  network: string | null;
+  plans: NormalisedDataPlan[];
+  /** Non-empty duration groups, in display order. */
+  buckets: DataPlanBucket[];
+  /** Where these came from. Never anything but "provider" when available. */
+  source: "provider";
+  fetchedAt: string;
+}
+
+/**
+ * Validity prose → a number of days.
+ *
+ * The provider supplies no numeric duration, only strings, and in several shapes:
+ * "1 Day", "30 Days", "30days", "1 Month", "2 Weeks", "1 Year". A number is what a UI
+ * needs to group and sort, and re-parsing the prose in each client is how two clients
+ * end up disagreeing about what "weekly" means.
+ *
+ * Months are 30 days and years 365 — approximations, and safe ones: the value is used
+ * for grouping and ordering, never to tell a customer when their bundle expires. The
+ * provider's own `validity` string is what gets displayed.
+ */
+export function parseValidityDays(validity: string): number | null {
+  const v = String(validity ?? "").toLowerCase();
+
+  const years = v.match(/(\d+)\s*(?:year|yr|annual)/);
+  if (years) return Number(years[1]) * 365;
+
+  const months = v.match(/(\d+)\s*month/);
+  if (months) return Number(months[1]) * 30;
+  if (/\bmonthly\b/.test(v)) return 30;
+
+  const weeks = v.match(/(\d+)\s*week/);
+  if (weeks) return Number(weeks[1]) * 7;
+  if (/\bweek(ly)?\b/.test(v)) return 7;
+
+  const days = v.match(/(\d+)\s*day/);
+  if (days) return Number(days[1]);
+  if (/\b(24\s*h(ou)?rs?|daily)\b/.test(v)) return 1;
+
+  return null;
+}
+
+/**
+ * Which group a plan belongs in.
+ *
+ * A plan whose duration cannot be parsed goes to `monthly`, matching what
+ * `classifyCadence` already did with the same case: monthly is the commonest shape, so
+ * an unknown plan lands where a customer is most likely to be looking rather than in a
+ * group of oddities they will never open.
+ */
+export function bucketForDays(days: number | null): DataPlanBucketId {
+  if (days === null || !Number.isFinite(days)) return "monthly";
+  if (days <= 1) return "day1";
+  if (days <= 3) return "day2_3";
+  if (days <= 10) return "weekly";
+  if (days <= 62) return "monthly";
+  return "extended";
+}
+
+/**
+ * Split the provider's bundle name into a headline and the rest.
+ *
+ * "135MB (WhatsApp, Twitter, …)" → `{ headline: "135MB", detail: "WhatsApp, Twitter, …" }`.
+ * "1.5GB + 1GB YouTube Night" → `{ headline: "1.5GB", detail: "+ 1GB YouTube Night" }`.
+ * "6GB Weekly Plan" → `{ headline: "6GB", detail: "Weekly Plan" }`.
+ *
+ * Anything with no recognisable size is returned whole as the headline, because a
+ * guess that drops half of an unrecognised name is worse than a long title.
+ */
+export function splitBundleName(size: string): { headline: string; detail: string | null } {
+  const raw = String(size ?? "").trim();
+  if (!raw) return { headline: "Data", detail: null };
+
+  // The leading quantity: 500MB, 1GB, 1.5GB, 750 MB.
+  const match = raw.match(/^(\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb))\b/i);
+  if (!match) return { headline: raw, detail: null };
+
+  const headline = match[1]!.replace(/\s+/g, "").toUpperCase();
+  const rest = raw
+    .slice(match[0].length)
+    .replace(/^[\s(]+/, "")
+    .replace(/[\s)]+$/, "")
+    .trim();
+  return { headline, detail: rest || null };
+}
+
+/** Group the plans, dropping empty groups so no dead tab is offered. */
+export function bucketsFor(plans: NormalisedDataPlan[]): DataPlanBucket[] {
+  return BUCKET_DEFS.map((def) => ({
+    ...def,
+    count: plans.filter((p) => p.bucket === def.id).length,
+  })).filter((b) => b.count > 0);
+}
+
+/**
+ * Bucket a plan by how long it lasts.
+ *
+ * The customer asked for daily / weekly / monthly groupings, and 9PSB does not
+ * supply a category — only a validity string. Parsing days out of that is the only
+ * way to group them, and it has to tolerate the several shapes providers use
+ * ("30 Days", "30days", "1 Month", "7 Day").
+ */
+export function classifyCadence(validity: string): DataPlanCadence {
+  const v = validity.toLowerCase();
+
+  // Months first: "1 Month" would otherwise match no day pattern at all.
+  const monthMatch = v.match(/(\d+)\s*month/);
+  if (monthMatch) {
+    const months = Number(monthMatch[1]);
+    return months <= 1 ? "monthly" : "extended";
+  }
+  if (/\byear|annual\b/.test(v)) return "extended";
+  if (/\bweek\b/.test(v)) {
+    const weekMatch = v.match(/(\d+)\s*week/);
+    const weeks = weekMatch ? Number(weekMatch[1]) : 1;
+    return weeks <= 1 ? "weekly" : "monthly";
+  }
+
+  const dayMatch = v.match(/(\d+)\s*day/);
+  const days = dayMatch ? Number(dayMatch[1]) : NaN;
+  if (!Number.isFinite(days)) return "monthly"; // unknown shape: the common case
+  if (days <= 3) return "daily";
+  if (days <= 10) return "weekly";
+  if (days <= 62) return "monthly";
+  return "extended";
+}
+
+/** Turn the provider's row into ours, or null if it is unusable. */
+function normalise(raw: psbVas.DataPlan): NormalisedDataPlan | null {
+  const planId = String(raw.productId ?? "").trim();
+  if (!planId) return null;
+
+  // The provider sends amount as a string, sometimes with separators.
+  const price = Number(String(raw.amount ?? "").replace(/[^\d.]/g, ""));
+  if (!Number.isFinite(price) || price <= 0) return null;
+
+  const size = String(raw.dataBundle ?? "").trim() || "Data";
+  const validity = String(raw.validity ?? "").trim() || "—";
+  const days = parseValidityDays(validity);
+  const { headline, detail } = splitBundleName(size);
+
+  return {
+    planId,
+    size,
+    headline,
+    detail,
+    validity,
+    days,
+    price,
+    cadence: classifyCadence(validity),
+    bucket: bucketForDays(days),
+    label: size,
+  };
+}
+
+/**
+ * Cache entry per network.
+ *
+ * A catalogue is not per-customer, so it is cached by the network the number
+ * belongs to rather than by the number itself — otherwise every customer pays the
+ * latency of a fresh provider call. Short TTL because bundle pricing does change,
+ * and a stale price here becomes a failed purchase rather than a wrong debit (the
+ * amount is re-derived from the catalogue at purchase time either way).
+ */
+const CACHE_TTL_MS = 30 * 60 * 1000;
+
+interface CacheEntry {
+  plans: NormalisedDataPlan[];
+  fetchedAt: number;
+}
+
+const cache = new Map<string, CacheEntry>();
+
+/** Test seam — the cache is module-global. */
+export function resetDataPlanCache(): void {
+  cache.clear();
+}
+
+/**
+ * Sort by duration group, then cheapest first inside it.
+ *
+ * Ordered on `bucket` rather than `cadence` so the sequence matches the tabs the
+ * customer is choosing between — otherwise a 1-day and a 3-day plan interleave inside
+ * what the UI presents as two separate groups.
+ */
+function sortPlans(plans: NormalisedDataPlan[]): NormalisedDataPlan[] {
+  const order: Record<DataPlanBucketId, number> = {
+    day1: 0,
+    day2_3: 1,
+    weekly: 2,
+    monthly: 3,
+    extended: 4,
+  };
+  return [...plans].sort(
+    (a, b) => order[a.bucket] - order[b.bucket] || a.price - b.price,
+  );
+}
+
+/**
+ * The bundles this phone number can buy.
+ *
+ * Never throws: a provider failure yields `available: false` with the reason, so a
+ * caller cannot mistake an outage for an empty catalogue.
+ */
+export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatalogue> {
+  const now = new Date();
+  const base = { source: "provider" as const, fetchedAt: now.toISOString() };
+
+  if (!psbVas.psbVasEnabled) {
+    return {
+      ...base,
+      available: false,
+      reason:
+        "The data bundle catalogue is provided by our telecoms partner, which is not configured on this deployment.",
+      network: null,
+      plans: [],
+      buckets: [],
+    };
+  }
+
+  let network: string | null = null;
+  try {
+    network = await psbVas.getPhoneNetwork(phone);
+  } catch {
+    // Not fatal: the plans call also keys on the phone number. The network is
+    // only used for the cache key and for display.
+    network = null;
+  }
+
+  const cacheKey = network ?? `phone:${phone.slice(-4)}`;
+  const cached = cache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    return {
+      ...base,
+      available: true,
+      network,
+      plans: cached.plans,
+      buckets: bucketsFor(cached.plans),
+      fetchedAt: new Date(cached.fetchedAt).toISOString(),
+    };
+  }
+
+  try {
+    const raw = await psbVas.getDataPlans(phone);
+    const plans = sortPlans(raw.map(normalise).filter((p): p is NormalisedDataPlan => p !== null));
+
+    if (!plans.length) {
+      return {
+        ...base,
+        available: false,
+        reason: "Our telecoms partner returned no data bundles for this number.",
+        network,
+        plans: [],
+        buckets: [],
+      };
+    }
+
+    cache.set(cacheKey, { plans, fetchedAt: Date.now() });
+    return { ...base, available: true, network, plans, buckets: bucketsFor(plans) };
+  } catch (err: any) {
+    recordProviderFailure("psb-vas", "getDataPlans", err);
+    return {
+      ...base,
+      available: false,
+      reason: "We could not load data bundles just now. Please try again shortly.",
+      network,
+      plans: [],
+      buckets: [],
+    };
+  }
+}
+
+/**
+ * Resolve one plan for a purchase, authoritatively.
+ *
+ * This is the security-relevant half of the module. `POST /api/data/topup` took the
+ * price from the request body, so the plan the customer selected and the amount
+ * they were debited were two independent client-supplied values. Now the amount is
+ * looked up from the provider's catalogue for that number, and a `planId` that is
+ * not in it is refused rather than forwarded.
+ *
+ * Returns null when the plan is not offered for this number, which the caller must
+ * treat as a rejection — never as "use the amount they sent".
+ */
+export async function resolveDataPlan(
+  phone: string,
+  planId: string,
+): Promise<{ plan: NormalisedDataPlan } | { error: string }> {
+  const catalogue = await getDataPlanCatalogue(phone);
+  if (!catalogue.available) {
+    return { error: catalogue.reason ?? "Data bundles are unavailable right now." };
+  }
+  const plan = catalogue.plans.find((p) => p.planId === planId);
+  if (!plan) {
+    return {
+      error:
+        "That data plan is no longer available for this number. Please choose a plan from the current list.",
+    };
+  }
+  return { plan };
+}

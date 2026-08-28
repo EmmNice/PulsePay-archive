@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Two-AI architecture: Create PulsePay Money AI (financial intelligence that reads real transaction data, spending patterns, insights) and separate PulsePay General AI (support/help). Add transaction details page at /transactions/:id.",
+  "status": "completed",
+  "steps": [
+    "1. Create a new API endpoint POST /api/ai/money-chat in artifacts/api-server/src/routes/routes.ts (near the existing /api/ai/chat endpoints around line 5415). This endpoint: (a) Requires authentication (isAuthenticated middleware), (b) Fetches the user's recent transactions, wallet balance, and spending summary, (c) Passes this financial context to the Gemini API alongside the user's question, (d) Uses a specialized Money AI system prompt that focuses on financial insights, spending analysis, budgeting advice, and transaction explanations. The system prompt should instruct the AI to analyze real data, not make up numbers.",
+    "2. Create a new page at artifacts/pulsepay-web/src/pages/MoneyAI.tsx: A full-page chat interface for the Money AI. It should: (a) Have a clean header with 'Money AI' branding, (b) Show suggested prompts like 'How much did I spend this week?', 'What are my top spending categories?', 'Am I spending more than last month?', (c) Chat interface similar to AiChatWidget but full-page, (d) Call POST /api/ai/money-chat endpoint, (e) Show the user's balance summary at the top.",
+    "3. Rename/rebrand the existing AiChatWidget from 'PulseAssist' to 'PulsePay Support' or 'Help'. Update the component text, branding, and icon. This becomes AI 2 (General AI / Support). Keep it as the floating widget accessible from all authenticated pages.",
+    "4. Create a new page at artifacts/pulsepay-web/src/pages/TransactionDetails.tsx: Accessible at /transactions/:id. It should: (a) Fetch transaction details by ID (add GET /api/transactions/:id endpoint), (b) Show full transaction details in a premium card layout, (c) Include status timeline (created > processing > completed/failed), (d) Show all metadata (reference, type, amount, fee, recipient details, timestamps), (e) Have share/copy actions, (f) Link to dispute/support if failed.",
+    "5. Add GET /api/transactions/:id endpoint in routes.ts that returns a single transaction by ID for the authenticated user. Ensure it only returns transactions belonging to the user's wallet.",
+    "6. Register the new routes in App.tsx: Add /money-ai route pointing to MoneyAI page (protected), and /transactions/:id route pointing to TransactionDetails page (protected). Add navigation entry points: Money AI accessible from the Money page or dashboard, transaction details accessible by tapping any transaction in the list."
+  ],
+  "acceptance_criteria": [
+    "POST /api/ai/money-chat endpoint exists and passes real financial data to Gemini",
+    "MoneyAI page exists at /money-ai with full chat interface and suggested prompts",
+    "Existing AI widget is rebranded as general support/help AI",
+    "GET /api/transactions/:id endpoint returns transaction details for authenticated user",
+    "TransactionDetails page exists at /transactions/:id with full detail view",
+    "Both new routes are registered in App.tsx Router",
+    "pnpm run typecheck passes with 0 errors"
+  ],
+  "verification": [
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All verification passed: typecheck 0 errors, web build OK, API build OK, design lint at 817/817 baseline. Key schema findings: transactions table uses fromWalletId/toWalletId (not walletId), direction is 'CREDIT'/'DEBIT', no description field (uses note/transferNote), reference is walletTransactionReference. Added next() passthrough for /api/transactions/statement sub-route to avoid Express route shadowing with the new :id param route."
+}

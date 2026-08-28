@@ -11,6 +11,7 @@ import { db } from "./db";
 import { users, sessions } from "@workspace/db";
 import { wallets, transactions, webhookLogs, securityEvents, activeSessions } from "@workspace/db";
 import { eq, ne, sql, and, lt, gt } from "drizzle-orm";
+import { bootstrapSuperAdminId } from "./superAdmin";
 
 export type AuditSeverity = "critical" | "high" | "medium" | "low";
 export type AuditCategory = "auth" | "rbac" | "transaction" | "session" | "config" | "telemetry";
@@ -205,16 +206,26 @@ async function checkTransactionOwnershipIntegrity(): Promise<AuditFinding> {
 
 async function checkPrivilegeEscalation(): Promise<AuditFinding> {
   return runCheck("Privilege escalation: unexpected super-admins", "critical", "rbac", async () => {
-    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID ?? "61070832";
-    const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "info@pulsepay.com.ng").toLowerCase();
+    const SUPER_ADMIN_ID = bootstrapSuperAdminId();
+    /*
+     * The allowlist is whatever is EXPLICITLY configured — nothing more.
+     *
+     * This defaulted to `"info@pulsepay.com.ng"`, which meant the check that
+     * exists to detect illegitimate super-admins treated a super-admin on that
+     * address as legitimate even on a deployment where ADMIN_EMAIL was never set.
+     * A privilege-escalation detector must not carry its own built-in exception.
+     */
+    const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
     const superAdmins = await db
       .select({ id: users.id, email: users.email })
       .from(users)
       .where(eq(users.isSuperAdmin, true));
-    // A super-admin is legitimate if their ID matches ADMIN_USER_ID (OIDC/Replit)
-    // OR their email matches ADMIN_EMAIL (local-auth on Railway/production).
-    const unexpected = superAdmins.filter(u =>
-      u.id !== SUPER_ADMIN_ID && (u.email?.toLowerCase() ?? "") !== ADMIN_EMAIL
+    // Legitimate only by explicit configuration: id matches ADMIN_USER_ID, or
+    // email matches ADMIN_EMAIL. With neither set, every super-admin is flagged.
+    const unexpected = superAdmins.filter(
+      (u) =>
+        !(SUPER_ADMIN_ID !== null && u.id === SUPER_ADMIN_ID) &&
+        !(ADMIN_EMAIL !== "" && (u.email?.toLowerCase() ?? "") === ADMIN_EMAIL),
     );
     return {
       passed: unexpected.length === 0,
@@ -245,12 +256,14 @@ async function checkRbacFlagConsistency(): Promise<AuditFinding> {
 
 async function checkFinanceAdminCannotBeSuperAdmin(): Promise<AuditFinding> {
   return runCheck("RBAC: finance/support admins do not have super-admin access", "high", "rbac", async () => {
-    const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID ?? "61070832";
+    // `id != NULL` is NULL in SQL, which would silently match no rows and make
+    // this check pass vacuously whenever ADMIN_USER_ID is unset.
+    const SUPER_ADMIN_ID = bootstrapSuperAdminId() ?? "";
     const result = await db.execute(sql`
       SELECT COUNT(*) as cnt FROM users
       WHERE (is_finance_admin = true OR is_support_admin = true)
         AND is_super_admin = true
-        AND id != ${SUPER_ADMIN_ID}
+        AND id <> ${SUPER_ADMIN_ID}
     `);
     const count = parseInt((result.rows[0] as any)?.cnt ?? "0");
     return {
@@ -384,14 +397,27 @@ async function checkCriticalEventsInLast24h(): Promise<AuditFinding> {
   });
 }
 
-async function checkResendApiKey(): Promise<AuditFinding> {
-  return runCheck("RESEND_API_KEY set for email alerts", "low", "config", async () => {
-    const passed = !!process.env.RESEND_API_KEY;
+/**
+ * Can we deliver email at all?
+ *
+ * Provider-agnostic. This used to assert RESEND_API_KEY specifically, which meant
+ * a correctly-configured deployment on a different provider would fail its own
+ * security audit — and the audit would tell the operator to set a credential for a
+ * vendor they had deliberately stopped using.
+ */
+async function checkEmailDeliverable(): Promise<AuditFinding> {
+  return runCheck("Email provider configured for alerts", "low", "config", async () => {
+    const { emailDeliverable, activeEmailProviderName } = await import("./email/send");
+    const { activeEmailProviderProblem } = await import("./email/registry");
+    const problem = activeEmailProviderProblem();
+    const passed = emailDeliverable();
     return {
       passed,
-      details: passed
-        ? "RESEND_API_KEY is configured — email notifications are enabled."
-        : "RESEND_API_KEY not set — security alert emails will not be delivered.",
+      details: problem
+        ? problem
+        : passed
+          ? `Email provider "${activeEmailProviderName()}" is configured — notifications are enabled.`
+          : `Email provider "${activeEmailProviderName()}" has no credentials — security alert emails will not be delivered.`,
     };
   });
 }
@@ -452,7 +478,7 @@ export async function runAuditSuite(): Promise<AuditReport> {
     checkWebhookSignatureVerification(),
     checkAdminEmailSet(),
     checkKycEncryptionKey(),
-    checkResendApiKey(),
+    checkEmailDeliverable(),
     checkRateLimiterConfiguration(),
 
     // Transaction

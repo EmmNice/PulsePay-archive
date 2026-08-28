@@ -7,9 +7,6 @@ packages:
 autoInstallPeers: false
 
 catalog:
-  '@replit/vite-plugin-cartographer': ^0.5.21
-  '@replit/vite-plugin-dev-banner': ^0.1.1
-  '@replit/vite-plugin-runtime-error-modal': ^0.0.6
   '@tailwindcss/vite': ^4.1.14
   '@tanstack/react-query': ^5.90.21
   '@types/node': ^25.3.3
@@ -32,10 +29,6 @@ catalog:
 
 minimumReleaseAge: 1440
 
-minimumReleaseAgeExclude:
-  - '@replit/*'
-  - stripe-replit-sync
-
 onlyBuiltDependencies:
   - '@swc/core'
   - esbuild
@@ -43,6 +36,13 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Force a single copy of the React type definitions across the workspace.
+  # Two copies resolve to structurally identical but nominally distinct types,
+  # which makes `Ref<HTMLDivElement>` fail to satisfy itself ("Two different
+  # types with this name exist, but they are unrelated") in any package that
+  # ends up seeing both.
+  '@types/react': ^19.2.0
+  '@types/react-dom': ^19.2.0
   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'

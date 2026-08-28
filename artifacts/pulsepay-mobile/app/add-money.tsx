@@ -10,13 +10,12 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { api } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
-import type { VirtualAccount } from '@/lib/types';
 
 export default function AddMoneyScreen() {
   const colors = useColors();
@@ -27,19 +26,33 @@ export default function AddMoneyScreen() {
   const [cardLoading, setCardLoading] = useState(false);
   const [cardError, setCardError] = useState('');
 
-  const vaQ = useQuery({
-    queryKey: ['virtual-account'],
-    queryFn: async () => {
-      try {
-        return await api.get<VirtualAccount>('/api/virtual-account');
-      } catch {
-        return await api.post<VirtualAccount>('/api/virtual-account/create');
-      }
-    },
-  });
+  /*
+   * The one shared account hook, not a second query on the same key.
+   *
+   * This screen used to declare its own `useQuery({ queryKey: ['virtual-account'] })`
+   * with a DIFFERENT `queryFn` from `useAccountNumber`'s. Two fetchers sharing one cache
+   * entry meant whichever mounted first won and the other silently read its payload —
+   * so opening Add Money rewrote the entry the dashboard's balance card renders from,
+   * and vice versa, with different `staleTime`, `retry` and `enabled` settings applied
+   * depending on the order the customer happened to navigate in.
+   *
+   * Worse, its `queryFn` was:
+   *
+   *     try { return await api.get('/api/virtual-account'); }
+   *     catch { return await api.post('/api/virtual-account/create'); }
+   *
+   * A blanket catch, so ANY failure — a 401, a 500, a dropped connection, or the 404
+   * that legitimately means "not provisioned yet" — silently issued a POST that opens a
+   * real bank account at 9PSB. Reading a screen is not consent to provision. It also
+   * defeated the provider isolation added elsewhere: the create endpoint's response was
+   * written straight into the cache without going through the checks the hook applies.
+   *
+   * Provisioning is now only ever triggered by the explicit control on the home screen.
+   */
+  const account = useAccountNumber();
 
   const handleCopy = async () => {
-    const acct = vaQ.data?.accountNumber;
+    const acct = account.accountNumber;
     if (!acct) return;
     try {
       const Clipboard = await import('expo-clipboard');
@@ -110,16 +123,18 @@ export default function AddMoneyScreen() {
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
               Transfer any amount to the account below. Your wallet is credited instantly.
             </Text>
-            {vaQ.isLoading ? (
+            {account.isLoading ? (
               <ActivityIndicator color={colors.primary} style={{ marginTop: 20 }} />
-            ) : vaQ.data ? (
+            ) : account.accountNumber ? (
               <>
-                <DetailRow label="Bank" value={vaQ.data.bankName} colors={colors} />
-                <DetailRow label="Account name" value={vaQ.data.accountName} colors={colors} />
+                {/* Bank name, account name and number all come from the SAME record via the
+                    shared hook, so they cannot describe different accounts. */}
+                <DetailRow label="Bank" value={account.bankName ?? ''} colors={colors} />
+                <DetailRow label="Account name" value={account.accountName ?? ''} colors={colors} />
                 <View style={[styles.acctRow, { backgroundColor: `${colors.primary}10`, borderRadius: colors.radius }]}>
                   <View>
                     <Text style={[styles.acctLabel, { color: colors.mutedForeground }]}>Account number</Text>
-                    <Text style={[styles.acctNum, { color: colors.primary }]}>{vaQ.data.accountNumber}</Text>
+                    <Text style={[styles.acctNum, { color: colors.primary }]}>{account.accountNumber}</Text>
                   </View>
                   <TouchableOpacity
                     style={[styles.copyBtn, { backgroundColor: colors.primary, borderRadius: 8 }]}
@@ -131,17 +146,31 @@ export default function AddMoneyScreen() {
                 </View>
               </>
             ) : (
-              <Text style={{ color: colors.mutedForeground, textAlign: 'center' }}>
-                No virtual account yet
-              </Text>
+              /*
+                No account yet. This used to be a dead end — the words "No virtual
+                account yet" with nothing to press — because provisioning happened as a
+                silent side effect of the removed `catch` above. Now it says which state
+                the customer is in and sends them to the control that acts on it.
+              */
+              <View style={{ gap: 10, alignItems: 'center' }}>
+                <Text style={{ color: colors.mutedForeground, textAlign: 'center' }}>
+                  {account.nextAction === 'RETRY_PROVISIONING'
+                    ? "We couldn't create your account number. You can try again from the home screen."
+                    : account.nextAction === 'VERIFY_IDENTITY'
+                      ? 'Verify your identity to get an account number for funding.'
+                      : "You don't have an account number yet."}
+                </Text>
+                <Button title="Go to home screen" variant="outline" onPress={() => router.replace('/(tabs)')} />
+              </View>
             )}
           </View>
         )}
 
         {tab === 'card' && (
           <View style={styles.section}>
+            {/* No gateway named — the customer is paying PulsePay, not our processor. */}
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-              Fund your wallet instantly using a Nigerian debit card via Flutterwave.
+              Fund your wallet instantly using a Nigerian debit card.
             </Text>
             <FormInput
               label="Amount (₦)"

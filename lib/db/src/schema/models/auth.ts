@@ -26,6 +26,10 @@ export const users = pgTable("users", {
   isFinanceAdmin: boolean("is_finance_admin").default(false).notNull(),
   isSupportAdmin: boolean("is_support_admin").default(false).notNull(),
   isCardAdmin: boolean("is_card_admin").default(false).notNull(),
+  // KYC/AML reviewer. Separate from finance because reading a customer's identity
+  // documents and moving that customer's money are different jobs, and an operator
+  // who cannot express the difference ends up granting both.
+  isComplianceAdmin: boolean("is_compliance_admin").default(false).notNull(),
   isSuspended: boolean("is_suspended").default(false).notNull(),
   adminOtpVerifiedAt: timestamp("admin_otp_verified_at"),
   adminOtpCode: varchar("admin_otp_code"),
@@ -43,10 +47,75 @@ export const users = pgTable("users", {
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
   ninVerified: boolean("nin_verified").default(false).notNull(),
   dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
+  // 9PSB open_wallet (§3) requires a gender code (0=Male, 1=Female) and rejects
+  // wallet creation outright without one. There was no column for it, so
+  // provisionPsbWallet() read `user.gender` as undefined on every single call and
+  // toPsbGender() threw — meaning NO customer could ever be issued an account
+  // number, while the caller swallowed the error and told them it was "being
+  // created". Stored as the human-readable label and converted at the provider
+  // boundary; sourced authoritatively from the BVN/NIN record that 9PSB returns
+  // on identity verification, with a customer-supplied value only as fallback.
+  gender: varchar("gender"),             // "male" | "female"
+  /**
+   * Where `dateOfBirth` came from: "SELF" (typed at onboarding) or "BVN"
+   * (returned by the identity provider).
+   *
+   * Onboarding asks the customer for a date of birth before they verify a BVN,
+   * because 9PSB needs one to open the wallet and the customer is the only source
+   * available at that point. But the bank's record is authoritative: if a
+   * customer mistypes their year, a self-entered value silently overwriting the
+   * verified one would break the BVN match on every subsequent provider call and
+   * be invisible to everyone.
+   *
+   * So the rule this column enforces is one-directional: a BVN-sourced date
+   * always overwrites a self-entered one, and a self-entered one never overwrites
+   * a BVN-sourced one.
+   */
+  dateOfBirthSource: varchar("date_of_birth_source"), // null | SELF | BVN
+  // §3 sends placeOfBirth alongside gender. Optional for the customer, but kept
+  // so a value obtained once is not re-requested on a provisioning retry.
+  placeOfBirth: varchar("place_of_birth"),
+  /**
+   * The composed single-line address, which is what 9PSB `open_wallet` takes and
+   * what `provisionPsbWallet` reads.
+   *
+   * DERIVED, not authoritative — built from the structured columns below by
+   * `formatNigerianAddress()`. It used to be the only address storage, written by
+   * `POST /api/kyc/address` as `` `${address}, ${city}, ${state}` ``, which meant
+   * the parts could never be read back, validated, or shown in a form the
+   * customer could correct.
+   */
   address: text("address"),
+  /**
+   * Structured residential address, collected during onboarding.
+   *
+   * Nigeria is assumed; there is deliberately no country column. `state` and
+   * `lga` are validated against @workspace/nigeria server-side — an LGA that
+   * exists but belongs to a different state is exactly what a dependent dropdown
+   * produces when the state is changed after the LGA is picked.
+   */
+  streetAddress: text("street_address"),
+  city: varchar("city"),
+  state: varchar("state"),
+  lga: varchar("lga"),
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text
+  /*
+   * Which ID document the customer submitted for their Tier 2 upgrade, as a 9PSB
+   * WaaS v3.1 §6a numeric code:
+   *
+   *   1 – National ID (NIN)   2 – Driver's Licence
+   *   3 – Voter's Card        4 – International Passport
+   *
+   * Tier 2 previously demanded an 11-digit NIN and nothing else, so a customer
+   * holding only a driver's licence, voter's card or passport could not verify at
+   * all — even though 9PSB accepts all four and their own reference payload sends
+   * `"nin": ""`. These columns record what was actually presented.
+   */
+  kycIdType: text("kyc_id_type"),
+  /** Encrypted ID number for the submitted document. Never log in plain text. */
+  kycIdNumberEncrypted: text("kyc_id_number_encrypted"),
   // KYC pipeline statuses
   // Identity-verification state from the KYC provider (9PSB identity API).
   // Renamed from monnify_status when Monnify was removed (2026-08-12).
@@ -62,6 +131,14 @@ export const users = pgTable("users", {
   // Provisioned virtual-account / wallet reference (one per user).
   // Now sourced from 9PSB open_wallet. Renamed from monnify_account_reference.
   walletAccountReference: varchar("wallet_account_reference"),
+  // Why the last wallet-provisioning attempt failed, or null when it succeeded.
+  //
+  // Wallet provisioning runs detached from the request that triggers it, and the
+  // failure used to be swallowed into a console.warn — so a customer whose
+  // account could not be opened was told it was "being created" and then left
+  // waiting forever, with the reason visible only in server logs. Persisting it
+  // is what lets both the customer and support see the actual blocker.
+  walletProvisioningError: text("wallet_provisioning_error"),
   // Transfer PIN security (bcrypt-hashed, 4-digit)
   transferPinHash: varchar("transfer_pin_hash"),
   pinAttempts: integer("pin_attempts").default(0).notNull(),
@@ -70,6 +147,52 @@ export const users = pgTable("users", {
   forcesPinReset: boolean("forces_pin_reset").default(false).notNull(),
   // Login brute-force protection
   passwordAttempts: integer("password_attempts").default(0).notNull(),
+  /**
+   * When a login block lapses on its own.
+   *
+   * `isLoginBlocked` alone was a permanent boolean with no expiry: five wrong
+   * passwords locked a customer out until an admin ran
+   * POST /api/admin/users/:id/unlock-login. There was no self-service path, no
+   * timer, and — the real trap — resetting the password did not clear it, so the
+   * one recovery a customer would naturally try left them still receiving 403.
+   *
+   * A timestamp turns the block into a cooling-off period, which is what actually
+   * defeats online brute force: the attacker's throughput collapses while the
+   * legitimate owner gets back in without a support ticket. NULL means blocked
+   * indefinitely, which is reserved for a deliberate administrative block.
+   */
+  loginBlockedUntil: timestamp("login_blocked_until"),
+
+  // ── Account deletion lifecycle (see src/accountLifecycle.ts) ───────────────
+  //
+  // Deletion used to be an immediate hard DELETE across a dozen tables,
+  // including `transactions`. For a licensed financial institution that is not a
+  // feature, it is the destruction of records it is obliged to keep — and it
+  // destroyed the counterparty's evidence too, since a transfer is one row pair
+  // shared by two customers.
+  //
+  // The state machine replaces erasure-on-request with restriction-then-retention:
+  //   ACTIVE              — normal
+  //   DELETION_REQUESTED  — requested, inside the cancellation window
+  //   RESTRICTED          — access withdrawn, contact details erased, financial
+  //                         and KYC records retained
+  //   ELIGIBLE_FOR_ERASURE— retention period has expired; erasure is now
+  //                         permitted but still requires a deliberate act
+  deletionState: varchar("deletion_state").default("ACTIVE").notNull(),
+  deletionRequestedAt: timestamp("deletion_requested_at"),
+  /** When the cancellation window closes and restriction is applied. */
+  deletionEffectiveAt: timestamp("deletion_effective_at"),
+  /**
+   * Earliest date erasure is permitted.
+   *
+   * NULL means "not yet determined", and is treated as indefinite retention.
+   * Failing closed matters here: a null read as "erase now" would delete
+   * regulated records because nobody had configured a policy.
+   */
+  retentionUntil: timestamp("retention_until"),
+  deletionReason: text("deletion_reason"),
+  /** Set only when personal data has actually been erased. */
+  erasedAt: timestamp("erased_at"),
   isLoginBlocked: boolean("is_login_blocked").default(false).notNull(),
   // Referral & token system
   referralCode: varchar("referral_code"),          // unique 8-char code e.g. "PP7X9K2M"
@@ -82,13 +205,277 @@ export const users = pgTable("users", {
   reactivationOtp: text("reactivation_otp"),                     // bcrypt-hashed 6-digit OTP
   reactivationOtpExpiresAt: timestamp("reactivation_otp_expires_at"),
   reactivationOtpAttempts: integer("reactivation_otp_attempts").default(0).notNull(), // brute-force counter
+
+  // ── Device recognition (see src/deviceFingerprint.ts) ──────────────────────
+  //
+  // `boundDeviceId` above is the CBN one-device rule: a single allowed device,
+  // changing it costs an OTP and a 24-hour spending cap. These columns are a
+  // different question — not "is this the one permitted device" but "have we seen
+  // this device and this network before". A customer legitimately using a second
+  // browser should meet a step-up, not a ₦20k cap.
+  //
+  // The stored value is a server-computed hash (user agent + accept-language +
+  // the client's own id), never the client's id alone. A client-supplied
+  // identifier is a claim about a device, not evidence of one.
+  /** JSON array of recent device hashes the customer has verified. */
+  knownDeviceHashes: text("known_device_hashes"),
+  /** Hash of the device on the most recent successful login. */
+  lastDeviceHash: text("last_device_hash"),
+  /**
+   * IP of the most recent successful login, and its /24 (IPv4) or /48 (IPv6).
+   *
+   * The prefix is what gets compared. Comparing full addresses would flag a
+   * customer on mobile data on every single login, which trains people to approve
+   * step-ups without reading them — the opposite of the intended effect.
+   */
+  lastLoginIp: text("last_login_ip"),
+  lastLoginIpPrefix: text("last_login_ip_prefix"),
+  lastLoginAt: timestamp("last_login_at"),
+
+  // ── Money-out restrictions ─────────────────────────────────────────────────
+  //
+  // Both are read by limits.evaluateSpend, alongside the KYC tier ceilings and
+  // the CBN reactivation cap, so every debit path honours them through one
+  // decision function rather than each route remembering to check.
+  /**
+   * Outgoing transfers are held until this time after a sensitive credential
+   * change: PIN reset, password change, or phone number change.
+   *
+   * A takeover follows a predictable order — change the credential, then move the
+   * money. The hold breaks that sequence while leaving the account fully usable
+   * for everything that is not irreversible, which is what makes it proportionate
+   * enough to apply every time rather than only on a risk score.
+   */
+  transferHoldUntil: timestamp("transfer_hold_until"),
+  /** Why the hold was applied, for the message the customer sees. */
+  transferHoldReason: text("transfer_hold_reason"),
+
+  // ── Facial verification (see src/biometrics/) ──────────────────────────────
+  /**
+   * Reference face artifact, AES-256-GCM encrypted with KYC_ENCRYPTION_KEY.
+   *
+   * 9PSB's identity API does NOT return a face template or an image URL — its
+   * FACIAL response carries the same text identity fields as the OTP response
+   * plus `validated: true`. So the baseline stored here is the selfie the
+   * customer supplied on the check the provider validated: provider-attested at
+   * the moment of capture, which is the strongest artifact the integration
+   * actually yields. If 9PSB later returns a template, this column holds it
+   * instead with no schema change.
+   */
+  faceTemplateEncrypted: text("face_template_encrypted"),
+  /** Durable object key for the baseline image, when one was stored. */
+  faceTemplateObjectKey: text("face_template_object_key"),
+  /** Which system attested the baseline: `9PSB` | `MANUAL_REVIEW`. */
+  faceTemplateSource: varchar("face_template_source"),
+  faceTemplateCapturedAt: timestamp("face_template_captured_at"),
+  /**
+   * Set when a lockout expires: the password alone no longer restores access.
+   *
+   * Deliberately NOT cleared by the lockout timer running out. Time passing is
+   * evidence that time has passed; it is not evidence about who is holding the
+   * password. Cleared only by a successful facial check.
+   */
+  requiresFacialVerification: boolean("requires_facial_verification").default(false).notNull(),
+  facialVerifiedAt: timestamp("facial_verified_at"),
+
+  // ── Biometric quick sign-in (see src/biometricAuth.ts) ─────────────────────
+  //
+  // A device-bound refresh credential, so a customer can sign in with Face ID or
+  // a fingerprint instead of retyping their password — the "quick login" every
+  // bank app offers.
+  //
+  // Why this needs to exist at all: biometrics on a phone authenticate the person
+  // to the DEVICE, not to us. `expo-local-authentication` returns a boolean, and a
+  // boolean from the client is a claim, not evidence — the app-lock gate is
+  // explicit that it is a privacy gate over an already-authenticated session and
+  // not an authorisation boundary. To turn a local biometric success into a
+  // PulsePay session there has to be a real credential on the device that the
+  // biometric releases, and that credential has to be verifiable here.
+  //
+  // Why not just store the password: `lib/secureStorage.ts` states that the raw
+  // password must never be stored, and it is right. A password is reusable across
+  // every channel, cannot be scoped to one device, and cannot be revoked without
+  // changing it everywhere. This token is single-purpose, bound to one device id,
+  // rotated on every use, and revocable on its own.
+  //
+  // One token per user, not a table: the CBN one-account-one-device rule already
+  // permits exactly one bound device, so a second row could never be legitimately
+  // used.
+  /**
+   * SHA-256 of the trust token. Never the token itself.
+   *
+   * Plain SHA-256 rather than bcrypt is correct here and only here: the token is
+   * 32 bytes from a CSPRNG, so there is no dictionary to attack and no work factor
+   * worth paying on a value with 256 bits of entropy. Passwords need bcrypt
+   * because humans choose them.
+   */
+  biometricTokenHash: text("biometric_token_hash"),
+  /**
+   * The device this token is valid from. A token presented from any other device
+   * is refused even if the hash matches, so exfiltrating the value alone is not
+   * enough.
+   */
+  biometricTokenDeviceId: text("biometric_token_device_id"),
+  /** Hard expiry. A quick-login credential must not outlive the customer's memory of enrolling it. */
+  biometricTokenExpiresAt: timestamp("biometric_token_expires_at"),
+  /** When the current token was issued — every use rotates it, so this moves. */
+  biometricTokenIssuedAt: timestamp("biometric_token_issued_at"),
+  // ── Biometric authorisation for the TRANSACTION PIN ──────────────────────
+  //
+  // A SECOND, entirely separate credential. See api-server/src/biometricPin.ts.
+  //
+  // It would have been less code to let the sign-in token above also authorise a
+  // debit, and that is precisely what must not be possible. The sign-in token
+  // stands in for the PASSWORD — knowing it means "this is the account holder's
+  // enrolled handset". The transaction PIN answers a different question: "the
+  // person holding this handset right now intends to move this money." A single
+  // credential answering both would mean a phone unlocked once in the morning
+  // could spend from the wallet all day, and would mean the login token's own
+  // rotation schedule silently set the security of every payment.
+  //
+  // So: separate columns, separate hash lookup, separate expiry, separate
+  // revocation. A sign-in token presented to the payment authorisation endpoint
+  // is not found, because it is not in this column.
+  /**
+   * SHA-256 of the payment-authorisation token. Never the token itself.
+   *
+   * Same reasoning as `biometricTokenHash` for why plain SHA-256 is right on a
+   * 32-byte CSPRNG value. Different column so the two credentials cannot be
+   * confused by a query, and so revoking one does not have to mean revoking both.
+   */
+  txnBiometricTokenHash: text("txn_biometric_token_hash"),
+  /** The device this payment credential is valid from. Checked on every use. */
+  txnBiometricTokenDeviceId: text("txn_biometric_token_device_id"),
+  /**
+   * Hard expiry, shorter than the sign-in token's.
+   *
+   * A customer who never types their transaction PIN forgets it, and forgetting
+   * the transaction PIN is expensive — it needs a reset, which applies a
+   * money-out hold. Expiring the biometric shortcut brings the PIN back into use
+   * before that happens.
+   */
+  txnBiometricTokenExpiresAt: timestamp("txn_biometric_token_expires_at"),
+  /** When the current payment credential was issued — rotated on every use. */
+  txnBiometricTokenIssuedAt: timestamp("txn_biometric_token_issued_at"),
+  // ── Request signing (HMAC) for money-moving endpoints ────────────────────
+  //
+  // See api-server/src/requestSigning.ts. A per-device secret, issued at the
+  // same moment the device itself is bound (login, biometric login, device
+  // reactivation), used to HMAC-sign the body of a transfer/card/vault request
+  // so a party that can present a valid session and device id but does NOT hold
+  // this secret cannot forge or silently alter a money-moving request, and a
+  // captured request cannot be replayed outside a short timestamp window.
+  //
+  // One secret per account, not per request or per token, because the CBN
+  // one-account-one-device rule already permits exactly one bound device — the
+  // same reasoning `biometricTokenHash` above uses for storing a single row
+  // rather than a table.
+  /**
+   * The signing secret, AES-256-GCM encrypted at rest with `encryptPii` (see
+   * kyc.ts) — NOT hashed. HMAC verification is recomputing the signature and
+   * comparing it, which requires the actual secret on the server side; a hash,
+   * useful for a bearer credential we only ever need to RECOGNISE (like
+   * `biometricTokenHash` above), is useless here because it cannot be used to
+   * compute anything. Encryption is the correct control for a secret the server
+   * must be able to read, and it is the same encryption already trusted for BVN
+   * and NIN.
+   */
+  reqSigningSecretEncrypted: text("req_signing_secret_encrypted"),
+  /** The device this secret was issued to. A signature computed elsewhere is refused even if it verifies. */
+  reqSigningSecretDeviceId: text("req_signing_secret_device_id"),
+  /** When the current secret was issued — rotates every time the device (re)binds. */
+  reqSigningSecretIssuedAt: timestamp("req_signing_secret_issued_at"),
+  // ── WebAuthn / Passkey authorisation for the TRANSACTION PIN (web) ───────
+  //
+  // The web equivalent of the mobile txnBiometricToken* columns above and
+  // biometricPin.ts's design: a SEPARATE credential from anything that signs
+  // the customer IN, used only to authorise a money-moving action, on the same
+  // terms as a biometric grant — scoped, single-use, checked after the
+  // lockout, never a bypass of the transaction PIN itself.
+  //
+  // See api-server/src/webauthn.ts. One credential per user for the simple
+  // case; re-registering replaces the previous one — mirroring the
+  // "one bound device" model the CBN rule already applies to mobile, rather
+  // than introducing a second, looser model for web.
+  /** Base64url credential ID from the authenticator. The public key's lookup key. */
+  webauthnCredentialId: text("webauthn_credential_id"),
+  /** COSE public key, base64url — used to verify an assertion. Not a secret; safe at rest. */
+  webauthnPublicKey: text("webauthn_public_key"),
+  /** Signature counter, for clone detection — see webauthn.ts. */
+  webauthnCounter: integer("webauthn_counter").default(0),
+  /** Browser/OS's own name for the authenticator, shown on the security screen ("Windows Hello", "Chrome profile"). */
+  webauthnDeviceLabel: text("webauthn_device_label"),
+  webauthnRegisteredAt: timestamp("webauthn_registered_at"),
+  /** Consecutive failed facial checks, for its own brute-force ceiling. */
+  facialVerificationAttempts: integer("facial_verification_attempts").default(0).notNull(),
+  facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),
   // Admin-granted permission: user may edit their own name/email once
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
   // Email OTP verification — must be true before the account can be used
   isVerified: boolean("is_verified").default(false).notNull(),
+  /** When email verification completed. `isVerified` remains the boolean gate. */
+  emailVerifiedAt: timestamp("email_verified_at"),
+  /**
+   * Whether the customer proved possession of their phone number.
+   *
+   * This did not exist, and neither did the flow. Signup sent the SAME email OTP
+   * over SMS as a courtesy, so verifying by email marked the account verified and
+   * the phone was never proven at all — a typo'd number sailed through, and every
+   * SMS alert and every OTP afterwards went to a stranger.
+   *
+   * Enforcement is conditional on the SMS provider being configured: `sendSms()`
+   * returns silently without TERMII_API_KEY, so hard-requiring this on a
+   * deployment with no key would lock out every new customer. See
+   * `phoneVerificationEnforced()` in localAuth.
+   */
+  phoneVerified: boolean("phone_verified").default(false).notNull(),
+  phoneVerifiedAt: timestamp("phone_verified_at"),
+  /**
+   * How far through onboarding this customer is.
+   *
+   * ACCOUNT → VERIFY → PERSONAL → ADDRESS → COMPLETE
+   *
+   * Registration no longer ends at "account created": 9PSB needs a date of birth,
+   * a gender and an address to open a wallet, and collecting them later meant
+   * account generation failed at the moment the customer first wanted to use the
+   * product. They are now required to reach the dashboard.
+   *
+   * COMPLETE is the gate the rest of the app checks. Every user who existed
+   * before this column was added is backfilled to COMPLETE — they were never
+   * asked for these details and must not be dragged back through onboarding. That
+   * also means COMPLETE does NOT imply `phoneVerified`, which is why the two are
+   * separate columns.
+   */
+  onboardingStep: varchar("onboarding_step").default("ACCOUNT").notNull(),
+  /**
+   * Terms & Privacy consent — the timestamp, the version, and the IP it came from.
+   *
+   * The signup form has always had a required checkbox, and the client
+   * destructured `termsAccepted` out of the request body before sending it. So
+   * consent was collected, shown to the customer as required, and then discarded:
+   * no record existed that any customer had ever agreed to anything, which is not
+   * a defensible position for a regulated payment service.
+   */
+  termsAcceptedAt: timestamp("terms_accepted_at"),
+  termsVersion: varchar("terms_version"),
+  termsAcceptedIp: varchar("terms_accepted_ip"),
   // Compliance risk profile
   riskRating: text("risk_rating").default("LOW").notNull(),            // LOW | MEDIUM | HIGH | BLOCKED
   failedVerificationCount: integer("failed_verification_count").default(0).notNull(),
+  /*
+   * INDIVIDUAL | BUSINESS — which limit table applies.
+   *
+   * Only ever written by the admin approval path (see business_verifications).
+   * A customer cannot set this, directly or indirectly: the KYB submission
+   * endpoint writes an application, never this column. Granting it lifts every
+   * PulsePay balance and spend ceiling, so it is the single most valuable field
+   * in this table to an attacker.
+   *
+   * "Unlimited" applies ONLY to the tier ceiling. Fraud scoring, compliance
+   * blocks, provider limits and admin controls all still apply — see
+   * BUSINESS_LIMITS in api-server/src/limits.ts.
+   */
+  accountType: text("account_type").default("INDIVIDUAL").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

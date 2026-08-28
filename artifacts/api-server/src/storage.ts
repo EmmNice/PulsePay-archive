@@ -1,11 +1,16 @@
 import { db } from "./db";
-import { runningBalance } from "./money";
+import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
+import { assertSpendWithinLimits } from "./limits";
+import { quoteVaultBreak, penaltyNote } from "./vault/policy";
+import { processSubscriptionQueue } from "./subscriptions/engine";
 import {
+  supportTickets,
   wallets,
   transactions,
   subscriptions,
   supportMessages,
   virtualAccounts,
+  inboundCreditQuarantine,
   bankTransfers,
   virtualCards,
   vaultSavings,
@@ -18,6 +23,7 @@ import {
   type Transaction,
   type Subscription,
   type VirtualAccount,
+  type InboundCreditQuarantine,
   type BankTransfer,
   type VirtualCard,
   type VaultSaving,
@@ -30,22 +36,55 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@workspace/db";
-import { eq, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
-import { users } from "@workspace/db";
+import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
+import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
+import {
+  classifyVirtualAccountConflict,
+  VirtualAccountConflictError,
+} from "./virtualAccountIntegrity";
+
+/**
+ * How many ledger rows a single read returns when the caller does not say.
+ *
+ * 50 covers every screen that exists: the dashboard renders six rows, the transactions
+ * list a month. Chosen so the default is useful rather than so the default is safe — a
+ * caller that needs more must page, which is what makes the unbounded read impossible.
+ */
+export const TRANSACTION_PAGE_DEFAULT = 50;
+
+/**
+ * The hard ceiling on one page, whatever the caller asks for.
+ *
+ * A cap rather than trust, because the limit arrives from a query string. Without one,
+ * `?limit=999999` restores exactly the unbounded scan this replaced, from the outside,
+ * on an endpoint any authenticated customer can call.
+ */
+export const TRANSACTION_PAGE_MAX = 200;
+
+/**
+ * The handle Drizzle hands to a `db.transaction()` callback.
+ *
+ * Derived from `db` rather than imported as a `PgTransaction<...>` generic so it
+ * cannot drift from the actual driver/schema types, and so the test suites that
+ * `vi.mock("../db")` with a PGlite-backed instance still typecheck.
+ */
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export interface IStorage {
   // Wallet
   getWallet(userId: string): Promise<Wallet | undefined>;
   createWallet(userId: string): Promise<Wallet>;
-  updateBalance(walletId: number, amountChange: number): Promise<Wallet>;
-  debitWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
-  creditWallet(walletId: number, amount: number, note: string, type?: string): Promise<{ wallet: Wallet; transaction: Transaction }>;
-  getDailySpending(walletId: number): Promise<number>;
+  debitWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; enforceLimitsForUserId?: string }): Promise<{ wallet: Wallet; transaction: Transaction }>;
+  creditWallet(walletId: number, amount: number, note: string, type?: string, opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }>;
   searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]>;
 
   // Transactions
   createTransaction(transaction: InsertTransaction): Promise<Transaction>;
-  getTransactions(walletId: number): Promise<Transaction[]>;
+  /** The most recent page of the ledger. Bounded — see the implementation. */
+  getTransactions(
+    walletId: number,
+    opts?: { limit?: number; before?: { createdAt: Date; id: number } },
+  ): Promise<Transaction[]>;
   getTransactionsPaginated(walletId: number, opts: { startDate?: Date; endDate?: Date; limit: number; page: number }): Promise<{ data: Transaction[]; total: number }>;
 
   // Subscriptions
@@ -55,12 +94,18 @@ export interface IStorage {
   processRecurringPayments(): Promise<void>;
 
   // Support
-  createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage>;
-  updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage>;
 
   // Virtual Accounts (9PSB open_wallet)
   getVirtualAccount(userId: string): Promise<VirtualAccount | undefined>;
   getVirtualAccountByNumber(accountNumber: string): Promise<(VirtualAccount & { user: { id: string; firstName: string | null; lastName: string | null; email: string | null } }) | undefined>;
+  /** Whose account this is — null when ambiguous. See the implementation's note. */
+  resolveAccountOwner(accountNumber: string): Promise<string | null>;
+  /** The same answer, plus why it refused — needed to triage a quarantined credit. */
+  describeAccountOwner(accountNumber: string): Promise<{
+    userId: string | null;
+    matchedRows: number;
+    ambiguous: boolean;
+  }>;
   createVirtualAccount(params: {
     userId: string;
     accountReference: string;
@@ -70,7 +115,43 @@ export interface IStorage {
     bankCode?: string;
     allAccounts?: string;
     contractCode?: string;
+    /**
+     * Required here too, not just on the implementation.
+     *
+     * The interface used to omit it while the class demanded it, which TypeScript
+     * permits — method parameters are compared bivariantly — so an `IStorage`-typed
+     * caller could create an account with no stated provider and be type-checked. The
+     * column would then fall back to its `'legacy'` default and the customer would hold
+     * an account number nothing will ever serve them. Stating it in both places closes
+     * that hole at the type level.
+     */
+    provider: typeof VIRTUAL_ACCOUNT_PROVIDER_PSB;
   }): Promise<VirtualAccount>;
+
+  // Inbound Credit Quarantine (the suspense account)
+  /**
+   * Hold money that arrived but cannot be attributed to exactly one customer.
+   * Returns `firstTime: false` for a provider redelivery of an already-held credit.
+   */
+  quarantineInboundCredit(params: {
+    provider: string;
+    providerRef: string;
+    eventKind?: string;
+    amount: number;
+    accountNumber?: string | null;
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    senderName?: string | null;
+    senderAccountNumber?: string | null;
+    senderBank?: string | null;
+  }): Promise<{ id: number; firstTime: boolean }>;
+  listQuarantinedCredits(opts?: { status?: string; limit?: number }): Promise<InboundCreditQuarantine[]>;
+  resolveQuarantinedCredit(params: {
+    id: number;
+    status: "resolved" | "returned" | "rejected";
+    resolvedBy: string;
+    resolutionNote: string;
+    creditedUserId?: string | null;
+  }): Promise<InboundCreditQuarantine | undefined>;
 
   // Bank Transfers
   createBankTransfer(params: {
@@ -95,8 +176,8 @@ export interface IStorage {
     userId: string;
     cardId: string;
     maskedNumber?: string;
-    fullCardNumber?: string;
-    cardCvv?: string;
+    /** AES-256-GCM ciphertext. Plaintext PAN must never reach the storage layer. */
+    fullCardNumberEncrypted?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -133,7 +214,6 @@ export interface IStorage {
   // Admin
   getAllUsers(): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null; phone: string | null; createdAt: Date | null; balance: string; isAdmin: boolean; isSuperAdmin: boolean; isSuspended: boolean; suspendedReason: string | null; kycTier: number; bvnVerified: boolean }[]>;
   getAllTransactions(): Promise<Transaction[]>;
-  getAllSupportMessages(): Promise<SupportMessage[]>;
   getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }>;
   setAdminRole(userId: string, isAdmin: boolean): Promise<void>;
   setSuperAdminRole(userId: string, isSuperAdmin: boolean): Promise<void>;
@@ -157,16 +237,18 @@ export interface IStorage {
   getAuditTrails(limit?: number): Promise<AdminAuditTrail[]>;
 
   // Notifications
-  getNotifications(userId: string): Promise<Notification[]>;
+  getNotifications(userId: string, limit?: number): Promise<Notification[]>;
+  /** Just the badge number — avoids shipping fifty rows to count them client-side. */
+  getUnreadNotificationCount(userId: string): Promise<number>;
   markNotificationRead(id: number, userId: string): Promise<void>;
   markAllNotificationsRead(userId: string): Promise<void>;
   createNotification(params: { userId: string; title: string; body: string; type?: string }): Promise<Notification>;
 
-  // Push Subscriptions
-  savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void>;
-  getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]>;
-  getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]>;
-  deletePushSubscription(userId: string, endpoint: string): Promise<void>;
+  // Push devices (Expo). Sending lives in notifications/worker.ts.
+  savePushDevice(params: { userId: string; token: string; platform: string; deviceId?: string | null }): Promise<void>;
+  getLivePushTokens(userId: string): Promise<{ token: string; platform: string }[]>;
+  disablePushDevice(token: string, reason: string): Promise<void>;
+  deletePushDevice(userId: string, token: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -180,23 +262,57 @@ export class DatabaseStorage implements IStorage {
     return wallet;
   }
 
-  async updateBalance(walletId: number, amountChange: number): Promise<Wallet> {
-    const [wallet] = await db
-      .update(wallets)
-      .set({ balance: sql`${wallets.balance} + ${amountChange.toFixed(2)}` })
-      .where(
-        amountChange < 0
-          ? sql`${wallets.id} = ${walletId} AND (${wallets.balance} + ${amountChange.toFixed(2)}) >= 0`
-          : eq(wallets.id, walletId)
-      )
-      .returning();
-    if (!wallet) throw new Error("Insufficient balance or wallet not found");
-    return wallet;
-  }
+  /*
+   * REMOVED: updateBalance(walletId, amountChange).
+   *
+   * It mutated a wallet balance with no surrounding transaction, no row lock, and
+   * no ledger row — so a balance could change with nothing in `transactions` to
+   * account for it, which is the one thing a payment ledger must never allow. Its
+   * overdraft guard was also subtly wrong: the comparison omitted the `::numeric`
+   * cast every other balance predicate uses, so the addition was evaluated in a
+   * context where a string concatenation, rather than arithmetic, was possible.
+   *
+   * Nothing called it — every money path goes through `debitWallet` or
+   * `creditWallet`, which lock the row, guard the balance in SQL and write the
+   * matching ledger entry. It is deleted rather than left in place because an
+   * unused, unsafe, plausible-looking helper on the storage interface is an
+   * invitation: the next person needing to adjust a balance would have found it
+   * first.
+   *
+   * Use `debitWallet` / `creditWallet`. For an administrative correction use the
+   * audited adjustment route, which records an actor and a reason.
+   */
 
-  async debitWallet(walletId: number, amount: number, note: string, type = "debit", opts?: { gatewayReference?: string }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  async debitWallet(
+    walletId: number,
+    amount: number,
+    note: string,
+    type = "debit",
+    opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
+  ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
     return await db.transaction(async (tx) => {
+      /*
+       * BINDING daily-limit check, in the same transaction as the debit.
+       *
+       * The transfer routes do this; the bill routes did not. They relied only on
+       * the `enforceKycLimits` middleware, which reads and commits nothing before
+       * the debit — so N parallel airtime purchases all read the same "spent so
+       * far", all concluded there was room, and all went through. A Tier 1
+       * customer could exceed their daily ceiling without limit by firing
+       * concurrent bill payments, which is precisely the hole limits.ts was
+       * written to close for transfers.
+       *
+       * Opt-in by user id because a handful of callers (fees, reversals) are not
+       * customer-initiated spend and must not be counted against a daily limit.
+       */
+      if (opts?.enforceLimitsForUserId) {
+        await assertSpendWithinLimits(tx, {
+          userId: opts.enforceLimitsForUserId,
+          walletId,
+          amount,
+        });
+      }
       // Lock the row to prevent race conditions / double-spend
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
@@ -228,9 +344,23 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number }): Promise<{ wallet: Wallet; transaction: Transaction }> {
+  /**
+   * Credit a wallet and write the matching ledger row.
+   *
+   * `opts.tx` lets a caller that is ALREADY inside a `db.transaction()` run the
+   * credit on that same transaction instead of opening a nested one. Without it,
+   * a caller crediting two wallets "atomically" would get two independent
+   * commits on two pooled connections — so a failure on the second side would
+   * leave the first side paid, and with `max: 10` the outer transaction holding
+   * one client while waiting for another risks exhausting the pool (the deadlock
+   * documented in controls.ts). The referral payout credits both parties in one
+   * transaction and needs exactly this.
+   *
+   * Callers with no transaction of their own pass nothing and behave as before.
+   */
+  async creditWallet(walletId: number, amount: number, note: string, type = "credit", opts?: { gatewayReference?: string; capLimit?: number; tx?: DbTransaction }): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Credit amount must be greater than zero");
-    return await db.transaction(async (tx) => {
+    const run = async (tx: DbTransaction): Promise<{ wallet: Wallet; transaction: Transaction }> => {
       // Lock the row to prevent concurrent credit races
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       // Optional KYC balance cap enforced atomically in the SAME locked update to
@@ -252,9 +382,18 @@ export class DatabaseStorage implements IStorage {
         }
         throw new Error("Wallet not found");
       }
-      // updated.balance is the post-credit (AFTER) balance; derive the BEFORE snapshot.
-      const balanceAfter = parseFloat(updated.balance);
-      const balanceBefore = balanceAfter - amount;
+      /*
+       * `updated.balance` is the post-credit balance; derive the BEFORE snapshot
+       * in integer kobo, not floating point.
+       *
+       * `balanceAfter - amount` in JS floats can produce a "before" that does not
+       * reconcile against the previous row's "after" by a kobo, which is exactly
+       * the discrepancy a statement is supposed to make impossible to have.
+       * debitWallet was fixed for this and carries a comment saying so; this,
+       * its mirror image, was not.
+       */
+      const balanceAfterKobo = toKobo(updated.balance);
+      const balanceBeforeKobo = subKobo(balanceAfterKobo, toKobo(amount.toFixed(2)));
       const [record] = await tx.insert(transactions).values({
         fromWalletId: null,
         toWalletId: walletId,
@@ -264,28 +403,14 @@ export class DatabaseStorage implements IStorage {
         status: "completed",
         note,
         gatewayTransactionReference: opts?.gatewayReference ?? null,
-        availableBalanceBefore: balanceBefore.toFixed(2),
-        availableBalanceAfter: balanceAfter.toFixed(2),
+        availableBalanceBefore: koboToNumber(balanceBeforeKobo).toFixed(2),
+        availableBalanceAfter: koboToNumber(balanceAfterKobo).toFixed(2),
       }).returning();
       return { wallet: updated, transaction: record };
-    });
+    };
+    return opts?.tx ? await run(opts.tx) : await db.transaction(run);
   }
 
-  async getDailySpending(walletId: number): Promise<number> {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const [result] = await db
-      .select({ total: sql<string>`coalesce(sum(${transactions.amount}), '0')` })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.fromWalletId, walletId),
-          sql`${transactions.createdAt} >= ${todayStart}`,
-          sql`${transactions.status} = 'completed'`,
-        )
-      );
-    return parseFloat(result?.total ?? "0");
-  }
 
   async searchUsers(query: string): Promise<{ id: string; email: string | null; firstName: string | null; lastName: string | null; profileImageUrl: string | null }[]> {
     return await db.select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName, profileImageUrl: users.profileImageUrl })
@@ -307,10 +432,88 @@ export class DatabaseStorage implements IStorage {
     return tx;
   }
 
-  async getTransactions(walletId: number): Promise<Transaction[]> {
+  /**
+   * Rows belonging to a wallet's statement.
+   *
+   * An internal PulsePay-to-PulsePay transfer is written as a double entry: a
+   * `transfer_out` row and a `transfer_in` row. Both rows carry
+   * `fromWalletId = sender` AND `toWalletId = recipient`, so a plain
+   * `from = w OR to = w` filter returned BOTH rows to BOTH parties. The sender
+   * saw a phantom "Transfer received" credit for money they had just sent, the
+   * recipient saw a phantom debit, and any money-in/money-out aggregate
+   * double-counted the transfer and netted it to zero.
+   *
+   * Each leg is therefore scoped to the wallet it actually belongs to. The
+   * predicate is expressed in terms of `type` rather than `direction` so it is
+   * also correct for rows written before `direction` was populated, which means
+   * no backfill is required.
+   *
+   * Every other transaction sets only one of from/to, so this is a no-op for
+   * them.
+   */
+  static walletStatementScope(walletId: number) {
+    return or(
+      and(eq(transactions.fromWalletId, walletId), ne(transactions.type, "transfer_in")),
+      and(eq(transactions.toWalletId, walletId), ne(transactions.type, "transfer_out")),
+    );
+  }
+
+  /** Instance-level pass-through so callers holding `storage` (not the class) can reuse the same scope. */
+  walletStatementScope(walletId: number) {
+    return DatabaseStorage.walletStatementScope(walletId);
+  }
+
+  /**
+   * The most recent page of a customer's ledger.
+   *
+   * ## Why this now takes a limit
+   *
+   * It returned the customer's ENTIRE lifetime ledger — no LIMIT, no OFFSET, no cursor,
+   * every column — and the web client polled it every 8 seconds. Against a table that had
+   * no index to serve it, that was a sequential scan plus an in-memory sort, serialised
+   * to JSON uncompressed, several times a minute. It is the single most expensive thing
+   * the product did.
+   *
+   * The `limit` is capped rather than optional: an unbounded read has to be impossible
+   * from here, not merely discouraged, because every caller that wanted "all of it"
+   * wanted "the recent ones" — the dashboard renders six rows, the transactions screen a
+   * month. Statement generation, which genuinely needs a date range, has always used
+   * `assembleStatement` and does not come through here.
+   *
+   * ## Keyset, not OFFSET
+   *
+   * `before` takes a `created_at` and asks for rows older than it. OFFSET has to count
+   * and discard every skipped row, so page 50 costs fifty pages of work; a keyset seek
+   * costs the same as page 1 at any depth. It also cannot skip or duplicate a row when
+   * something is inserted while the customer is paging, which for a ledger matters more
+   * than the speed.
+   *
+   * `id` breaks ties. Two transactions can share a `created_at` to the millisecond —
+   * a transfer writes both legs in one statement — and a cursor on the timestamp alone
+   * would either lose one of them or repeat it for ever.
+   */
+  async getTransactions(
+    walletId: number,
+    opts: { limit?: number; before?: { createdAt: Date; id: number } } = {},
+  ): Promise<Transaction[]> {
+    const limit = Math.min(Math.max(opts.limit ?? TRANSACTION_PAGE_DEFAULT, 1), TRANSACTION_PAGE_MAX);
+
+    const conds = [DatabaseStorage.walletStatementScope(walletId)];
+    if (opts.before) {
+      /*
+       * `(created_at, id) < (cursor.createdAt, cursor.id)` expressed as SQL row
+       * comparison, which PostgreSQL can satisfy directly from the
+       * `(wallet_id, created_at DESC)` indexes rather than filtering after the fact.
+       */
+      conds.push(
+        sql`(${transactions.createdAt}, ${transactions.id}) < (${opts.before.createdAt}, ${opts.before.id})`,
+      );
+    }
+
     const results = await db.select({ transaction: transactions }).from(transactions)
-      .where(or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId)))
-      .orderBy(desc(transactions.createdAt));
+      .where(and(...conds))
+      .orderBy(desc(transactions.createdAt), desc(transactions.id))
+      .limit(limit);
     return results.map((r) => r.transaction);
   }
 
@@ -318,7 +521,7 @@ export class DatabaseStorage implements IStorage {
     walletId: number,
     opts: { startDate?: Date; endDate?: Date; limit: number; page: number },
   ): Promise<{ data: Transaction[]; total: number }> {
-    const conds = [or(eq(transactions.fromWalletId, walletId), eq(transactions.toWalletId, walletId))];
+    const conds = [DatabaseStorage.walletStatementScope(walletId)];
     if (opts.startDate) conds.push(gte(transactions.createdAt, opts.startDate));
     if (opts.endDate) conds.push(lte(transactions.createdAt, opts.endDate));
     const whereClause = and(...conds);
@@ -359,59 +562,58 @@ export class DatabaseStorage implements IStorage {
     return rows.length > 0;
   }
 
+  /**
+   * Run the recurring biller.
+   *
+   * The implementation moved to `subscriptions/engine.ts`, which adds the three
+   * things this method could not express: a claim so that concurrent instances do
+   * not both work the same row, a dunning ladder so an underfunded wallet is
+   * retried on a schedule and then given up on rather than retried silently for
+   * ever, and an append-only attempt record so a cycle that was tried and failed
+   * is distinguishable from a biller that never ran.
+   *
+   * Kept as a method because `IStorage` declares it and callers use it; it is a
+   * delegation, not a second implementation.
+   */
   async processRecurringPayments(): Promise<void> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const activeSubs = await db.select().from(subscriptions).where(and(eq(subscriptions.isActive, true), lte(subscriptions.nextPaymentDate, today)));
-    for (const sub of activeSubs) {
-      try {
-        await db.transaction(async (tx) => {
-          // Lock wallet row — prevents concurrent cron runs from double-charging
-          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
-          const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
-          if (!wallet) return;
-          const amount = parseFloat(sub.amount);
-          const balance = parseFloat(wallet.balance);
-          if (balance < amount) return; // Skip — insufficient balance; will retry next cycle
-          // Advance next payment date
-          const nextDate = new Date(sub.nextPaymentDate);
-          if (sub.frequency === "weekly") nextDate.setDate(nextDate.getDate() + 7);
-          else if (sub.frequency === "monthly") nextDate.setMonth(nextDate.getMonth() + 1);
-          else if (sub.frequency === "yearly") nextDate.setFullYear(nextDate.getFullYear() + 1);
-          // All three writes in the same atomic transaction — none can partially succeed
-          const [subWallet] = await tx.update(wallets)
-            .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-            .where(eq(wallets.id, sub.walletId))
-            .returning();
-          await tx.insert(transactions).values({
-            fromWalletId: sub.walletId, toWalletId: null,
-            amount: sub.amount, type: "subscription", status: "completed",
-            note: `Paid ${sub.name} subscription`,
-            // Module 5B: running-balance snapshot for statement reconciliation.
-            ...runningBalance(subWallet.balance, sub.amount, "DEBIT"),
-          });
-          await tx.update(subscriptions).set({ nextPaymentDate: nextDate }).where(eq(subscriptions.id, sub.id));
-        });
-      } catch (err: any) {
-        console.error(`[RecurringPayments] Failed for subscription ${sub.id}:`, err?.stack ?? err?.message);
-      }
-    }
-  }
-
-  async createSupportMessage(message: InsertSupportMessage): Promise<SupportMessage> {
-    const [msg] = await db.insert(supportMessages).values([message]).returning();
-    return msg;
-  }
-
-  async updateSupportMessageStatus(id: number, status: "open" | "resolved"): Promise<SupportMessage> {
-    const [msg] = await db.update(supportMessages).set({ status, resolvedAt: status === "resolved" ? new Date() : null }).where(eq(supportMessages.id, id)).returning();
-    return msg;
+    await processSubscriptionQueue();
   }
 
   // ── Virtual Accounts ───────────────────────────────────────────────────────
 
+  /**
+   * The customer's own funding account: ACTIVE, and opened by the CURRENT provider.
+   *
+   * Both filters are load-bearing, and both were missing.
+   *
+   * `is_active` has existed on this table since it was created and nothing ever
+   * filtered on it, so a row retired by an operator kept being served as the customer's
+   * account number — the remedy for a bad row had no effect.
+   *
+   * `provider` is the fix for the isolation defect. Around a dozen call sites read this
+   * method — provisioning, the admin repair tool, transfer source resolution, the
+   * pending-transfer reconciliation cron, statements — and only one of them applied a
+   * provider check of its own. Scoping it HERE means a legacy Monnify/Wema account
+   * cannot reach any of them, including call sites added later that would not think to
+   * ask. A caller that genuinely needs to see legacy rows (the audit script, the
+   * migration) queries the table directly and says so.
+   *
+   * Returning undefined for a customer who holds only a legacy row is deliberate and is
+   * the safe direction: they are treated as having no account and are offered a real
+   * one, which is recoverable. Showing them an account number that cannot receive money
+   * is not.
+   */
   async getVirtualAccount(userId: string): Promise<VirtualAccount | undefined> {
-    const [va] = await db.select().from(virtualAccounts).where(eq(virtualAccounts.userId, userId));
+    const [va] = await db
+      .select()
+      .from(virtualAccounts)
+      .where(
+        and(
+          eq(virtualAccounts.userId, userId),
+          eq(virtualAccounts.isActive, true),
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      );
     return va;
   }
 
@@ -428,8 +630,107 @@ export class DatabaseStorage implements IStorage {
       .innerJoin(users, eq(virtualAccounts.userId, users.id))
       .where(eq(virtualAccounts.accountNumber, accountNumber));
     if (!rows[0]) return undefined;
+
+    /*
+     * Deliberately NOT filtered by `is_active`, and deliberately still answering when
+     * several rows match. This is the "is this number one of ours?" question, asked by
+     * the external-transfer guard, and its safety property must not depend on either.
+     * An account that is ours but deactivated is still ours, and disbursing to it
+     * through 9PSB as though it belonged to a stranger would be just as wrong as doing
+     * so for an active one. Returning nothing here would make that guard fail OPEN.
+     *
+     * Ambiguity is logged rather than acted on, because for this caller any match is a
+     * sufficient answer. The question "WHOSE is it?" has the opposite failure mode and
+     * is answered by `resolveAccountOwner` below — do not use this method for that.
+     */
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS: account number ${accountNumber} is held by ${rows.length} ` +
+        `rows (users ${rows.map((r) => r.userId).join(", ")}). Safe for the internal-account ` +
+        "guard, NOT safe for attribution. Retire the stale rows — see " +
+        "scripts/audit-virtual-accounts.ts.",
+      );
+    }
+
     const { va, userId, firstName, lastName, email } = rows[0];
     return { ...va, user: { id: userId, firstName, lastName, email } };
+  }
+
+  /**
+   * Whose account is this — answered only when there is exactly one honest answer.
+   *
+   * Separate from `getVirtualAccountByNumber` because the two questions fail in
+   * opposite directions. That one asks "is this one of ours?" and must answer yes
+   * whenever it might be. This one decides which customer receives money, and must
+   * refuse rather than guess.
+   *
+   * The guessing was real: attribution used to take the first row of however many
+   * matched. `account_number` has no unique constraint — only `account_reference`
+   * does — and the previous provider issued *collection* accounts, shared across
+   * customers by design and distinguished by a transaction reference, which is why the
+   * old DTO carried a `banks[]` array. Those rows outlived the provider's removal, so
+   * two live customers genuinely held the same number, and both were shown it.
+   *
+   * Refusing means an inbound credit waits for manual reconciliation. That is
+   * recoverable. Crediting the wrong wallet means clawing money back from a customer
+   * who did nothing wrong, which frequently is not.
+   */
+  async resolveAccountOwner(accountNumber: string): Promise<string | null> {
+    return (await this.describeAccountOwner(accountNumber)).userId;
+  }
+
+  /**
+   * The same refusal as `resolveAccountOwner`, but it also says WHY it refused.
+   *
+   * Both callers need the identity; only one needs the reason, and it needs it badly.
+   * When an inbound credit cannot be attributed it goes into the suspense account, and
+   * "no active account holds this number" and "several active accounts hold it" send an
+   * operator to completely different places — the first is a payment to a number we do
+   * not recognise at all (wrong digits, a closed account, a number from another
+   * platform), the second is a duplicate that a human has to adjudicate between. Writing
+   * one row that just says "unattributable" for both, which is what happened before,
+   * makes that first triage step guesswork.
+   *
+   * `resolveAccountOwner` stays as the one-line answer because most callers only get to
+   * make a yes/no decision with it, and giving them a shape they must destructure would
+   * invite somebody to read `.userId` off a refusal without checking it.
+   */
+  async describeAccountOwner(accountNumber: string): Promise<{
+    userId: string | null;
+    /** How many active current-provider rows hold this number, capped at 2. */
+    matchedRows: number;
+    /** True when the number resolves to more than one customer. */
+    ambiguous: boolean;
+  }> {
+    const rows = await db
+      .select({ userId: virtualAccounts.userId })
+      .from(virtualAccounts)
+      .where(
+        and(
+          eq(virtualAccounts.accountNumber, accountNumber),
+          eq(virtualAccounts.isActive, true),
+          /*
+           * Attribution is scoped to the current provider too.
+           *
+           * A legacy Monnify collection account was shared across customers by design,
+           * so it can never identify one person. Money arriving against such a number
+           * must go to manual reconciliation, not to whichever customer happens to
+           * still carry the row.
+           */
+          eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+        ),
+      )
+      // Two is all it takes to know the answer is unsafe.
+      .limit(2);
+
+    if (rows.length > 1) {
+      console.error(
+        `[VirtualAccount] AMBIGUOUS OWNER for ${accountNumber} — more than one active row. ` +
+        "Refusing to attribute. Retire the stale rows with scripts/audit-virtual-accounts.ts.",
+      );
+      return { userId: null, matchedRows: rows.length, ambiguous: true };
+    }
+    return { userId: rows[0]?.userId ?? null, matchedRows: rows.length, ambiguous: false };
   }
 
   async createVirtualAccount(params: {
@@ -441,20 +742,219 @@ export class DatabaseStorage implements IStorage {
     bankCode?: string;
     allAccounts?: string;
     contractCode?: string;
+    /**
+     * The integration that opened this account. REQUIRED — there is no default here.
+     *
+     * The column defaults to `"legacy"` so that a row inserted by some other path
+     * cannot masquerade as approved, but at this seam the caller must say. An account
+     * whose provider is unknown is not servable, and silently creating one would
+     * present the customer with an account number that this platform then refuses to
+     * show them.
+     */
+    provider: typeof VIRTUAL_ACCOUNT_PROVIDER_PSB;
   }): Promise<VirtualAccount> {
-    const [va] = await db.insert(virtualAccounts).values({
-      userId: params.userId,
-      accountReference: params.accountReference,
-      accountName: params.accountName,
-      accountNumber: params.accountNumber,
-      bankName: params.bankName,
-      bankCode: params.bankCode,
-      allAccounts: params.allAccounts,
-      contractCode: params.contractCode,
-      currencyCode: "NGN",
-      isActive: true,
-    }).returning();
-    return va;
+    /*
+     * The insert runs inside a transaction, and the two unique indexes on
+     * `virtual_accounts` are what actually enforce "one active number, one owner".
+     *
+     * This used to be a bare `db.insert`. Two things were wrong with that.
+     *
+     * The transaction: on a constraint violation the statement aborted alone, leaving
+     * the caller mid-way through provisioning with no defined boundary — and the caller
+     * goes on to write `users.wallet_account_reference`. A partially applied
+     * provisioning is the worst of the three possible outcomes, because the user row
+     * then claims an account that does not exist.
+     *
+     * The classification: without one, ANY unique violation looked identical. Two
+     * concurrent taps by the same customer (benign — they already have an account) was
+     * indistinguishable from the provider handing us a NUBAN another customer already
+     * holds (a serious fault). Guessing "already provisioned" in the second case would
+     * have attached somebody else's account number to this customer, which is exactly
+     * the incident.
+     *
+     * Note what is NOT here: no `SELECT … WHERE account_number = …` before the insert.
+     * A read-then-write cannot be safe — two provisionings racing on one number both
+     * read "free" and both insert — and having one would suggest the check was doing the
+     * work. The index does the work. This code only interprets its answer.
+     */
+    try {
+      return await db.transaction(async (tx) => {
+        const [va] = await tx.insert(virtualAccounts).values({
+          userId: params.userId,
+          accountReference: params.accountReference,
+          accountName: params.accountName,
+          accountNumber: params.accountNumber,
+          bankName: params.bankName,
+          bankCode: params.bankCode,
+          provider: params.provider,
+          allAccounts: params.allAccounts,
+          contractCode: params.contractCode,
+          currencyCode: "NGN",
+          isActive: true,
+        }).returning();
+        return va;
+      });
+    } catch (err) {
+      const kind = classifyVirtualAccountConflict(err);
+      // Not a uniqueness failure — a dropped connection, a missing column, a bug.
+      // Must propagate untouched rather than be reported as a customer-facing conflict.
+      if (!kind) throw err;
+
+      if (kind === "account_number_taken" || kind === "unknown_constraint") {
+        console.error(
+          `[VirtualAccount] ⛔ REFUSED to attach account ${params.accountNumber} to user ` +
+          `${params.userId}: the database rejected it (${kind}). No account was created and ` +
+          "the existing account number has NOT been reassigned.",
+        );
+        throw new VirtualAccountConflictError({
+          kind,
+          accountNumber: params.accountNumber,
+          userId: params.userId,
+        });
+      }
+
+      /*
+       * The customer already has an active account — another attempt for the SAME person
+       * committed first. Return that account rather than raising: from the customer's
+       * point of view provisioning succeeded, which it did.
+       *
+       * Read after the failed insert, not before it, so there is no window: the row is
+       * known to exist because the index just said so. If it somehow cannot be read back
+       * (retired between the two statements, or the winning row belongs to a retired
+       * provider and is therefore not servable) we surface the conflict rather than
+       * inventing a result.
+       */
+      const existing = await this.getVirtualAccount(params.userId);
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${params.userId} already had an active account ` +
+          `(${existing.accountNumber}); a concurrent provisioning attempt won. Returning theirs ` +
+          `and discarding ${params.accountNumber}.`,
+        );
+        return existing;
+      }
+      throw new VirtualAccountConflictError({
+        kind,
+        accountNumber: params.accountNumber,
+        userId: params.userId,
+      });
+    }
+  }
+
+  /**
+   * Record real money that arrived and cannot be attributed to exactly one customer.
+   *
+   * This is the replacement for dropping it. The previous behaviour was to mark the
+   * webhook row `failed` with the reason "unattributable" and return, which left a
+   * customer's deposit with no owner, no list it appeared on, and nobody informed.
+   *
+   * Returns whether this was the FIRST time the credit was quarantined. The caller
+   * alerts only on the first, because a failed webhook deliberately releases its mutex
+   * so the provider keeps retrying — so the same stuck credit arrives again and again,
+   * and paging on every redelivery would train whoever is on call to ignore it.
+   */
+  async quarantineInboundCredit(params: {
+    provider: string;
+    providerRef: string;
+    eventKind?: string;
+    /** The PROVIDER-CONFIRMED amount. Never the webhook-stated one. */
+    amount: number;
+    accountNumber?: string | null;
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    senderName?: string | null;
+    senderAccountNumber?: string | null;
+    senderBank?: string | null;
+  }): Promise<{ id: number; firstTime: boolean }> {
+    /*
+     * Insert-or-touch against the total unique index on (provider, provider_ref).
+     *
+     * `onConflictDoUpdate` rather than a select-then-insert because redeliveries of the
+     * same credit can be concurrent, and because the conflict target is the same index
+     * that guarantees one row per stuck credit — so this cannot create a second row for
+     * an operator to credit twice.
+     *
+     * The update touches only `attempts` and `last_seen_at`. It must NOT overwrite the
+     * amount, the reason, or anything else: if a row has already been resolved, the
+     * resolution note and the figure it was resolved against are the record of what a
+     * human decided, and a provider retry has no business editing that.
+     */
+    const [row] = await db
+      .insert(inboundCreditQuarantine)
+      .values({
+        provider: params.provider,
+        providerRef: params.providerRef,
+        eventKind: params.eventKind,
+        amount: params.amount.toFixed(2),
+        accountNumber: params.accountNumber ?? null,
+        reason: params.reason,
+        senderName: params.senderName ?? null,
+        senderAccountNumber: params.senderAccountNumber ?? null,
+        senderBank: params.senderBank ?? null,
+        status: QUARANTINE_STATUS_OPEN,
+      })
+      .onConflictDoUpdate({
+        target: [inboundCreditQuarantine.provider, inboundCreditQuarantine.providerRef],
+        set: {
+          attempts: sql`${inboundCreditQuarantine.attempts} + 1`,
+          lastSeenAt: new Date(),
+        },
+      })
+      .returning({ id: inboundCreditQuarantine.id, attempts: inboundCreditQuarantine.attempts });
+
+    return { id: row.id, firstTime: row.attempts === 1 };
+  }
+
+  /**
+   * The operator's queue: credits still waiting on a human, oldest first.
+   *
+   * Oldest first because age is the thing that matters — the longest-held deposit is
+   * the customer who has been waiting longest to be told where their money is.
+   */
+  async listQuarantinedCredits(opts: { status?: string; limit?: number } = {}): Promise<InboundCreditQuarantine[]> {
+    return db
+      .select()
+      .from(inboundCreditQuarantine)
+      .where(eq(inboundCreditQuarantine.status, opts.status ?? QUARANTINE_STATUS_OPEN))
+      .orderBy(inboundCreditQuarantine.createdAt)
+      .limit(Math.min(opts.limit ?? 100, 500));
+  }
+
+  /**
+   * Close a quarantined credit, recording who decided and what they decided.
+   *
+   * Deliberately does NOT move money. Crediting a customer goes through
+   * `creditWallet` like every other credit, so that it is a real transaction with the
+   * real idempotency marker behind it; this method records the decision afterwards.
+   * Combining the two would create a second, weaker credit path — and a second credit
+   * path is how money gets paid twice.
+   *
+   * Only an `open` row can be closed. The guard is in the WHERE clause rather than a
+   * prior read, so two administrators clicking at the same moment cannot both succeed.
+   */
+  async resolveQuarantinedCredit(params: {
+    id: number;
+    status: "resolved" | "returned" | "rejected";
+    resolvedBy: string;
+    resolutionNote: string;
+    creditedUserId?: string | null;
+  }): Promise<InboundCreditQuarantine | undefined> {
+    const [row] = await db
+      .update(inboundCreditQuarantine)
+      .set({
+        status: params.status,
+        resolutionNote: params.resolutionNote,
+        resolvedBy: params.resolvedBy,
+        creditedUserId: params.creditedUserId ?? null,
+        resolvedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(inboundCreditQuarantine.id, params.id),
+          eq(inboundCreditQuarantine.status, QUARANTINE_STATUS_OPEN),
+        ),
+      )
+      .returning();
+    return row;
   }
 
   // ── Bank Transfers ─────────────────────────────────────────────────────────
@@ -488,10 +988,47 @@ export class DatabaseStorage implements IStorage {
     return transfer;
   }
 
+  /**
+   * Move a bank transfer's status forward.
+   *
+   * This was an unguarded `UPDATE ... SET status = $1`: any status to any status,
+   * including walking a `completed` payout back to `pending` or a `failed` one to
+   * `completed`. Since `bank_transfers.status` is free text with no CHECK
+   * constraint, the database would not have objected either, and the refund
+   * workflow keys off this row — so a backwards transition could re-open a
+   * transfer that had already been resolved.
+   *
+   * Only forward transitions out of `pending` are allowed. `completed` and
+   * `failed` are terminal. The guard is applied in the WHERE clause rather than as
+   * a read-then-write, so two concurrent settlements cannot both win.
+   */
   async updateBankTransferStatus(id: number, status: string, gatewayReference?: string): Promise<BankTransfer> {
     const updates: any = { status };
     if (gatewayReference) updates.gatewayReference = gatewayReference;
-    const [transfer] = await db.update(bankTransfers).set(updates).where(eq(bankTransfers.id, id)).returning();
+
+    const [transfer] = await db
+      .update(bankTransfers)
+      .set(updates)
+      // Terminal rows are excluded in SQL. A no-op result means the transfer was
+      // already settled, which is reported rather than silently ignored.
+      .where(and(eq(bankTransfers.id, id), eq(bankTransfers.status, "pending")))
+      .returning();
+
+    if (!transfer) {
+      const [current] = await db
+        .select({ status: bankTransfers.status })
+        .from(bankTransfers)
+        .where(eq(bankTransfers.id, id));
+      if (!current) throw new Error(`Bank transfer ${id} not found`);
+      if (current.status === status) {
+        // Idempotent redelivery of the same outcome — not an error.
+        const [row] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
+        return row;
+      }
+      throw new Error(
+        `Bank transfer ${id} is already '${current.status}' and cannot be changed to '${status}'.`,
+      );
+    }
     return transfer;
   }
 
@@ -600,12 +1137,19 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
   }
 
+  /**
+   * Persist a newly issued card.
+   *
+   * The PAN arrives ALREADY ENCRYPTED (`fullCardNumberEncrypted`) — this layer
+   * never sees or stores plaintext. There is deliberately no `cardCvv` parameter:
+   * PCI DSS forbids retaining the verification value after authorisation, so it
+   * is never written. Do not add it back.
+   */
   async createVirtualCard(params: {
     userId: string;
     cardId: string;
     maskedNumber?: string;
-    fullCardNumber?: string;
-    cardCvv?: string;
+    fullCardNumberEncrypted?: string;
     expiryMonth?: string;
     expiryYear?: string;
     cardType?: string;
@@ -618,8 +1162,7 @@ export class DatabaseStorage implements IStorage {
       userId: params.userId,
       cardId: params.cardId,
       maskedNumber: params.maskedNumber,
-      fullCardNumber: params.fullCardNumber,
-      cardCvv: params.cardCvv,
+      fullCardNumberEncrypted: params.fullCardNumberEncrypted,
       expiryMonth: params.expiryMonth,
       expiryYear: params.expiryYear,
       cardType: params.cardType ?? "VISA",
@@ -691,35 +1234,66 @@ export class DatabaseStorage implements IStorage {
         .returning();
       if (!updated) throw new Error("Vault not found or already withdrawn");
 
-      const saved = parseFloat(updated.savedAmount);
-      const isLocked = updated.isLocked && updated.lockUntil && new Date() < new Date(updated.lockUntil);
-      const PENALTY_RATE = 0.025; // 2.5% early-break penalty
-      const penalty = isLocked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
-      const payout = parseFloat((saved - penalty).toFixed(2));
+      // Same pure function the /withdraw-preview endpoint uses, so the figure the
+      // customer confirmed cannot differ from the figure charged.
+      const quote = quoteVaultBreak({
+        savedAmount: updated.savedAmount,
+        isLocked: updated.isLocked,
+        lockUntil: updated.lockUntil,
+      });
+      const { saved, penalty, payout } = quote;
 
-      if (payout > 0) {
+      if (saved > 0) {
         // Resolve the owner's wallet inside the same tx (create if missing)
         let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
         if (!wallet) {
           [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
         }
-        // Lock + credit the wallet
+        // Lock the wallet for the rest of the transaction
         await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        const [vaultWallet] = await tx
+
+        // ── Credit the GROSS principal ────────────────────────────────────────
+        // This used to credit the NET payout and write one ledger row for it, so
+        // a ₦10,000 vault broken early produced a single ₦9,750 "Vault
+        // withdrawal" credit and nothing whatsoever accounting for the missing
+        // ₦250. The customer could not reconcile their own statement, and
+        // support had no row to point at.
+        //
+        // Gross credit followed by an explicit penalty debit is the honest
+        // double entry: the net cash effect is identical, but both the money
+        // returned and the fee charged appear as separate lines with correct
+        // running balances.
+        const [grossWallet] = await tx
           .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${payout.toFixed(2)}::numeric` })
+          .set({ balance: sql`${wallets.balance} + ${saved.toFixed(2)}::numeric` })
           .where(eq(wallets.id, wallet.id))
           .returning();
         await tx.insert(transactions).values({
           fromWalletId: null,
           toWalletId: wallet.id,
-          amount: payout.toFixed(2),
+          amount: saved.toFixed(2),
           type: "vault_withdrawal",
           status: "completed",
           note: `Vault withdrawal: ${updated.name}`,
-          ...runningBalance(vaultWallet.balance, payout.toFixed(2), "CREDIT"),
+          ...runningBalance(grossWallet.balance, saved.toFixed(2), "CREDIT"),
         });
+
         if (penalty > 0) {
+          // ── Debit the penalty as its own visible ledger line ────────────────
+          const [netWallet] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${penalty.toFixed(2)}::numeric` })
+            .where(eq(wallets.id, wallet.id))
+            .returning();
+          await tx.insert(transactions).values({
+            fromWalletId: wallet.id,
+            toWalletId: null,
+            amount: penalty.toFixed(2),
+            type: "vault_break_penalty",
+            status: "completed",
+            note: penaltyNote(updated.name, quote),
+            ...runningBalance(netWallet.balance, penalty.toFixed(2), "DEBIT"),
+          });
           await tx.insert(platformRevenue).values({
             type: "vault_break_penalty",
             amount: penalty.toFixed(2),
@@ -913,12 +1487,32 @@ export class DatabaseStorage implements IStorage {
     return db.select().from(adminAuditTrails).orderBy(desc(adminAuditTrails.createdAt)).limit(limit);
   }
 
-  async getAllSupportMessages(): Promise<SupportMessage[]> {
-    return await db.select().from(supportMessages).orderBy(desc(supportMessages.createdAt));
+  /**
+   * How many unread notifications this customer has.
+   *
+   * Exists because both clients were fetching the fifty-row list and counting in
+   * JavaScript to render a badge — web on a 30-second interval, on every authenticated
+   * page. `COUNT(*)` with the `(user_id, created_at DESC)` index is an index-only scan:
+   * it never touches a notification body.
+   */
+  async getUnreadNotificationCount(userId: string): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`cast(count(*) as int)` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)));
+    return row?.count ?? 0;
   }
 
-  async getNotifications(userId: string): Promise<Notification[]> {
-    return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(50);
+  async getNotifications(userId: string, limit?: number): Promise<Notification[]> {
+    // Capped, and defaulted to the previous fixed 50 so no caller changes behaviour by
+    // omitting it. A client that only renders a few asks for a few.
+    const take = Math.min(Math.max(limit ?? 50, 1), 50);
+    return db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, userId))
+      .orderBy(desc(notifications.createdAt))
+      .limit(take);
   }
 
   async markNotificationRead(id: number, userId: string): Promise<void> {
@@ -950,39 +1544,141 @@ export class DatabaseStorage implements IStorage {
     return n;
   }
 
-  async savePushSubscription(userId: string, sub: { endpoint: string; p256dh: string; auth: string }): Promise<void> {
+  /**
+   * Register a device, or move an existing token to this user.
+   *
+   * `ON CONFLICT (token)` reassigns rather than inserting a second row, and that is the
+   * point of the constraint being on the token alone. An Expo token identifies one app
+   * install: sign user A out and user B in on the same handset and Expo issues the SAME
+   * token. Keyed per user, A's row would survive and B's phone would receive A's
+   * transaction alerts.
+   *
+   * `disabled_at` is cleared on re-registration — a device that comes back with a token
+   * we had written off is reachable again, and the fresh registration is the evidence.
+   */
+  async savePushDevice(params: { userId: string; token: string; platform: string; deviceId?: string | null }): Promise<void> {
     await db.execute(sql`
-      INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
-      VALUES (${userId}, ${sub.endpoint}, ${sub.p256dh}, ${sub.auth})
-      ON CONFLICT (endpoint) DO UPDATE SET user_id = ${userId}, p256dh = ${sub.p256dh}, auth = ${sub.auth}
+      INSERT INTO push_devices (user_id, token, platform, device_id, last_seen_at)
+      VALUES (${params.userId}, ${params.token}, ${params.platform}, ${params.deviceId ?? null}, now())
+      ON CONFLICT (token) DO UPDATE SET
+        user_id = ${params.userId},
+        platform = ${params.platform},
+        device_id = ${params.deviceId ?? null},
+        disabled_at = NULL,
+        disabled_reason = NULL,
+        last_seen_at = now()
     `);
   }
 
-  async getPushSubscriptions(userId: string): Promise<{ endpoint: string; p256dh: string; auth: string }[]> {
-    const rows = await db.execute(sql`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ${userId}`);
+  /** Reachable devices only. A disabled token is an address that no longer exists. */
+  async getLivePushTokens(userId: string): Promise<{ token: string; platform: string }[]> {
+    const rows = await db.execute(sql`
+      SELECT token, platform FROM push_devices
+      WHERE user_id = ${userId} AND disabled_at IS NULL
+    `);
     return (rows as any).rows ?? rows as any;
   }
 
-  async getAllPushSubscriptions(): Promise<{ userId: string; endpoint: string; p256dh: string; auth: string }[]> {
-    const rows = await db.execute(sql`SELECT user_id as "userId", endpoint, p256dh, auth FROM push_subscriptions`);
-    return (rows as any).rows ?? rows as any;
+  /**
+   * Mark a token unreachable, keyed by the token alone.
+   *
+   * No user id: the caller is a delivery receipt from Expo, which knows the token and
+   * nothing else. The method this replaces took a user id it did not have and was
+   * called as `deletePushSubscription("", endpoint)`, so its `WHERE user_id = ''` never
+   * matched and dead subscriptions were never removed.
+   */
+  async disablePushDevice(token: string, reason: string): Promise<void> {
+    await db.execute(sql`
+      UPDATE push_devices
+      SET disabled_at = now(), disabled_reason = ${reason.slice(0, 48)}
+      WHERE token = ${token} AND disabled_at IS NULL
+    `);
   }
 
-  async deletePushSubscription(userId: string, endpoint: string): Promise<void> {
-    await db.execute(sql`DELETE FROM push_subscriptions WHERE user_id = ${userId} AND endpoint = ${endpoint}`);
+  /**
+   * Remove a device outright, on sign-out.
+   *
+   * Deleted rather than disabled: this is the customer saying "not this device any
+   * more", not Expo reporting it unreachable, and the row should not linger for the
+   * next person who signs in on the same handset. Scoped by user id so one account
+   * cannot unregister another's device.
+   */
+  async deletePushDevice(userId: string, token: string): Promise<void> {
+    await db.execute(sql`
+      DELETE FROM push_devices WHERE user_id = ${userId} AND token = ${token}
+    `);
   }
 
-  async getAdminStats(): Promise<{ totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number; totalRevenue: string }> {
+  /**
+   * Headline dashboard counters.
+   *
+   * Three of these were previously unreliable:
+   *
+   *   totalVolume was SUM(amount) across the whole transactions table. That adds
+   *   debits to credits, includes failed and refunded rows as if they had settled,
+   *   and double-counts every internal transfer (which is written as two rows). It
+   *   is now settled money leaving the platform, excluding internal transfers,
+   *   which is a figure with a definition.
+   *
+   *   totalSupportMessages counted `support_messages` — the table the unified case
+   *   system replaced. The dashboard was reporting a count from a table nothing
+   *   writes any more. It now counts support_tickets.
+   *
+   *   totalRevenue was gross fees presented as revenue. It now reports net margin,
+   *   with gross alongside it so the difference is visible.
+   *
+   * GET /api/admin/financial-position is the full breakdown; this stays small
+   * because it backs a header strip.
+   */
+  async getAdminStats(): Promise<{
+    totalUsers: number;
+    totalTransactions: number;
+    totalVolume: string;
+    totalSupportMessages: number;
+    totalRevenue: string;
+    totalRevenueGross: string;
+    customerFundsHeld: string;
+  }> {
     const [userCount] = await db.select({ count: sql<number>`count(*)` }).from(users);
-    const [txCount] = await db.select({ count: sql<number>`count(*)`, volume: sql<string>`coalesce(sum(amount), 0)` }).from(transactions);
-    const [msgCount] = await db.select({ count: sql<number>`count(*)` }).from(supportMessages);
-    const [revTotal] = await db.select({ total: sql<string>`coalesce(sum(amount), 0)` }).from(platformRevenue);
+    const [txCount] = await db.select({ count: sql<number>`count(*)` }).from(transactions);
+    const [settled] = await db
+      .select({ volume: sql<string>`coalesce(sum(${transactions.amount}), 0)` })
+      .from(transactions)
+      .where(
+        sql`${transactions.status} = 'completed'
+            AND ${transactions.type} NOT IN ('transfer_out','transfer_in')
+            AND (${transactions.direction} = 'DEBIT'
+                 OR (${transactions.direction} IS NULL
+                     AND ${transactions.fromWalletId} IS NOT NULL
+                     AND ${transactions.toWalletId} IS NULL))`,
+      );
+    // Query builder, not db.execute: db.execute returns a driver result object
+    // rather than an array, so destructuring it yields undefined and the count
+    // would have silently reported 0 — the same class of quietly-wrong number this
+    // change exists to remove.
+    const [ticketCount] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(supportTickets);
+    const [revTotal] = await db
+      .select({
+        gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
+        net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+      })
+      .from(platformRevenue);
+    // Customer money held. A liability, surfaced here because it is the single most
+    // important figure for a payment business and was absent entirely.
+    const [funds] = await db
+      .select({ v: sql<string>`coalesce(sum(${wallets.balance}), 0)` })
+      .from(wallets);
+
     return {
       totalUsers: Number(userCount?.count ?? 0),
       totalTransactions: Number(txCount?.count ?? 0),
-      totalVolume: Number(txCount?.volume ?? 0).toFixed(2),
-      totalSupportMessages: Number(msgCount?.count ?? 0),
-      totalRevenue: Number(revTotal?.total ?? 0).toFixed(2),
+      totalVolume: Number(settled?.volume ?? 0).toFixed(2),
+      totalSupportMessages: Number(ticketCount?.count ?? 0),
+      totalRevenue: Number(revTotal?.net ?? 0).toFixed(2),
+      totalRevenueGross: Number(revTotal?.gross ?? 0).toFixed(2),
+      customerFundsHeld: Number(funds?.v ?? 0).toFixed(2),
     };
   }
 }

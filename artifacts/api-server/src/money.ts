@@ -88,6 +88,38 @@ export function toKobo(value: number | string): number {
   return assertSafe(sign === "-" ? -kobo : kobo, `toKobo("${value}")`);
 }
 
+/**
+ * How many significant decimal places a submitted amount carries.
+ *
+ * ## Why a caller needs this
+ *
+ * Money columns are `numeric(_, 2)` and amounts are written with `.toFixed(2)`,
+ * so an amount with three or more decimals is silently ROUNDED on its way into
+ * the ledger. ₦10.999 becomes an ₦11.00 debit — the customer is charged more
+ * than the figure they submitted — and ₦10.994 leaves the recipient a kobo
+ * short. Neither is visible to either party or to reconciliation afterwards,
+ * because nothing records that a different number was asked for.
+ *
+ * Rounding is the wrong remedy: there is no correct direction to round somebody
+ * else's money. Callers use this to REFUSE the request instead.
+ *
+ * Trailing zeros do not count — "10.50" is two places, "10.500" is also two —
+ * because they carry no precision a customer could have meant.
+ *
+ * Read off the STRING, never off `value * 100`. Binary floating point cannot
+ * represent 0.01, so `10.99 * 100` is 1098.9999999999998 and any arithmetic test
+ * has to compensate for an error it introduced itself.
+ */
+export function decimalPlacesOf(value: unknown): number {
+  if (value === null || value === undefined) return 0;
+  const raw = String(value).trim();
+  // Exponent form ("1e-7") has no literal decimal part to inspect; treat as 0
+  // and let the caller's range checks handle it.
+  if (!raw.includes(".") || /e/i.test(raw)) return 0;
+  const fraction = raw.slice(raw.indexOf(".") + 1).replace(/0+$/, "");
+  return fraction.length;
+}
+
 /** Same as toKobo but returns null instead of throwing, for untrusted input. */
 export function tryToKobo(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;

@@ -7,10 +7,16 @@
       "path": "./lib/db"
     },
     {
+      "path": "./lib/pin-policy"
+    },
+    {
       "path": "./lib/api-client-react"
     },
     {
       "path": "./lib/api-zod"
+    },
+    {
+      "path": "./lib/nigeria"
     }
   ]
 }

@@ -14,15 +14,26 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { PinStepUp } from '@/components/PinStepUp';
+import { detectNetwork } from '@workspace/nigeria';
 
-// Backend enum values (exact casing required by server validation)
+/*
+ * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
+ * it. `label` is what the customer reads.
+ *
+ * 9mobile rebranded to T2, so the label is "T2" while the id stays "9mobile" —
+ * changing the id would fail server-side validation and break every airtime
+ * purchase on that network. The two are deliberately allowed to differ for
+ * exactly this reason.
+ */
 const NETWORKS = [
   { id: 'MTN', label: 'MTN', color: '#FFCC00' },
   { id: 'Airtel', label: 'Airtel', color: '#E4003A' },
   { id: 'Glo', label: 'Glo', color: '#40B53A' },
-  { id: '9mobile', label: '9mobile', color: '#00693A' },
+  { id: '9mobile', label: 'T2', color: '#00693A' },
 ];
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
@@ -30,18 +41,68 @@ const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 export default function AirtimeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [network, setNetwork] = useState('MTN');
+  /*
+   * No default network — it used to be `'MTN'`.
+   *
+   * Airtime is worse than data for this: the chip is the ONLY network signal the server
+   * gets (it becomes the provider product key directly), and there is no catalogue
+   * lookup to contradict it. A customer who typed a Glo number and did not notice the
+   * chip bought MTN airtime. Detected from the prefix as they type instead, and left
+   * null when the prefix is unknown so the choice is visibly theirs to make.
+   */
+  const [network, setNetwork] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  /*
+   * The PIN step. This screen had none.
+   *
+   * `POST /api/airtime/topup` sits behind `requirePinForDebit`, so it refuses any
+   * request without a `pin` — and this screen never collected one. The server's
+   * refusal ("Your transaction PIN is required.") was rendered in the same red
+   * inline slot used for "Enter a valid phone number", so a mandatory security
+   * step-up looked like a form validation error with nothing to correct, and
+   * buying airtime was simply impossible. Same for data, electricity and cable.
+   *
+   * Wired the way `send-internal.tsx` does it: a 'pin' step, `PinStepUp` rendered
+   * for it, and the PIN travelling WITH the debit so the server verifies it once.
+   */
+  const [step, setStep] = useState<'form' | 'pin'>('form');
+  const [pinError, setPinError] = useState('');
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
-  const handleBuy = async () => {
+  const handlePhoneChange = (text: string) => {
+    const cleaned = text.replace(/\D/g, '').slice(0, 11);
+    setPhoneNumber(cleaned);
+    const detected = detectNetwork(cleaned);
+    if (detected) setNetwork(detected);
+  };
+
+  /** Validate locally, then hand over to the PIN step. No debit is sent from here. */
+  const handleBuy = () => {
     if (!phoneNumber.trim() || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
+    if (!network) { setError('Choose the network for this number'); return; }
     const amt = parseFloat(amount);
     if (!amt || amt < 50) { setError('Minimum amount is ₦50'); return; }
     setError('');
+    setPinError('');
+    setAttemptsLeft(null);
+    setStep('pin');
+  };
+
+  /**
+   * Authorise and buy in one request.
+   *
+   * `pin` and `biometricAuthorization` are the either/or `PinStepUp` provides; the
+   * server accepts a device-bound biometric grant in place of the PIN. Neither is
+   * verified locally — the PIN goes out with the purchase so one attempt is spent
+   * per real attempt.
+   */
+  const submitPurchase = async (pin?: string, biometricAuthorization?: string) => {
+    const amt = parseFloat(amount);
+    setPinError('');
     setLoading(true);
     try {
       // Backend: { network (enum), phoneNumber (string), amount (string) }
@@ -49,11 +110,26 @@ export default function AirtimeScreen() {
         network,
         phoneNumber: phoneNumber.trim(),
         amount: String(amt),
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || 'Airtime purchase failed');
+    } catch (err: unknown) {
+      const outcome = describePinOutcome(err);
+      if (outcome.keepPinOpen) {
+        // Wrong PIN, or no PIN set yet. Keep the keypad up with the reason on it
+        // rather than dropping the customer back to a form that says nothing.
+        setPinError(outcome.message);
+        setAttemptsLeft(outcome.attemptsLeft);
+        if (outcome.sendToPinSetup) {
+          setStep('form');
+          router.push('/(auth)/pin-setup');
+        }
+        return;
+      }
+      setStep('form');
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
@@ -70,6 +146,37 @@ export default function AirtimeScreen() {
           ₦{amount} airtime sent to {phoneNumber}
         </Text>
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  if (step === 'pin') {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
+        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
+          {/*
+            Back returns to the form with the entered details intact. It does NOT
+            submit anything: nothing has been sent at this point, so abandoning the
+            PIN step cannot leave a half-finished purchase.
+          */}
+          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
+          <View style={{ width: 32 }} />
+        </View>
+        <PinStepUp
+          summary={`Buy ₦${parseFloat(amount || '0').toLocaleString('en-NG')} ${
+            NETWORKS.find((n) => n.id === network)?.label ?? ''
+          } airtime for ${phoneNumber}.`}
+          note="The money leaves your PulsePay wallet as soon as this is authorised."
+          onComplete={(pin) => void submitPurchase(pin)}
+          biometricScope="transfer"
+          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
+          error={pinError}
+          loading={loading}
+          attemptsLeft={attemptsLeft}
+        />
       </View>
     );
   }
@@ -116,10 +223,20 @@ export default function AirtimeScreen() {
           label="Phone number"
           placeholder="08012345678"
           value={phoneNumber}
-          onChangeText={(t) => setPhoneNumber(t.replace(/\D/g, '').slice(0, 11))}
+          onChangeText={handlePhoneChange}
           keyboardType="phone-pad"
           leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
         />
+        {/*
+          Say when we could not tell, rather than leaving a silently unselected row.
+          An unrecognised prefix is a real case — a new allocation, or a landline typed
+          by mistake — and the customer can still choose.
+        */}
+        {phoneNumber.length >= 4 && !network && (
+          <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+            We could not tell which network this number is on. Please choose it above.
+          </Text>
+        )}
 
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Amount</Text>
@@ -174,6 +291,7 @@ const styles = StyleSheet.create({
   quickBtn: { paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1 },
   quickText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, color: 'red' },
+  hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: -8 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },

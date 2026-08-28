@@ -1,0 +1,1073 @@
+import type { Express, RequestHandler } from "express";
+import { and, eq, notInArray, sql } from "drizzle-orm";
+
+import { AIService } from "../ai/index.js";
+import { db } from "../db.js";
+import { supportTicketAttachments, supportTickets, users } from "@workspace/db";
+import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
+import { activeEmailProvider } from "../email/registry.js";
+import { TicketService, type Actor } from "./TicketService.js";
+import { normaliseTicketReference } from "./reference.js";
+import {
+  allowedTransitions,
+  customerFacing,
+  CUSTOMER_JOURNEY,
+  isTicketStatus,
+  MAX_REOPENS,
+  TICKET_STATUSES,
+  type TicketStatus,
+} from "./status.js";
+import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
+import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
+import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
+import { publicSupportLimiter, supportChatLimiter } from "../security";
+import { internalError } from "../http-errors";
+import { maskPhone } from "../piiMask.js";
+
+/**
+ * Support case routes: customer, public and admin.
+ *
+ * Registered from routes.ts as one unit so the whole support surface has a single
+ * home. The old support endpoints (/api/support, /api/support/public-ticket,
+ * /api/support/guest, /api/disputes and the chat-room family) are superseded by
+ * these — see SUPPORT_MIGRATION notes in routes.ts for which were kept as
+ * compatibility shims and why.
+ */
+
+interface Deps {
+  isAuthenticated: RequestHandler;
+  isAdminMiddleware: RequestHandler;
+  checkSuspension: RequestHandler;
+  getUserId: (req: any) => string;
+  /** Matches the auditLog helper in routes.ts: (req, action, targetType, targetId, details). */
+  auditLog: (req: any, action: string, targetType: string, targetId: string, details: unknown) => Promise<void> | void;
+}
+
+/** The customer's own view of a ticket. Internal fields never cross this line. */
+function toCustomerTicket(ticket: any) {
+  const facing = customerFacing(ticket.status as TicketStatus);
+  return {
+    reference: ticket.reference,
+    subject: ticket.subject,
+    category: ticket.category,
+    categoryLabel: findCategory(ticket.category)?.label ?? ticket.category,
+    issueType: ticket.issueType,
+    issueLabel: findIssue(ticket.category, ticket.issueType)?.label ?? ticket.issueType,
+    description: ticket.description,
+    status: facing.step,
+    statusLabel: facing.label,
+    statusHelp: facing.help,
+    journey: CUSTOMER_JOURNEY,
+    createdAt: ticket.createdAt,
+    updatedAt: ticket.updatedAt,
+    resolution: ticket.resolution,
+    resolvedAt: ticket.resolvedAt,
+    closedAt: ticket.closedAt,
+    canReopen: ticket.status === "RESOLVED" && ticket.reopenCount < MAX_REOPENS,
+    reopensRemaining: Math.max(0, MAX_REOPENS - ticket.reopenCount),
+    /*
+     * What the customer is told about timing.
+     *
+     * There was no response commitment shown anywhere, so "when will someone look
+     * at this" had no answer in the product and customers chased instead. The
+     * target quoted here is the same number the SLA is measured against, so the
+     * promise and the measurement cannot drift.
+     *
+     * Deliberately NOT exposing the raw deadline, the breach flag or the internal
+     * priority: a customer seeing "SLA breached" tends to complain about the
+     * complaint, and the honest wording in `customerSlaMessage` is more useful to
+     * them than a red badge.
+     */
+    responseTarget: slaFor(ticket.priority).label,
+    timingMessage: customerSlaMessage(ticket),
+    /*
+     * The outcome, in structured form. Only exposed once resolved, and only the
+     * customer-meaningful parts — whether they were refunded and how much. The
+     * internal `upheld` judgement stays internal.
+     */
+    outcome:
+      ticket.status === "RESOLVED" || ticket.status === "CLOSED"
+        ? {
+            code: ticket.resolutionCode ?? null,
+            label: findResolutionOutcome(ticket.resolutionCode)?.label ?? null,
+            refundIssued: !!ticket.refundIssued,
+            refundAmount: ticket.refundAmount === null || ticket.refundAmount === undefined
+              ? null
+              : Number(ticket.refundAmount),
+          }
+        : null,
+    /*
+     * The assistant is offered only while the case is live. Inviting a customer
+     * to chat about a closed case sets up a conversation nobody is going to
+     * answer.
+     */
+    assistantAvailable: !["RESOLVED", "CLOSED"].includes(ticket.status),
+    transaction: ticket.transactionReference
+      ? {
+          reference: ticket.transactionReference,
+          type: ticket.transactionType,
+          amount: ticket.transactionAmount,
+          status: ticket.transactionStatus,
+          date: ticket.transactionDate,
+          counterparty: ticket.transactionCounterparty,
+        }
+      : null,
+  };
+}
+
+function actorFromUser(user: any, fallbackName = "Customer"): Actor {
+  const name = [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim();
+  return { type: "customer", id: user?.id ?? null, name: name || user?.email || fallbackName };
+}
+
+export function registerSupportRoutes(app: Express, deps: Deps): void {
+  const { isAuthenticated, isAdminMiddleware, checkSuspension, getUserId, auditLog } = deps;
+
+  /** Resolve a ticket the caller owns, or answer for us. */
+  async function loadOwnTicket(req: any, res: any) {
+    const reference = normaliseTicketReference(req.params.reference);
+    if (!reference) {
+      res.status(400).json({ message: "Invalid ticket reference" });
+      return null;
+    }
+    const userId = getUserId(req);
+    const [ticket] = await db
+      .select()
+      .from(supportTickets)
+      .where(and(eq(supportTickets.reference, reference), eq(supportTickets.userId, userId)));
+    if (!ticket) {
+      // 404 rather than 403: confirming that a reference exists but belongs to
+      // someone else is a way to enumerate other people's cases.
+      res.status(404).json({ message: "Ticket not found" });
+      return null;
+    }
+    return ticket;
+  }
+
+  // ── Taxonomy ────────────────────────────────────────────────────────────
+  // Served from the server so the form cannot offer a category the backend does
+  // not know, and so adding one does not need a frontend release.
+  app.get("/api/support/categories", (_req, res) => {
+    res.json({ categories: SUPPORT_CATEGORIES });
+  });
+
+  // ── Public complaint (landing page) ─────────────────────────────────────
+  /*
+   * Deliberately not the authenticated experience. A visitor who cannot log in
+   * needs a way to reach a human, but giving the public an AI assistant with no
+   * identity attached invites abuse and can say nothing useful about an account
+   * it cannot see. This produces a real case in the same queue, marked as coming
+   * from the public site.
+   */
+  app.post("/api/support/contact", publicSupportLimiter, async (req, res) => {
+    try {
+      const { name, email, phone, category, issueType, subject, message, reference } = req.body ?? {};
+      if (!name?.trim() || !email?.trim() || !message?.trim()) {
+        res.status(400).json({ message: "Name, email and message are required" });
+        return;
+      }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(email).trim())) {
+        res.status(400).json({ message: "Enter a valid email address" });
+        return;
+      }
+
+      /*
+       * Bound every field an anonymous caller controls.
+       *
+       * There were no length limits here. The only ceiling was the global 12 MB
+       * JSON body limit, so one unauthenticated request could store megabytes, and
+       * the values are rendered in the agent console and quoted into notification
+       * email. Rejecting is better than silently truncating: a customer whose
+       * message was cut in half would not know the agent is reading a fragment.
+       */
+      const tooLong = ([
+        ["name", name, 120],
+        ["email", email, 254],
+        ["phone", phone, 32],
+        ["subject", subject, 200],
+        ["message", message, 5000],
+        ["reference", reference, 120],
+      ] as const).find(([, value, max]) => typeof value === "string" && value.trim().length > max);
+      if (tooLong) {
+        res.status(400).json({
+          message: `Your ${tooLong[0]} is too long — please keep it under ${tooLong[2]} characters.`,
+        });
+        return;
+      }
+
+      const categoryId = findCategory(String(category ?? "")) ? String(category) : "other";
+      const issueId = findIssue(categoryId, String(issueType ?? "")) ? String(issueType) : "question";
+
+      const description = reference?.trim()
+        ? `${String(message).trim()}\n\nReference supplied by sender: ${String(reference).trim()}`
+        : String(message).trim();
+
+      const ticket = await TicketService.create(
+        {
+          userId: null,
+          source: "public",
+          category: categoryId,
+          issueType: issueId,
+          subject: subject?.trim() || undefined,
+          description,
+          contact: {
+            name: String(name).trim(),
+            email: String(email).trim().toLowerCase(),
+            phone: phone?.trim() || undefined,
+          },
+        },
+        { type: "customer", name: String(name).trim() },
+      );
+
+      res.status(201).json({
+        reference: ticket!.reference,
+        message:
+          "Thank you. Your message has been received and our support team will respond by email.",
+      });
+    } catch (e: any) {
+      console.error("[Support] public contact failed:", e?.message);
+      res.status(500).json({ message: "Could not submit your message. Please try again." });
+    }
+  });
+
+  // ── PulseAssist support chat ─────────────────────────────────────────────
+  /**
+   * Pre-ticket AI chat. The customer talks to PulseAssist before filing a case.
+   * If the assistant decides it cannot resolve the issue it appends [HANDOVER],
+   * and we automatically create a ticket and escalate to a human agent.
+   */
+  app.post("/api/support/chat", isAuthenticated, supportChatLimiter, async (req: any, res) => {
+    try {
+      const { message, history } = req.body ?? {};
+      if (!message?.trim()) {
+        res.status(400).json({ message: "Message required" });
+        return;
+      }
+
+      // Cap message length to prevent inflated AI prompts (mirrors the 5000-char
+      // limit on the public contact route).
+      if (String(message).trim().length > 5000) {
+        res.status(400).json({ message: "Message is too long — please keep it under 5,000 characters." });
+        return;
+      }
+
+      // Cap history to 20 entries to bound request payload size and AI token cost.
+      const safeHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
+        ? history.slice(-20)
+        : [];
+
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) {
+        res.status(404).json({ message: "Account not found" });
+        return;
+      }
+
+      // Build context identical to /api/ai/chat
+      const tierNames: Record<number, string> = {
+        0: "Unverified",
+        1: "Tier 1 (BVN verified)",
+        2: "Tier 2 (Full KYC)",
+        3: "Tier 3 (Premium)",
+      };
+      const context = [
+        `User: ${user.firstName || "User"}`,
+        `KYC: ${tierNames[(user as any).kycTier ?? 0] ?? "Unverified"}`,
+        `BVN verified: ${(user as any).bvnVerified ? "Yes" : "No"}`,
+        `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
+      ].join(" | ");
+
+      const result = await AIService.askGeneralAssistant({
+        message: String(message).trim(),
+        context,
+        isAuthenticated: true,
+      });
+
+      // Detect [HANDOVER] signal (pattern from AIService.assistWithTicket)
+      const handover = /\[HANDOVER\]\s*$/i.test(result.reply);
+      const cleanReply = result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim();
+
+      if (handover) {
+        // Build a description from the conversation history
+        const historyLines = safeHistory.length > 0
+          ? safeHistory
+              .slice(-10)
+              .map((h) =>
+                `${h.role === "user" ? "Customer" : "PulsePay Support"}: ${h.text ?? ""}`,
+              )
+              .join("\n")
+          : "";
+        const description = historyLines
+          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`
+          : `Customer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`;
+
+        const actor = actorFromUser(user);
+        /*
+         * Category defaults to "general/question" intentionally. The AI has already
+         * determined this needs human help via [HANDOVER], but extracting a structured
+         * category from freeform conversation would be unreliable and add latency
+         * (another AI call). The ticket subject ("Escalated from PulseAssist chat")
+         * plus the full conversation in the description give the human agent enough
+         * context to triage without a pre-assigned category. This is a known
+         * simplification; if triage becomes a bottleneck we can add category
+         * extraction as a follow-up.
+         */
+        const ticket = await TicketService.create(
+          {
+            userId,
+            source: "app",
+            category: "general",
+            issueType: "question",
+            subject: "Escalated from support chat",
+            description,
+          },
+          actor,
+        );
+
+        if (ticket) {
+          await TicketService.escalate(
+            ticket.id,
+            { type: "ai", name: "PulsePay Support" },
+            "Support chat determined this issue requires human assistance",
+          );
+        }
+
+        res.json({
+          reply: cleanReply,
+          handover: true,
+          ticketReference: ticket?.reference ?? null,
+        });
+        return;
+      }
+
+      res.json({
+        reply: cleanReply,
+        handover: false,
+        ...(result.degraded ? { degraded: true } : {}),
+      });
+    } catch (e: any) {
+      console.error("[Support Chat] Error:", e?.message);
+      res.status(500).json({
+        reply: "Support chat is temporarily unavailable. Please report your issue directly.",
+        handover: false,
+      });
+    }
+  });
+
+  // ── Customer: create ────────────────────────────────────────────────────
+  app.post("/api/support/tickets", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      const { category, issueType, subject, description, transactionId } = req.body ?? {};
+
+      if (!findCategory(String(category ?? ""))) {
+        res.status(400).json({ message: "Choose a category" });
+        return;
+      }
+      if (!findIssue(String(category), String(issueType ?? ""))) {
+        res.status(400).json({ message: "Choose what went wrong" });
+        return;
+      }
+      if (!description?.trim() || String(description).trim().length < 10) {
+        res.status(400).json({ message: "Please describe the issue in a little more detail" });
+        return;
+      }
+
+      const parsedTransactionId = Number(transactionId);
+      const ticket = await TicketService.create(
+        {
+          userId,
+          source: Number.isFinite(parsedTransactionId) && parsedTransactionId > 0 ? "transaction" : "app",
+          category: String(category),
+          issueType: String(issueType),
+          subject: subject?.trim() || undefined,
+          description: String(description).trim(),
+          transactionId: Number.isFinite(parsedTransactionId) ? parsedTransactionId : null,
+        },
+        actorFromUser(user),
+      );
+
+      /*
+       * All tickets are routed directly to a human agent. AI assistance has
+       * been disabled so every case starts with the support team immediately.
+       */
+      await TicketService.escalate(
+        ticket!.id,
+        { type: "system", name: "PulsePay" },
+        "Automatically routed to an agent: all tickets go to human support",
+      );
+
+      const fresh = await TicketService.getById(ticket!.id);
+      res.status(201).json(toCustomerTicket(fresh));
+    } catch (e: any) {
+      console.error("[Support] ticket creation failed:", e?.message);
+      res.status(500).json({ message: "Could not create your ticket. Please try again." });
+    }
+  });
+
+  // ── Customer: list ──────────────────────────────────────────────────────
+  app.get("/api/support/tickets", isAuthenticated, async (req: any, res) => {
+    try {
+      const tickets = await TicketService.listForCustomer(getUserId(req));
+      res.json({ tickets: tickets.map(toCustomerTicket) });
+    } catch (e: any) {
+      console.error("[Support] ticket list failed:", e?.message);
+      res.status(500).json({ message: "Could not load your tickets" });
+    }
+  });
+
+  // ── Customer: one ticket, with thread and timeline ──────────────────────
+  app.get("/api/support/tickets/:reference", isAuthenticated, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const [messages, events] = await Promise.all([
+      TicketService.messages(ticket.id, { includeInternal: false }),
+      TicketService.events(ticket.id),
+    ]);
+    res.json({
+      ...toCustomerTicket(ticket),
+      messages: messages.map((m) => ({
+        id: m.id,
+        author: m.authorType,
+        authorName: m.authorName,
+        body: m.body,
+        createdAt: m.createdAt,
+      })),
+      timeline: events
+        // Provenance rows from the consolidation migration are bookkeeping, not
+        // something a customer should read.
+        .filter((e) => e.type !== "migrated")
+        .map((e) => ({
+          type: e.type,
+          status: e.toStatus ? customerFacing(e.toStatus as TicketStatus).label : null,
+          detail: e.detail,
+          createdAt: e.createdAt,
+        })),
+    });
+  });
+
+  // ── Customer: reply ─────────────────────────────────────────────────────
+  app.post("/api/support/tickets/:reference/messages", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const body = String(req.body?.body ?? "").trim();
+    if (!body) {
+      res.status(400).json({ message: "Write a message first" });
+      return;
+    }
+    if (ticket.status === "CLOSED") {
+      res.status(409).json({
+        code: "TICKET_CLOSED",
+        message: "This case is closed. Please open a new ticket and we'll pick it up there.",
+      });
+      return;
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, ticket.userId!));
+    await TicketService.addMessage({
+      ticketId: ticket.id,
+      authorType: "customer",
+      authorId: ticket.userId,
+      authorName: actorFromUser(user).name,
+      body,
+    });
+    const fresh = await TicketService.getById(ticket.id);
+    res.json(toCustomerTicket(fresh));
+  });
+
+  // ── Customer: ask PulseAssist about this case ──────────────────────────
+  // AI assistance has been disabled. All tickets go directly to human agents.
+  app.post("/api/support/tickets/:reference/assist", isAuthenticated, checkSuspension, async (req: any, res) => {
+    res.status(410).json({
+      message: "AI assistance is not available. Your ticket has been sent to our support team.",
+    });
+  });
+
+  // ── Customer: ask for a human ──────────────────────────────────────────
+  app.post("/api/support/tickets/:reference/escalate", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const updated = await TicketService.escalate(
+      ticket.id,
+      { type: "customer", id: ticket.userId, name: "Customer" },
+      "Customer requested human support",
+    );
+    if (!updated) {
+      res.status(409).json({ message: "This case can no longer be escalated." });
+      return;
+    }
+    res.json(toCustomerTicket(updated));
+  });
+
+  // ── Customer: confirm resolution / reopen ──────────────────────────────
+  app.post("/api/support/tickets/:reference/confirm", isAuthenticated, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const updated = await TicketService.confirmResolution(ticket.id, {
+      type: "customer",
+      id: ticket.userId,
+      name: "Customer",
+    });
+    if (!updated) {
+      res.status(409).json({ message: "Only a resolved case can be confirmed." });
+      return;
+    }
+    res.json(toCustomerTicket(updated));
+  });
+
+  app.post("/api/support/tickets/:reference/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const ticket = await loadOwnTicket(req, res);
+    if (!ticket) return;
+    const reason = String(req.body?.reason ?? "").trim();
+    if (!reason) {
+      res.status(400).json({ message: "Tell us what is still wrong" });
+      return;
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, ticket.userId!));
+    const result = await TicketService.reopen(ticket.id, actorFromUser(user), reason);
+    if (!result.ok) {
+      res.status(409).json({
+        code: result.code,
+        message:
+          result.code === "LIMIT_REACHED"
+            ? `This case has already been reopened ${MAX_REOPENS} times. Please create a new ticket and we'll take a fresh look.`
+            : "Only a resolved case can be reopened.",
+      });
+      return;
+    }
+    res.json(toCustomerTicket(result.ticket));
+  });
+
+  // ══ ADMIN ═══════════════════════════════════════════════════════════════
+
+  /** One queue for every case, whatever it was raised through. */
+  app.get("/api/admin/support/tickets", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const statusParam = String(req.query.status ?? "").trim();
+      const filter = String(req.query.filter ?? "").trim();
+      let statuses: TicketStatus[] | undefined;
+
+      if (statusParam) {
+        statuses = statusParam
+          .split(",")
+          .map((s) => s.trim().toUpperCase())
+          .filter(isTicketStatus) as TicketStatus[];
+      } else if (filter === "open") {
+        statuses = ["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "ESCALATED"];
+      } else if (filter === "waiting_customer") {
+        statuses = ["ACTION_REQUIRED"];
+      } else if (filter === "escalated") {
+        statuses = ["ESCALATED"];
+      }
+
+      const tickets = await TicketService.adminList({
+        status: statuses,
+        assignedTo: filter === "mine" ? getUserId(req) : undefined,
+        search: String(req.query.search ?? ""),
+        limit: Math.min(Number(req.query.limit) || 100, 200),
+      });
+      res.json({ tickets, counts: await TicketService.adminCounts() });
+    } catch (e: any) {
+      console.error("[Support] admin list failed:", e?.message);
+      res.status(500).json({ message: "Could not load the support queue" });
+    }
+  });
+
+  app.get("/api/admin/support/tickets/:reference", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    if (!reference) {
+      res.status(400).json({ message: "Invalid reference" });
+      return;
+    }
+    const ticket = await TicketService.getByReference(reference);
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    const [messages, events] = await Promise.all([
+      // Staff see internal notes; the customer endpoint filters them out.
+      TicketService.messages(ticket.id, { includeInternal: true }),
+      TicketService.events(ticket.id),
+    ]);
+    const [customer] = ticket.userId
+      ? await db.select().from(users).where(eq(users.id, ticket.userId))
+      : [null];
+
+    res.json({
+      ticket: {
+        ...ticket,
+        customerFacingStatus: customerFacing(ticket.status as TicketStatus),
+        allowedTransitions: allowedTransitions(ticket.status as TicketStatus),
+      },
+      /*
+       * The phone is masked here too.
+       *
+       * A support agent opening a ticket does not need the full number to answer it, and
+       * this sidebar is the single most-viewed customer record in the console. The
+       * agent-facing reveal lives on the customer's own record
+       * (`POST /api/admin/users/:userId/reveal-contact`), where it is password-checked and
+       * recorded — so the number is one deliberate click away rather than on every ticket.
+       *
+       * A ticket raised by someone who is NOT a customer carries the contact details they
+       * typed into the public form themselves, and those are masked on the same rule: the
+       * console does not need to display a full number to work.
+       */
+      customer: customer
+        ? {
+            id: customer.id,
+            name: [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim(),
+            email: customer.email,
+            phone: maskPhone(customer.phone),
+            phoneMasked: true,
+            kycTier: customer.kycTier,
+          }
+        : {
+            name: ticket.contactName,
+            email: ticket.contactEmail,
+            phone: maskPhone(ticket.contactPhone),
+            phoneMasked: true,
+          },
+      messages,
+      timeline: events,
+      attachments: await db
+        .select()
+        .from(supportTicketAttachments)
+        .where(eq(supportTicketAttachments.ticketId, ticket.id)),
+      /*
+       * DIAGNOSTIC ONLY.
+       *
+       * Deliberately a sibling of the case rather than a field on it, and named
+       * `diagnostics` so it reads as such. The agent workflow must not depend on
+       * knowing the courier: a case that arrived by email is handled exactly like one
+       * opened in the app, and no screen should make the provider a decision the
+       * agent has to think about. This exists so that "the customer says they never
+       * got our reply" is answerable without shell access.
+       */
+      diagnostics: {
+        emailProvider: activeEmailProviderName(),
+        inboundEmailEnabled: inboundEmailEnabled(),
+        /** Which courier carried each email on this case, if any did. */
+        messageChannels: messages.reduce<Record<string, number>>((acc, m: any) => {
+          const key = m.channel === "email" ? `email:${m.emailProvider ?? "unknown"}` : "app";
+          acc[key] = (acc[key] ?? 0) + 1;
+          return acc;
+        }, {}),
+      },
+    });
+  });
+
+  /**
+   * Fetch one inbound attachment, on demand, through the provider adapter.
+   *
+   * The bytes are not stored by PulsePay — see migrate_support_email.ts for why —
+   * so this proxies a fresh, short-lived provider URL. Admin-only: an inbound
+   * attachment is unverified content from an anonymous sender, and is not something
+   * to expose on a public URL.
+   */
+  app.get(
+    "/api/admin/support/attachments/:id",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "Invalid attachment id" });
+        return;
+      }
+      const [row] = await db
+        .select()
+        .from(supportTicketAttachments)
+        .where(eq(supportTicketAttachments.id, id))
+        .limit(1);
+      if (!row) {
+        res.status(404).json({ message: "Attachment not found" });
+        return;
+      }
+      if (!row.providerEmailId || !row.providerAttachmentId) {
+        res.status(409).json({ message: "This attachment has no provider reference to fetch." });
+        return;
+      }
+
+      /*
+       * Fetched through the CURRENTLY ACTIVE provider, and only when it is the one
+       * that carried the file. After a provider switch, old attachments are no longer
+       * retrievable — the previous provider holds the bytes and we deliberately never
+       * copied them. Saying so plainly beats a generic failure, and beats pretending
+       * a different vendor can serve another vendor's storage.
+       */
+      const provider = activeEmailProvider();
+      if (!provider || (row.emailProvider && row.emailProvider !== provider.name)) {
+        res.status(409).json({
+          message: `This file was received via "${row.emailProvider ?? "unknown"}", which is no longer the active email provider. It cannot be retrieved.`,
+        });
+        return;
+      }
+
+      const file = await provider.fetchInboundAttachment({
+        providerEmailId: row.providerEmailId,
+        providerAttachmentId: row.providerAttachmentId,
+      });
+      if (!file) {
+        res.status(502).json({ message: "The email provider could not supply this file." });
+        return;
+      }
+
+      res.setHeader("Content-Type", file.contentType ?? row.contentType ?? "application/octet-stream");
+      // Always an attachment, never inline: this is unverified content from an
+      // anonymous sender and must not be rendered in the admin origin.
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${row.filename.replace(/["\\\r\n]/g, "_")}"`,
+      );
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(file.content);
+    },
+  );
+
+  /** Agent reply, or an internal note that the customer never sees. */
+  app.post("/api/admin/support/tickets/:reference/messages", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    const body = String(req.body?.body ?? "").trim();
+    if (!body) {
+      res.status(400).json({ message: "Write a message first" });
+      return;
+    }
+    const isInternalNote = req.body?.internal === true;
+    const adminId = getUserId(req);
+    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+    const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+    await TicketService.addMessage({
+      ticketId: ticket.id,
+      authorType: "agent",
+      authorId: adminId,
+      // Customers see the team, not an individual's name — support staff should
+      // not be personally identifiable to the public.
+      authorName: isInternalNote ? adminName : "PulsePay Support",
+      body,
+      isInternalNote,
+    });
+
+    /*
+     * A reply that asks the customer for something should stop the case sitting
+     * in the review queue as though we were still working it. The agent opts in,
+     * because only they know whether they asked a question.
+     */
+    if (!isInternalNote && req.body?.requestInformation === true) {
+      await TicketService.transition(ticket.id, "ACTION_REQUIRED", {
+        type: "agent",
+        id: adminId,
+        name: adminName,
+      }, { detail: "Information requested from customer" });
+    }
+
+    await auditLog(req, isInternalNote ? "SUPPORT_INTERNAL_NOTE" : "SUPPORT_REPLY", "support_ticket", ticket.reference, {
+      reference: ticket.reference,
+    });
+    res.json({ ok: true, ticket: await TicketService.getById(ticket.id) });
+  });
+
+  /**
+   * The resolution outcomes an agent may choose. Served from the server so the
+   * picker cannot offer a code the route will reject.
+   */
+  app.get("/api/admin/support/resolution-outcomes", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json({ outcomes: listResolutionOutcomes(), priorities: TICKET_PRIORITIES });
+  });
+
+  /**
+   * Cases that have missed, or are about to miss, their service target.
+   *
+   * This is the report that did not exist. "How many complaints are overdue right
+   * now" is the first question a complaint-handling function is judged on, and
+   * before this there was no way to answer it — no target, no deadline, no flag.
+   *
+   * Sorted by how late each case is, so the worst one is first rather than the
+   * newest.
+   */
+  app.get("/api/admin/support/sla", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const open = await db
+        .select()
+        .from(supportTickets)
+        .where(notInArray(supportTickets.status, ["RESOLVED", "CLOSED"]));
+
+      const now = new Date();
+      const assessed = open.map((t: any) => ({ ticket: t, sla: evaluateSla(t, now) }));
+
+      const shape = (x: { ticket: any; sla: any }) => ({
+        reference: x.ticket.reference,
+        subject: x.ticket.subject,
+        category: x.ticket.category,
+        status: x.ticket.status,
+        priority: x.ticket.priority,
+        assignedToAdminId: x.ticket.assignedToAdminId,
+        createdAt: x.ticket.createdAt,
+        firstResponseDueAt: x.ticket.firstResponseDueAt,
+        resolutionDueAt: x.ticket.resolutionDueAt,
+        firstRespondedAt: x.ticket.firstRespondedAt,
+        slaState: x.sla.state,
+        minutesToFirstResponse: x.sla.minutesToFirstResponse,
+        firstResponseBreached: x.sla.firstResponseBreached,
+        resolutionBreached: x.sla.resolutionBreached,
+        // Minutes late, for sorting. Negative means still in time.
+        minutesLate: x.sla.nextDueAt
+          ? Math.round((now.getTime() - new Date(x.sla.nextDueAt).getTime()) / 60000)
+          : 0,
+      });
+
+      const byLatest = (a: any, b: any) => b.minutesLate - a.minutesLate;
+      const breached = assessed.filter((x) => x.sla.state === "BREACHED").map(shape).sort(byLatest);
+      const dueSoon = assessed.filter((x) => x.sla.state === "DUE_SOON").map(shape).sort(byLatest);
+
+      /*
+       * Historic breaches too. A case that was late and then resolved evaluates as
+       * MET, so without the stored `slaBreachedAt` stamp the report would show a
+       * clean sheet the moment the backlog was cleared.
+       */
+      const [historic] = (await db.execute(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL)::int AS ever_breached,
+          COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL
+                             AND created_at >= now() - interval '30 days')::int AS breached_30d,
+          COUNT(*) FILTER (WHERE created_at >= now() - interval '30 days')::int AS opened_30d,
+          COUNT(*) FILTER (WHERE first_responded_at IS NOT NULL
+                             AND first_responded_at <= first_response_due_at)::int AS met_first_response
+        FROM support_tickets
+      `)) as unknown as any[];
+
+      const opened30 = historic?.opened_30d ?? 0;
+      res.json({
+        openCases: open.length,
+        breached,
+        dueSoon,
+        counts: {
+          breached: breached.length,
+          dueSoon: dueSoon.length,
+          onTime: assessed.filter((x) => x.sla.state === "ON_TIME").length,
+          awaitingFirstResponse: assessed.filter((x) => !x.sla.responded).length,
+        },
+        historic: {
+          everBreached: historic?.ever_breached ?? 0,
+          breachedLast30Days: historic?.breached_30d ?? 0,
+          openedLast30Days: opened30,
+          metFirstResponse: historic?.met_first_response ?? 0,
+          breachRate30Days: opened30 > 0
+            ? Number(((historic?.breached_30d ?? 0) / opened30).toFixed(3))
+            : 0,
+        },
+        targets: Object.fromEntries(TICKET_PRIORITIES.map((p) => [p, slaFor(p)])),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Change a case's priority.
+   *
+   * Priority was set once at creation by a keyword rule and then never changeable
+   * by anyone — so an agent who realised a "normal" query was actually an
+   * account takeover had no way to reflect that. Changing it re-derives the
+   * deadlines from the ORIGINAL creation time, not from now: the customer has been
+   * waiting since they filed, and restarting the clock on reprioritisation would
+   * hide the wait.
+   */
+  app.patch("/api/admin/support/tickets/:reference/priority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const reference = normaliseTicketReference(req.params.reference);
+      const ticket = reference ? await TicketService.getByReference(reference) : null;
+      if (!ticket) { res.status(404).json({ message: "Ticket not found" }); return; }
+
+      const priority = String(req.body?.priority ?? "").toLowerCase();
+      if (!isTicketPriority(priority)) {
+        res.status(400).json({ message: `Priority must be one of: ${TICKET_PRIORITIES.join(", ")}` });
+        return;
+      }
+      const reason = String(req.body?.reason ?? "").trim();
+      if (!reason) {
+        res.status(400).json({ message: "Give a reason — it is recorded on the case timeline." });
+        return;
+      }
+
+      const adminId = getUserId(req);
+      const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+      const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+      const updated = await TicketService.setPriority(ticket.id, priority, {
+        type: "agent", id: adminId, name: adminName,
+      }, reason);
+
+      await auditLog(req, "SUPPORT_PRIORITY", "support_ticket", ticket.reference, { priority, reason });
+      res.json({ ok: true, ticket: updated });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.patch("/api/admin/support/tickets/:reference/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    const to = String(req.body?.status ?? "").toUpperCase();
+    if (!isTicketStatus(to)) {
+      res.status(400).json({ message: `Unknown status. Valid: ${TICKET_STATUSES.join(", ")}` });
+      return;
+    }
+    const resolution = String(req.body?.resolution ?? "").trim();
+    if (to === "RESOLVED" && !resolution) {
+      // A resolution with no explanation is the commonest complaint about bank
+      // support: the case closes and the customer never learns what happened.
+      res.status(400).json({ message: "Explain the resolution — the customer will see this." });
+      return;
+    }
+
+    /*
+     * A structured outcome is required alongside the free text on resolution.
+     *
+     * Free text alone tells one customer what happened and nothing else: you cannot
+     * count how many disputes ended in a refund, separate a provider fault from a
+     * customer error, or notice that one root cause produced forty cases. Both are
+     * recorded — the prose for the customer, the code for everyone else.
+     */
+    const resolutionCode = req.body?.resolutionCode ? String(req.body.resolutionCode).trim() : "";
+    let outcome = null;
+    if (to === "RESOLVED") {
+      outcome = findResolutionOutcome(resolutionCode);
+      if (!outcome) {
+        res.status(400).json({
+          code: "RESOLUTION_CODE_REQUIRED",
+          message: "Choose how this case was resolved.",
+          outcomes: listResolutionOutcomes(),
+        });
+        return;
+      }
+    }
+
+    /*
+     * A refunding outcome must state the amount.
+     *
+     * "Refunded" with no figure cannot be reconciled against the credits actually
+     * issued, which is the one check that catches a refund that was promised and
+     * never paid.
+     */
+    let refundAmount: number | null = null;
+    if (outcome?.refundIssued) {
+      const parsed = Number(req.body?.refundAmount);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        res.status(400).json({
+          code: "REFUND_AMOUNT_REQUIRED",
+          message: `"${outcome.label}" needs the amount refunded, so it can be reconciled against the credit.`,
+        });
+        return;
+      }
+      refundAmount = parsed;
+    }
+
+    const adminId = getUserId(req);
+    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+    const adminName = [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+    const updated = await TicketService.transition(
+      ticket.id,
+      to,
+      { type: "agent", id: adminId, name: adminName },
+      {
+        resolution: resolution || undefined,
+        resolutionCode: outcome?.code,
+        refundIssued: outcome?.refundIssued,
+        refundAmount,
+      },
+    );
+    if (!updated) {
+      res.status(409).json({
+        code: "ILLEGAL_TRANSITION",
+        message: `Cannot move a ${ticket.status} case to ${to}.`,
+        allowed: allowedTransitions(ticket.status as TicketStatus),
+      });
+      return;
+    }
+
+    if (to === "RESOLVED") {
+      await TicketService.addMessage({
+        ticketId: ticket.id,
+        authorType: "agent",
+        authorId: adminId,
+        authorName: "PulsePay Support",
+        body: resolution,
+      });
+    }
+
+    await auditLog(req, `SUPPORT_STATUS_${to}`, "support_ticket", ticket.reference, {
+      from: ticket.status,
+      to,
+    });
+    res.json({ ok: true, ticket: updated });
+  });
+
+  app.post("/api/admin/support/tickets/:reference/assign", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    // Default to self-assignment: "take this case" is the action agents perform
+    // dozens of times a day.
+    const targetId = String(req.body?.adminId ?? getUserId(req));
+    const [target] = await db.select().from(users).where(eq(users.id, targetId));
+    if (!target || !(target.isAdmin || target.isSupportAdmin || target.isSuperAdmin)) {
+      res.status(400).json({ message: "That user is not a support agent" });
+      return;
+    }
+    const actorId = getUserId(req);
+    const [actor] = await db.select().from(users).where(eq(users.id, actorId));
+    const updated = await TicketService.assign(
+      ticket.id,
+      targetId,
+      {
+        type: "agent",
+        id: actorId,
+        name: [actor?.firstName, actor?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support",
+      },
+      [target.firstName, target.lastName].filter(Boolean).join(" ").trim() || target.email || targetId,
+    );
+    await auditLog(req, "SUPPORT_ASSIGN", "support_ticket", ticket.reference, { assignedTo: targetId });
+    res.json({ ok: true, ticket: updated });
+  });
+
+  /** Associate a public complaint with a customer account. */
+  app.post("/api/admin/support/tickets/:reference/link-customer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    if (ticket.userId) {
+      res.status(409).json({ message: "This ticket is already linked to a customer" });
+      return;
+    }
+    const userId = String(req.body?.userId ?? "").trim();
+    const [customer] = await db.select().from(users).where(eq(users.id, userId));
+    if (!customer) {
+      res.status(404).json({ message: "Customer not found" });
+      return;
+    }
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ userId: customer.id, updatedAt: new Date() })
+      .where(eq(supportTickets.id, ticket.id))
+      .returning();
+    await auditLog(req, "SUPPORT_LINK_CUSTOMER", "support_ticket", ticket.reference, { userId });
+    res.json({ ok: true, ticket: updated });
+  });
+}

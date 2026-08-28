@@ -15,7 +15,6 @@ import {
   UserCircle,
   ShieldCheck,
   Settings,
-  HeadphonesIcon,
   PiggyBank,
   Smartphone,
   Wifi,
@@ -28,98 +27,38 @@ import {
   AlertCircle,
   X,
 } from "lucide-react";
+import { Headset } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { ThemeToggle } from "./ThemeToggle";
 import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
-
-const BOTTOM_TABS = [
-  { href: "/dashboard", label: "Home", icon: Home },
-  { href: "/transactions", label: "History", icon: Receipt },
-  { href: "/transfer", label: "Transfer", icon: ArrowLeftRight },
-  { href: "/cards", label: "Cards", icon: CreditCard },
-];
-
-const MORE_ITEMS = [
-  { href: "/airtime", label: "Airtime", icon: Smartphone, color: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400" },
-  { href: "/data", label: "Data", icon: Wifi, color: "bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400" },
-  { href: "/electricity", label: "Electricity", icon: Zap, color: "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400" },
-  { href: "/cable", label: "Cable TV", icon: Tv, color: "bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400" },
-  { href: "/vault", label: "Pulse Vault", icon: PiggyBank, color: "bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400" },
-  { href: "/subscriptions", label: "Subscriptions", icon: CreditCard, color: "bg-pink-100 dark:bg-pink-900/30 text-pink-600 dark:text-pink-400" },
-  { href: "/add-funds", label: "Fund Wallet", icon: Wallet, color: "bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400" },
-  { href: "/support", label: "Support", icon: HeadphonesIcon, color: "bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400" },
-];
-
-const PAGE_TITLES: Record<string, string> = {
-  "/transactions": "Transaction History",
-  "/transfer": "Transfer Money",
-  "/cards": "Virtual Cards",
-  "/airtime": "Buy Airtime",
-  "/data": "Buy Data",
-  "/electricity": "Pay Electricity",
-  "/cable": "Cable TV",
-  "/vault": "Pulse Vault",
-  "/subscriptions": "Subscriptions",
-  "/add-funds": "Fund Wallet",
-  "/support": "Support",
-  "/profile": "My Profile",
-  "/settings": "Settings",
-  "/kyc": "KYC Verification",
-};
+import { ACCOUNT_PATH, PRIMARY_TABS, activeTabFor, pageTitleFor } from "@/lib/navigation";
+import { initials } from "@/lib/format";
 
 const NOTIF_TYPE_STYLES: Record<string, { icon: any; bg: string; iconColor: string }> = {
-  info:    { icon: Info,          bg: "bg-blue-50 dark:bg-blue-950/40",   iconColor: "text-blue-500" },
-  success: { icon: CheckCircle2,  bg: "bg-green-50 dark:bg-green-950/40", iconColor: "text-green-500" },
-  warning: { icon: AlertTriangle, bg: "bg-amber-50 dark:bg-amber-950/40", iconColor: "text-amber-500" },
-  alert:   { icon: AlertCircle,   bg: "bg-red-50 dark:bg-red-950/40",     iconColor: "text-red-500" },
+  info:    { icon: Info,          bg: "bg-info-surface",        iconColor: "text-info" },
+  success: { icon: CheckCircle2,  bg: "bg-success-surface",     iconColor: "text-success" },
+  warning: { icon: AlertTriangle, bg: "bg-warning-surface",     iconColor: "text-warning" },
+  alert:   { icon: AlertCircle,   bg: "bg-destructive-surface", iconColor: "text-destructive" },
 };
-
-function ProfileMenuItem({
-  icon: Icon,
-  label,
-  subtitle,
-  onClick,
-  danger,
-}: {
-  icon: React.ElementType;
-  label: string;
-  subtitle?: string;
-  onClick: () => void;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`w-full flex items-center gap-3 px-3 py-3 rounded-2xl hover:bg-muted transition-colors text-left ${danger ? "text-destructive" : ""}`}
-    >
-      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${danger ? "bg-destructive/10" : "bg-primary/10"}`}>
-        <Icon className={`w-5 h-5 ${danger ? "text-destructive" : "text-primary"}`} />
-      </div>
-      <div className="flex-1 min-w-0">
-        <p className={`font-semibold text-sm ${danger ? "text-destructive" : "text-foreground"}`}>{label}</p>
-        {subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}
-      </div>
-      {!danger && <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
-    </button>
-  );
-}
 
 function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className="w-9 h-9 rounded-full overflow-hidden ring-2 ring-primary/20 hover:ring-primary/40 transition-all"
+      className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-border transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       data-testid="button-profile-avatar"
-      aria-label="Open profile"
+      aria-label="Your account"
     >
       {user?.profileImageUrl ? (
-        <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
+        <img src={user.profileImageUrl} alt="" className="h-full w-full object-cover" />
       ) : (
-        <div className="w-full h-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm">
-          {((user as any)?.firstName?.[0] || "U").toUpperCase()}
+        <div className="flex h-full w-full items-center justify-center bg-primary-surface text-caption font-bold text-accent-foreground">
+          {initials(
+            [user?.firstName, user?.lastName].filter(Boolean).join(" ") || user?.username,
+            1,
+          )}
         </div>
       )}
     </button>
@@ -141,8 +80,75 @@ function applyTheme(next: "dark" | "light") {
   root.classList.add(next);
 }
 
-export function Layout({ children, title }: { children: React.ReactNode; title?: string }) {
-  const { user, logout } = useAuth();
+export function Layout({
+  children,
+  title,
+  onBack,
+  hideBack = false,
+  fill = false,
+  ownHeader = false,
+}: {
+  children: React.ReactNode;
+  title?: string;
+  /**
+   * What the header's back arrow should do, when browser history is the wrong
+   * answer.
+   *
+   * Some screens navigate WITHIN themselves using component state rather than the
+   * router — the Cards page opens a card's detail view that way. On those,
+   * `window.history.back()` leaves the page entirely instead of returning to the
+   * previous view, so a second, in-page back button was added beside the header
+   * one. The result was two back affordances a step apart doing two different
+   * things, which is exactly as confusing as it sounds.
+   *
+   * Passing `onBack` lets the screen keep one back button that does the right
+   * thing at each depth.
+   */
+  onBack?: () => void;
+  /**
+   * Render no back control at all.
+   *
+   * Distinct from omitting `onBack`, which does NOT hide the arrow — it falls back
+   * to `window.history.back()`. A few screens are deliberate dead ends until the
+   * customer finishes something: the forced PIN setup is the one this was added
+   * for, where leaving without a PIN is the outcome the screen exists to prevent.
+   * Those screens used to draw their own conditional arrow, which is how they ended
+   * up with two; now they say so here instead.
+   */
+  hideBack?: boolean;
+  /**
+   * Let the page own its own scrolling instead of scrolling with the document.
+   *
+   * The default shell is a document-height column: the header is `sticky`, the nav
+   * is `fixed`, and everything between scrolls as one page. That is right for a
+   * list of transactions and wrong for a chat, where the composer and the summary
+   * must stay put while only the message list moves. `sticky` cannot deliver that
+   * — it still travels once its container scrolls past.
+   *
+   * With `fill`, the shell is pinned to the viewport (`100dvh`, which accounts for
+   * mobile browser chrome and the keyboard where `100vh` does not) and the content
+   * area becomes a non-scrolling flex box. The page then decides which of its own
+   * regions scrolls.
+   */
+  fill?: boolean;
+  /**
+   * Let the page render the top bar itself instead of the shell's.
+   *
+   * The shell bar is back + page title + notifications, which is right for a screen
+   * whose identity IS its title. It is wrong for Fin: that screen needs an avatar, a
+   * name, a subtitle and a history action in the same bar, and stacking its own header
+   * beneath the shell's produced two bars, the word "Fin" twice, and 199px of fixed
+   * furniture above the first message — 35% of a 568px-tall phone before any
+   * conversation appeared.
+   *
+   * The page taking the bar over must therefore carry the back affordance itself; the
+   * shell no longer provides one.
+   */
+  ownHeader?: boolean;
+}) {
+  // Layout renders no sign-out control — that lives in Services. `logout` used
+  // to be destructured here and never used.
+  const { user } = useAuth();
   const { theme } = useTheme();
 
   // activeTheme drives the class on this layout div AND keeps <html> in sync.
@@ -150,7 +156,6 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   const [activeTheme, setActiveTheme] = useState<"dark" | "light">(resolveTheme);
 
   const [location, navigate] = useLocation();
-  const [profileOpen, setProfileOpen] = useState(false);
   // Track previous in-app location so back button always returns within the app
   const prevLocation = useRef<string>("/");
   const prevPrevLocation = useRef<string>("/");
@@ -199,28 +204,79 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
       prevLocation.current = location;
     }
   }, [location]);
-  const [moreOpen, setMoreOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
   const isHome = location === "/dashboard" || location === "/";
-  const kycTier = (user as any)?.kycTier ?? 0;
-  const TIER_META: Record<number, { label: string; hint: string; dot: string }> = {
-    0: { label: "Unverified", hint: "Verify your BVN to unlock transfers", dot: "text-amber-300" },
-    1: { label: "Tier 1 — BVN Verified", hint: "Verify your NIN to raise your limits", dot: "text-emerald-300" },
-    2: { label: "Tier 2 — Full KYC", hint: "Add your address to reach Premium", dot: "text-sky-300" },
-    3: { label: "Tier 3 — Premium", hint: "Maximum limits unlocked", dot: "text-violet-300" },
-  };
-  const tierMeta = TIER_META[kycTier] ?? TIER_META[0];
-  const pageTitle = title || PAGE_TITLES[location] || "PulsePay";
-  const moreActive = MORE_ITEMS.some((item) => location === item.href);
+  const pageTitle = title || pageTitleFor(location);
+  const activeTab = activeTabFor(location);
 
   const { toast } = useToast();
+  /*
+   * The dropdown list, and the source for the new-notification toasts below.
+   *
+   * `?limit=15` — this fetched fifty full rows, including every notification BODY, and
+   * re-fetched on a 30-second interval for the entire session on EVERY authenticated page,
+   * because `Layout` wraps all of them. That made it the steadiest background drain in the
+   * product. The dropdown renders a handful and the toast listener only cares about items
+   * that have just arrived, so the other thirty-five rows were downloaded to be ignored.
+   *
+   * 60 s rather than 30 s: a notification is not time-critical, and anything genuinely
+   * urgent arrives by push.
+   */
   const { data: notifs = [] } = useQuery<any[]>({
-    queryKey: ["/api/notifications"],
+    queryKey: ["/api/notifications", { limit: 15 }],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/notifications?limit=15");
+      return res.json();
+    },
     enabled: !!user,
-    refetchInterval: 30000,
+    refetchInterval: 60000,
+    staleTime: 30000,
   });
-  const unreadCount = notifs.filter((n: any) => !n.isRead).length;
+
+  /*
+   * The badge number comes from the server, not from counting the list.
+   *
+   * Counting the fetched page was also WRONG once a customer had more unread items than
+   * the page held — it silently capped the badge at the page size. A `COUNT(*)` against
+   * the `(user_id, created_at DESC)` index is both cheaper and correct.
+   */
+  const { data: unreadData } = useQuery<{ count: number }>({
+    queryKey: ["/api/notifications/unread-count"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/notifications/unread-count");
+      return res.json();
+    },
+    enabled: !!user,
+    refetchInterval: 60000,
+    staleTime: 30000,
+  });
+  const unreadCount = unreadData?.count ?? 0;
+
+  /*
+   * Show a toast handed over from before a full page load.
+   *
+   * Sign-in replaces the document rather than navigating within it, because that is the
+   * only reliable way to guarantee the previous customer's cached data cannot be rendered
+   * to the next one (see the note in `Login.tsx`). The cost is that a toast queued just
+   * before the navigation is discarded with the old JS heap — and one of those messages
+   * carries a regulatory limit the customer needs to know about.
+   *
+   * Read once and removed, so it cannot re-appear on the next navigation.
+   */
+  useEffect(() => {
+    let pending: { title?: string; description?: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem("pulsepay_pending_toast");
+      if (raw) {
+        pending = JSON.parse(raw);
+        sessionStorage.removeItem("pulsepay_pending_toast");
+      }
+    } catch (_) {
+      /* Unparseable or storage unavailable — nothing to show, and nothing to clean up. */
+    }
+    if (pending?.title) toast({ title: pending.title, description: pending.description });
+  }, []);
 
   // ── Real-time in-app toast listener ─────────────────────────────────────────
   // Maps notification type → toast variant
@@ -282,18 +338,28 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
   };
 
   return (
-    <div className={`${activeTheme} min-h-screen bg-background flex flex-col`}>
+    <div
+      className={`${activeTheme} bg-background flex flex-col ${
+        fill
+          // Pinned to the viewport so nothing between the header and the nav can
+          // scroll the document. `min-h-0` lets the flex child shrink, which is
+          // what allows an inner region to be the scroller.
+          ? "h-[100dvh] overflow-hidden"
+          : "min-h-screen"
+      }`}
+    >
       {/* ── Top Header ── */}
-      <header className="sticky top-0 z-40 bg-background/95 backdrop-blur-sm border-b border-border/40 h-14 flex items-center px-4">
+      {!ownHeader && (
+      <header className="sticky top-0 z-40 flex h-14 items-center border-b border-border bg-background px-4">
         {isHome ? (
           /* Home: Avatar LEFT → greeting · AI chat + Bell RIGHT */
           <>
             {user && (
-              <AvatarButton user={user} onClick={() => setProfileOpen(true)} />
+              <AvatarButton user={user} onClick={() => navigate(ACCOUNT_PATH)} />
             )}
             <div className="flex-1 pl-2.5">
               <p className="text-xs text-muted-foreground leading-none">
-                {new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"} 👋
+                {new Date().getHours() < 12 ? "Good morning" : new Date().getHours() < 17 ? "Good afternoon" : "Good evening"}
               </p>
               <p className="font-bold text-sm text-foreground leading-tight truncate">
                 {(user as any)?.firstName ? (user as any).firstName : "Welcome"}
@@ -301,22 +367,22 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
             </div>
             <div className="flex items-center gap-1">
               <button
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors"
-                data-testid="button-ai-chat"
-                aria-label="PulseAssist AI Chat"
-                onClick={() => navigate("/support?chat=ai")}
+                className="flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="button-support"
+                aria-label="PulsePay Support"
+                onClick={() => navigate("/support")}
               >
-                <HeadphonesIcon className="w-5 h-5 text-muted-foreground" />
+                <Headset size={20} className="text-muted-foreground" />
               </button>
               <button
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
+                className="relative flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 data-testid="button-notifications"
                 aria-label="Notifications"
                 onClick={openNotifications}
               >
                 <Bell className="w-5 h-5 text-muted-foreground" />
                 {unreadCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none" data-testid="notif-badge">
+                  <span className="absolute top-1.5 right-1.5 h-4 w-4 rounded-full bg-destructive text-micro font-bold text-destructive-foreground flex items-center justify-center leading-none" data-testid="notif-badge">
                     {unreadCount > 9 ? "9+" : unreadCount}
                   </span>
                 )}
@@ -327,25 +393,27 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           /* Sub-pages: Back + title LEFT, Bell RIGHT */
           <>
             <div className="flex items-center gap-2 flex-1 min-w-0">
-              <button
-                onClick={() => window.history.back()}
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors -ml-1 shrink-0"
-                data-testid="button-back"
-                aria-label="Go back"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-              <h1 className="font-bold text-base text-foreground truncate">{pageTitle}</h1>
+              {!hideBack && (
+                <button
+                  onClick={() => (onBack ? onBack() : window.history.back())}
+                  className="-ml-1 flex h-tap w-tap shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="button-back"
+                  aria-label="Go back"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              <h1 className="truncate text-subheading text-foreground">{pageTitle}</h1>
             </div>
             <button
-              className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-muted transition-colors relative"
+              className="relative flex h-tap w-tap items-center justify-center rounded-md transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="button-notifications"
               aria-label="Notifications"
               onClick={openNotifications}
             >
               <Bell className="w-5 h-5 text-muted-foreground" />
               {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-red-500 rounded-full text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                <span className="absolute top-1.5 right-1.5 h-4 w-4 rounded-full bg-destructive text-micro font-bold text-destructive-foreground flex items-center justify-center leading-none">
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </span>
               )}
@@ -353,153 +421,52 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
           </>
         )}
       </header>
+      )}
 
       {/* ── Page Content ── */}
-      <main className="flex-1 p-4 pb-24">
+      {/*
+        * `fill` pages get no padding and no bottom inset: they lay out their own
+        * regions and are responsible for clearing the fixed nav themselves, because
+        * only they know which part should sit above it.
+        */}
+      <main className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "flex-1 p-4 pb-24"}>
         {children}
       </main>
 
-      {/* ── Bottom Navigation ── */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-1 h-16 safe-area-pb">
+      {/* ── Bottom Navigation ──
+          Five primary destinations. Every deeper page maps back to the tab that
+          owns it via activeTabFor(), so the bar always shows where you are. */}
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-40 h-16 border-t border-border bg-card px-1 safe-area-pb"
+        aria-label="Primary"
+      >
         <div className="h-full max-w-lg mx-auto flex items-center justify-around">
-          {BOTTOM_TABS.map((tab) => {
-            const isActive =
-              location === tab.href ||
-              (tab.href === "/dashboard" && location === "/");
+          {PRIMARY_TABS.map((tab) => {
+            const isActive = activeTab === tab.href;
             return (
               <Link key={tab.href} href={tab.href}>
                 <button
-                  className={`relative flex flex-col items-center gap-0.5 px-5 py-1.5 rounded-xl transition-all ${
+                  aria-current={isActive ? "page" : undefined}
+                  aria-label={tab.label}
+                  className={`relative flex min-h-tap min-w-tap flex-col items-center justify-center gap-0.5 rounded-md px-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
                     isActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
                   }`}
                   data-testid={`nav-tab-${tab.label.toLowerCase()}`}
                 >
                   {isActive && (
-                    <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
+                    <span
+                      className="absolute -top-px left-1/2 h-0.5 w-6 -translate-x-1/2 rounded-b-full bg-primary"
+                      aria-hidden="true"
+                    />
                   )}
-                  <tab.icon className={`w-5 h-5 transition-transform ${isActive ? "scale-110" : ""}`} />
-                  <span className="text-[10px] font-semibold">{tab.label}</span>
+                  <tab.icon className="h-5 w-5" aria-hidden="true" />
+                  <span className="text-micro">{tab.label}</span>
                 </button>
               </Link>
             );
           })}
-
-          {/* More */}
-          <button
-            onClick={() => setMoreOpen(true)}
-            className={`relative flex flex-col items-center gap-0.5 px-5 py-1.5 rounded-xl transition-all ${
-              moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
-            }`}
-            data-testid="nav-tab-more"
-          >
-            {moreActive && (
-              <span className="absolute -top-px left-1/2 -translate-x-1/2 w-6 h-0.5 bg-primary rounded-b-full" />
-            )}
-            <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[10px] font-semibold">More</span>
-          </button>
         </div>
       </nav>
-
-      {/* ── Profile Sheet ── */}
-      <Sheet open={profileOpen} onOpenChange={setProfileOpen}>
-        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50 max-h-[90vh] overflow-y-auto" aria-describedby={undefined}>
-          <SheetTitle className="sr-only">Profile Menu</SheetTitle>
-          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-6 mt-1" />
-
-          {/* Premium identity header */}
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-800 to-primary/80 p-5 mb-5 shadow-lg">
-            <div className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-white/5" />
-            <div className="absolute -right-2 top-10 w-20 h-20 rounded-full bg-white/5" />
-            <div className="relative flex items-center gap-4">
-              <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-white/25 shrink-0 shadow-md">
-                {user?.profileImageUrl ? (
-                  <img src={user.profileImageUrl} alt="Profile" className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-white/25 to-white/5 flex items-center justify-center text-white font-bold text-2xl">
-                    {((user as any)?.firstName?.[0] || "U").toUpperCase()}
-                  </div>
-                )}
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="font-bold text-lg text-white truncate">
-                  {(user as any)?.firstName
-                    ? `${(user as any).firstName} ${(user as any).lastName || ""}`.trim()
-                    : "User"}
-                </h3>
-                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-sm border border-white/20">
-                  <ShieldCheck className={`w-3.5 h-3.5 ${tierMeta.dot}`} />
-                  <span className="text-[11px] font-semibold text-white">{tierMeta.label}</span>
-                </div>
-              </div>
-            </div>
-            {/* Tier progress */}
-            <div className="relative mt-4 flex items-center gap-1.5">
-              {[1, 2, 3].map((t) => (
-                <div
-                  key={t}
-                  className={`h-1.5 flex-1 rounded-full transition-colors ${kycTier >= t ? "bg-white" : "bg-white/20"}`}
-                />
-              ))}
-            </div>
-            <p className="relative mt-2 text-[11px] text-white/70">{tierMeta.hint}</p>
-          </div>
-
-          {/* Menu items */}
-          <div className="space-y-0.5">
-            <ProfileMenuItem
-              icon={UserCircle}
-              label="My Profile"
-              onClick={() => { setProfileOpen(false); navigate("/profile"); }}
-            />
-            <ProfileMenuItem
-              icon={ShieldCheck}
-              label="KYC Verification"
-              subtitle={tierMeta.hint}
-              onClick={() => { setProfileOpen(false); navigate("/kyc"); }}
-            />
-          </div>
-
-          {/* Theme + Sign out */}
-          <div className="mt-5 pt-4 border-t border-border/50 flex items-center justify-between">
-            <ThemeToggle />
-            <button
-              onClick={() => { setProfileOpen(false); logout(); }}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-destructive hover:bg-destructive/10 font-semibold text-sm transition-colors"
-              data-testid="button-logout"
-            >
-              <LogOut className="w-4 h-4" />
-              Sign Out
-            </button>
-          </div>
-        </SheetContent>
-      </Sheet>
-
-      {/* ── More Sheet ── */}
-      <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-        <SheetContent side="bottom" className="rounded-t-3xl pb-8 px-5 border-t border-border/50" aria-describedby={undefined}>
-          <SheetTitle className="sr-only">More Services</SheetTitle>
-          <div className="mx-auto w-12 h-1.5 bg-muted rounded-full mb-5 mt-1" />
-          <h2 className="text-base font-bold text-foreground mb-4">More Services</h2>
-          <div className="grid grid-cols-4 gap-3">
-            {MORE_ITEMS.map((item) => (
-              <Link key={item.href} href={item.href}>
-                <button
-                  onClick={() => setMoreOpen(false)}
-                  className="flex flex-col items-center gap-2 p-3 rounded-2xl hover:bg-muted transition-colors w-full"
-                  data-testid={`more-${item.label.toLowerCase().replace(/\s/g, "-")}`}
-                >
-                  <div className={`w-11 h-11 rounded-xl ${item.color} flex items-center justify-center`}>
-                    <item.icon className="w-5 h-5" />
-                  </div>
-                  <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{item.label}</span>
-                </button>
-              </Link>
-            ))}
-          </div>
-
-        </SheetContent>
-      </Sheet>
 
       {/* ── Notifications Sheet ── */}
       <Sheet open={notifOpen} onOpenChange={setNotifOpen}>
@@ -543,7 +510,7 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
               const groupOrder = ["Transactions", "Services", "Security & Account", "General"];
               return groupOrder.filter(g => groups[g]?.length > 0).map(groupName => (
                 <div key={groupName} className="mb-5">
-                  <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">{groupName}</p>
+                  <p className="text-caption font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">{groupName}</p>
                   <div className="space-y-1">
                     {groups[groupName].map((n: any) => {
                       const style = NOTIF_TYPE_STYLES[n.type] ?? NOTIF_TYPE_STYLES.info;
@@ -564,16 +531,16 @@ export function Layout({ children, title }: { children: React.ReactNode; title?:
                               {isUnread && <span className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1" />}
                             </div>
                             <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
-                            <p className="text-[10px] text-muted-foreground/50 mt-1.5">
+                            <p className="text-micro text-muted-foreground/50 mt-1.5">
                               {format(new Date(n.createdAt), "MMM d, h:mm a")}
                             </p>
                           </div>
                           <button
                             onClick={(e) => { e.stopPropagation(); deleteNotifMutation.mutate(n.id); }}
                             className="shrink-0 p-1.5 rounded-xl opacity-0 group-hover:opacity-100 hover:bg-destructive/10 hover:text-destructive text-muted-foreground transition-all mt-0.5"
-                            title="Dismiss"
+                            aria-label="Dismiss notification"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       );

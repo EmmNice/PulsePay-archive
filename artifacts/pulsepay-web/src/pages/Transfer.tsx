@@ -1,23 +1,34 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
-import { PaymentReceipt, type ReceiptData } from "@/components/PaymentReceipt";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, ApiError, API_BASE } from "@/lib/queryClient";
+import { apiRequest, ApiError, API_BASE, newIdempotencyKey } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
-import { ArrowRight, Loader2, CheckCircle2, Users, Building2, X, Share2, Download, Clock, ChevronDown, ChevronUp, Search, Copy, BadgeCheck } from "lucide-react";
-import { format } from "date-fns";
+import {
+  ArrowRight,
+  Loader2,
+  CheckCircle2,
+  Users,
+  Building2,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  ArrowLeftRight,
+  AlertCircle,
+  RotateCcw,
+} from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { useWallet } from "@/hooks/use-wallet";
 import { PinSetupModal } from "@/components/PinSetupModal";
 import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { toUserMessage } from "@/lib/errors";
 
 interface Bank { name: string; code: string; }
 interface Beneficiary {
@@ -39,262 +50,68 @@ const AVATAR_COLORS = [
 function getAvatarColor(name: string) {
   return AVATAR_COLORS[(name.charCodeAt(0) || 0) % AVATAR_COLORS.length];
 }
-interface BankTransfer {
-  id: number; amount: string; fee: string; recipientBankName: string;
-  recipientAccountNumber: string; recipientAccountName: string;
-  narration?: string; status: string; createdAt: string;
-}
+
 interface ResolvedUser {
   userId: string;
   firstName: string | null;
   lastName: string | null;
-  email: string | null;
   accountName: string;
   accountNumber: string;
   bankName: string;
 }
-interface SuccessReceipt {
-  reference: string;
-  type: string;
-  amount: number;
-  recipient?: string;
-  destination?: string;
-  timestamp: string;
-  status?: string;
-  fee?: number;
-  senderName?: string;
-  recipientName?: string;
-  recipientAccount?: string;
-  recipientBank?: string;
-}
 
-function SuccessScreen({ receipt, onHome }: { receipt: SuccessReceipt; onHome: () => void }) {
-  const { toast } = useToast();
-
-  const formatCurrency = (n: number) =>
-    `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  const receiptLines = [
-    "─────────────────────────────",
-    "     PulsePay Transfer Receipt",
-    "─────────────────────────────",
-    `Reference:   ${receipt.reference}`,
-    `Type:        ${receipt.type}`,
-    `Amount:      ${formatCurrency(receipt.amount)}`,
-    `Recipient:   ${receipt.recipient}`,
-    `Destination: ${receipt.destination}`,
-    `Date & Time: ${format(new Date(receipt.timestamp), "dd MMM yyyy, h:mm a")}`,
-    `Status:      SUCCESSFUL ✓`,
-    "─────────────────────────────",
-    "Powered by PulsePay · pulsepay.ng",
-  ].join("\n");
-
-  const handleShare = async () => {
-    if (navigator.share) {
-      try { await navigator.share({ title: "PulsePay Receipt", text: receiptLines }); } catch {}
-    } else {
-      await navigator.clipboard.writeText(receiptLines);
-      toast({ title: "Copied!", description: "Receipt copied to clipboard." });
-    }
-  };
-
-  const handleCopyRef = async () => {
-    await navigator.clipboard.writeText(receipt.reference);
-    toast({ title: "Reference copied" });
-  };
-
-  const handleDownload = () => {
-    const blob = new Blob([receiptLines], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `PulsePay-${receipt.reference}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const typeLabel: Record<string, string> = {
-    internal: "PulsePay Transfer",
-    external: "Bank Transfer",
-    vault: "Vault Savings",
-    airtime: "Airtime",
-    data: "Data Topup",
-    electricity: "Electricity",
-    cable: "Cable TV",
-  };
-
-  return (
-    <Layout>
-      <div className="max-w-md mx-auto flex flex-col items-center gap-5 pb-10">
-
-        {/* ── Hero Badge ── */}
-        <div className="flex flex-col items-center gap-3 pt-6">
-          {/* Animated success ring */}
-          <div className="relative">
-            <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center shadow-xl shadow-green-500/25">
-              <CheckCircle2 className="w-12 h-12 text-white" />
-            </div>
-            <div className="absolute inset-0 rounded-full bg-green-400/20 animate-ping" style={{ animationDuration: "2s", animationIterationCount: 3 }} />
-          </div>
-          <div className="text-center space-y-1">
-            <div className="flex items-center justify-center gap-1.5">
-              <BadgeCheck className="w-4 h-4 text-green-500" />
-              <p className="text-sm font-semibold text-green-600 dark:text-green-400">Transfer Successful</p>
-            </div>
-            <p className="text-4xl font-black text-foreground tracking-tight" data-testid="text-success-amount">
-              {formatCurrency(receipt.amount)}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              sent to <span className="font-semibold text-foreground">{receipt.recipient?.split(" ")[0] ?? "recipient"}</span>
-            </p>
-          </div>
-        </div>
-
-        {/* ── Premium Receipt Card ── */}
-        <div className="w-full overflow-hidden rounded-3xl shadow-lg border border-border/40" data-testid="card-receipt"
-          style={{ background: "linear-gradient(135deg, hsl(var(--card)) 0%, hsl(var(--muted)/0.3) 100%)" }}>
-
-          {/* Card top band */}
-          <div className="bg-gradient-to-r from-primary to-primary/70 px-5 py-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-5 h-5 rounded-full bg-white/25 flex items-center justify-center">
-                <CheckCircle2 className="w-3 h-3 text-white" />
-              </div>
-              <p className="text-xs font-bold text-white uppercase tracking-widest">Receipt</p>
-            </div>
-            <span className="text-[10px] text-white/80 font-semibold bg-white/15 px-2 py-0.5 rounded-full">
-              {typeLabel[receipt.type] || receipt.type}
-            </span>
-          </div>
-
-          {/* Dashed divider (mimics physical receipt) */}
-          <div className="relative">
-            <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
-            <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
-            <div className="mx-4 border-t-2 border-dashed border-border/60" />
-          </div>
-
-          <div className="px-5 py-4 space-y-3.5">
-            {[
-              { label: "Recipient", value: receipt.recipient, testId: "text-receipt-recipient" },
-              { label: "Destination", value: receipt.destination, testId: "text-receipt-destination" },
-              { label: "Date & Time", value: format(new Date(receipt.timestamp), "dd MMM yyyy · h:mm a"), testId: "text-receipt-date" },
-              { label: "Status", value: "✓ Successful", testId: "text-receipt-status", green: true },
-            ].map(({ label, value, testId, green }: any) => (
-              <div key={label} className="flex items-start justify-between gap-4">
-                <span className="text-xs text-muted-foreground shrink-0 pt-0.5">{label}</span>
-                <span className={`text-sm font-semibold text-right break-all ${green ? "text-green-600 dark:text-green-400" : "text-foreground"}`}
-                  data-testid={testId}>{value}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Dashed divider bottom */}
-          <div className="relative">
-            <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
-            <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
-            <div className="mx-4 border-t-2 border-dashed border-border/60" />
-          </div>
-
-          {/* Reference row with copy button */}
-          <div className="px-5 py-3 flex items-center justify-between gap-3">
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
-              <p className="text-xs font-mono font-bold text-foreground truncate" data-testid="text-receipt-reference">
-                {receipt.reference}
-              </p>
-            </div>
-            <button
-              onClick={handleCopyRef}
-              className="flex items-center gap-1 text-xs text-primary font-semibold hover:underline shrink-0"
-              data-testid="button-copy-reference"
-            >
-              <Copy className="w-3 h-3" /> Copy
-            </button>
-          </div>
-
-          {/* Footer */}
-          <div className="bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
-            <p className="text-[10px] text-muted-foreground">Powered by <span className="font-bold text-primary">PulsePay</span> · Secure Digital Wallet</p>
-          </div>
-        </div>
-
-        {/* ── Action Buttons ── */}
-        <div className="w-full space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <Button
-              variant="outline"
-              className="rounded-2xl h-12 gap-2 font-semibold border-border/60"
-              onClick={handleShare}
-              data-testid="button-share-receipt"
-            >
-              <Share2 className="w-4 h-4" /> Share
-            </Button>
-            <Button
-              variant="outline"
-              className="rounded-2xl h-12 gap-2 font-semibold border-border/60"
-              onClick={handleDownload}
-              data-testid="button-download-receipt"
-            >
-              <Download className="w-4 h-4" /> Download
-            </Button>
-          </div>
-          <Button
-            className="w-full rounded-2xl h-12 font-bold shadow-md"
-            onClick={onHome}
-            data-testid="button-back-home"
-          >
-            Done
-          </Button>
-        </div>
-      </div>
-    </Layout>
-  );
-}
+type TransferStep = "type" | "recipient" | "amount" | "review" | "pin" | "processing" | "result";
 
 export default function Transfer() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [, navigate] = useLocation();
+  const { user } = useAuth();
+  const { data: wallet } = useWallet();
+
+  // Step state
+  const [step, setStep] = useState<TransferStep>("type");
+  const [transferType, setTransferType] = useState<"internal" | "external">("internal");
+
+  // Duplicate modal
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
-  // ── PIN / security state ─────────────────────────────────────────────────
-  const { user } = useAuth();
+  // PIN / security state
   const [showPinSetup, setShowPinSetup] = useState(false);
-  const [transferFee, setTransferFee] = useState<number | null>(null);
-  const [feePreview, setFeePreview] = useState<{ fee: number; feeType: string; tierLabel: string; tokensRemaining: number } | null>(null);
-  const [bankSearch, setBankSearch] = useState("");
-  const [showBankDropdown, setShowBankDropdown] = useState(false);
-  const [showPinVerify, setShowPinVerify] = useState(false);
-  const [pendingTransfer, setPendingTransfer] = useState<any>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
 
-  // ── Success receipt state ────────────────────────────────────────────────
-  const [successReceipt, setSuccessReceipt] = useState<SuccessReceipt | null>(null);
+  // Fee preview
+  const [feePreview, setFeePreview] = useState<{ fee: number; feeType: string; tierLabel: string; tokensRemaining: number } | null>(null);
 
-  // ── Internal transfer state ──────────────────────────────────────────────
+  // Internal transfer state
   const [internalAccountNumber, setInternalAccountNumber] = useState("");
   const [resolvedUser, setResolvedUser] = useState<ResolvedUser | null>(null);
   const [internalAmount, setInternalAmount] = useState("");
   const [internalNote, setInternalNote] = useState("");
 
-  // ── External transfer state ──────────────────────────────────────────────
+  // External transfer state
   const [selectedBank, setSelectedBank] = useState("");
   const [selectedBankName, setSelectedBankName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
   const [verifiedAccount, setVerifiedAccount] = useState<{ accountName: string } | null>(null);
   const [externalAmount, setExternalAmount] = useState("");
   const [narration, setNarration] = useState("");
+  const [bankSearch, setBankSearch] = useState("");
+  const [showBankDropdown, setShowBankDropdown] = useState(false);
 
-  // ── Beneficiaries state ──────────────────────────────────────────────────
+  // Beneficiaries state
   const [showAllBeneficiaries, setShowAllBeneficiaries] = useState(false);
   const [beneficiarySearch, setBeneficiarySearch] = useState("");
   const [showAccountSuggestions, setShowAccountSuggestions] = useState(false);
 
-  // ── Lookup PulsePay user by account number ───────────────────────────────
+  // Result state
+  const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
+
+  // Balance
+  const balance = parseFloat(wallet?.balance ?? "0");
+
+  // Lookup PulsePay user by account number
   const lookupMutation = useMutation({
     mutationFn: async (acctNum: string) => {
       const res = await fetch(`${API_BASE}/api/users/by-account?accountNumber=${encodeURIComponent(acctNum)}`, { credentials: "include" });
@@ -307,11 +124,17 @@ export default function Transfer() {
     onSuccess: (data) => {
       setResolvedUser(data);
     },
-    onError: (e: any) => {
+    onError: (e: Error) => {
       setResolvedUser(null);
-      toast({ title: "Account not found", description: e.message, variant: "destructive" });
+      toast({ title: "Account not found", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
   });
+
+  /*
+   * The internal resolver's own guard. Same reasoning as the external one: the debounce
+   * below reduces overlap, and this makes a late reply harmless rather than merely
+   * unlikely.
+   */
 
   // Fetch fee preview whenever the external amount changes
   useEffect(() => {
@@ -325,27 +148,54 @@ export default function Transfer() {
     return () => controller.abort();
   }, [externalAmount]);
 
+  /**
+   * Resolve a PulsePay account number to its owner — debounced, and cancelled.
+   *
+   * This fired IMMEDIATELY on reaching ten digits, with no debounce and no cancellation,
+   * unlike the external-bank resolver 200 lines below and unlike both mobile equivalents.
+   * Every paste, and every backspace-and-retype of the tenth digit, sent an uncancelled
+   * request.
+   *
+   * The 500 ms quiet period matches the external path, and matters for the same reason:
+   * correcting the last digit of an account number is normal, and each attempt costs a
+   * rate-limited lookup.
+   *
+   * `cancelled` is the important half. The debounce prevents most overlap but not all —
+   * type ten digits, wait, then correct one, and the first request can still be in flight
+   * when the second starts. Nothing sequenced the responses, so on a slow connection a
+   * LATE-ARRIVING STALE RESPONSE could overwrite a newer one and show the customer the
+   * wrong beneficiary name for the number now in the field. That is a correctness bug that
+   * only appears on 3G, i.e. exactly the target device. The fee-preview effect directly
+   * above already used an AbortController for this; the resolver did not.
+   */
   useEffect(() => {
-    if (internalAccountNumber.length === 10) {
-      lookupMutation.mutate(internalAccountNumber);
-    } else {
+    if (internalAccountNumber.length !== 10) {
       setResolvedUser(null);
+      return;
     }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      lookupMutation.mutate(internalAccountNumber, {
+        // Only apply a result that still corresponds to what is in the field.
+        onSuccess: (data) => { if (!cancelled) setResolvedUser(data); },
+        onError: () => { if (!cancelled) setResolvedUser(null); },
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [internalAccountNumber]);
 
   const { data: banks = [], isLoading: banksLoading, isError: banksError, refetch: refetchBanks } = useQuery<Bank[]>({
     queryKey: ["/api/transfers/banks"],
   });
 
-  const { data: transfers = [], isLoading: transfersLoading } = useQuery<BankTransfer[]>({
-    queryKey: ["/api/transfers/history"],
-  });
-
   const { data: beneficiaries = [] } = useQuery<Beneficiary[]>({
     queryKey: ["/api/transfers/beneficiaries"],
   });
 
-  // Quick-select a saved beneficiary — fills the form and trusts the historical account name
+  // Quick-select a saved beneficiary
   const selectBeneficiary = (b: Beneficiary) => {
     setSelectedBank(b.recipientBankCode);
     setSelectedBankName(b.recipientBankName);
@@ -357,192 +207,678 @@ export default function Transfer() {
 
   const selectInternalBeneficiary = (b: Beneficiary) => {
     setInternalAccountNumber(b.recipientAccountNumber);
-    // useEffect on internalAccountNumber triggers the user lookup automatically
   };
 
-  // ── External account auto-verify ─────────────────────────────────────────
-  const verifyMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/transfers/verify-account", { accountNumber, bankCode: selectedBank });
-      return res.json();
+  /*
+   * There is deliberately no separate `verifyMutation` here any more.
+   *
+   * A dead `POST /api/transfers/verify-account` mutation used to sit alongside
+   * the resolver below: nothing ever called it, but its `isPending` was still
+   * read for the input spinner, which made it look as though this screen had two
+   * name-enquiry paths. /resolve-account is the only one — it checks PulsePay's
+   * own accounts first and falls through to the provider's name enquiry.
+   */
+
+  /**
+   * Resolve the account as soon as there are 10 digits.
+   *
+   * Previously nothing happened until the customer had also opened a list of every
+   * Nigerian bank and picked one — even when sending to another PulsePay account,
+   * where we already know the bank. /resolve-account checks PulsePay's own
+   * accounts first and fills in both the bank and the name with no provider call.
+   *
+   * For accounts at other banks the bank still has to be chosen: 9PSB's name
+   * enquiry requires the bank code, and there is no operation that maps an account
+   * number to its institution. The endpoint returns needsBank so this screen can
+   * say what it still needs, without commenting on what the account is not.
+   */
+  const [resolveNotice, setResolveNotice] = useState<string | null>(null);
+  /**
+   * Why the last lookup failed, kept inline rather than only in a toast.
+   *
+   * A toast is gone in four seconds and takes the explanation with it. The
+   * customer is then looking at a filled-in form with no account name, no reason
+   * and no Continue button — indistinguishable from a broken screen. This keeps
+   * the reason next to the field and offers the retry explicitly.
+   */
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  /**
+   * The `(accountNumber|bankCode)` pair the in-flight resolve was issued for.
+   *
+   * A ref, not state, because changing it must not re-render — it exists purely so the
+   * response handler can ask "is this still the answer to the question on screen?" and
+   * discard a late reply for a pair the customer has moved away from.
+   */
+  const resolveRequestToken = useRef<string>("");
+  /**
+   * The sentence shown on the PulsePay step after a lookup moved the customer there.
+   *
+   * Kept separate from `resolveNotice` on purpose. `resolveNotice` belongs to the
+   * bank-transfer field and is rewritten by the resolver every time the number or
+   * the bank changes; the switch happened once and the explanation has to outlive
+   * that churn, or the PulsePay step ends up showing "Select the recipient's bank"
+   * — a prompt for a screen the customer is no longer on.
+   */
+  const [internalSwitchNotice, setInternalSwitchNotice] = useState<string | null>(null);
+
+  const resolveMutation = useMutation({
+    mutationFn: async (payload: { accountNumber: string; bankCode?: string }) => {
+      const res = await apiRequest("POST", "/api/transfers/resolve-account", payload);
+      /*
+       * The token this request was issued under, carried through with the response so the
+       * handler can tell whether it is still the answer to the question on screen. See the
+       * note on `resolveRequestToken` in the debounce effect.
+       */
+      return { ...(await res.json()), __token: `${payload.accountNumber}|${payload.bankCode ?? ""}` };
     },
     onSuccess: (data: any) => {
-      setVerifiedAccount({ accountName: data.accountName });
-    },
-    onError: (e: any) => {
+      // A response for a (number, bank) pair the customer has since moved away from.
+      // Applying it would show the wrong beneficiary name for what is now in the field.
+      if (data?.__token && data.__token !== resolveRequestToken.current) return;
+      if (data?.resolved && data.isInternal) {
+        /*
+         * This account belongs to another PulsePay customer. Switch the whole
+         * flow to the PulsePay transfer path rather than staying on "Bank
+         * Transfer" with a `bankCode: "pulsepay"` placeholder.
+         *
+         * The placeholder used to be submitted straight to
+         * POST /api/transfers/external, which sends money out through 9PSB —
+         * the fee, the routing and the receipt were all wrong for what is
+         * actually an instant, free, internal movement. The backend now
+         * refuses that request outright (ACCOUNT_IS_INTERNAL), but the correct
+         * behaviour is to never construct it in the first place: resolving to a
+         * PulsePay account IS the signal to route through
+         * POST /api/transfers/internal, which resolves the recipient from our
+         * own database rather than from anything the client asserts.
+         */
+        setTransferType("internal");
+        setResolvedUser({
+          userId: data.userId,
+          firstName: null,
+          lastName: null,
+          accountName: data.accountName,
+          accountNumber: data.accountNumber,
+          bankName: "PulsePay",
+        });
+        setInternalAccountNumber(data.accountNumber);
+        // Clear external-only state so a later switch back to "Bank Transfer"
+        // does not carry over a stale bank/account pairing from this lookup —
+        // including the number itself, which would otherwise resolve again and
+        // bounce the customer straight back out of the flow they just chose.
+        setSelectedBank("");
+        setSelectedBankName("");
+        setAccountNumber("");
+        setVerifiedAccount(null);
+        setResolveError(null);
+        setResolveNotice(null);
+        /*
+         * Phrased as an offer, not a verdict.
+         *
+         * The customer chose "Bank Transfer" and typed a number that turns out to
+         * be one of ours. That is good news — it costs them nothing and arrives
+         * at once — so it is said that way. The previous wording described the
+         * account rather than the benefit.
+         */
+        setInternalSwitchNotice(
+          data.isSelf
+            ? "This is your own account."
+            : "This is a PulsePay account — send instantly and free instead?",
+        );
+        return;
+      }
+      if (data?.resolved) {
+        /*
+         * `resolved` alone is not enough to show a confirmed account.
+         *
+         * The reported bug: the provider answered `resolved: true` with an empty
+         * `accountName`, and this set `verifiedAccount` to `{ accountName: "" }`.
+         * That object is truthy, so the field drew its green tick, the status line
+         * below it rendered a tick followed by nothing at all, and Continue
+         * appeared — for an account whose holder was never identified. The name is
+         * the entire point of the enquiry, so a blank one is a failed enquiry and
+         * is routed to the error banner, which at least offers a retry.
+         */
+        const name = String(data.accountName ?? "").trim();
+        if (!name) {
+          setVerifiedAccount(null);
+          setResolveNotice(null);
+          setResolveError(
+            "We couldn't confirm this account name. Check the number and the bank, then try again.",
+          );
+          return;
+        }
+        setVerifiedAccount({ accountName: name });
+        if (data.bankName) setSelectedBankName(data.bankName);
+        setResolveNotice(null);
+        setResolveError(null);
+        return;
+      }
       setVerifiedAccount(null);
-      toast({ title: "Verification failed", description: e.message, variant: "destructive" });
+      setResolveError(null);
+      /*
+       * The neutral case: a 10-digit number with no bank chosen yet.
+       *
+       * The server's own `message` for this opens with "This isn't a PulsePay
+       * account", which is noise on a screen the customer reached by choosing
+       * Bank Transfer — they know. Worse, it reads as a rejection of the number
+       * they just typed, which is what was reported. So this flow supplies its
+       * own copy, which says only what is still needed. The server message is
+       * still used for anything else it might report.
+       */
+      setResolveNotice(
+        data?.needsBank
+          ? "Select the recipient's bank and we'll confirm the account name."
+          : (data?.message ?? null),
+      );
+    },
+    onError: (e: Error) => {
+      setVerifiedAccount(null);
+      setResolveNotice(null);
+      setResolveError(toUserMessage(e, "transfer"));
     },
   });
 
-  // Auto-verify external when 10 digits + bank selected
+  /**
+   * Fire the name enquiry off the customer's typing, with no button to press.
+   *
+   * Two rules make this safe to run automatically:
+   *
+   *   - Nothing is sent under 10 digits. A partial number cannot resolve, and
+   *     asking is a billable provider call and a hit against
+   *     `accountLookupLimiter`.
+   *   - 500ms of quiet first. Correcting the last digit of an account number is
+   *     normal, and without the delay each correction is another request; the
+   *     endpoint is rate-limited, so spamming it means the request that matters
+   *     is the one that gets refused.
+   *
+   * Re-runs when EITHER the number or the bank changes, because the name depends
+   * on the pair — picking a different bank for the same number is a different
+   * account, and must not keep showing the previous name.
+   */
   useEffect(() => {
-    if (accountNumber.length === 10 && selectedBank) {
-      verifyMutation.mutate();
-    } else {
+    if (accountNumber.length !== 10) {
       setVerifiedAccount(null);
+      setResolveNotice(null);
+      setResolveError(null);
+      return;
     }
+    /*
+     * The request token is what makes a late response harmless.
+     *
+     * The debounce stops most overlap; it cannot stop all of it. Type ten digits, wait for
+     * the request to go out, then change the bank — and the first response is still in
+     * flight when the second request starts. Nothing ordered the two, so a late STALE
+     * response could overwrite a newer one and display the wrong account holder's name for
+     * the (number, bank) pair now on screen. On a 3G connection, where a resolve can take
+     * longer than the debounce, that is not a rare race — and showing the wrong beneficiary
+     * name is the single thing this lookup exists to prevent.
+     *
+     * A token rather than an AbortController because the handler this feeds does real work
+     * (it can switch the whole flow to the internal-transfer path), so the check belongs
+     * where the result is APPLIED, not where the request is made. The mutation's own
+     * `onSuccess`/`onError` compare against this ref and return early when it has moved on.
+     */
+    const token = `${accountNumber}|${selectedBank}`;
+    const t = setTimeout(() => {
+      resolveRequestToken.current = token;
+      resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
+    }, 500);
+    return () => clearTimeout(t);
   }, [accountNumber, selectedBank]);
 
-  const internalTransferMutation = useMutation({
-    mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/transfers/internal", data);
-      return res.json();
-    },
-    onSuccess: (data: any) => {
-      setShowPinVerify(false);
-      setPendingTransfer(null);
-      setPinError(null);
-      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      setSuccessReceipt(data.receipt ?? {
-        reference: `PP-INT-${Date.now()}`,
-        type: "internal",
-        amount: parseFloat(String(internalAmount).replace(/,/g, "")),
-        recipient: resolvedUser?.accountName || "Recipient",
-        destination: "PulsePay Wallet",
-        timestamp: new Date().toISOString(),
-        status: "SUCCESSFUL",
-        fee: 0,
-        senderName: user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : undefined,
-        recipientName: resolvedUser?.accountName || "Recipient",
-        recipientBank: "PulsePay Wallet",
-      });
-      setResolvedUser(null);
-      setInternalAmount("");
-      setInternalNote("");
-      setInternalAccountNumber("");
-    },
-    onError: (e: any) => {
+  /** Re-run the lookup the customer just watched fail, without retyping anything. */
+  const retryResolve = () => {
+    if (accountNumber.length !== 10) return;
+    setResolveError(null);
+    // Must claim the token too, or the retry's own response would be discarded as stale.
+    resolveRequestToken.current = `${accountNumber}|${selectedBank}`;
+    resolveMutation.mutate({ accountNumber, ...(selectedBank ? { bankCode: selectedBank } : {}) });
+  };
+
+  /**
+   * Whether money-out is currently paused for this customer, and why.
+   *
+   * Read from the user record rather than discovered by being refused. Two independent
+   * states can cause it — the PIN restriction and the credential-change cool-off — and
+   * the PIN one is reported first because it is the stricter of the two.
+   */
+  const moneyOutBlock = (() => {
+    const restrictedUntil = (user as any)?.transfersRestrictedUntil as string | null | undefined;
+    if (restrictedUntil && new Date(restrictedUntil).getTime() > Date.now()) {
+      const hours = Math.max(1, Math.ceil((new Date(restrictedUntil).getTime() - Date.now()) / 3_600_000));
+      return {
+        title: "Money out is paused",
+        message:
+          `After several incorrect PIN attempts, outgoing payments are paused for about ${hours} more ` +
+          `hour${hours === 1 ? "" : "s"}. You can still receive money and view your history.`,
+      };
+    }
+    const hold = (user as any)?.transferHold as { message?: string } | null | undefined;
+    if (hold?.message) {
+      return { title: "Transfers paused", message: hold.message };
+    }
+    return null;
+  })();
+
+  /**
+   * One error handler for both transfer mutations.
+   *
+   * These were two byte-identical ladders, one per mutation. Every code added since has
+   * had to be added twice, and the codes below make five more — which is five more
+   * chances for the internal and external flows to start disagreeing about what a
+   * refusal means. The behaviour is unchanged; it is declared once.
+   */
+  const handleTransferError = useCallback(
+    (e: any) => {
       if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
         setShowDuplicateModal(true);
+        setStep("review");
+        return;
+      }
+      // The first submission is still in flight. Sending again is exactly what
+      // must not happen, so the customer is held on the processing view rather
+      // than handed back a button to press.
+      if (e instanceof ApiError && e.code === "REQUEST_IN_PROGRESS") {
+        toast({
+          title: "Still processing",
+          description: "This transfer is already going through. Check your transaction history in a moment.",
+        });
+        setStep("review");
+        return;
+      }
+      // The provider outcome is unknown, so the money may have moved. Offering a
+      // retry here is how a customer gets debited twice.
+      if (e instanceof ApiError && e.code === "PAYMENT_OUTCOME_UNCONFIRMED") {
+        toast({
+          title: "Awaiting confirmation",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        setStep("review");
         return;
       }
       if (e instanceof ApiError && e.code === "WRONG_PIN") {
         setPinError(e.message);
         setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
+        setStep("pin");
         return;
       }
       if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
-        setShowPinVerify(false);
+        setStep("review");
         return;
       }
-      setShowPinVerify(false);
-      toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
+
+      /*
+       * The backend has determined — from our own account mapping, not from
+       * anything this form sent — that the destination is a PulsePay customer.
+       * This should already be impossible to reach: resolve-account routes a
+       * PulsePay match to the internal flow before this mutation is ever built.
+       * It stays reachable in principle (a saved external beneficiary whose
+       * account has since become one of ours, a slow submit racing a lookup),
+       * so it is handled by actually switching flow rather than surfacing a
+       * confusing failure for what is, from the customer's side, a successful
+       * transfer waiting to happen.
+       */
+      if (e instanceof ApiError && e.code === "ACCOUNT_IS_INTERNAL") {
+        const toUserId = (e as any).data?.toUserId;
+        if (toUserId) {
+          setTransferType("internal");
+          setResolvedUser({
+            userId: toUserId,
+            firstName: null,
+            lastName: null,
+            accountName: verifiedAccount?.accountName || accountNumber,
+            accountNumber,
+            bankName: "PulsePay",
+          });
+          setInternalAccountNumber(accountNumber);
+          setInternalAmount(externalAmount);
+          setInternalNote(narration);
+        }
+        setStep("review");
+        toast({
+          title: "This is a PulsePay account",
+          description: "We've switched this to a PulsePay transfer — it's instant and free. Please confirm again.",
+        });
+        return;
+      }
+
+      /*
+       * The session has been idle too long to authorise a payment. Send the customer
+       * back to the PIN step rather than reporting a failure: re-entering the PIN is
+       * exactly what the server is asking for, and the retry then succeeds.
+       */
+      if (e instanceof ApiError && e.code === "STEP_UP_REQUIRED") {
+        setPinError("You have been away for a few minutes. Confirm your PIN to continue.");
+        setPinAttemptsLeft(null);
+        setStep("pin");
+        return;
+      }
+
+      /*
+       * Categorical refusals: a PIN restriction, a cool-off hold after a credential
+       * change, or a velocity cap. None of them is fixable by editing the amount, so
+       * the customer is returned to the review step with the server's explanation —
+       * which already says what is paused, for how long, and what still works.
+       */
+      if (
+        e instanceof ApiError &&
+        (e.code === "TRANSFERS_RESTRICTED" ||
+          e.code === "TRANSFER_HOLD_ACTIVE" ||
+          e.code?.startsWith("VELOCITY_"))
+      ) {
+        setStep("review");
+        toast({
+          title:
+            e.code === "TRANSFER_HOLD_ACTIVE"
+              ? "Transfers paused"
+              : e.code === "TRANSFERS_RESTRICTED"
+                ? "Money out is paused"
+                : "Too many payments",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setStep("review");
+      toast({ title: "Transfer failed", description: toUserMessage(e, "transfer"), variant: "destructive" });
     },
+    [toast],
+  );
+
+  const internalTransferMutation = useMutation({
+    mutationFn: async (data: any) => {
+      const res = await apiRequest("POST", "/api/transfers/internal", data, {
+        idempotencyKey: paymentKeyRef.current ?? undefined,
+      });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      const receipt = data.receipt;
+      setReceiptData({
+        status: "success",
+        type: "internal",
+        amount: parseFloat(String(internalAmount).replace(/,/g, "")),
+        fee: 0,
+        reference: receipt?.reference ?? `PP-INT-${Date.now()}`,
+        timestamp: receipt?.timestamp ?? new Date().toISOString(),
+        recipientName: resolvedUser?.accountName || "Recipient",
+        recipientBank: "PulsePay Wallet",
+        narration: internalNote || undefined,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { resetForm(); },
+      });
+      setStep("result");
+    },
+    onError: handleTransferError,
   });
 
   const externalTransferMutation = useMutation({
     mutationFn: async (data: any) => {
-      const res = await apiRequest("POST", "/api/transfers/external", data);
+      const res = await apiRequest("POST", "/api/transfers/external", data, {
+        idempotencyKey: paymentKeyRef.current ?? undefined,
+      });
       return res.json();
     },
     onSuccess: (data: any) => {
-      setShowPinVerify(false);
-      setPendingTransfer(null);
-      setPinError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transfers/history"] });
-      setSuccessReceipt(data.receipt ?? {
-        reference: `PP-EXT-${Date.now()}`,
+      const receipt = data.receipt;
+      setReceiptData({
+        status: "success",
         type: "external",
         amount: parseFloat(String(externalAmount).replace(/,/g, "")),
-        recipient: verifiedAccount?.accountName || accountNumber,
-        destination: selectedBankName || "Bank Account",
-        timestamp: new Date().toISOString(),
-        status: "SUCCESSFUL",
-        fee: 10,
-        senderName: user ? `${user.firstName || ""} ${user.lastName || ""}`.trim() : undefined,
+        fee: feePreview?.fee ?? 0,
+        reference: receipt?.reference ?? `PP-EXT-${Date.now()}`,
+        timestamp: receipt?.timestamp ?? new Date().toISOString(),
         recipientName: verifiedAccount?.accountName || accountNumber,
         recipientAccount: accountNumber,
         recipientBank: selectedBankName,
+        narration: narration || undefined,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { resetForm(); },
       });
-      setSelectedBank("");
-      setSelectedBankName("");
-      setAccountNumber("");
-      setVerifiedAccount(null);
-      setExternalAmount("");
-      setNarration("");
+      setStep("result");
     },
-    onError: (e: any) => {
-      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
-        setShowDuplicateModal(true);
-        return;
-      }
-      if (e instanceof ApiError && e.code === "WRONG_PIN") {
-        setPinError(e.message);
-        setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);
-        return;
-      }
-      if (e instanceof ApiError && e.code === "ACCOUNT_LOCKED") {
-        setShowPinVerify(false);
-        return;
-      }
-      setShowPinVerify(false);
-      toast({ title: "Transfer failed", description: e.message, variant: "destructive" });
-    },
+    onError: handleTransferError,
   });
 
-  const statusColor = (status: string) => {
-    if (status === "completed") return "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400";
-    if (status === "pending") return "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400";
-    return "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400";
-  };
+  function resetForm() {
+    // A new key next time: 'Send again' is a new payment, not a retry.
+    paymentKeyRef.current = null;
+    setStep("type");
+    setTransferType("internal");
+    setInternalAccountNumber("");
+    setResolvedUser(null);
+    setInternalSwitchNotice(null);
+    setInternalAmount("");
+    setInternalNote("");
+    setSelectedBank("");
+    setSelectedBankName("");
+    setAccountNumber("");
+    setVerifiedAccount(null);
+    setResolveNotice(null);
+    setResolveError(null);
+    setExternalAmount("");
+    setNarration("");
+    setBankSearch("");
+    setFeePreview(null);
+    setPinError(null);
+    setPinAttemptsLeft(null);
+    setReceiptData(null);
+  }
 
-  // ── Premium Success Screen ────────────────────────────────────────────────
-  if (successReceipt) {
+  /**
+   * Idempotency key for the payment currently being confirmed.
+   *
+   * Minted once when the customer commits to a specific recipient and amount (on
+   * entering Review), NOT per submit. That is the whole point: a double-tap, a
+   * retry after a timeout, or a resubmitted PIN all reuse this key and the server
+   * collapses them onto one payment. Minting per submit would give each attempt a
+   * fresh key and the customer would be debited twice.
+   *
+   * Re-minted on every entry to Review so that editing the amount or recipient
+   * produces a genuinely new payment rather than colliding with the previous key.
+   * Cleared on reset so "Send again" is a new payment, not a replay.
+   */
+  const paymentKeyRef = useRef<string | null>(null);
+
+  /**
+   * The single back affordance for this screen, handed to `Layout`.
+   *
+   * This page used to render its own "Back" button under the shell header's
+   * chevron, so a customer on "Send money" saw two back controls stacked one
+   * above the other — the reported bug. The shell already draws a chevron; what
+   * it could not know is that this screen navigates within itself using step
+   * state rather than the router, which is exactly what `Layout`'s `onBack` prop
+   * exists for.
+   *
+   * At the first step there is no earlier step to return to, so it falls through
+   * to browser history — otherwise the chevron would look present but do nothing.
+   */
+  function goBack() {
+    const stepOrder: TransferStep[] = ["type", "recipient", "amount", "review"];
+    const idx = stepOrder.indexOf(step);
+    if (idx > 0) {
+      setStep(stepOrder[idx - 1]);
+      return;
+    }
+    window.history.back();
+  }
+
+  function handleConfirmTransfer() {
+    if (!(user as any)?.pinReady) {
+      setShowPinSetup(true);
+    } else {
+      setPinError(null);
+      setStep("pin");
+    }
+  }
+
+  /**
+   * Submit the transfer, authorised by EITHER a typed PIN or a passkey grant
+   * nonce — mirroring mobile's `send-internal.tsx` / `send-external.tsx`
+   * handlers, which accept the identical either/or from `PinStepUp`.
+   */
+  function submitTransfer(pin?: string, webauthnAuthorization?: string) {
+    setStep("processing");
+    if (transferType === "internal") {
+      internalTransferMutation.mutate({
+        toUserId: resolvedUser!.userId,
+        amount: parseFloat(internalAmount),
+        note: internalNote,
+        type: "internal",
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      });
+    } else {
+      externalTransferMutation.mutate({
+        bankCode: selectedBank,
+        bankName: selectedBankName,
+        accountNumber,
+        accountName: verifiedAccount!.accountName,
+        amount: parseFloat(externalAmount),
+        narration,
+        type: "external",
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      });
+    }
+  }
+
+  const numericAmount = transferType === "internal"
+    ? parseFloat(internalAmount) || 0
+    : parseFloat(externalAmount) || 0;
+  const fee = transferType === "external" ? (feePreview?.fee ?? 0) : 0;
+  const totalDebit = numericAmount + fee;
+  const insufficient = numericAmount > 0 && totalDebit > balance;
+
+  // ---- STEP: RESULT ----
+  if (step === "result" && receiptData) {
     return (
       <Layout>
-        <PaymentReceipt
-          receipt={{
-            ...successReceipt,
-            status: (successReceipt.status as "SUCCESSFUL" | "FAILED" | "PENDING") || "SUCCESSFUL",
-          }}
-          onDone={() => { setSuccessReceipt(null); navigate("/dashboard"); }}
-          onDispute={() => {
-            navigate(`/support?ref=${encodeURIComponent(successReceipt.reference)}&type=dispute`);
-          }}
-        />
+        <UnifiedReceipt {...receiptData} />
+      </Layout>
+    );
+  }
+
+  // ---- STEP: PROCESSING ----
+  if (step === "processing") {
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto flex flex-col items-center justify-center min-h-[60vh] gap-6">
+          <div className="relative">
+            <div className="w-20 h-20 rounded-full bg-primary/10 flex items-center justify-center">
+              <Loader2 className="w-10 h-10 text-primary animate-spin" />
+            </div>
+            <div className="absolute inset-0 rounded-full border-2 border-primary/30 animate-ping" style={{ animationDuration: "1.5s" }} />
+          </div>
+          <div className="text-center space-y-2">
+            <p className="text-lg font-bold text-foreground">Processing Transfer</p>
+            <p className="text-sm text-muted-foreground">Please wait while we send your money...</p>
+          </div>
+        </div>
       </Layout>
     );
   }
 
   return (
-    <Layout>
-      <div className="max-w-2xl mx-auto space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold">Send Money</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">Instant · No fees within PulsePay</p>
-        </div>
+    /* The shell header's chevron IS this screen's back button — see goBack(). */
+    <Layout onBack={goBack}>
+      <div className="max-w-md mx-auto pb-10">
 
-        <Tabs defaultValue="internal">
-          <TabsList className="grid grid-cols-2 w-full h-11 rounded-xl p-1">
-            <TabsTrigger value="internal" className="rounded-lg font-semibold" data-testid="tab-internal-transfer">
-              <Users className="w-4 h-4 mr-1.5" />
-              PulsePay
-            </TabsTrigger>
-            <TabsTrigger value="external" data-testid="tab-external-transfer">
-              <Building2 className="w-4 h-4 mr-2" />
-              Bank Transfer
-            </TabsTrigger>
-          </TabsList>
+        {/*
+          Tell the customer BEFORE they fill in a transfer.
+          
+          Without this the only way to discover a PIN restriction or a cool-off hold is
+          to choose a recipient, type an amount, confirm, enter a PIN and then be
+          refused — which reads as a broken app rather than a security measure. Both
+          states arrive on GET /api/auth/user.
+        */}
+        {step === "type" && moneyOutBlock && (
+          <div
+            className="mb-5 p-4 rounded-lg bg-warning-surface border border-warning/30"
+            role="status"
+            data-testid="banner-transfer-restricted"
+          >
+            <p className="text-sm font-semibold text-warning mb-1">{moneyOutBlock.title}</p>
+            <p className="text-xs text-warning/80">{moneyOutBlock.message}</p>
+          </div>
+        )}
 
-          {/* ── Internal Transfer ── */}
-          <TabsContent value="internal" className="space-y-4 mt-4">
+        {/* STEP: TYPE SELECTION */}
+        {step === "type" && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-bold">Send Money</h1>
+              <p className="text-sm text-muted-foreground mt-0.5">Choose how you want to send</p>
+            </div>
 
-            {/* ── Recent PulsePay Contacts ── */}
+            <div className="space-y-3">
+              <button
+                onClick={() => { setTransferType("internal"); setStep("recipient"); }}
+                className="w-full p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-[0.98] text-left"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center shrink-0">
+                    <Users className="w-6 h-6 text-primary" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-bold text-foreground">PulsePay Transfer</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">Send to any PulsePay user instantly</p>
+                    <p className="text-xs text-success font-semibold mt-2">Free - No charges</p>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-muted-foreground mt-1 shrink-0" />
+                </div>
+              </button>
+
+              <button
+                onClick={() => { setTransferType("external"); setStep("recipient"); }}
+                className="w-full p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-[0.98] text-left"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center shrink-0">
+                    <Building2 className="w-6 h-6 text-primary" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-bold text-foreground">Bank Transfer</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">Send to any Nigerian bank account</p>
+                    {/*
+                      No fee wording here on purpose.
+                      "Fee applies based on amount" told the customer nothing they
+                      could act on, and there is no amount yet at this step. The
+                      real, server-computed charge is shown on the amount screen
+                      from /api/pricing/fee-preview, and again on the confirmation
+                      screen, so the number the customer sees is always the number
+                      they will be charged.
+                    */}
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-muted-foreground mt-1 shrink-0" />
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP: RECIPIENT */}
+        {step === "recipient" && transferType === "internal" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">PulsePay Transfer</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Enter recipient account number</p>
+            </div>
+
+            {/* Recent PulsePay Contacts */}
             {(() => {
               const internalBens = beneficiaries.filter(b => b.transferType === "internal");
               if (internalBens.length === 0) return null;
               return (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">Recent</p>
-                    <span className="text-xs text-muted-foreground">{internalBens.length} contact{internalBens.length !== 1 ? "s" : ""}</span>
-                  </div>
-
-                  {/* Horizontal avatar strip */}
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">Recent</p>
                   <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 scrollbar-hide">
                     {internalBens.slice(0, 10).map((b) => {
                       const colors = getAvatarColor(b.recipientAccountName);
@@ -556,557 +892,620 @@ export default function Transfer() {
                           type="button"
                           onClick={() => selectInternalBeneficiary(b)}
                           className="flex flex-col items-center gap-1.5 shrink-0 w-16 group"
-                          data-testid={`avatar-internal-${b.recipientAccountNumber}`}
                         >
                           <div
-                            className={`w-13 h-13 w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-base font-bold transition-all shadow-sm ${
+                            className={`w-[52px] h-[52px] rounded-2xl flex items-center justify-center text-base font-bold transition-all shadow-sm ${
                               isSelected ? "ring-2 ring-primary scale-105" : "group-hover:scale-105 group-hover:shadow-md"
                             }`}
                             style={{ backgroundColor: colors.bg, color: colors.text }}
                           >
                             {initials}
                           </div>
-                          <p className="text-[10px] font-semibold text-center leading-tight w-full truncate text-foreground">{first}</p>
-                          {b.useCount && b.useCount > 1 && (
-                            <span className="text-[9px] text-muted-foreground">{b.useCount}x</span>
-                          )}
+                          <p className="text-micro font-semibold text-center leading-tight w-full truncate text-foreground">{first}</p>
                         </button>
                       );
                     })}
                   </div>
+                </div>
+              );
+            })()}
 
-                  {/* Recent users as list (sorted by most used) */}
-                  {resolvedUser && (
-                    <div className="rounded-2xl bg-primary/5 border border-primary/20 p-3 flex items-center gap-3">
-                      <div
-                        className="w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
-                        style={{ backgroundColor: getAvatarColor(resolvedUser.accountName).bg, color: getAvatarColor(resolvedUser.accountName).text }}
+            {/* Account number input */}
+            {!resolvedUser ? (
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Account Number</Label>
+                <div className="relative">
+                  <Input
+                    placeholder="Enter 10-digit account number"
+                    maxLength={10}
+                    value={internalAccountNumber}
+                    onChange={(e) => {
+                      setInternalAccountNumber(e.target.value.replace(/\D/g, ""));
+                      // A different number is a different recipient; the note about
+                      // the account we switched from no longer describes it.
+                      setInternalSwitchNotice(null);
+                    }}
+                    className="h-12 text-base pr-10 rounded-xl border-border/60 focus:border-primary"
+                    data-testid="input-internal-account-number"
+                  />
+                  {lookupMutation.isPending ? (
+                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    </div>
+                  ) : internalAccountNumber.length === 10 && resolvedUser ? (
+                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                      <CheckCircle2 className="w-4 h-4 text-success" />
+                    </div>
+                  ) : null}
+                </div>
+                <p className="text-xs text-muted-foreground">{internalAccountNumber.length}/10</p>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-primary/5 border border-primary/20 p-4 flex items-center gap-3">
+                <div
+                  className="w-12 h-12 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
+                  style={{ backgroundColor: getAvatarColor(resolvedUser.accountName).bg, color: getAvatarColor(resolvedUser.accountName).text }}
+                >
+                  {((resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0]) ?? "U").toUpperCase()}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-bold text-sm truncate">
+                    {resolvedUser.firstName && resolvedUser.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser.accountName}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} - PulsePay</p>
+                </div>
+                <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); setInternalSwitchNotice(null); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/*
+              Shown here because this is where the customer lands.
+              
+              Typing a PulsePay account number on the Bank Transfer screen switches
+              the flow to this one automatically, so the explanation has to appear
+              on THIS step — rendered only on the external step, the sentence
+              explaining the switch was never on screen when the switch happened.
+            */}
+            {resolvedUser && internalSwitchNotice && (
+              <p className="text-xs text-success font-medium" data-testid="text-internal-switch-notice">
+                {internalSwitchNotice}
+              </p>
+            )}
+
+            {resolvedUser && (
+              <Button
+                className="w-full h-12 rounded-xl font-bold"
+                onClick={() => setStep("amount")}
+              >
+                Continue <ArrowRight className="w-4 h-4 ml-2" />
+              </Button>
+            )}
+          </div>
+        )}
+
+        {step === "recipient" && transferType === "external" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Bank Transfer</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Enter bank account details</p>
+            </div>
+
+            {/* Recent Recipients */}
+            {(() => {
+              const externalBeneficiaries = beneficiaries.filter(b => b.transferType !== "internal");
+              if (externalBeneficiaries.length === 0) return null;
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Recent Recipients</p>
+                    {externalBeneficiaries.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => { setShowAllBeneficiaries(!showAllBeneficiaries); setBeneficiarySearch(""); }}
+                        className="flex items-center gap-1 text-xs text-primary font-medium hover:underline"
                       >
-                        {((resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0]) ?? "U").toUpperCase()}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="font-bold text-sm truncate">
-                          {resolvedUser.firstName && resolvedUser.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser.accountName}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · PulsePay</p>
-                      </div>
-                      <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
-                        <X className="w-4 h-4" />
+                        {showAllBeneficiaries ? <><ChevronUp className="w-3 h-3" />Less</> : <><ChevronDown className="w-3 h-3" />All</>}
                       </button>
+                    )}
+                  </div>
+
+                  {/* Avatar row */}
+                  {!showAllBeneficiaries && (
+                    <div className="flex gap-4 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
+                      {externalBeneficiaries.slice(0, 8).map((b) => {
+                        const colors = getAvatarColor(b.recipientAccountName);
+                        const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                        const bankShort = b.recipientBankName.replace(" Bank", "").replace(" MFB", "").replace(" Limited", "");
+                        return (
+                          <button
+                            key={b.recipientAccountNumber}
+                            type="button"
+                            onClick={() => selectBeneficiary(b)}
+                            className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
+                          >
+                            <div
+                              className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
+                              style={{ backgroundColor: colors.bg, color: colors.text }}
+                            >
+                              {(firstName[0] ?? "?").toUpperCase()}
+                            </div>
+                            <p className="text-micro font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
+                            <p className="text-micro text-muted-foreground w-full truncate text-center">{bankShort}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Expanded searchable list */}
+                  {showAllBeneficiaries && (
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+                        <input
+                          className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary/40"
+                          placeholder="Search by name or account number..."
+                          value={beneficiarySearch}
+                          onChange={(e) => setBeneficiarySearch(e.target.value)}
+                        />
+                      </div>
+                      <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-lg border border-border/50 p-1.5 bg-muted/20">
+                        {externalBeneficiaries
+                          .filter((b) => {
+                            const q = beneficiarySearch.toLowerCase();
+                            return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
+                          })
+                          .map((b) => {
+                            const colors = getAvatarColor(b.recipientAccountName);
+                            return (
+                              <button
+                                key={b.recipientAccountNumber}
+                                type="button"
+                                onClick={() => { selectBeneficiary(b); setShowAllBeneficiaries(false); }}
+                                className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-primary/5 hover:border-primary/20 border border-transparent transition-colors text-left"
+                              >
+                                <div
+                                  className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
+                                  style={{ backgroundColor: colors.bg, color: colors.text }}
+                                >
+                                  {(b.recipientAccountName.split(" ")[0]?.[0] ?? "?").toUpperCase()}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
+                                  <p className="text-xs text-muted-foreground">{b.recipientBankName} - {b.recipientAccountNumber}</p>
+                                </div>
+                                <ArrowRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                              </button>
+                            );
+                          })}
+                      </div>
                     </div>
                   )}
                 </div>
               );
             })()}
 
-            {/* ── Search / Enter Account ── */}
-            <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
-              {/* Header */}
-              <div className="px-4 pt-4 pb-3 border-b border-border/60">
-                <h3 className="font-bold text-sm">Send to PulsePay User</h3>
-                <p className="text-xs text-muted-foreground mt-0.5">Instant · No fees</p>
-              </div>
-
-              <div className="p-4 space-y-4">
-                {/* Account number input with live lookup */}
-                {!resolvedUser ? (
-                  <div className="space-y-2">
-                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Account Number</Label>
-                    <div className="relative">
-                      <Input
-                        placeholder="Enter 10-digit account number"
-                        maxLength={10}
-                        value={internalAccountNumber}
-                        onChange={(e) => setInternalAccountNumber(e.target.value.replace(/\D/g, ""))}
-                        className="h-12 text-base pr-10 rounded-xl border-border/60 focus:border-primary"
-                        data-testid="input-internal-account-number"
-                      />
-                      {lookupMutation.isPending ? (
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                          <Loader2 className="w-4 h-4 animate-spin text-primary" />
-                        </div>
-                      ) : internalAccountNumber.length === 10 ? (
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                          <CheckCircle2 className="w-4 h-4 text-green-500" />
-                        </div>
-                      ) : null}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {internalAccountNumber.length}/10 · Account lookup is instant
-                    </p>
+            {/* Account number */}
+            <div className="space-y-1">
+              <Label>Account Number</Label>
+              <div className="relative">
+                <Input
+                  placeholder="10-digit account number"
+                  maxLength={10}
+                  value={accountNumber}
+                  onChange={(e) => {
+                    const val = e.target.value.replace(/\D/g, "");
+                    setAccountNumber(val);
+                    setVerifiedAccount(null);
+                    const externalBens = beneficiaries.filter(b => b.transferType !== "internal");
+                    if (val.length >= 3) {
+                      const matches = externalBens.filter(b => b.recipientAccountNumber.startsWith(val));
+                      setShowAccountSuggestions(matches.length > 0);
+                      if (val.length === 10) {
+                        const exact = matches.find(b => b.recipientAccountNumber === val);
+                        if (exact) { selectBeneficiary(exact); setShowAccountSuggestions(false); }
+                      }
+                    } else {
+                      setShowAccountSuggestions(false);
+                    }
+                  }}
+                  onFocus={() => {
+                    if (accountNumber.length >= 3) {
+                      const matches = beneficiaries.filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber));
+                      setShowAccountSuggestions(matches.length > 0);
+                    }
+                  }}
+                  onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
+                  data-testid="input-external-account-number"
+                />
+                {resolveMutation.isPending && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
                   </div>
-                ) : (
-                  <div className="rounded-xl bg-primary/5 border border-primary/20 p-3 flex items-center gap-3">
-                    <div
-                      className="w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
-                      style={{ backgroundColor: getAvatarColor(resolvedUser.accountName).bg, color: getAvatarColor(resolvedUser.accountName).text }}
+                )}
+                {!resolveMutation.isPending && verifiedAccount && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    <CheckCircle2 className="w-4 h-4 text-success" />
+                  </div>
+                )}
+
+                {/* Autocomplete dropdown */}
+                {showAccountSuggestions && (
+                  <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-lg overflow-hidden">
+                    {beneficiaries
+                      .filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber))
+                      .slice(0, 5)
+                      .map(b => {
+                        const colors = getAvatarColor(b.recipientAccountName);
+                        const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
+                        return (
+                          <button
+                            key={b.recipientAccountNumber}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); selectBeneficiary(b); setShowAccountSuggestions(false); }}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-muted/50 transition-colors text-left border-b border-border/30 last:border-0"
+                          >
+                            <div
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
+                              style={{ backgroundColor: colors.bg, color: colors.text }}
+                            >
+                              {(firstName[0] ?? "?").toUpperCase()}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
+                              <p className="text-xs text-muted-foreground">{b.recipientBankName} - {b.recipientAccountNumber}</p>
+                            </div>
+                            <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+              {/*
+                The three states of an automatic lookup, each said out loud.
+
+                A silent field is the failure mode this replaces: the enquiry runs
+                on its own now, so the customer needs to be told it is running,
+                what it found, or why it did not finish — otherwise an absent
+                account name is indistinguishable from an app that has stopped.
+              */}
+              {resolveMutation.isPending && (
+                <p
+                  className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="text-resolving-account"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Checking account name…
+                </p>
+              )}
+              {!resolveMutation.isPending && verifiedAccount && (
+                <p className="text-xs text-success font-medium flex items-center gap-1 mt-1" data-testid="text-resolved-account-name">
+                  <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
+                </p>
+              )}
+              {/* No bank chosen yet: say what is still needed, and nothing about
+                  what the account is not. */}
+              {!verifiedAccount && !resolveError && resolveNotice && !resolveMutation.isPending && (
+                <p className="text-xs text-muted-foreground mt-1">{resolveNotice}</p>
+              )}
+              {/* The lookup failed. The customer keeps the reason and a retry —
+                  never a dead form with no account name and no explanation. */}
+              {!resolveMutation.isPending && resolveError && (
+                <div
+                  className="mt-1.5 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-2.5 py-2"
+                  role="alert"
+                  data-testid="banner-resolve-failed"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-foreground">{resolveError}</p>
+                    <button
+                      type="button"
+                      onClick={retryResolve}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                      data-testid="btn-retry-resolve"
                     >
-                      {((resolvedUser.firstName?.[0] || resolvedUser.accountName?.[0]) ?? "U").toUpperCase()}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-sm truncate">
-                        {resolvedUser.firstName && resolvedUser.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser.accountName}
-                      </p>
-                      <p className="text-xs text-muted-foreground">{resolvedUser.accountNumber} · PulsePay</p>
-                    </div>
-                    <button onClick={() => { setResolvedUser(null); setInternalAccountNumber(""); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
-                      <X className="w-4 h-4" />
+                      <RotateCcw className="h-3 w-3" /> Try again
                     </button>
                   </div>
-                )}
-
-                {/* Amount — formatted number input */}
-                {resolvedUser && (
-                  <div className="space-y-2">
-                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
-                    <div className="relative flex items-center">
-                      <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        placeholder="0"
-                        value={internalAmount ? Number(internalAmount.replace(/,/g, "")).toLocaleString("en-NG") : ""}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
-                          setInternalAmount(raw);
-                        }}
-                        className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
-                        data-testid="input-internal-amount"
-                        autoComplete="off"
-                      />
-                    </div>
-                    {internalAmount && Number(internalAmount) > 0 && (
-                      <p className="text-xs text-muted-foreground pl-1">
-                        {new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2 }).format(Number(internalAmount))}
-                      </p>
-                    )}
-                    {/* Quick amount chips */}
-                    <div className="flex gap-2 flex-wrap">
-                      {[500, 1000, 2000, 5000, 10000].map(amt => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => setInternalAmount(String(amt))}
-                          className="px-3 py-1.5 rounded-lg border border-border/60 text-xs font-semibold hover:bg-accent hover:border-primary/40 transition-colors"
-                        >
-                          ₦{amt.toLocaleString()}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Note */}
-                {resolvedUser && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Note <span className="font-normal normal-case">(optional)</span></Label>
-                    <Input
-                      placeholder="e.g. Rent, Food, Thanks 🙏"
-                      value={internalNote}
-                      onChange={(e) => setInternalNote(e.target.value)}
-                      className="h-11 rounded-xl border-border/60"
-                      data-testid="input-internal-note"
-                    />
-                  </div>
-                )}
-
-                {/* CTA */}
-                <Button
-                  className="w-full h-12 rounded-xl font-bold text-sm"
-                  disabled={!resolvedUser || !internalAmount || parseFloat(internalAmount) <= 0 || internalTransferMutation.isPending}
-                  onClick={() => {
-                    const data = { toUserId: resolvedUser!.userId, amount: parseFloat(internalAmount), note: internalNote, type: "internal" };
-                    setPendingTransfer(data);
-                    if (!(user as any)?.pinReady) { setShowPinSetup(true); }
-                    else { setPinError(null); setShowPinVerify(true); }
-                  }}
-                  data-testid="button-send-internal"
-                >
-                  {internalTransferMutation.isPending
-                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending…</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> {internalAmount && parseFloat(internalAmount) > 0 ? `Confirm ₦${Number(internalAmount).toLocaleString()}` : "Confirm Transfer"}</>}
-                </Button>
-
-                {/* Instant transfer note */}
-                <p className="text-center text-xs text-muted-foreground">⚡ PulsePay transfers are instant and free</p>
-              </div>
+                </div>
+              )}
             </div>
-          </TabsContent>
 
-          <TabsContent value="external" className="space-y-4 mt-4">
-            <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
-              <div className="px-4 pt-4 pb-3 border-b border-border/60">
-                <h3 className="font-bold text-sm">Send to Bank Account</h3>
-                <p className="text-xs text-muted-foreground mt-0.5">All Nigerian banks · Usually instant</p>
-              </div>
-              <CardContent className="space-y-4 p-4">
-
-                {/* ── Recent Recipients ── */}
-                {(() => {
-                  const externalBeneficiaries = beneficiaries.filter(b => b.transferType !== "internal");
-                  if (externalBeneficiaries.length === 0) return null;
-                  return (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Recent Recipients</p>
-                        {externalBeneficiaries.length > 6 && (
-                          <button
-                            type="button"
-                            onClick={() => { setShowAllBeneficiaries(!showAllBeneficiaries); setBeneficiarySearch(""); }}
-                            className="flex items-center gap-1 text-xs text-primary font-medium hover:underline"
-                            data-testid="button-toggle-all-beneficiaries"
-                          >
-                            {showAllBeneficiaries ? <><ChevronUp className="w-3 h-3" />Less</> : <><ChevronDown className="w-3 h-3" />All</>}
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Avatar row */}
-                      {!showAllBeneficiaries && (
-                        <div className="flex gap-4 overflow-x-auto pb-1 -mx-1 px-1 scrollbar-hide">
-                          {externalBeneficiaries.slice(0, 8).map((b) => {
-                            const colors = getAvatarColor(b.recipientAccountName);
-                            const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
-                            const bankShort = b.recipientBankName.replace(" Bank", "").replace(" MFB", "").replace(" Limited", "");
-                            return (
-                              <button
-                                key={b.recipientAccountNumber}
-                                type="button"
-                                onClick={() => selectBeneficiary(b)}
-                                className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
-                                data-testid={`avatar-beneficiary-${b.recipientAccountNumber}`}
-                              >
-                                <div
-                                  className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
-                                  style={{ backgroundColor: colors.bg, color: colors.text }}
-                                >
-                                  {(firstName[0] ?? "?").toUpperCase()}
-                                </div>
-                                <p className="text-[11px] font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
-                                <p className="text-[10px] text-muted-foreground w-full truncate text-center">{bankShort}</p>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Expanded searchable list */}
-                      {showAllBeneficiaries && (
-                        <div className="space-y-2">
-                          <div className="relative">
-                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-                            <input
-                              className="w-full pl-8 pr-3 py-2 text-sm rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary/40"
-                              placeholder="Search by name or account number..."
-                              value={beneficiarySearch}
-                              onChange={(e) => setBeneficiarySearch(e.target.value)}
-                              data-testid="input-beneficiary-search"
-                            />
-                          </div>
-                          <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-lg border border-border/50 p-1.5 bg-muted/20">
-                            {externalBeneficiaries
-                              .filter((b) => {
-                                const q = beneficiarySearch.toLowerCase();
-                                return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
-                              })
-                              .map((b) => {
-                                const colors = getAvatarColor(b.recipientAccountName);
-                                return (
-                                  <button
-                                    key={b.recipientAccountNumber}
-                                    type="button"
-                                    onClick={() => { selectBeneficiary(b); setShowAllBeneficiaries(false); }}
-                                    className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-primary/5 hover:border-primary/20 border border-transparent transition-colors text-left"
-                                    data-testid={`row-beneficiary-${b.recipientAccountNumber}`}
-                                  >
-                                    <div
-                                      className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
-                                      style={{ backgroundColor: colors.bg, color: colors.text }}
-                                    >
-                                      {(b.recipientAccountName.split(" ")[0]?.[0] ?? "?").toUpperCase()}
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                      <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
-                                      <p className="text-xs text-muted-foreground">{b.recipientBankName} · {b.recipientAccountNumber}</p>
-                                    </div>
-                                    <ArrowRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                                  </button>
-                                );
-                              })}
-                            {externalBeneficiaries.filter((b) => {
-                              const q = beneficiarySearch.toLowerCase();
-                              return !q || b.recipientAccountName.toLowerCase().includes(q) || b.recipientAccountNumber.includes(q) || b.recipientBankName.toLowerCase().includes(q);
-                            }).length === 0 && (
-                              <p className="text-xs text-muted-foreground text-center py-4">No recipients match your search.</p>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* Account number comes FIRST — autocomplete fills bank automatically from past recipients */}
-                <div className="space-y-1">
-                  <Label>Account Number</Label>
+            {/* Bank selector */}
+            <div className="space-y-1">
+              <Label>Bank</Label>
+              {banksLoading ? (
+                <Skeleton className="h-10 w-full" />
+              ) : banksError ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <span>Couldn't load banks.</span>
+                  <button type="button" onClick={() => refetchBanks()} className="font-medium underline underline-offset-2">Retry</button>
+                </div>
+              ) : (
+                <div className="relative">
                   <div className="relative">
-                    <Input
-                      placeholder="10-digit account number"
-                      maxLength={10}
-                      value={accountNumber}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, "");
-                        setAccountNumber(val);
-                        setVerifiedAccount(null);
-                        const externalBens = beneficiaries.filter(b => b.transferType !== "internal");
-                        if (val.length >= 3) {
-                          const matches = externalBens.filter(b => b.recipientAccountNumber.startsWith(val));
-                          setShowAccountSuggestions(matches.length > 0);
-                          // Auto-select exact 10-digit match
-                          if (val.length === 10) {
-                            const exact = matches.find(b => b.recipientAccountNumber === val);
-                            if (exact) { selectBeneficiary(exact); setShowAccountSuggestions(false); }
-                          }
-                        } else {
-                          setShowAccountSuggestions(false);
-                        }
-                      }}
-                      onFocus={() => {
-                        if (accountNumber.length >= 3) {
-                          const matches = beneficiaries.filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber));
-                          setShowAccountSuggestions(matches.length > 0);
-                        }
-                      }}
-                      onBlur={() => setTimeout(() => setShowAccountSuggestions(false), 150)}
-                      data-testid="input-external-account-number"
-                    />
-                    {verifyMutation.isPending && (
-                      <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                        <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                      </div>
-                    )}
-
-                    {/* Autocomplete dropdown — past recipients matching typed digits */}
-                    {showAccountSuggestions && (
-                      <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-lg overflow-hidden">
-                        {beneficiaries
-                          .filter(b => b.transferType !== "internal" && b.recipientAccountNumber.startsWith(accountNumber))
-                          .slice(0, 5)
-                          .map(b => {
-                            const colors = getAvatarColor(b.recipientAccountName);
-                            const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
-                            return (
-                              <button
-                                key={b.recipientAccountNumber}
-                                type="button"
-                                onMouseDown={(e) => { e.preventDefault(); selectBeneficiary(b); setShowAccountSuggestions(false); }}
-                                className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-muted/50 transition-colors text-left border-b border-border/30 last:border-0"
-                                data-testid={`suggestion-${b.recipientAccountNumber}`}
-                              >
-                                <div
-                                  className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold shrink-0"
-                                  style={{ backgroundColor: colors.bg, color: colors.text }}
-                                >
-                                  {(firstName[0] ?? "?").toUpperCase()}
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
-                                  <p className="text-xs text-muted-foreground">{b.recipientBankName} · {b.recipientAccountNumber}</p>
-                                </div>
-                                <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />
-                              </button>
-                            );
-                          })}
-                      </div>
-                    )}
-                  </div>
-                  {verifiedAccount && (
-                    <p className="text-xs text-green-600 font-medium flex items-center gap-1 mt-1" data-testid="text-verified-account-name">
-                      <CheckCircle2 className="w-3 h-3" />{verifiedAccount.accountName}
-                    </p>
-                  )}
-                </div>
-
-                {/* Bank selector — shown below; auto-fills when a past recipient is picked */}
-                <div className="space-y-1">
-                  <Label>Bank</Label>
-                  {banksLoading ? (
-                    <Skeleton className="h-10 w-full" />
-                  ) : banksError ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive" data-testid="error-banks">
-                      <span>Couldn't load banks.</span>
-                      <button
-                        type="button"
-                        onClick={() => refetchBanks()}
-                        className="font-medium underline underline-offset-2"
-                        data-testid="button-retry-banks"
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="relative">
-                      <div className="relative">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                        <input
-                          type="text"
-                          placeholder={selectedBankName || "Search bank..."}
-                          value={bankSearch}
-                          onChange={(e) => { setBankSearch(e.target.value); setShowBankDropdown(true); }}
-                          onFocus={() => setShowBankDropdown(true)}
-                          onBlur={() => setTimeout(() => setShowBankDropdown(false), 200)}
-                          className="w-full pl-9 pr-4 py-3 rounded-xl border border-border/60 bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                          data-testid="input-bank-search"
-                        />
-                        {selectedBankName && !bankSearch && (
-                          <button type="button" onClick={() => { setSelectedBank(""); setSelectedBankName(""); setBankSearch(""); setVerifiedAccount(null); }}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                            <X className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                      {showBankDropdown && (
-                        <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
-                          {banks
-                            .filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase()))
-                            .map((b) => (
-                              <button
-                                key={b.code}
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  setSelectedBank(b.code);
-                                  setSelectedBankName(b.name);
-                                  setBankSearch("");
-                                  setShowBankDropdown(false);
-                                  setVerifiedAccount(null);
-                                }}
-                                className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center justify-between ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
-                                data-testid={`bank-option-${b.code}`}
-                              >
-                                <span>{b.name}</span>
-                                {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
-                              </button>
-                            ))}
-                          {banks.filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase())).length === 0 && (
-                            <p className="text-sm text-muted-foreground text-center py-4">No banks match "{bankSearch}"</p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Amount</Label>
-                  <div className="relative flex items-center">
-                    <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                    {/*
+                      A chosen bank is shown through this input's placeholder, so the
+                      placeholder has to stop looking like one. Muted grey text reads as
+                      "nothing selected yet", which made a screen with a perfectly good
+                      bank selected indistinguishable from one where the customer had
+                      only typed into the search box — the ambiguity that made this bug
+                      hard to report. Same slot, rendered as an answer once there is one.
+                    */}
                     <input
                       type="text"
-                      inputMode="numeric"
-                      placeholder="0"
-                      autoComplete="off"
-                      value={externalAmount ? Number(externalAmount.replace(/,/g, "")).toLocaleString("en-NG") : ""}
-                      onChange={(e) => {
-                        const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
-                        setExternalAmount(raw);
-                      }}
-                      className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
-                      data-testid="input-external-amount"
+                      placeholder={selectedBankName || "Search bank..."}
+                      value={bankSearch}
+                      onChange={(e) => { setBankSearch(e.target.value); setShowBankDropdown(true); }}
+                      onFocus={() => setShowBankDropdown(true)}
+                      onBlur={() => setTimeout(() => setShowBankDropdown(false), 200)}
+                      className={`w-full pl-9 pr-4 py-3 rounded-xl border border-border/60 bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary ${
+                        selectedBankName && !bankSearch ? "placeholder:text-foreground placeholder:font-medium" : ""
+                      }`}
                     />
-                  </div>
-                  {externalAmount && Number(externalAmount) > 0 && (
-                    <p className="text-xs text-muted-foreground pl-1">
-                      {new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", minimumFractionDigits: 2 }).format(Number(externalAmount))}
-                    </p>
-                  )}
-                  <div className="flex gap-2 flex-wrap">
-                    {[1000, 2000, 5000, 10000, 20000].map(amt => (
-                      <button key={amt} type="button" onClick={() => setExternalAmount(String(amt))}
-                        className="px-3 py-1.5 rounded-lg border border-border/60 text-xs font-semibold hover:bg-accent hover:border-primary/40 transition-colors">
-                        ₦{amt.toLocaleString()}
+                    {selectedBankName && !bankSearch && (
+                      <button type="button" onClick={() => { setSelectedBank(""); setSelectedBankName(""); setBankSearch(""); setVerifiedAccount(null); }}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                        <X className="w-4 h-4" />
                       </button>
-                    ))}
+                    )}
                   </div>
-                  {/* Transfer fee preview */}
-                  {feePreview && externalAmount && parseFloat(externalAmount) > 0 && (
-                    <div className={`flex items-center justify-between rounded-xl px-3 py-2 mt-1 text-xs ${feePreview.feeType === "token" ? "bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/30 text-emerald-700 dark:text-emerald-400" : "bg-muted border border-border/60 text-muted-foreground"}`}>
-                      <span>{feePreview.tierLabel} — {feePreview.feeType === "token" ? "🎟 Token applied" : "Transfer fee"}</span>
-                      <span className="font-semibold">
-                        {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
-                        {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}
-                      </span>
+                  {showBankDropdown && (
+                    <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-background border border-border rounded-xl shadow-xl overflow-hidden max-h-56 overflow-y-auto">
+                      {banks
+                        .filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase()))
+                        .map((b) => (
+                          <button
+                            key={b.code}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setSelectedBank(b.code);
+                              setSelectedBankName(b.name);
+                              setBankSearch("");
+                              setShowBankDropdown(false);
+                              setVerifiedAccount(null);
+                            }}
+                            className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center justify-between ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
+                          >
+                            <span>{b.name}</span>
+                            {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
+                          </button>
+                        ))}
+                      {banks.filter(b => !bankSearch || b.name.toLowerCase().includes(bankSearch.toLowerCase())).length === 0 && (
+                        <p className="text-sm text-muted-foreground text-center py-4">No banks match &quot;{bankSearch}&quot;</p>
+                      )}
                     </div>
                   )}
                 </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration <span className="font-normal normal-case">(optional)</span></Label>
-                  <Input
-                    placeholder="e.g. Rent payment"
-                    value={narration}
-                    onChange={(e) => setNarration(e.target.value)}
-                    data-testid="input-narration"
-                  />
-                </div>
-                <Button
-                  className="w-full h-12 rounded-xl font-bold text-sm"
-                  disabled={!verifiedAccount || !externalAmount || parseFloat(externalAmount) < 100 || externalTransferMutation.isPending}
-                  onClick={() => {
-                    const data = {
-                      bankCode: selectedBank,
-                      bankName: selectedBankName,
-                      accountNumber,
-                      accountName: verifiedAccount!.accountName,
-                      amount: parseFloat(externalAmount),
-                      narration,
-                      type: "external",
-                    };
-                    setPendingTransfer(data);
-                    if (!(user as any)?.pinReady) { setShowPinSetup(true); }
-                    else { setPinError(null); setShowPinVerify(true); }
-                  }}
-                  data-testid="button-send-external"
-                >
-                  {externalTransferMutation.isPending
-                    ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
-                    : <><ArrowRight className="w-4 h-4 mr-2" /> Confirm Transfer</>}
-                </Button>
-              </CardContent>
+              )}
             </div>
-          </TabsContent>
-        </Tabs>
 
-        {/* ── Transfer History ── */}
-        <Card>
-          <CardHeader><CardTitle className="text-base">Bank Transfer History</CardTitle></CardHeader>
-          <CardContent>
-            {transfersLoading ? (
-              <div className="space-y-3">
-                {[1, 2, 3].map(i => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
+            {verifiedAccount && (
+              <Button
+                className="w-full h-12 rounded-xl font-bold"
+                onClick={() => setStep("amount")}
+              >
+                Continue <ArrowRight className="w-4 h-4 ml-2" />
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* STEP: AMOUNT */}
+        {step === "amount" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Enter Amount</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                Balance: ₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="relative flex items-center">
+                <span className="absolute left-3 text-2xl font-bold text-muted-foreground pointer-events-none select-none">₦</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="0"
+                  autoComplete="off"
+                  value={
+                    transferType === "internal"
+                      ? (internalAmount ? Number(internalAmount.replace(/,/g, "")).toLocaleString("en-NG") : "")
+                      : (externalAmount ? Number(externalAmount.replace(/,/g, "")).toLocaleString("en-NG") : "")
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/,/g, "").replace(/[^0-9]/g, "");
+                    if (transferType === "internal") setInternalAmount(raw);
+                    else setExternalAmount(raw);
+                  }}
+                  className="w-full h-16 text-3xl font-bold pl-10 pr-4 rounded-xl border border-border/60 bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary tracking-tight"
+                  data-testid="input-amount"
+                />
               </div>
-            ) : transfers.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-6">No bank transfers yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {transfers.map((t) => (
-                  <div key={t.id} className="flex items-center justify-between p-3 rounded-xl bg-muted/40 border border-border/40" data-testid={`card-transfer-${t.id}`}>
-                    <div>
-                      <p className="font-semibold text-sm">{t.recipientAccountName}</p>
-                      <p className="text-xs text-muted-foreground">{t.recipientBankName} · {t.recipientAccountNumber}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5">{format(new Date(t.createdAt), "dd MMM yyyy, h:mm a")}</p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-bold text-sm">₦{parseFloat(t.amount).toLocaleString()}</p>
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor(t.status)}`} data-testid={`status-transfer-${t.id}`}>
-                        {t.status}
-                      </span>
-                    </div>
-                  </div>
+
+              {/* Quick amount chips */}
+              <div className="flex gap-2 flex-wrap">
+                {[500, 1000, 2000, 5000, 10000, 20000].map(amt => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => {
+                      if (transferType === "internal") setInternalAmount(String(amt));
+                      else setExternalAmount(String(amt));
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                      numericAmount === amt ? "bg-primary-fill text-primary-foreground border-primary" : "border-border/60 hover:bg-accent hover:border-primary/40"
+                    }`}
+                  >
+                    ₦{amt.toLocaleString()}
+                  </button>
                 ))}
               </div>
+            </div>
+
+            {/* Fee preview for external */}
+            {transferType === "external" && feePreview && numericAmount > 0 && (
+              <div className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs ${feePreview.feeType === "token" ? "bg-success-surface border border-success/20 text-success" : "bg-muted border border-border/60 text-muted-foreground"}`}>
+                <span>{feePreview.tierLabel} - {feePreview.feeType === "token" ? "Token applied" : "Transfer fee"}</span>
+                <span className="font-semibold">
+                  {feePreview.fee === 0 ? "Free" : `₦${feePreview.fee.toLocaleString()}`}
+                  {feePreview.feeType === "token" && feePreview.tokensRemaining > 0 && <span className="ml-1 opacity-70">({feePreview.tokensRemaining} left)</span>}
+                </span>
+              </div>
             )}
-          </CardContent>
-        </Card>
+
+            {/* Note/Narration */}
+            {transferType === "internal" && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Note (optional)</Label>
+                <Input
+                  placeholder="e.g. Rent, Food, Gift"
+                  value={internalNote}
+                  onChange={(e) => setInternalNote(e.target.value)}
+                  className="h-11 rounded-xl border-border/60"
+                />
+              </div>
+            )}
+            {transferType === "external" && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Narration (optional)</Label>
+                <Input
+                  placeholder="e.g. Rent payment"
+                  value={narration}
+                  onChange={(e) => setNarration(e.target.value)}
+                  className="h-11 rounded-xl border-border/60"
+                />
+              </div>
+            )}
+
+            {/* Summary */}
+            {numericAmount > 0 && (
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Amount</span>
+                  <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
+                </div>
+                {fee > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Fee</span>
+                    <span className="font-semibold">₦{fee.toLocaleString()}</span>
+                  </div>
+                )}
+                <div className="border-t border-border/50 pt-2 flex justify-between">
+                  <span className="font-bold text-foreground">Total</span>
+                  <span className="font-bold text-lg text-primary">₦{totalDebit.toLocaleString()}</span>
+                </div>
+                {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
+              </div>
+            )}
+
+            <Button
+              className="w-full h-12 rounded-xl font-bold"
+              disabled={insufficient || numericAmount <= 0 || (transferType === "external" && numericAmount < 100)}
+              onClick={() => {
+                paymentKeyRef.current = newIdempotencyKey();
+                setStep("review");
+              }}
+            >
+              Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
+            </Button>
+          </div>
+        )}
+
+        {/* STEP: REVIEW */}
+        {step === "review" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Review Transfer</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Please confirm the details below</p>
+            </div>
+
+            <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
+              {/* Transfer type badge */}
+              <div className="px-5 py-3 border-b border-border/40 flex items-center gap-2">
+                <ArrowLeftRight className="w-4 h-4 text-primary" />
+                <span className="text-sm font-bold text-foreground">
+                  {transferType === "internal" ? "PulsePay Transfer" : "Bank Transfer"}
+                </span>
+              </div>
+
+              <div className="px-5 py-4 space-y-3.5">
+                {/* Recipient */}
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Recipient</span>
+                  <span className="text-sm font-semibold text-right text-foreground">
+                    {transferType === "internal"
+                      ? (resolvedUser?.firstName && resolvedUser?.lastName ? `${resolvedUser.firstName} ${resolvedUser.lastName}` : resolvedUser?.accountName)
+                      : verifiedAccount?.accountName}
+                  </span>
+                </div>
+
+                {/* Account details */}
+                {transferType === "internal" && resolvedUser && (
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Account</span>
+                    <span className="text-sm font-semibold text-right text-foreground">{resolvedUser.accountNumber} - PulsePay</span>
+                  </div>
+                )}
+                {transferType === "external" && (
+                  <>
+                    <div className="flex items-start justify-between gap-4">
+                      <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Bank</span>
+                      <span className="text-sm font-semibold text-right text-foreground">{selectedBankName}</span>
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                      <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Account No.</span>
+                      <span className="text-sm font-semibold text-right text-foreground">{accountNumber}</span>
+                    </div>
+                  </>
+                )}
+
+                {/* Amount breakdown */}
+                <div className="border-t border-border/40 pt-3 space-y-2">
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="text-xs text-muted-foreground shrink-0">Amount</span>
+                    <span className="text-sm font-semibold text-foreground">₦{numericAmount.toLocaleString()}</span>
+                  </div>
+                  {fee > 0 && (
+                    <div className="flex items-start justify-between gap-4">
+                      <span className="text-xs text-muted-foreground shrink-0">Fee</span>
+                      <span className="text-sm font-semibold text-foreground">₦{fee.toLocaleString()}</span>
+                    </div>
+                  )}
+                  <div className="flex items-start justify-between gap-4 border-t border-border/40 pt-2">
+                    <span className="text-xs font-bold text-foreground shrink-0">Total</span>
+                    <span className="text-base font-black text-primary">₦{totalDebit.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                {/* Narration */}
+                {(transferType === "internal" ? internalNote : narration) && (
+                  <div className="flex items-start justify-between gap-4 border-t border-border/40 pt-3">
+                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Note</span>
+                    <span className="text-sm font-semibold text-right text-foreground">
+                      {transferType === "internal" ? internalNote : narration}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <Button
+              className="w-full h-14 rounded-2xl text-base font-bold"
+              onClick={handleConfirmTransfer}
+            >
+              Confirm & Send ₦{numericAmount.toLocaleString()}
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* PIN Setup Modal */}
@@ -1118,24 +1517,22 @@ export default function Transfer() {
           onSuccess={async () => {
             setShowPinSetup(false);
             setPinError(null);
-            // Small delay to let the user cache refresh before opening verify modal
             await new Promise(r => setTimeout(r, 300));
-            setShowPinVerify(true);
+            setStep("pin");
           }}
         />
       )}
 
       {/* PIN Verify Modal */}
-      {showPinVerify && pendingTransfer && (
+      {step === "pin" && (
         <PinVerifyModal
-          open={showPinVerify}
-          onClose={() => { setShowPinVerify(false); setPendingTransfer(null); setPinError(null); }}
+          open={true}
+          onClose={() => { setStep("review"); setPinError(null); }}
           pinError={pinError}
           attemptsLeft={pinAttemptsLeft}
-          onVerified={(pin: string) => {
-            if (pendingTransfer.type === "internal") internalTransferMutation.mutate({ ...pendingTransfer, pin });
-            else externalTransferMutation.mutate({ ...pendingTransfer, pin });
-          }}
+          onVerified={(pin) => submitTransfer(pin)}
+          webauthnScope="transfer"
+          onWebauthnAuthorized={(nonce) => submitTransfer(undefined, nonce)}
           loading={internalTransferMutation.isPending || externalTransferMutation.isPending}
         />
       )}

@@ -55,8 +55,8 @@ export default function AcceptAdminInvite() {
       <div className="w-full max-w-sm">
 
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center mb-4 shadow-lg shadow-indigo-900/40">
-            <Shield className="w-7 h-7 text-white" />
+          <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mb-4 shadow-lg ">
+            <Shield className="w-7 h-7 text-primary-foreground" />
           </div>
           <h1 className="text-white text-xl font-bold tracking-tight">PulsePay Admin</h1>
           <p className="text-white/40 text-sm mt-1">Admin Account Setup</p>
@@ -64,15 +64,15 @@ export default function AcceptAdminInvite() {
 
         {stage === "loading" && (
           <div className="flex flex-col items-center gap-3 py-12">
-            <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
+            <Loader2 className="w-8 h-8 text-primary animate-spin" />
             <p className="text-white/40 text-sm">Verifying invitation…</p>
           </div>
         )}
 
         {stage === "error" && (
           <div className="space-y-4">
-            <div className="flex flex-col items-center gap-3 py-8 px-5 bg-red-900/20 border border-red-800/40 rounded-2xl text-center">
-              <AlertCircle className="w-10 h-10 text-red-400" />
+            <div className="flex flex-col items-center gap-3 py-8 px-5 bg-destructive/20 border border-destructive/40 rounded-2xl text-center">
+              <AlertCircle className="w-10 h-10 text-destructive" />
               <h2 className="text-white font-semibold text-lg">Invitation Invalid</h2>
               <p className="text-white/50 text-sm leading-relaxed">{verifyError}</p>
             </div>
@@ -87,8 +87,8 @@ export default function AcceptAdminInvite() {
 
         {stage === "form" && inviteInfo && (
           <div className="space-y-5">
-            <div className="px-4 py-3.5 rounded-xl bg-indigo-900/30 border border-indigo-700/40">
-              <p className="text-indigo-200 text-sm font-semibold mb-0.5">
+            <div className="px-4 py-3.5 rounded-xl bg-primary/30 border border-primary/40">
+              <p className="text-primary-foreground text-sm font-semibold mb-0.5">
                 Invited as {inviteInfo.role === "super_admin" ? "Super Admin" : "Admin"}
               </p>
               <p className="text-white/40 text-xs">{inviteInfo.email}</p>
@@ -104,7 +104,7 @@ export default function AcceptAdminInvite() {
                     value={firstName}
                     onChange={e => setFirstName(e.target.value)}
                     placeholder="John"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
                     data-testid="input-invite-firstname"
                   />
                 </div>
@@ -116,7 +116,7 @@ export default function AcceptAdminInvite() {
                     value={lastName}
                     onChange={e => setLastName(e.target.value)}
                     placeholder="Doe"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
                     data-testid="input-invite-lastname"
                   />
                 </div>
@@ -131,7 +131,7 @@ export default function AcceptAdminInvite() {
                     value={password}
                     onChange={e => setPassword(e.target.value)}
                     placeholder="Min. 8 characters"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
                     data-testid="input-invite-password"
                   />
                   <button
@@ -152,13 +152,13 @@ export default function AcceptAdminInvite() {
                   value={confirm}
                   onChange={e => setConfirm(e.target.value)}
                   placeholder="Re-enter password"
-                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all text-sm"
+                  className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
                   data-testid="input-invite-confirm"
                 />
               </div>
 
               {formError && (
-                <div className="px-4 py-3 rounded-xl bg-red-900/30 border border-red-800/50 text-red-300 text-sm">
+                <div className="px-4 py-3 rounded-xl bg-destructive/30 border border-destructive/50 text-destructive text-sm">
                   {formError}
                 </div>
               )}
@@ -166,7 +166,7 @@ export default function AcceptAdminInvite() {
               <button
                 type="submit"
                 disabled={loading || !firstName.trim() || !lastName.trim() || !password || !confirm}
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
+                className="w-full py-3 rounded-xl bg-primary-fill hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
                 data-testid="button-accept-invite"
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
@@ -178,8 +178,8 @@ export default function AcceptAdminInvite() {
 
         {stage === "success" && (
           <div className="space-y-5">
-            <div className="flex flex-col items-center gap-4 py-10 px-5 bg-green-900/20 border border-green-800/40 rounded-2xl text-center">
-              <CheckCircle className="w-14 h-14 text-green-400" />
+            <div className="flex flex-col items-center gap-4 py-10 px-5 bg-success/20 border border-success/40 rounded-2xl text-center">
+              <CheckCircle className="w-14 h-14 text-success" />
               <div>
                 <h2 className="text-white font-bold text-xl mb-2">Account Activated!</h2>
                 <p className="text-white/50 text-sm leading-relaxed">Your admin account is ready. Use your email and password to sign in to the console.</p>
@@ -187,7 +187,7 @@ export default function AcceptAdminInvite() {
             </div>
             <button
               onClick={() => navigate("/admin-login")}
-              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              className="w-full py-3 rounded-xl bg-primary-fill hover:bg-primary/90 text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
               data-testid="button-go-to-admin-login"
             >
               <Shield className="w-4 h-4" /> Go to Admin Login

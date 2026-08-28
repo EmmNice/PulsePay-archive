@@ -2,86 +2,647 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ==========================================================================
+   PULSEPAY DESIGN SYSTEM
+   --------------------------------------------------------------------------
+   Single source of truth for colour, type, space, radius and elevation.
+   Rules for contributors:
+     1. Never hard-code a hex/rgb colour in a component. Use a token.
+     2. Never use an arbitrary font size (text-[13px]). Use a type role.
+     3. Only four radii exist: sm 6 / md 10 / lg 14 / 2xl 18 (+ full).
+     4. Only three elevations exist: shadow-e1 / shadow-e2 / shadow-e3.
+     5. Money is rendered by <Money>, status by <StatusBadge>. Do not
+        re-implement colour logic for amounts or statuses.
+
+   COLOUR SEMANTICS — deliberate decisions:
+     * money-in  = emerald. Credits into the customer's balance.
+     * money-out = neutral strong (NOT red). Debits are normal, expected
+       events; painting every spend red trains users to ignore red, which
+       must mean "something failed". Red is reserved for destructive and
+       failed states only. This is standard practice in mature banking UI.
+     * pending / processing / refunded / reversed each get their own hue so
+       a customer can distinguish "money is on its way" from "money came
+       back" at a glance, without reading the label.
+   ========================================================================== */
+
 :root {
-  --font-display: 'Outfit', sans-serif;
-  --font-body: 'Plus Jakarta Sans', sans-serif;
+  /* --- Typeface ------------------------------------------------------- */
+  --font-display: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-serif: ui-serif, Georgia, serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'Menlo', monospace;
 
-  /* Fintech-inspired palette: Trustworthy Blue, Growth Green, Alert Red */
-  --background: 210 20% 98%;
-  --foreground: 222 47% 11%;
-  
-  --card: 0 0% 100%;
-  --card-foreground: 222 47% 11%;
-  
-  --popover: 0 0% 100%;
-  --popover-foreground: 222 47% 11%;
-  
-  --primary: 221 83% 53%; /* Vivid Blue */
-  --primary-foreground: 210 40% 98%;
-  
-  --secondary: 210 40% 96%;
-  --secondary-foreground: 222 47% 11%;
-  
-  --muted: 210 40% 96%;
-  --muted-foreground: 215 16% 47%;
-  
-  --accent: 262 83% 58%; /* Purple for premium features */
-  --accent-foreground: 210 40% 98%;
-  
-  --destructive: 0 84% 60%;
-  --destructive-foreground: 210 40% 98%;
-  
-  --success: 142 71% 45%;
+  /* --- Surface hierarchy ---------------------------------------------- */
+  /* canvas -> card -> raised. Three levels only. */
+  /* ── PulsePay MIST (light) ──────────────────────────────────────────────────
+     The light environment is a BRAND ASSET, not a neutral default. There is no
+     pure white anywhere in the surface stack: the canvas is mist, and cards sit
+     on a blue-grey tint, so a PulsePay screen is recognisable without the logo.
+
+     Hierarchy deliberately goes canvas → deeper, not canvas → whiter:
+       #F2F6F5 canvas   ->  #E8EFEE card   ->  #DDE8E6 raised
+     Elevation reads as a firmer tint rather than a brighter one, which is what
+     keeps screenshots from washing out to white.
+     ------------------------------------------------------------------------- */
+  /* ── PULSE CORAL (light) ────────────────────────────────────────────────────
+     The customer identity. Warm coral surfaces + deep ink + controlled
+     neutrals — recognisable from across a room, before the logo is legible.
+
+     There is no pure white in the surface stack, and the tint is deliberately
+     strong enough to survive a phone screen at low brightness:
+       #FFF7F5 canvas -> #FCE9E5 card -> #F7DCD6 raised
+     Elevation deepens the warmth rather than bleaching toward white.
+
+     NOTE: this scope is CUSTOMER ONLY. The admin console re-declares these same
+     tokens as indigo/slate in `.admin-theme` further down, so staff can never
+     mistake an internal screen for a customer one.
+     ------------------------------------------------------------------------- */
+  /* Surfaces are tinted with the BRAND HUE (9), not an arbitrary warm hue.
+     They previously sat at hues 10–12 while the brand was at 7, which is a
+     drift you cannot see in isolation but which makes a coral button look very
+     slightly the wrong colour against its own card. One hue, top to bottom. */
+  --background: 9 100% 98%;         /* #FFF6F5 warm coral canvas */
+  --foreground: 215 22% 11%;        /* #151A21 deep ink — 16.4:1 on canvas */
+
+  --card: 9 72% 94%;                /* #FBE8E5 soft coral surface — NOT white */
+  --card-foreground: 215 22% 11%;
+  --card-border: 9 42% 84%;         /* #E7CAC5 */
+
+  --raised: 9 62% 90%;              /* #F5DAD6 deeper warm tint */
+  --raised-foreground: 215 22% 11%;
+
+  --popover: 9 62% 90%;             /* sheets/menus lift by warmth, not by white */
+  --popover-foreground: 215 22% 11%;
+  --popover-border: 9 42% 84%;
+
+  /* --- Brand ---------------------------------------------------------- */
+  /* ── PULSE CORAL — the one brand family ───────────────────────────────────
+     #D86552, hue 9. Every coral in the product derives from this one hue; there
+     is no second accent, because a competing accent hue is what makes an
+     interface look like a template.
+
+     WHY --primary AND --primary-fill ARE DIFFERENT VALUES
+     ─────────────────────────────────────────────────────
+     They are not a light/dark pair for decoration. Measured against white:
+
+       #D86552 (the brand colour)  3.56:1  — fails WCAG AA for normal text
+       #D0472F (--primary-fill)    4.54:1  — passes
+
+     So the brand colour cannot be the fill behind a small white label. A primary
+     CTA in a banking app that fails AA is not a styling preference, and the
+     alternative — dark ink on coral, which does pass at 4.91:1 — reads as a
+     warning chip rather than a call to action.
+
+     The split is therefore: `--primary` is the IDENTITY (the mark, active nav,
+     links, focus rings, borders, icons — anything that is not a background for
+     text), and `--primary-fill` is the SURFACE THAT CARRIES WHITE TEXT (buttons).
+     They are one step apart and read as the same colour; nothing else needs to
+     know the difference, because both come from tokens.
+
+     Never put coral text on any of these. `--primary-foreground` is the only
+     legal foreground for a coral fill.
+     ----------------------------------------------------------------------- */
+  --primary: 9 63% 58%;             /* #D86552 Pulse Coral — the brand colour */
+  --primary-foreground: 0 0% 100%;
+  /* Button/fill ramp. `-fill` is the resting state for a filled control, so
+     hover and active go deeper still rather than starting from the identity. */
+  --primary-fill: 9 63% 50%;        /* #D0472F — 4.54:1 with white, AA */
+  --primary-hover: 9 63% 45%;       /* #BB4029 — 5.4:1  */
+  --primary-active: 9 60% 39%;      /* #9F3724 — 6.9:1  */
+  --primary-surface: 9 72% 94%;     /* #FBE8E5 soft coral surface */
+  --primary-border: hsl(9 60% 44%);
+  /* The two gradient stops of the logo mark. Same hue, ±10% lightness, so the
+     fold reads as one material lit from one direction. Declared as tokens rather
+     than hardcoded in the SVG because the mark previously carried a blue gradient
+     that a brand change could not reach — see components/brand/PulsePayMark.tsx. */
+  --primary-mark-light: 9 63% 68%;
+  --primary-mark-deep: 9 60% 44%;
+
+  /* Secondary = quiet warm surface action, still tinted, never white */
+  --secondary: 9 62% 90%;
+  --secondary-foreground: 215 22% 14%;
+  --secondary-border: hsl(9 42% 82%);
+
+  /* Accent = tinted brand surface (selected rows, active nav).
+     Intentionally NOT a second hue: a competing accent hue is what makes an
+     interface look like a template. */
+  /* Accent = the aqua tint. Used for selected rows, active nav and highlights —
+     the recognisable PulsePay wash. */
+  /* Accent = the coral wash. Selected rows, active nav, highlights.
+     `--accent-foreground` is deep coral ON the wash — legal because the wash is
+     a near-white tint (7.9:1), unlike a coral fill. */
+  --accent: 9 72% 94%;              /* #FBE8E5 */
+  --accent-foreground: 9 60% 38%;
+  --accent-border: hsl(9 42% 86%);
+
+  --muted: 9 55% 95%;
+  --muted-foreground: 212 9% 41%;   /* #5F6872 — 4.79:1 on card */
+  --muted-border: hsl(9 40% 88%);
+
+  /* --- Financial semantics -------------------------------------------- */
+  /* Money-in is a leaf green, deliberately a different hue from the aqua
+     brand: a credit must not be mistakable for "branded chrome". */
+  --money-in: 152 66% 28%;
+  --money-in-surface: 152 52% 93%;
+  --money-out: 213 34% 18%;
+  --money-out-surface: 210 18% 95%;
+
+  /* --- Status semantics ----------------------------------------------- */
+  --success: 152 66% 28%;
   --success-foreground: 0 0% 100%;
+  --success-surface: 152 52% 93%;
 
-  --border: 214 32% 91%;
-  --input: 214 32% 91%;
-  --ring: 221 83% 53%;
+  --destructive: 0 68% 44%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-surface: 0 78% 96%;
+  --destructive-border: hsl(0 68% 38%);
 
-  --radius: 0.75rem;
+  --warning: 28 84% 38%;
+  --warning-foreground: 0 0% 100%;
+  --warning-surface: 34 92% 94%;
+
+  --info: 204 80% 34%;
+  --info-foreground: 0 0% 100%;
+  --info-surface: 204 84% 95%;
+
+  --pending: 40 92% 34%;
+  --pending-foreground: 0 0% 100%;
+  --pending-surface: 44 94% 93%;
+
+  --processing: 204 80% 34%;
+  --processing-foreground: 0 0% 100%;
+  --processing-surface: 204 84% 95%;
+
+  /* Refunded moved off cyan: at 184 it was a near-miss for the aqua brand,
+     so a refund badge read as a branded chip rather than a status. */
+  --refunded: 232 58% 44%;
+  --refunded-foreground: 0 0% 100%;
+  --refunded-surface: 232 60% 95%;
+
+  --reversed: 268 38% 42%;
+  --reversed-foreground: 0 0% 100%;
+  --reversed-surface: 268 50% 96%;
+
+  --disabled: 220 10% 55%;
+  --disabled-foreground: 220 10% 45%;
+  --disabled-surface: 220 14% 94%;
+
+  /* --- Lines & focus -------------------------------------------------- */
+  --border: 9 42% 84%;              /* #E7CAC5 */
+  --border-strong: 9 38% 76%;
+  --input: 9 42% 82%;
+  --ring: 9 63% 58%;                /* mirrors --primary — the identity colour */
+  --button-outline: hsl(9 40% 80%);
+  --badge-outline: hsl(9 42% 84%);
+
+  /* --- Elevation ------------------------------------------------------ */
+  --shadow-color: 213 40% 18%;
+  --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.05),
+               0 1px 3px 0 hsl(var(--shadow-color) / 0.04);
+  --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.06),
+               0 8px 16px -4px hsl(var(--shadow-color) / 0.08);
+  --shadow-e3: 0 4px 8px -2px hsl(var(--shadow-color) / 0.08),
+               0 24px 48px -12px hsl(var(--shadow-color) / 0.18);
+
+  /* --- Radius (4 values) ---------------------------------------------- */
+  --radius-sm: 0.375rem;  /*  6px - chips, inline tags            */
+  --radius-md: 0.625rem;  /* 10px - buttons, inputs, badges       */
+  --radius-lg: 0.875rem;  /* 14px - cards, list rows              */
+  --radius-xl: 1.125rem;  /* 18px - modals, bottom sheets, hero   */
+  --radius: 0.875rem;     /* legacy alias consumed by radix parts */
+
+  /* --- Layout spacing (8-pt) ------------------------------------------ */
+  --space-page-x: 1rem;        /* 16 - mobile gutter               */
+  --space-page-y: 1.5rem;      /* 24 - top/bottom page padding     */
+  --space-section: 2rem;       /* 32 - between page sections       */
+  --space-card: 1.25rem;       /* 20 - card internal padding       */
+  --space-stack: 0.75rem;      /* 12 - between stacked list items  */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* --- Data visualisation --------------------------------------------- */
+  /* Charts lead with the brand, then use semantic hues only for meaning. */
+  --chart-1: 9 63% 52%;             /* Pulse Coral — leads the series */
+  --chart-2: 152 58% 34%;
+  --chart-3: 40 88% 42%;
+  --chart-4: 205 74% 42%;
+  --chart-5: 268 36% 48%;
+
+  /* --- Admin sidebar -------------------------------------------------- */
+  /* Admin chrome is INDIGO/SLATE, never Pulse Coral — see the .admin-theme block. */
+  --sidebar: 226 34% 13%;
+  --sidebar-foreground: 220 20% 92%;
+  --sidebar-border: 226 22% 24%;
+  --sidebar-ring: 243 70% 62%;
+  --sidebar-primary: 243 75% 66%;
+  --sidebar-primary-foreground: 226 40% 10%;
+  --sidebar-primary-border: hsl(243 60% 52%);
+  --sidebar-accent: 226 26% 20%;
+  --sidebar-accent-foreground: 220 20% 96%;
+  --sidebar-accent-border: hsl(226 22% 27%);
+
+  /* --- Admin header & content ----------------------------------------- */
+  --admin-header: 226 34% 11%;
+  --admin-header-foreground: 205 20% 94%;
+  --admin-header-border: 217 26% 19%;
+  --admin-content: 217 36% 8%;
+  --admin-content-foreground: 205 20% 92%;
+  --admin-muted: 217 26% 15%;
+  --admin-muted-foreground: 205 14% 58%;
+  --admin-badge: 243 60% 52%;
+  --admin-badge-foreground: 217 45% 8%;
 }
 
+/* ==========================================================================
+   MIDNIGHT & AQUA — the default PulsePay appearance
+   --------------------------------------------------------------------------
+   Dark is the default (see public/theme-init.js and hooks/use-theme.tsx);
+   Light and System remain selectable in App preferences.
+
+   Surfaces are a deep ink navy rather than neutral black: a blue-black keeps
+   aqua looking deliberate instead of neon, and gives three genuinely
+   distinguishable elevations without a single gradient.
+
+   Depth comes from surface lightness + border + shadow, NOT from decorative
+   gradients or glass. Exactly one surface — the balance card — is allowed an
+   aqua glow (.hero-balance below), so it reads as the hero of the app.
+   ========================================================================== */
 .dark {
-  --background: 222 47% 11%;
-  --foreground: 210 40% 98%;
-  
-  --card: 217 33% 17%;
-  --card-foreground: 210 40% 98%;
-  
-  --popover: 217 33% 17%;
-  --popover-foreground: 210 40% 98%;
-  
-  --primary: 217 91% 60%;
-  --primary-foreground: 222 47% 11%;
-  
-  --secondary: 217 19% 27%;
-  --secondary-foreground: 210 40% 98%;
-  
-  --muted: 217 19% 27%;
-  --muted-foreground: 215 20% 65%;
-  
-  --accent: 262 83% 64%;
-  --accent-foreground: 210 40% 98%;
-  
-  --destructive: 0 62% 30%;
-  --destructive-foreground: 210 40% 98%;
-  
-  --border: 217 19% 27%;
-  --input: 217 19% 27%;
-  --ring: 224 76% 48%;
+  --background: 220 17% 7%;         /* #0F1115 */
+  --foreground: 210 6% 96%;         /* #F4F5F6 — never pure white */
+
+  --card: 220 16% 11%;              /* #171A20 */
+  --card-foreground: 210 6% 96%;
+  --card-border: 220 14% 20%;
+
+  --raised: 220 16% 15%;            /* #20242C */
+  --raised-foreground: 210 6% 96%;
+
+  --popover: 220 16% 15%;
+  --popover-foreground: 210 6% 96%;
+  --popover-border: 220 14% 22%;
+
+  /* The SAME #D86552 as light mode — Pulse Coral is a brand constant, so dark
+     mode is recognisably the same product rather than an unrelated theme.
+
+     The fill ramp inverts here. On ink, going DARKER for hover would move a
+     button toward the background and read as disabled, so hover/active get
+     lighter — and because they get lighter, white text only gets more legible,
+     so the AA floor that forced `--primary-fill` in light mode is satisfied by
+     the identity colour itself on this background. `--primary-fill` is still
+     declared so the button never has to know which mode it is in. */
+  --primary: 9 63% 58%;             /* #D86552 */
+  --primary-foreground: 0 0% 100%;
+  --primary-fill: 9 63% 52%;        /* #D34E36 — 4.2:1 on ink-dark chrome */
+  --primary-hover: 9 68% 62%;
+  --primary-active: 9 72% 68%;
+  --primary-surface: 9 30% 18%;     /* coral-tinted dark surface */
+  --primary-border: hsl(9 50% 40%);
+  /* Lifted on ink so the mark does not sink into the chrome. */
+  --primary-mark-light: 9 68% 70%;
+  --primary-mark-deep: 9 60% 48%;
+
+  --secondary: 220 16% 18%;
+  --secondary-foreground: 210 6% 96%;
+  --secondary-border: hsl(220 14% 25%);
+
+  --accent: 9 30% 18%;
+  --accent-foreground: 9 80% 76%;
+  --accent-border: hsl(9 38% 28%);
+
+  --muted: 220 14% 17%;
+  --muted-foreground: 214 10% 68%;  /* #A5ACB5 */
+  --muted-border: hsl(220 14% 24%);
+
+  --money-in: 152 64% 52%;
+  --money-in-surface: 152 42% 14%;
+  --money-out: 210 18% 92%;
+  --money-out-surface: 218 28% 17%;
+
+  --success: 152 64% 52%;
+  --success-foreground: 220 50% 8%;
+  --success-surface: 152 42% 14%;
+
+  --destructive: 0 74% 62%;
+  --destructive-foreground: 220 50% 8%;
+  --destructive-surface: 0 44% 17%;
+  --destructive-border: hsl(0 62% 52%);
+
+  --warning: 34 92% 60%;
+  --warning-foreground: 220 50% 8%;
+  --warning-surface: 30 48% 16%;
+
+  --info: 205 88% 64%;
+  --info-foreground: 220 50% 8%;
+  --info-surface: 205 48% 16%;
+
+  --pending: 42 94% 58%;
+  --pending-foreground: 220 50% 8%;
+  --pending-surface: 40 48% 15%;
+
+  --processing: 205 88% 64%;
+  --processing-foreground: 220 50% 8%;
+  --processing-surface: 205 48% 16%;
+
+  --refunded: 232 88% 72%;
+  --refunded-foreground: 220 50% 8%;
+  --refunded-surface: 232 40% 19%;
+
+  --reversed: 266 68% 74%;
+  --reversed-foreground: 220 50% 8%;
+  --reversed-surface: 266 34% 19%;
+
+  --disabled: 213 10% 48%;
+  --disabled-foreground: 213 10% 58%;
+  --disabled-surface: 218 26% 16%;
+
+  --border: 220 14% 20%;
+  --border-strong: 220 12% 28%;
+  --input: 220 14% 25%;
+  --ring: 9 63% 58%;
+  --button-outline: hsl(220 12% 27%);
+  --badge-outline: hsl(220 14% 25%);
+
+  --shadow-color: 220 70% 2%;
+  --shadow-e1: 0 1px 2px 0 hsl(var(--shadow-color) / 0.40),
+               0 1px 3px 0 hsl(var(--shadow-color) / 0.30);
+  --shadow-e2: 0 2px 4px -1px hsl(var(--shadow-color) / 0.44),
+               0 8px 16px -4px hsl(var(--shadow-color) / 0.50);
+  --shadow-e3: 0 4px 8px -2px hsl(var(--shadow-color) / 0.50),
+               0 24px 48px -12px hsl(var(--shadow-color) / 0.70);
+
+  --chart-1: 9 70% 64%;             /* Pulse Coral */
+  --chart-2: 152 58% 52%;
+  --chart-3: 42 90% 58%;
+  --chart-4: 205 82% 62%;
+  --chart-5: 266 62% 70%;
+
+  --sidebar: 226 38% 9%;
+  --sidebar-foreground: 220 20% 92%;
+  --sidebar-border: 226 24% 19%;
+  --sidebar-ring: 243 80% 68%;
+  --sidebar-primary: 243 80% 68%;
+  --sidebar-primary-foreground: 226 40% 9%;
+  --sidebar-primary-border: hsl(243 60% 54%);
+  --sidebar-accent: 226 28% 17%;
+  --sidebar-accent-foreground: 220 20% 95%;
+  --sidebar-accent-border: hsl(226 24% 23%);
+
+  /* --- Admin header & content (dark mode) ----------------------------- */
+  --admin-header: 226 38% 8%;
+  --admin-header-foreground: 205 20% 94%;
+  --admin-header-border: 217 28% 17%;
+  --admin-content: 220 46% 5%;
+  --admin-content-foreground: 205 20% 92%;
+  --admin-muted: 219 30% 13%;
+  --admin-muted-foreground: 205 14% 58%;
+  --admin-badge: 243 75% 62%;
+  --admin-badge-foreground: 220 50% 8%;
+}
+
+/* ==========================================================================
+   ADMIN CONSOLE — INDIGO / SLATE, deliberately NOT the customer brand
+   --------------------------------------------------------------------------
+   Staff must never mistake an internal screen for a customer one, so the admin
+   console re-declares the same brand tokens in a different family. Because it
+   overrides the tokens rather than restyling components, every admin screen
+   inherits indigo automatically and no admin markup needs to know about it.
+
+   Applied by wrapping the admin page root in `.admin-theme`. Works in both
+   appearances — the paired `.dark .admin-theme` block follows.
+   ========================================================================== */
+.admin-theme {
+  --background: 220 26% 96%;
+  --foreground: 222 30% 12%;
+
+  --card: 220 30% 99%;
+  --card-foreground: 222 30% 12%;
+  --card-border: 220 18% 88%;
+
+  --raised: 0 0% 100%;
+  --raised-foreground: 222 30% 12%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 30% 12%;
+  --popover-border: 220 18% 88%;
+
+  --primary: 243 60% 47%;           /* indigo */
+  --primary-foreground: 0 0% 100%;
+  /* Indigo at 47% is already 5.9:1 against white, so the identity colour is a
+     legal text fill and `--primary-fill` equals `--primary` here. It is declared
+     regardless: `bg-primary-fill` is used by shared components, and a scope that
+     redefines `--primary` without it would resolve the variable to nothing and
+     render every admin button transparent. */
+  --primary-fill: 243 60% 47%;
+  --primary-mark-light: 243 60% 60%;
+  --primary-mark-deep: 243 60% 36%;
+  --primary-hover: 243 60% 41%;
+  --primary-active: 243 60% 35%;
+  --primary-surface: 243 60% 96%;
+  --primary-border: hsl(243 60% 40%);
+
+  --secondary: 220 22% 93%;
+  --secondary-foreground: 222 30% 16%;
+  --secondary-border: hsl(220 18% 86%);
+
+  --accent: 243 60% 96%;
+  --accent-foreground: 243 60% 38%;
+  --accent-border: hsl(243 40% 88%);
+
+  --muted: 220 22% 94%;
+  --muted-foreground: 220 12% 42%;
+  --muted-border: hsl(220 18% 88%);
+
+  --border: 220 18% 88%;
+  --border-strong: 220 16% 80%;
+  --input: 220 18% 84%;
+  --ring: 243 60% 52%;
+  --button-outline: hsl(220 18% 84%);
+  --badge-outline: hsl(220 18% 86%);
+
+  /* --- Admin chrome (light) -------------------------------------------------
+     These `--admin-*` tokens drive the <main> content surface and the top
+     header bar. They were ONLY ever declared in :root / .dark as DARK values
+     (content bg 8% lightness, foreground 92%), and .admin-theme never
+     redeclared them — so in light mode the content area kept a light inherited
+     text colour while the cards on top of it were near-white. Every card value
+     without an explicit text-* class (the FX rates, pricing figures, etc.)
+     inherited that light colour and rendered light-on-white, i.e. invisible.
+     Redeclaring them here keeps the light console genuinely light: content and
+     header match --background/--foreground, so inherited text is dark. */
+  --admin-header: 220 30% 99%;
+  --admin-header-foreground: 222 30% 12%;
+  --admin-header-border: 220 18% 88%;
+  --admin-content: 220 26% 96%;
+  --admin-content-foreground: 222 30% 12%;
+  --admin-muted: 220 22% 94%;
+  --admin-muted-foreground: 220 12% 42%;
+  --admin-badge: 243 60% 52%;
+  --admin-badge-foreground: 0 0% 100%;
+}
+
+.dark .admin-theme {
+  --background: 224 32% 8%;
+  --foreground: 220 14% 96%;
+
+  --card: 224 28% 12%;
+  --card-foreground: 220 14% 96%;
+  --card-border: 224 18% 22%;
+
+  --raised: 224 24% 16%;
+  --raised-foreground: 220 14% 96%;
+  --popover: 224 24% 16%;
+  --popover-foreground: 220 14% 96%;
+  --popover-border: 224 18% 24%;
+
+  --primary: 243 80% 68%;
+  --primary-foreground: 224 40% 10%;
+  /* Dark ink on light indigo — legal as-is, so fill mirrors the identity. */
+  --primary-fill: 243 80% 68%;
+  --primary-mark-light: 243 80% 78%;
+  --primary-mark-deep: 243 70% 56%;
+  --primary-hover: 243 80% 74%;
+  --primary-active: 243 80% 79%;
+  --primary-surface: 243 40% 20%;
+  --primary-border: hsl(243 60% 54%);
+
+  --secondary: 224 20% 18%;
+  --secondary-foreground: 220 14% 96%;
+  --secondary-border: hsl(224 18% 26%);
+
+  --accent: 243 40% 20%;
+  --accent-foreground: 243 80% 80%;
+  --accent-border: hsl(243 34% 30%);
+
+  --muted: 224 20% 17%;
+  --muted-foreground: 220 12% 70%;
+  --muted-border: hsl(224 18% 24%);
+
+  --border: 224 18% 22%;
+  --border-strong: 224 16% 30%;
+  --input: 224 18% 26%;
+  --ring: 243 80% 68%;
+
+  /* --- Admin chrome (dark) --------------------------------------------------
+     Aligned to this scope's own dark surfaces so the content area and header
+     match the cards. (The old :root/.dark values were close, but keyed to a
+     different navy than the .dark .admin-theme card palette, so the header sat
+     a shade off the content it framed.) */
+  --admin-header: 224 32% 8%;
+  --admin-header-foreground: 220 14% 96%;
+  --admin-header-border: 224 18% 22%;
+  --admin-content: 224 32% 8%;
+  --admin-content-foreground: 220 14% 96%;
+  --admin-muted: 224 20% 17%;
+  --admin-muted-foreground: 220 12% 70%;
+  --admin-badge: 243 75% 62%;
+  --admin-badge-foreground: 220 50% 8%;
+}
+
+/* ==========================================================================
+   ADMIN-SUPPLIED BANNER ARTWORK
+   --------------------------------------------------------------------------
+   The promotional banner image is uploaded by an administrator, so the app
+   cannot assume anything about its colours — today's artwork is bright white
+   and blue, tomorrow's may not be. The app therefore owns only the CONTAINER,
+   never the content:
+
+     .banner-frame  a themed edge so any artwork reads as an intentional card
+                    on the ink canvas instead of a bright rectangle bleeding
+                    off it.
+     .banner-scrim  a fixed dark, bottom-weighted scrim for overlay text. It
+                    must NOT be built from --foreground: that token inverts
+                    between light and dark, so the previous bg-foreground/60
+                    became a white wash in dark mode and made the admin's title
+                    unreadable. Text over arbitrary artwork needs a scrim that
+                    is dark in both themes.
+   ========================================================================== */
+.banner-frame {
+  border: 1px solid hsl(var(--card-border));
+  box-shadow:
+    inset 0 0 0 1px hsl(220 60% 4% / 0.06),
+    var(--shadow-e1);
+}
+
+.banner-scrim {
+  background-image: linear-gradient(
+    to top,
+    hsl(220 60% 4% / 0.90) 0%,
+    hsl(220 60% 4% / 0.60) 45%,
+    hsl(220 60% 4% / 0.15) 100%
+  );
+  color: hsl(0 0% 100%);
+}
+
+/* ==========================================================================
+   HERO SURFACE
+   --------------------------------------------------------------------------
+   The single exception to "no coloured glows". Reserved for the balance card,
+   which is the one surface that should feel lit from within.
+
+   Defined here as a class rather than in a component so that (a) the glow
+   cannot be copy-pasted onto a dozen other cards, and (b) it stays out of the
+   component layer that the design-system ratchet polices. If a second surface
+   ever needs this, that is a design conversation, not a class rename.
+   ========================================================================== */
+/*
+ * Derived from --primary, not hardcoded.
+ *
+ * These gradients previously carried raw HSL coral at hues 6, 7, 8 and 10 while
+ * the brand sat at hue 7 — so the one surface most likely to appear in a
+ * screenshot was the one surface a token change could not reach. Rebasing the
+ * brand hue left it behind, tinted to the previous identity, and the mismatch is
+ * invisible in isolation and obvious side by side.
+ *
+ * Everything now keys off `var(--primary)`. The alpha and lightness stops still
+ * differ per layer — that is what makes it a bloom rather than a flat wash — but
+ * the HUE has exactly one definition, so this surface can never drift again.
+ */
+.hero-balance {
+  background-image:
+    radial-gradient(120% 140% at 0% 0%, hsl(var(--primary) / 0.28) 0%, transparent 55%),
+    radial-gradient(90% 120% at 100% 0%, hsl(var(--primary) / 0.18) 0%, transparent 60%);
+  border-color: hsl(var(--primary) / 0.34);
+  box-shadow:
+    inset 0 1px 0 0 hsl(var(--primary) / 0.14),
+    0 1px 2px 0 hsl(var(--shadow-color) / 0.50),
+    0 18px 44px -22px hsl(var(--primary) / 0.42);
+}
+
+/* Light mode keeps the shape and the lift, but drops the glow: a coral bloom
+   on a warm canvas reads as a rendering artefact rather than a highlight. */
+.light .hero-balance,
+:root:not(.dark) .hero-balance {
+  background-image:
+    radial-gradient(120% 140% at 0% 0%, hsl(var(--primary-surface)) 0%, transparent 60%);
+  border-color: hsl(var(--border));
+  box-shadow:
+    0 1px 2px 0 hsl(var(--shadow-color) / 0.06),
+    0 14px 34px -18px hsl(var(--primary) / 0.22);
 }
 
 @layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
+
   html {
+    overflow-x: hidden;
+    max-width: 100vw;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-body);
+    font-size: 0.9375rem;   /* 15px body baseline */
+    line-height: 1.4667;    /* 22px */
+    font-feature-settings: "cv11", "ss01";
     overflow-x: hidden;
     max-width: 100vw;
   }
 
-  body {
-    @apply bg-background text-foreground antialiased selection:bg-primary/20 selection:text-primary;
-    font-family: var(--font-body);
-    overflow-x: hidden;
-    max-width: 100vw;
+  ::selection {
+    background-color: hsl(var(--primary) / 0.18);
   }
 
   #root {
@@ -93,19 +654,149 @@
     font-family: var(--font-display);
     @apply tracking-tight font-bold;
   }
+
+  /* Money, account numbers, references and dates must never shift width
+     between renders — always tabular. */
+  [data-numeric], .numeric {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  /* Single, consistent, visible focus treatment for keyboard users. */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  /* Respect reduced-motion for every transition/animation we ship. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
 
 @layer components {
-  .glass-card {
-    @apply bg-card/80 backdrop-blur-md border border-border/50 shadow-lg shadow-primary/5 rounded-xl;
+  /* ---- Typography roles (9) -----------------------------------------
+     Use these instead of raw text-* sizes so sizing stays consistent
+     and the accessibility floor (11px) is enforced by the system. */
+  .text-display {
+    font-family: var(--font-display);
+    font-size: 2rem;        /* 32 */
+    line-height: 2.375rem;  /* 38 */
+    font-weight: 700;
+    letter-spacing: -0.02em;
   }
-  
-  .glass-button {
-    @apply backdrop-blur-sm transition-all duration-300 active:scale-95;
+  .text-title {
+    font-family: var(--font-display);
+    font-size: 1.5rem;      /* 24 */
+    line-height: 1.875rem;  /* 30 */
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .text-heading {
+    font-family: var(--font-display);
+    font-size: 1.25rem;     /* 20 */
+    line-height: 1.625rem;  /* 26 */
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .text-subheading {
+    font-family: var(--font-display);
+    font-size: 1rem;        /* 16 */
+    line-height: 1.375rem;  /* 22 */
+    font-weight: 600;
+  }
+  .text-body {
+    font-size: 0.9375rem;   /* 15 */
+    line-height: 1.375rem;  /* 22 */
+    font-weight: 400;
+  }
+  .text-body-strong {
+    font-size: 0.9375rem;   /* 15 */
+    line-height: 1.375rem;  /* 22 */
+    font-weight: 600;
+  }
+  .text-label {
+    font-size: 0.8125rem;   /* 13 */
+    line-height: 1.125rem;  /* 18 */
+    font-weight: 500;
+  }
+  .text-caption {
+    font-size: 0.75rem;     /* 12 */
+    line-height: 1rem;      /* 16 */
+    font-weight: 500;
+  }
+  /* Accessibility floor. Only for uppercase overlines and dense badges. */
+  .text-micro {
+    font-size: 0.6875rem;   /* 11 */
+    line-height: 0.875rem;  /* 14 */
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .text-overline {
+    font-size: 0.6875rem;   /* 11 */
+    line-height: 0.875rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
-  .text-gradient {
-    @apply bg-clip-text text-transparent bg-gradient-to-r from-primary to-accent;
+  /* ---- Interaction states -------------------------------------------
+     These class names are already consumed by button.tsx / badge.tsx and
+     friends but were never defined, so every button in the product had
+     no hover or press feedback. Implemented here as a neutral overlay so
+     it works on any background without needing per-variant colours. */
+  .hover-elevate,
+  .active-elevate-2 {
+    position: relative;
+    transition: background-color 150ms ease, border-color 150ms ease,
+                box-shadow 150ms ease, color 150ms ease;
+  }
+  .hover-elevate::after,
+  .active-elevate-2::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background-color: currentColor;
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  @media (hover: hover) {
+    .hover-elevate:hover:not(:disabled)::after {
+      opacity: 0.06;
+    }
+  }
+  .active-elevate-2:active:not(:disabled)::after {
+    opacity: 0.12;
+  }
+  .hover-elevate:disabled::after,
+  .active-elevate-2:disabled::after {
+    opacity: 0;
+  }
+
+  /* ---- Card pattern -------------------------------------------------- */
+  .surface-card {
+    @apply bg-card text-card-foreground border border-card-border rounded-lg shadow-e1;
+  }
+  .surface-raised {
+    @apply bg-raised text-raised-foreground border border-card-border rounded-lg shadow-e2;
+  }
+
+  /* ---- Bottom sheet / modal pattern ---------------------------------- */
+  .sheet-grabber {
+    @apply mx-auto h-1 w-10 shrink-0 rounded-full bg-border-strong;
+  }
+
+  /* ---- Minimum touch target (44x44 per WCAG 2.5.5) ------------------- */
+  .tap-target {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
   }
 }
 
@@ -117,4 +808,17 @@
   .scrollbar-hide::-webkit-scrollbar {
     display: none;
   }
+  .pb-safe {
+    padding-bottom: calc(var(--safe-bottom) + 1rem);
+  }
+  .page-x {
+    padding-left: var(--space-page-x);
+    padding-right: var(--space-page-x);
+  }
+}
+
+/* Card holographic shimmer animation */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
 }

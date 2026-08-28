@@ -1,0 +1,25 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Upgrade all modals/popups to a consistent premium professional design and completely redesign the Virtual Cards page to look like premium fintech cards (Revolut, N26, Kuda). The user explicitly said modals look like prototypes and the card design looks like a 'secondary school project'.",
+  "status": "completed",
+  "steps": [
+    "Upgrade DuplicateTransactionModal.tsx at artifacts/pulsepay-web/src/components/DuplicateTransactionModal.tsx to match the premium styling pattern used in PinSetupModal and AccountLockedModal: rounded-3xl border-0 shadow-2xl p-0 overflow-hidden with a colored header section, icon badge, and body with -mt-4 bg-card rounded-t-3xl. Use a warning/amber color for the header with a shield/alert icon.",
+    "Review and upgrade the FundWallet.tsx card funding dialog (line 243): DialogContent className='rounded-3xl max-w-sm mx-auto' needs upgrade to add border-0 shadow-2xl p-0 overflow-hidden and restructure with a colored header + body section like the PIN modals.",
+    "Redesign the Virtual Cards page (artifacts/pulsepay-web/src/pages/VirtualCards.tsx) card visual component to be a truly premium fintech card design. Current design has basic gradient backgrounds and simple overlays. Need to make it look like actual premium physical cards from Revolut/N26/Kuda: (1) More sophisticated gradient with a glass-morphism/metallic sheen effect, (2) Subtle holographic shimmer animation, (3) Premium typography with proper font weights and letter-spacing, (4) A sleek monochrome approach - USD card uses a deep black/charcoal with silver accents like a Revolut Metal card, NGN card uses a deep midnight navy with gold foil accents like a premium Amex. (5) Remove the overly complex SVG wave patterns that look amateurish. Replace with subtle geometric or clean minimal lines. (6) Make the chip look more realistic with better metallic gradients. (7) Card number should use a premium monospace font. (8) Overall the card should feel premium, minimal, and exclusive - not cluttered with patterns.",
+    "Run typecheck and web build to verify no errors"
+  ],
+  "acceptance_criteria": [
+    "DuplicateTransactionModal uses rounded-3xl border-0 shadow-2xl p-0 overflow-hidden with colored header section",
+    "FundWallet card funding dialog uses premium styled layout with header section",
+    "VirtualCards CardVisual component is completely redesigned with premium fintech aesthetic - minimal, sophisticated gradients, proper metallic chip, clean typography",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/pulsepay-web run build succeeds"
+  ],
+  "verification": [
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All 3 components upgraded successfully. Typecheck passes with 0 errors. Web build succeeds. The VirtualCards CardVisual was significantly simplified - removed complex SVG wave patterns, multi-layer gradient overlays, and holographic animations. Replaced with clean minimal design: single diagonal metallic sheen, one angular geometric accent line, and a subtle corner glow. The card now has a premium matte metal feel. The DuplicateTransactionModal and FundWallet dialogs now use the same premium pattern as PinSetupModal/AccountLockedModal."
+}

@@ -1,56 +1,89 @@
 /**
- * PulsePay brand design tokens — mirroring web app index.css HSL values exactly.
- * Primary (light): hsl(221,83%,53%) → #2563EB
- * Background dark: hsl(222,47%,11%) → #0F172A
+ * PulsePay brand design tokens for the Expo app.
+ *
+ * ## These were blue, and the header lied about it
+ *
+ * This file's previous docblock claimed it mirrored the web app's `index.css`
+ * "exactly" and gave `hsl(221,83%,53%) → #2563EB`. The web app had been coral for
+ * two design generations by then. So the mobile app was a different-coloured
+ * product carrying a comment asserting it was the same one — the most expensive
+ * kind of stale comment, because it stops anyone from checking.
+ *
+ * Now genuinely derived from the web tokens. HEX rather than HSL because React
+ * Native has no `hsl()` support in its style system; the HSL source of each value
+ * is given alongside so the two can be diffed by eye.
+ *
+ * | token          | web CSS var        | HSL           | hex     |
+ * |----------------|--------------------|---------------|---------|
+ * | primary        | --primary          | 9 63% 58%     | #D86552 |
+ * | primaryFill    | --primary-fill     | 9 63% 50%     | #D0472F |
+ * | background     | --background       | 9 100% 98%    | #FFF6F5 |
+ * | card           | --card             | 9 72% 94%     | #FBE8E5 |
+ * | border         | --border           | 9 42% 84%     | #E7CAC5 |
+ * | foreground     | --foreground       | 215 22% 11%   | #151A21 |
+ * | mutedForeground| --muted-foreground | 212 9% 41%    | #5F6872 |
+ *
+ * ## primary vs primaryFill
+ *
+ * White on #D86552 is 3.56:1 and fails WCAG AA for normal text. `primary` is the
+ * identity — icons, active tab, links, the mark. `primaryFill` is the deeper step
+ * that goes behind white button labels at 4.54:1. Do not put white text on
+ * `primary`; that is what `primaryFill` is for.
  */
 const colors = {
   light: {
-    text: '#0F172A',
-    tint: '#2563EB',
-    background: '#F8FAFC',
-    foreground: '#0F172A',
-    card: '#FFFFFF',
-    cardForeground: '#0F172A',
-    primary: '#2563EB',
+    text: '#151A21',
+    tint: '#D86552',
+    background: '#FFF6F5',
+    foreground: '#151A21',
+    /* No pure white in the surface stack — the warm tint IS the brand, and a
+       white card on a warm canvas reads as an unstyled sheet. */
+    card: '#FBE8E5',
+    cardForeground: '#151A21',
+    primary: '#D86552',
+    primaryFill: '#D0472F',
     primaryForeground: '#FFFFFF',
-    secondary: '#EFF6FF',
-    secondaryForeground: '#1E40AF',
-    muted: '#F1F5F9',
-    mutedForeground: '#64748B',
-    accent: '#DBEAFE',
-    accentForeground: '#1E40AF',
-    destructive: '#EF4444',
+    secondary: '#F5DAD6',
+    secondaryForeground: '#151A21',
+    muted: '#F9EDEB',
+    mutedForeground: '#5F6872',
+    accent: '#FBE8E5',
+    accentForeground: '#9F3724',
+    destructive: '#C0271F',
     destructiveForeground: '#FFFFFF',
-    border: '#E2E8F0',
-    input: '#E2E8F0',
-    success: '#22C55E',
+    border: '#E7CAC5',
+    input: '#E4C4BE',
+    success: '#187A4E',
     successForeground: '#FFFFFF',
-    warning: '#F59E0B',
+    warning: '#9A5B0F',
     warningForeground: '#FFFFFF',
   },
   dark: {
-    text: '#F8FAFC',
-    tint: '#3B82F6',
-    background: '#0F172A',
-    foreground: '#F8FAFC',
-    card: '#1E293B',
-    cardForeground: '#F8FAFC',
-    primary: '#3B82F6',
+    text: '#F4F5F6',
+    tint: '#D86552',
+    background: '#0F1115',
+    foreground: '#F4F5F6',
+    card: '#191C21',
+    cardForeground: '#F4F5F6',
+    /* The SAME coral as light mode. Pulse Coral is a brand constant, so dark mode
+       is recognisably the same product rather than an unrelated theme. */
+    primary: '#D86552',
+    primaryFill: '#D34E36',
     primaryForeground: '#FFFFFF',
-    secondary: '#1E3A5F',
-    secondaryForeground: '#BFDBFE',
-    muted: '#1E293B',
-    mutedForeground: '#94A3B8',
-    accent: '#1E3A5F',
-    accentForeground: '#BFDBFE',
-    destructive: '#DC2626',
+    secondary: '#252A31',
+    secondaryForeground: '#F4F5F6',
+    muted: '#20242A',
+    mutedForeground: '#A5ACB5',
+    accent: '#3B211D',
+    accentForeground: '#F0A091',
+    destructive: '#E5484D',
     destructiveForeground: '#FFFFFF',
-    border: '#334155',
-    input: '#334155',
-    success: '#16A34A',
-    successForeground: '#FFFFFF',
-    warning: '#D97706',
-    warningForeground: '#FFFFFF',
+    border: '#2A2F36',
+    input: '#343A42',
+    success: '#3DD68C',
+    successForeground: '#0F1115',
+    warning: '#F5B54A',
+    warningForeground: '#0F1115',
   },
   radius: 10,
 };

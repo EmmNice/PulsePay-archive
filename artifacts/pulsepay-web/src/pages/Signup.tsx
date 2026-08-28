@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Eye, EyeOff, CheckCircle2, Sparkles, ArrowRight, Zap, Smartphone, Wifi, MailCheck, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, ArrowRight, Zap, Smartphone, MailCheck, RefreshCw, Lock, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
+import { toUserMessage } from "@/lib/errors";
 
 const signupSchema = z.object({
   lastName: z.string().min(1, "Surname is required").max(50),
@@ -22,6 +24,15 @@ const signupSchema = z.object({
   phone: z.string().min(10, "Enter a valid phone number").max(15, "Phone number too long"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
+  /*
+   * OPTIONAL referral code.
+   *
+   * Deliberately not validated against a format beyond a length ceiling: an
+   * unknown or malformed code must never fail the signup. The server looks it up
+   * and ignores it if it does not resolve (registerReferral logs and returns), so
+   * a customer who mistypes a friend's code still gets an account.
+   */
+  referralCode: z.string().max(20, "Referral code is too long").optional().or(z.literal("")),
   termsAccepted: z.boolean().refine((v) => v === true, {
     message: "You must accept the Terms of Service and Privacy Policy to continue.",
   }),
@@ -32,27 +43,136 @@ const signupSchema = z.object({
 
 type SignupForm = z.infer<typeof signupSchema>;
 
-// ── OTP Verification Screen ───────────────────────────────────────────────────
-function OtpVerificationScreen({
+/** Per-channel verification state carried from the signup response. */
+interface ChannelState {
+  masked: string;
+  undeliverable: boolean;
+  /** Fixed code the server accepts while no provider is configured; null in prod. */
+  sandboxCode: string | null;
+}
+
+/** Trust badges shown below form on auth pages */
+function TrustBadges() {
+  const badges = [
+    { icon: ShieldCheck, label: "Powered by Licensed Banks" },
+    { icon: Lock, label: "256-bit Encryption" },
+    { icon: Fingerprint, label: "Bank-grade Security" },
+  ];
+  return (
+    <div className="flex items-center justify-center gap-4 flex-wrap mt-6">
+      {badges.map((b) => (
+        <div key={b.label} className="flex items-center gap-1.5 text-muted-foreground">
+          <b.icon className="w-3.5 h-3.5 opacity-60" />
+          <span className="text-xs font-medium">{b.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Brand panel for signup with value propositions */
+function SignupBrandPanel() {
+  const perks = [
+    { icon: ArrowLeftRight, title: "Free Instant Transfers", desc: "Send money to any bank, zero fees" },
+    { icon: CreditCard, title: "Virtual Cards", desc: "Shop online globally with naira or dollar cards" },
+    { icon: Zap, title: "Instant Bill Payments", desc: "Airtime, data, electricity in seconds" },
+    { icon: ShieldCheck, title: "Vault Savings", desc: "Earn competitive returns on your savings" },
+  ];
+
+  return (
+    <div className="hidden lg:flex lg:w-1/2 relative bg-primary overflow-hidden flex-col justify-between p-10">
+      {/* Decorative shapes */}
+      <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none">
+        <div className="absolute -top-20 -right-20 w-80 h-80 rounded-full bg-primary-foreground/5" />
+        <div className="absolute top-1/3 -left-16 w-64 h-64 rounded-full bg-primary-foreground/5" />
+        <div className="absolute bottom-10 right-10 w-40 h-40 rounded-full bg-primary-foreground/5" />
+      </div>
+
+      <div className="relative z-10">
+        <Logo tone="onPrimary" />
+      </div>
+
+      <div className="relative z-10 space-y-8">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, delay: 0.2 }}
+        >
+          <h2 className="text-3xl font-display font-bold text-primary-foreground leading-tight">
+            Your money deserves<br />a better home.
+          </h2>
+          <p className="text-primary-foreground/70 mt-3 text-base leading-relaxed max-w-sm">
+            Join thousands who trust PulsePay for their daily banking needs.
+          </p>
+        </motion.div>
+
+        <div className="space-y-4">
+          {perks.map((perk, i) => (
+            <motion.div
+              key={perk.title}
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.4, delay: 0.3 + i * 0.1 }}
+              className="flex items-start gap-3"
+            >
+              <div className="w-9 h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center shrink-0 mt-0.5">
+                <perk.icon className="w-4 h-4 text-primary-foreground/80" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-primary-foreground">{perk.title}</p>
+                <p className="text-xs text-primary-foreground/60 mt-0.5">{perk.desc}</p>
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      </div>
+
+      <div className="relative z-10">
+        <p className="text-xs text-primary-foreground/40">
+          Smart Payments. Seamless Life.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ── One verification channel (email OR phone), rendered as a card section ─────
+/**
+ * A single contact-verification section: a 6-digit code entry for one channel.
+ *
+ * Both channels are shown on the SAME screen (see ContactVerificationScreen) — the
+ * enterprise-standard pattern — so this is a self-contained section rather than a
+ * whole page. Once its channel is proven it collapses to a green "verified" row,
+ * so the customer can see at a glance which contacts are done.
+ *
+ * Email and phone are independent server calls (`/api/auth/verify-otp` and
+ * `/api/auth/verify-phone`), and the server only advances onboarding once BOTH are
+ * proven — so the order the customer completes them in does not matter.
+ */
+function OtpSection({
   email,
-  firstName,
-  onSuccess,
+  channel,
+  state,
+  verified,
+  onVerified,
 }: {
   email: string;
-  firstName: string;
-  onSuccess: () => void;
+  channel: "email" | "phone";
+  state: ChannelState;
+  verified: boolean;
+  onVerified: () => void;
 }) {
   const { toast } = useToast();
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
-  const [timeLeft, setTimeLeft] = useState(5 * 60);
+  const [timeLeft, setTimeLeft] = useState(10 * 60);
   const [isExpired, setIsExpired] = useState(false);
   const [verifyError, setVerifyError] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // 5-minute countdown
   useEffect(() => {
+    if (verified) return;
     const t = setInterval(() => {
       setTimeLeft((s) => {
         if (s <= 1) { setIsExpired(true); clearInterval(t); return 0; }
@@ -60,10 +180,15 @@ function OtpVerificationScreen({
       });
     }, 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [verified]);
 
   const mm = String(Math.floor(timeLeft / 60)).padStart(2, "0");
   const ss = String(timeLeft % 60).padStart(2, "0");
+
+  const isEmail = channel === "email";
+  const label = isEmail ? "Email address" : "Phone number";
+  const maskedEmail = email.replace(/(.{2}).+(@.+)/, "$1***$2");
+  const destination = isEmail ? maskedEmail : (state.masked || "your phone");
 
   const handleChange = (i: number, value: string) => {
     if (!/^\d?$/.test(value)) return;
@@ -72,15 +197,11 @@ function OtpVerificationScreen({
     setOtp(next);
     setVerifyError("");
     if (value && i < 5) inputRefs.current[i + 1]?.focus();
-    if (value && next.every((c) => c !== "") && i === 5) {
-      submitOtp(next.join(""));
-    }
+    if (value && next.every((c) => c !== "") && i === 5) submitOtp(next.join(""));
   };
 
   const handleKeyDown = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Backspace" && !otp[i] && i > 0) {
-      inputRefs.current[i - 1]?.focus();
-    }
+    if (e.key === "Backspace" && !otp[i] && i > 0) inputRefs.current[i - 1]?.focus();
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -90,8 +211,7 @@ function OtpVerificationScreen({
     const next = [...otp];
     for (let i = 0; i < text.length; i++) next[i] = text[i];
     setOtp(next);
-    const focus = Math.min(text.length, 5);
-    inputRefs.current[focus]?.focus();
+    inputRefs.current[Math.min(text.length, 5)]?.focus();
     if (text.length === 6) submitOtp(text);
   };
 
@@ -100,7 +220,11 @@ function OtpVerificationScreen({
     setIsVerifying(true);
     setVerifyError("");
     try {
-      const res = await apiRequest("POST", "/api/auth/verify-otp", { email, code });
+      const res = await apiRequest(
+        "POST",
+        isEmail ? "/api/auth/verify-otp" : "/api/auth/verify-phone",
+        { email, code },
+      );
       const data = await res.json();
       if (!res.ok) {
         if (data.code === "OTP_EXPIRED") {
@@ -113,7 +237,7 @@ function OtpVerificationScreen({
         inputRefs.current[0]?.focus();
         return;
       }
-      onSuccess();
+      onVerified();
     } catch {
       setVerifyError("Network error. Please try again.");
     } finally {
@@ -125,17 +249,22 @@ function OtpVerificationScreen({
     if (!isExpired || isResending) return;
     setIsResending(true);
     try {
-      const res = await apiRequest("POST", "/api/auth/resend-otp", { email });
+      const res = await apiRequest("POST", "/api/auth/resend-otp", { email, channel });
       if (res.ok) {
-        setTimeLeft(5 * 60);
+        setTimeLeft(10 * 60);
         setIsExpired(false);
         setOtp(["", "", "", "", "", ""]);
         setVerifyError("");
         inputRefs.current[0]?.focus();
-        toast({ title: "Code resent", description: "A new 6-digit code has been sent to your email." });
+        toast({
+          title: "Code resent",
+          description: isEmail
+            ? "A new 6-digit code has been sent to your email."
+            : `A new 6-digit code was sent to ${destination}.`,
+        });
       } else {
         const d = await res.json();
-        toast({ title: "Could not resend", description: d.message, variant: "destructive" });
+        toast({ title: "Could not resend", description: toUserMessage(d, "auth"), variant: "destructive" });
       }
     } catch {
       toast({ title: "Network error", description: "Please check your connection.", variant: "destructive" });
@@ -144,206 +273,201 @@ function OtpVerificationScreen({
     }
   };
 
-  const maskedEmail = email.replace(/(.{2}).+(@.+)/, "$1***$2");
+  // Collapsed, done state.
+  if (verified) {
+    return (
+      <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success-surface px-4 py-3.5" data-testid={`verified-${channel}`}>
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-success/15">
+          <CheckCircle2 className="h-5 w-5 text-success" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">{label} verified</p>
+          <p className="truncate text-xs text-muted-foreground">{destination}</p>
+        </div>
+        <CheckCircle2 className="ml-auto h-4 w-4 shrink-0 text-success" />
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
-
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <Logo />
+    <div className="rounded-2xl border border-border/60 bg-card p-5" data-testid={`otp-section-${channel}`}>
+      <div className="flex items-center gap-3 mb-4">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10">
+          {isEmail ? <MailCheck className="h-5 w-5 text-primary" /> : <Smartphone className="h-5 w-5 text-primary" />}
         </div>
-      </header>
-
-      <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
-        <div className="w-full max-w-sm">
-
-          <div className="text-center mb-8">
-            <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-              <MailCheck className="w-8 h-8 text-primary" />
-            </div>
-            <h1 className="text-2xl font-display font-bold text-foreground select-none">Check your email</h1>
-            <p className="text-muted-foreground mt-2 text-sm select-none">
-              We sent a 6-digit code to <span className="font-semibold text-foreground">{maskedEmail}</span>
-            </p>
-          </div>
-
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-6 space-y-6">
-            {/* 6-box OTP input */}
-            <div className="flex gap-2 justify-center" onPaste={handlePaste}>
-              {otp.map((digit, i) => (
-                <input
-                  key={i}
-                  ref={(el) => { inputRefs.current[i] = el; }}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={1}
-                  value={digit}
-                  onChange={(e) => handleChange(i, e.target.value)}
-                  onKeyDown={(e) => handleKeyDown(i, e)}
-                  disabled={isVerifying}
-                  autoFocus={i === 0}
-                  className="w-11 h-13 text-center text-xl font-bold border-2 rounded-xl bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
-                  style={{ height: "52px" }}
-                  data-testid={`input-otp-${i}`}
-                />
-              ))}
-            </div>
-
-            {/* Error message */}
-            {verifyError && (
-              <p className="text-destructive text-sm text-center font-medium">{verifyError}</p>
-            )}
-
-            {/* Countdown timer */}
-            <div className="flex items-center justify-center gap-2 select-none">
-              {isExpired ? (
-                <span className="text-sm text-destructive font-medium">Code expired</span>
-              ) : (
-                <>
-                  <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-                  <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                    {mm}:{ss}
-                  </span>
-                  <span className="text-sm text-muted-foreground select-none">remaining</span>
-                </>
-              )}
-            </div>
-
-            {/* Submit button */}
-            <Button
-              className="w-full h-11 font-semibold"
-              onClick={() => submitOtp(otp.join(""))}
-              disabled={isVerifying || otp.some((c) => !c)}
-              data-testid="button-verify-otp"
-            >
-              {isVerifying ? "Verifying…" : "Verify Email"}
-            </Button>
-
-            {/* Resend */}
-            <div className="text-center select-none">
-              <button
-                onClick={handleResend}
-                disabled={!isExpired || isResending}
-                className="text-sm text-primary font-semibold disabled:text-muted-foreground disabled:cursor-not-allowed flex items-center gap-1.5 mx-auto transition-colors hover:opacity-80 disabled:hover:opacity-100"
-                data-testid="button-resend-otp"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
-                {isResending ? "Resending…" : isExpired ? "Resend code" : "Resend available after timer expires"}
-              </button>
-            </div>
-          </div>
-
-          <p className="text-center text-xs text-muted-foreground mt-4 select-none">
-            Wrong email?{" "}
-            <Link href="/signup" className="text-primary font-semibold hover:underline">Start over</Link>
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-foreground">Verify your {isEmail ? "email" : "phone"}</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {state.undeliverable && !state.sandboxCode
+              ? "We could not send a code right now — try resend shortly."
+              : <>Code sent to <span className="font-semibold text-foreground">{destination}</span></>}
           </p>
         </div>
-      </main>
+      </div>
+
+      {state.sandboxCode && (
+        <div className="mb-4 rounded-xl border border-warning/40 bg-warning/5 px-4 py-2.5 text-center">
+          <p className="text-micro font-bold uppercase tracking-wide text-warning">Sandbox mode</p>
+          <p className="mt-0.5 text-sm text-foreground">
+            Use code <span className="font-mono text-base font-bold tracking-widest">{state.sandboxCode}</span>
+          </p>
+        </div>
+      )}
+
+      <div className="flex gap-2 justify-center" onPaste={handlePaste}>
+        {otp.map((digit, i) => (
+          <input
+            key={i}
+            ref={(el) => { inputRefs.current[i] = el; }}
+            type="text"
+            inputMode="numeric"
+            maxLength={1}
+            value={digit}
+            onChange={(e) => handleChange(i, e.target.value)}
+            onKeyDown={(e) => handleKeyDown(i, e)}
+            disabled={isVerifying}
+            aria-label={`${label} code digit ${i + 1} of 6`}
+            className="w-10 text-center text-xl font-bold border-2 rounded-lg bg-background border-border focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all disabled:opacity-50"
+            style={{ height: "52px" }}
+            data-testid={`input-otp-${channel}-${i}`}
+          />
+        ))}
+      </div>
+
+      {verifyError && (
+        <p className="mt-3 text-destructive text-sm text-center font-medium" role="alert">{verifyError}</p>
+      )}
+
+      <div className="mt-4 flex items-center justify-center gap-2 select-none">
+        {isExpired ? (
+          <span className="text-sm text-destructive font-medium">Code expired</span>
+        ) : (
+          <>
+            <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+            <span className="font-mono text-sm font-semibold tabular-nums text-foreground">{mm}:{ss}</span>
+            <span className="text-sm text-muted-foreground">remaining</span>
+          </>
+        )}
+      </div>
+
+      <Button
+        className="mt-4 w-full h-11 font-semibold rounded-lg"
+        onClick={() => submitOtp(otp.join(""))}
+        disabled={isVerifying || otp.some((c) => !c)}
+        data-testid={`button-verify-${channel}`}
+      >
+        {isVerifying ? "Verifying..." : `Verify ${isEmail ? "email" : "phone"}`}
+      </Button>
+
+      <div className="mt-3 text-center select-none">
+        <button
+          onClick={handleResend}
+          disabled={!isExpired || isResending}
+          className="text-sm text-primary font-semibold disabled:text-muted-foreground disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors hover:opacity-80 disabled:hover:opacity-100"
+          data-testid={`button-resend-${channel}`}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
+          {isResending ? "Resending..." : isExpired ? "Resend code" : "Resend after timer expires"}
+        </button>
+      </div>
     </div>
   );
 }
 
-// ── Welcome Screen (after OTP verified) ──────────────────────────────────────
-function WelcomeScreen({ firstName }: { firstName: string }) {
-  const [, navigate] = useLocation();
-  const [countdown, setCountdown] = useState(4);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCountdown((c) => {
-        if (c <= 1) { clearInterval(timer); navigate("/"); return 0; }
-        return c - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [navigate]);
-
-  const perks = [
-    { icon: Smartphone, text: "Buy airtime with 5% discount" },
-    { icon: Wifi, text: "Instant data bundles for all networks" },
-    { icon: Zap, text: "Pay electricity & cable bills in seconds" },
-  ];
+// ── Combined email + phone verification (one screen) ─────────────────────────
+/**
+ * Both contacts, verified on a single screen.
+ *
+ * Previously email and phone were two consecutive full-page screens, and a
+ * separate "Account Created" screen followed — four screens for what is one step.
+ * The bank-standard pattern is one "verify your contacts" page with both codes,
+ * and no premature success screen: when both are proven the customer goes straight
+ * to the profile step. The account is not "created" until onboarding completes, so
+ * nothing here claims that it is.
+ */
+function ContactVerificationScreen({
+  email,
+  emailState,
+  phoneRequired,
+  phoneState,
+  onDone,
+}: {
+  email: string;
+  emailState: ChannelState;
+  phoneRequired: boolean;
+  phoneState: ChannelState;
+  onDone: () => void;
+}) {
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [phoneVerified, setPhoneVerified] = useState(false);
+  const allDone = emailVerified && (phoneVerified || !phoneRequired);
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center px-4 overflow-hidden relative">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      <SignupBrandPanel />
+      <div className="flex-1 flex flex-col bg-background">
+        <header className="lg:hidden bg-primary px-4 py-4">
+          <Logo tone="onPrimary" />
+        </header>
 
-      <motion.div
-        initial={{ opacity: 0, scale: 0.9 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.5, ease: "easeOut" }}
-        className="w-full max-w-md text-center relative z-10"
-      >
-        <motion.div
-          initial={{ scale: 0 }}
-          animate={{ scale: 1 }}
-          transition={{ delay: 0.2, duration: 0.5, type: "spring", stiffness: 200 }}
-          className="w-24 h-24 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-primary/40"
-        >
-          <CheckCircle2 className="w-12 h-12 text-white" />
-        </motion.div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.4, duration: 0.5 }}
-        >
-          <div className="flex items-center justify-center gap-2 mb-3">
-            <Sparkles className="w-5 h-5 text-primary" />
-            <span className="text-sm font-semibold text-primary uppercase tracking-widest">Account Created</span>
-            <Sparkles className="w-5 h-5 text-primary" />
-          </div>
-
-          <h1 className="text-4xl font-display font-bold text-foreground mb-2">
-            Welcome, {firstName}! 🎉
-          </h1>
-          <p className="text-muted-foreground text-lg mb-8">
-            Your PulsePay wallet is ready. Here's what you can do right away:
-          </p>
-
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-5 mb-8 text-left space-y-3">
-            {perks.map((perk, i) => (
-              <motion.div
-                key={perk.text}
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.6 + i * 0.15, duration: 0.4 }}
-                className="flex items-center gap-3"
-              >
-                <div className="w-9 h-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                  <perk.icon className="w-4 h-4 text-primary" />
-                </div>
-                <span className="text-sm font-medium text-foreground">{perk.text}</span>
-                <CheckCircle2 className="w-4 h-4 text-green-500 ml-auto shrink-0" />
-              </motion.div>
-            ))}
-          </div>
-
+        <main className="flex-1 flex items-center justify-center px-4 py-10">
           <motion.div
-            initial={{ opacity: 0, y: 10 }}
+            initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 1.1, duration: 0.4 }}
+            transition={{ duration: 0.4 }}
+            className="w-full max-w-md"
           >
+            <div className="text-center mb-6">
+              <h1 className="text-2xl font-display font-bold text-foreground">Verify it's you</h1>
+              <p className="text-muted-foreground mt-2 text-sm">
+                {phoneRequired
+                  ? "Confirm your email and phone with the codes we sent."
+                  : "Confirm your email with the code we sent."}
+              </p>
+            </div>
+
+            <div className="mb-6">
+              <StepRail current="VERIFY" />
+            </div>
+
+            <div className="space-y-4">
+              <OtpSection
+                email={email}
+                channel="email"
+                state={emailState}
+                verified={emailVerified}
+                onVerified={() => setEmailVerified(true)}
+              />
+              {phoneRequired && (
+                <OtpSection
+                  email={email}
+                  channel="phone"
+                  state={phoneState}
+                  verified={phoneVerified}
+                  onVerified={() => setPhoneVerified(true)}
+                />
+              )}
+            </div>
+
             <Button
-              onClick={() => navigate("/")}
-              className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/25 mb-4"
+              className="mt-6 w-full h-12 rounded-lg text-base font-semibold shadow-e2"
+              onClick={onDone}
+              disabled={!allDone}
+              data-testid="button-verify-continue"
             >
-              Go to my Dashboard
+              Continue
               <ArrowRight className="ml-2 w-4 h-4" />
             </Button>
 
-            <p className="text-xs text-muted-foreground">
-              Redirecting automatically in{" "}
-              <span className="font-bold text-primary">{countdown}</span>{" "}
-              second{countdown !== 1 ? "s" : ""}...
+            <p className="text-center text-xs text-muted-foreground mt-4 select-none">
+              Wrong details?{" "}
+              <Link href="/signup" className="text-primary font-semibold hover:underline">Start over</Link>
             </p>
+
+            <TrustBadges />
           </motion.div>
-        </motion.div>
-      </motion.div>
+        </main>
+      </div>
     </div>
   );
 }
@@ -354,18 +478,53 @@ export default function Signup() {
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [step, setStep] = useState<"form" | "otp" | "welcome">("form");
+  /**
+   * Signup covers only what happens BEFORE a session exists: the form, then a
+   * single verification screen that proves both contacts. The profile step (date
+   * of birth + address) is authenticated and lives on /onboarding, driven by the
+   * server's recorded step so it survives a refresh or a change of device. There
+   * is deliberately no "account created" screen — the account is not complete
+   * until /onboarding is done.
+   */
+  const [step, setStep] = useState<"form" | "verify">("form");
   const [pendingEmail, setPendingEmail] = useState("");
-  const [pendingFirstName, setPendingFirstName] = useState("");
+  const [emailState, setEmailState] = useState<ChannelState>({ masked: "", undeliverable: false, sandboxCode: null });
+  const [phoneRequired, setPhoneRequired] = useState(false);
+  const [phoneState, setPhoneState] = useState<ChannelState>({ masked: "", undeliverable: false, sandboxCode: null });
 
   const form = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", termsAccepted: false },
+    defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", referralCode: "", termsAccepted: false },
   });
+
+  /*
+   * Prefill the referral code from `?ref=CODE`.
+   *
+   * Every share link this app produces points at /signup?ref=CODE, and the code
+   * was being dropped on the floor: the field did not exist, so a customer who
+   * followed a friend's link had to know to type the code in anyway and neither
+   * side got paid. It stays editable — the customer can clear or change it.
+   */
+  useEffect(() => {
+    const ref = new URLSearchParams(window.location.search).get("ref");
+    if (!ref) return;
+    const normalised = ref.trim().toUpperCase().slice(0, 20);
+    if (normalised) form.setValue("referralCode", normalised);
+  }, [form]);
 
   const signupMutation = useMutation({
     mutationFn: async (data: SignupForm) => {
-      const { confirmPassword: _, termsAccepted: __, ...body } = data;
+      /*
+       * `termsAccepted` is SENT: the server records the consent timestamp, version
+       * and IP, and rejects a signup without it.
+       *
+       * An empty referral code is omitted entirely rather than sent as "", so the
+       * server stores NULL for `referredBy` instead of an empty string that would
+       * later be looked up as a code.
+       */
+      const { confirmPassword: _, referralCode, ...rest } = data;
+      const trimmedReferral = (referralCode ?? "").trim().toUpperCase();
+      const body = { ...rest, ...(trimmedReferral ? { referralCode: trimmedReferral } : {}) };
       const res = await apiRequest("POST", "/api/auth/signup", body);
       if (!res.ok) {
         const err = await res.json();
@@ -375,272 +534,340 @@ export default function Signup() {
     },
     onSuccess: (data) => {
       setPendingEmail(data.email);
-      setPendingFirstName(data.firstName || form.getValues("firstName"));
-      setStep("otp");
+      setEmailState({
+        masked: data.verification?.email?.masked ?? "",
+        undeliverable: !!data.verification?.email?.undeliverable,
+        sandboxCode: data.verification?.email?.sandboxCode ?? null,
+      });
+      setPhoneRequired(!!data.verification?.phone?.required);
+      setPhoneState({
+        masked: data.verification?.phone?.masked ?? "",
+        undeliverable: !!data.verification?.phone?.undeliverable,
+        sandboxCode: data.verification?.phone?.sandboxCode ?? null,
+      });
+      setStep("verify");
     },
     onError: (err: any) => {
       form.setError("root", { message: err.message || "Could not create your account. Please try again." });
     },
   });
 
-  const handleOtpSuccess = () => {
+  const handleVerificationDone = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
-    setStep("welcome");
+    queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
+    // Straight to the profile step — no interstitial "account created" screen.
+    navigate("/onboarding");
   };
 
-  if (step === "otp") {
+  if (step === "verify") {
     return (
-      <OtpVerificationScreen
+      <ContactVerificationScreen
         email={pendingEmail}
-        firstName={pendingFirstName}
-        onSuccess={handleOtpSuccess}
+        emailState={emailState}
+        phoneRequired={phoneRequired}
+        phoneState={phoneState}
+        onDone={handleVerificationDone}
       />
     );
   }
 
-  if (step === "welcome") {
-    return <WelcomeScreen firstName={pendingFirstName} />;
-  }
-
   return (
-    <div className="min-h-screen bg-background flex flex-col overflow-x-hidden">
-      <div className="fixed top-0 right-0 -mr-40 -mt-40 w-[500px] h-[500px] bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="fixed bottom-0 left-0 -ml-40 -mb-40 w-[400px] h-[400px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      <SignupBrandPanel />
 
-      <header className="border-b border-border/40 backdrop-blur-md bg-background/70 sticky top-0 z-50">
-        <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <Logo />
-          <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex-1 flex flex-col bg-background">
+        {/* Mobile branded header */}
+        <header className="lg:hidden bg-primary px-4 py-4">
+          <div className="flex items-center justify-between">
+            <Logo tone="onPrimary" />
             <Link href="/login">
-              <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
+              <Button size="sm" className="rounded-lg bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 border-0 font-medium text-sm" data-testid="link-login-nav">
+                Sign in
+              </Button>
             </Link>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <main className="flex-1 flex items-center justify-center px-4 py-12 relative z-10">
-        <div className="w-full max-w-md">
-          <div className="text-center mb-8">
-            <h1 className="text-3xl font-display font-bold text-foreground">Create your account</h1>
-            <p className="text-muted-foreground mt-2">Get started with PulsePay for free</p>
-          </div>
+        {/* Desktop header */}
+        <header className="hidden lg:flex items-center justify-end px-8 pt-8">
+          <Link href="/login">
+            <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
+          </Link>
+        </header>
 
-          <div className="bg-card border border-border/50 rounded-3xl shadow-sm p-8">
-            <AnimatePresence>
-              {form.formState.errors.root && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className="mb-4 p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-sm text-destructive font-medium"
-                >
-                  {form.formState.errors.root.message}
-                </motion.div>
-              )}
-            </AnimatePresence>
+        <main className="flex-1 flex items-center justify-center px-4 py-8">
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+            className="w-full max-w-md"
+          >
+            <div className="mb-6">
+              <h1 className="text-3xl font-display font-bold text-foreground">Create your account</h1>
+              <p className="text-muted-foreground mt-2">Get started with PulsePay in minutes</p>
+            </div>
 
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit((d) => signupMutation.mutate(d))} className="space-y-4">
-                <div className="grid grid-cols-2 gap-3">
+            <div className="mb-6">
+              <StepRail current="ACCOUNT" />
+            </div>
+
+            <div className="bg-card border border-border/50 rounded-2xl shadow-e1 p-6">
+              <AnimatePresence>
+                {form.formState.errors.root && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="mb-4 p-3 rounded-lg bg-destructive-surface border border-destructive/20 text-sm text-destructive font-medium"
+                    role="alert"
+                  >
+                    {form.formState.errors.root.message}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <Form {...form}>
+                <form onSubmit={form.handleSubmit((d) => signupMutation.mutate(d))} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField
+                      control={form.control}
+                      name="lastName"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-sm font-medium">Surname</FormLabel>
+                          <FormControl>
+                            <Input data-testid="input-last-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="firstName"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel className="text-sm font-medium">First name</FormLabel>
+                          <FormControl>
+                            <Input data-testid="input-first-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
                   <FormField
                     control={form.control}
-                    name="lastName"
+                    name="middleName"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Surname</FormLabel>
-                        <FormControl>
-                          <Input data-testid="input-last-name" placeholder="Doe" autoCapitalize="words" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="firstName"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>First name</FormLabel>
-                        <FormControl>
-                          <Input data-testid="input-first-name" placeholder="John" autoCapitalize="words" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name="middleName"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Middle name{" "}
-                        <span className="text-muted-foreground font-normal text-xs">(optional)</span>
-                      </FormLabel>
-                      <FormControl>
-                        <Input data-testid="input-middle-name" placeholder="James" autoCapitalize="words" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="email"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Email address</FormLabel>
-                      <FormControl>
-                        <Input
-                          data-testid="input-email"
-                          type="email"
-                          placeholder="you@example.com"
-                          autoComplete="email"
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          inputMode="email"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="phone"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Phone number</FormLabel>
-                      <FormControl>
-                        <Input
-                          data-testid="input-phone"
-                          type="tel"
-                          placeholder="08012345678"
-                          autoComplete="tel"
-                          {...field}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="password"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Password</FormLabel>
-                      <FormControl>
-                        <div className="relative">
-                          <Input
-                            data-testid="input-password"
-                            type={showPassword ? "text" : "password"}
-                            placeholder="Min. 8 characters"
-                            autoComplete="new-password"
-                            {...field}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((p) => !p)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                            tabIndex={-1}
-                          >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="confirmPassword"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Confirm password</FormLabel>
-                      <FormControl>
-                        <div className="relative">
-                          <Input
-                            data-testid="input-confirm-password"
-                            type={showConfirm ? "text" : "password"}
-                            placeholder="Repeat your password"
-                            autoComplete="new-password"
-                            {...field}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowConfirm((p) => !p)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                            tabIndex={-1}
-                          >
-                            {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="termsAccepted"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-xl border border-border/50 p-4">
-                      <FormControl>
-                        <Checkbox
-                          data-testid="checkbox-terms"
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                      <div className="space-y-1 leading-none">
-                        <FormLabel className="text-sm cursor-pointer font-normal">
-                          I agree to the{" "}
-                          <a href="/terms" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
-                            Terms of Service
-                          </a>{" "}
-                          and{" "}
-                          <a href="/privacy" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
-                            Privacy Policy
-                          </a>
+                        <FormLabel className="text-sm font-medium">
+                          Middle name{" "}
+                          <span className="text-muted-foreground font-normal text-xs">(optional)</span>
                         </FormLabel>
+                        <FormControl>
+                          <Input data-testid="input-middle-name" placeholder="" autoCapitalize="words" className="h-11 rounded-lg" {...field} />
+                        </FormControl>
                         <FormMessage />
-                      </div>
-                    </FormItem>
-                  )}
-                />
+                      </FormItem>
+                    )}
+                  />
 
-                <Button
-                  type="submit"
-                  className="w-full h-12 rounded-full text-base font-semibold shadow-lg shadow-primary/20"
-                  disabled={signupMutation.isPending}
-                  data-testid="button-signup-submit"
-                >
-                  {signupMutation.isPending ? "Creating account…" : "Create account"}
-                  {!signupMutation.isPending && <ArrowRight className="ml-2 w-4 h-4" />}
-                </Button>
+                  <FormField
+                    control={form.control}
+                    name="email"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Email address</FormLabel>
+                        <FormControl>
+                          <Input
+                            data-testid="input-email"
+                            type="email"
+                            placeholder=""
+                            autoComplete="email"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            inputMode="email"
+                            className="h-11 rounded-lg"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
 
-                <p className="text-center text-sm text-muted-foreground">
-                  Already have an account?{" "}
-                  <Link href="/login" className="text-primary font-semibold hover:underline">
-                    Sign in
-                  </Link>
-                </p>
-              </form>
-            </Form>
-          </div>
-        </div>
-      </main>
+                  <FormField
+                    control={form.control}
+                    name="phone"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Phone number</FormLabel>
+                        <FormControl>
+                          <Input
+                            data-testid="input-phone"
+                            type="tel"
+                            placeholder=""
+                            autoComplete="tel"
+                            className="h-11 rounded-lg"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="password"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Password</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input
+                              data-testid="input-password"
+                              type={showPassword ? "text" : "password"}
+                              placeholder="Min. 8 characters"
+                              autoComplete="new-password"
+                              className="h-11 rounded-lg"
+                              {...field}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((p) => !p)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                              tabIndex={-1}
+                              aria-label={showPassword ? "Hide password" : "Show password"}
+                            >
+                              {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                            </button>
+                          </div>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="confirmPassword"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel className="text-sm font-medium">Confirm password</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input
+                              data-testid="input-confirm-password"
+                              type={showConfirm ? "text" : "password"}
+                              placeholder="Repeat your password"
+                              autoComplete="new-password"
+                              className="h-11 rounded-lg"
+                              {...field}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowConfirm((p) => !p)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                              tabIndex={-1}
+                              aria-label={showConfirm ? "Hide password confirmation" : "Show password confirmation"}
+                            >
+                              {showConfirm ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                            </button>
+                          </div>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {/*
+                    * Optional referral code. Prefilled from ?ref= when the customer
+                    * arrived from a share link, and upper-cased as they type to match
+                    * how codes are generated and looked up server-side.
+                    */}
+                  <FormField
+                    control={form.control}
+                    name="referralCode"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Referral code (optional)</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            value={field.value ?? ""}
+                            onChange={(e) => field.onChange(e.target.value.toUpperCase())}
+                            placeholder="Who invited you?"
+                            autoCapitalize="characters"
+                            autoComplete="off"
+                            className="h-12 rounded-lg font-mono tracking-widest"
+                            data-testid="input-referral-code"
+                          />
+                        </FormControl>
+                        <p className="text-xs text-muted-foreground">
+                          Have a friend's code? You'll both get a cash reward once you verify your BVN and fund your wallet.
+                        </p>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="termsAccepted"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-lg border border-border/50 p-4">
+                        <FormControl>
+                          <Checkbox
+                            data-testid="checkbox-terms"
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <div className="space-y-1 leading-none">
+                          <FormLabel className="text-sm cursor-pointer font-normal">
+                            I agree to the{" "}
+                            <a href="/terms" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
+                              Terms of Service
+                            </a>{" "}
+                            and{" "}
+                            <a href="/privacy" className="text-primary font-semibold hover:underline" target="_blank" rel="noopener noreferrer">
+                              Privacy Policy
+                            </a>
+                          </FormLabel>
+                          <FormMessage />
+                        </div>
+                      </FormItem>
+                    )}
+                  />
+
+                  <Button
+                    type="submit"
+                    className="w-full h-12 rounded-lg text-base font-semibold shadow-e2"
+                    disabled={signupMutation.isPending}
+                    data-testid="button-signup-submit"
+                  >
+                    {signupMutation.isPending ? "Creating account..." : "Create account"}
+                    {!signupMutation.isPending && <ArrowRight className="ml-2 w-4 h-4" />}
+                  </Button>
+
+                  <p className="text-center text-sm text-muted-foreground">
+                    Already have an account?{" "}
+                    <Link href="/login" className="text-primary font-semibold hover:underline">
+                      Sign in
+                    </Link>
+                  </p>
+                </form>
+              </Form>
+            </div>
+
+            <TrustBadges />
+          </motion.div>
+        </main>
+      </div>
     </div>
   );
 }

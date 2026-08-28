@@ -2,66 +2,85 @@ import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { PinSetupModal } from "@/components/PinSetupModal";
+import { useAuth } from "@/hooks/use-auth";
+import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
-import { Loader2, Tv } from "lucide-react";
+import { Loader2, Tv, ChevronLeft, ArrowRight } from "lucide-react";
+import { toUserMessage } from "@/lib/errors";
 
 const PROVIDERS = [
-  { id: "DSTV",      label: "DSTV",      color: "#0066CC", bg: "#E8F0FB" },
-  { id: "GOTV",      label: "GOtv",      color: "#E8820C", bg: "#FEF3E7" },
+  { id: "DSTV", label: "DSTV", color: "#0066CC", bg: "#E8F0FB" },
+  { id: "GOTV", label: "GOtv", color: "#E8820C", bg: "#FEF3E7" },
   { id: "Startimes", label: "Startimes", color: "#9B1B1B", bg: "#FDEAEA" },
 ];
 
-const CABLE_PLANS: Record<string, {name:string;price:number}[]> = {
+const CABLE_PLANS: Record<string, { name: string; price: number }[]> = {
   DSTV: [
-    { name:"Premium",      price:29500 },
-    { name:"Compact Plus", price:19800 },
-    { name:"Compact",      price:12500 },
-    { name:"Confam",       price:7400  },
-    { name:"Yanga",        price:4200  },
+    { name: "Premium", price: 29500 },
+    { name: "Compact Plus", price: 19800 },
+    { name: "Compact", price: 12500 },
+    { name: "Confam", price: 7400 },
+    { name: "Yanga", price: 4200 },
   ],
   GOTV: [
-    { name:"Supa+", price:12500 },
-    { name:"Supa",  price:7600  },
-    { name:"Max",   price:5700  },
-    { name:"Jolli", price:3950  },
-    { name:"Jinja", price:2700  },
+    { name: "Supa+", price: 12500 },
+    { name: "Supa", price: 7600 },
+    { name: "Max", price: 5700 },
+    { name: "Jolli", price: 3950 },
+    { name: "Jinja", price: 2700 },
   ],
   Startimes: [
-    { name:"Super",   price:6500 },
-    { name:"Classic", price:4500 },
-    { name:"Basic",   price:2600 },
-    { name:"Nova",    price:1500 },
+    { name: "Super", price: 6500 },
+    { name: "Classic", price: 4500 },
+    { name: "Basic", price: 2600 },
+    { name: "Nova", price: 1500 },
   ],
 };
 
-const cableSchema = z.object({
-  provider: z.enum(["DSTV","GOTV","Startimes"]),
-  smartcardNumber: z.string().min(10, "Enter a valid smartcard number"),
-  planName: z.string().min(1, "Select a plan"),
-});
-type CableForm = z.infer<typeof cableSchema>;
+/*
+ * `"pin"` was missing from this union, and that absence WAS the bug.
+ *
+ * This endpoint is guarded by `requirePinForDebit`, so it refuses any request
+ * without a `pin`. The page went straight from `review` to `processing` to
+ * `mutate()`, so the server answered "Your transaction PIN is required." every
+ * time and the page rendered it as a FAILED RECEIPT — a receipt for a payment
+ * that never left the browser. `Transfer.tsx` has always had this step.
+ */
+type CableStep = "provider" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function CableTV() {
   const { data: wallet } = useWallet();
+  const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
-  const [selectedProvider, setSelectedProvider] = useState("DSTV");
+
+  // PIN step-up. See the note above the step union for why this was missing.
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
+  const [showPinSetup, setShowPinSetup] = useState(false);
+
+  // Step state
+  const [step, setStep] = useState<CableStep>("provider");
+
+  // Form state
+  const [selectedProvider, setSelectedProvider] = useState("");
+  const [smartcardNumber, setSmartcardNumber] = useState("");
   const [selectedPlanName, setSelectedPlanName] = useState("");
 
-  const form = useForm<CableForm>({
-    resolver: zodResolver(cableSchema),
-    defaultValues: { provider: "DSTV", smartcardNumber: "", planName: "" },
-  });
+  // Result
+  const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
+
+  // Validation
+  const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const plans = CABLE_PLANS[selectedProvider] || [];
@@ -69,109 +88,357 @@ export default function CableTV() {
   const insufficient = chosenPlan ? chosenPlan.price > balance : false;
 
   const mutation = useMutation({
-    mutationFn: async (v: CableForm) => {
-      const res = await apiRequest("POST", "/api/cable/pay", v);
+    mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
+      const res = await apiRequest("POST", "/api/cable/pay", {
+        provider: selectedProvider,
+        smartcardNumber,
+        planName: selectedPlanName,
+        // Sent WITH the debit, never verified separately: one attempt spent per
+        // real attempt.
+        ...(auth.pin ? { pin: auth.pin } : {}),
+        ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
+      });
       return res.json();
     },
     onSuccess: () => {
-      toast({ title: "Subscription successful!", description: `${selectedProvider} ${selectedPlanName} activated.` });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
-      form.reset(); setSelectedPlanName(""); setSelectedProvider("DSTV");
+      setReceiptData({
+        status: "success",
+        type: "cable",
+        amount: chosenPlan?.price ?? 0,
+        reference: `PP-CABLE-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        provider: selectedProvider,
+        smartcardNumber: smartcardNumber,
+        plan: `${selectedProvider} ${selectedPlanName}`,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { resetForm(); },
+      });
+      setStep("result");
     },
     onError: (e: any) => {
-      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") { setShowDuplicateModal(true); return; }
-      toast({ title: "Failed", description: e.message, variant: "destructive" });
+      if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
+        setShowDuplicateModal(true);
+        setStep("review");
+        return;
+      }
+      /*
+       * PIN problems keep the customer on the keypad with the reason on it. A
+       * mistyped PIN is not a failed payment — nothing was debited — so issuing a
+       * failure receipt for it would be wrong as well as alarming.
+       */
+      const pinCode = e instanceof ApiError ? e.code : undefined;
+      if (pinCode === "WRONG_PIN" || pinCode === "PIN_REQUIRED") {
+        setPinError(toUserMessage(e, "bill"));
+        const left = (e as any)?.body?.attemptsLeft ?? (e as any)?.data?.attemptsLeft;
+        setPinAttemptsLeft(typeof left === "number" ? left : null);
+        setStep("pin");
+        return;
+      }
+      if (pinCode === "PIN_SETUP_REQUIRED") {
+        setStep("review");
+        setShowPinSetup(true);
+        return;
+      }
+      if (pinCode === "ACCOUNT_LOCKED") {
+        setStep("review");
+        toast({ title: "Account locked", description: toUserMessage(e, "bill"), variant: "destructive" });
+        return;
+      }
+      setReceiptData({
+        status: "failed",
+        type: "cable",
+        amount: chosenPlan?.price ?? 0,
+        reference: `PP-CABLE-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        provider: selectedProvider,
+        smartcardNumber: smartcardNumber,
+        plan: `${selectedProvider} ${selectedPlanName}`,
+        onDone: () => { resetForm(); navigate("/dashboard"); },
+        onSendAgain: () => { setStep("review"); setReceiptData(null); },
+      });
+      setStep("result");
+      toast({ title: "Failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
+
+  function resetForm() {
+    setStep("provider");
+    setSelectedProvider("");
+    setSmartcardNumber("");
+    setSelectedPlanName("");
+    setReceiptData(null);
+  }
+
+  function goBack() {
+    const stepOrder: CableStep[] = ["provider", "details", "review"];
+    const idx = stepOrder.indexOf(step);
+    if (idx > 0) setStep(stepOrder[idx - 1]);
+  }
+
+  /**
+   * Review → PIN. Deliberately does NOT submit.
+   *
+   * A customer with no PIN is sent to set one rather than to a keypad the server
+   * must refuse — the same branch `Transfer.tsx` takes.
+   */
+  function handleSubmit() {
+    setPinError(null);
+    setPinAttemptsLeft(null);
+    if (user && !(user as any).pinReady) {
+      setShowPinSetup(true);
+      return;
+    }
+    setStep("pin");
+  }
+
+  /** Authorise and pay in one request. */
+  function submitPayment(pin?: string, webauthnAuthorization?: string) {
+    setPinError(null);
+    setStep("processing");
+    mutation.mutate({ pin, webauthnAuthorization });
+  }
+
+  // RESULT STEP
+  if (step === "result" && receiptData) {
+    return (
+      <Layout>
+        <UnifiedReceipt {...receiptData} />
+      </Layout>
+    );
+  }
+
+  // PROCESSING STEP
+  if (step === "processing") {
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto flex flex-col items-center justify-center min-h-[60vh] gap-6">
+          <div className="relative">
+            <div className="w-20 h-20 rounded-full bg-primary/10 flex items-center justify-center">
+              <Loader2 className="w-10 h-10 text-primary animate-spin" />
+            </div>
+            <div className="absolute inset-0 rounded-full border-2 border-primary/30 animate-ping" style={{ animationDuration: "1.5s" }} />
+          </div>
+          <div className="text-center space-y-2">
+            <p className="text-lg font-bold text-foreground">Activating Subscription</p>
+            <p className="text-sm text-muted-foreground">Please wait...</p>
+          </div>
+        </div>
+      </Layout>
+    );
+  }
 
   return (
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
+        {/* Back button */}
+        {step !== "provider" && (
+          <button
+            onClick={goBack}
+            className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            Back
+          </button>
+        )}
+
         {/* Balance */}
-        <div className="flex items-center justify-between bg-purple-50 dark:bg-purple-900/10 border border-purple-200/60 dark:border-purple-800/30 rounded-2xl px-4 py-3 mb-6">
+        <div className="flex items-center justify-between bg-primary-surface border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
             <p className="text-lg font-bold text-foreground">₦{balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</p>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-900/30 flex items-center justify-center">
-            <Tv className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+          <div className="w-10 h-10 rounded-xl bg-primary-surface flex items-center justify-center">
+            <Tv className="w-5 h-5 text-primary" />
           </div>
         </div>
 
-        <form onSubmit={form.handleSubmit(d => mutation.mutate({ ...d, provider: selectedProvider as any, planName: selectedPlanName }))} className="space-y-5">
+        {/* STEP: PROVIDER */}
+        {step === "provider" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Cable TV</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Select your TV provider</p>
+            </div>
 
-          {/* Provider selector */}
-          <div>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Select Provider</p>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-3 gap-3">
               {PROVIDERS.map(p => (
-                <button key={p.id} type="button"
-                  onClick={() => { setSelectedProvider(p.id); setSelectedPlanName(""); form.setValue("provider", p.id as any); form.setValue("planName",""); }}
-                  className={`flex flex-col items-center gap-1.5 py-3.5 rounded-2xl border-2 transition-all active:scale-95 ${
-                    selectedProvider === p.id ? "border-primary shadow-md shadow-primary/20 scale-105" : "border-border/50 bg-card"
-                  }`}
-                  style={{ background: selectedProvider === p.id ? p.bg : undefined }}
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => { setSelectedProvider(p.id); setSelectedPlanName(""); setStep("details"); }}
+                  className="flex flex-col items-center gap-2 p-4 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95"
                 >
+                  <div className="w-12 h-12 rounded-full flex items-center justify-center" style={{ backgroundColor: p.bg }}>
+                    <Tv className="w-5 h-5" style={{ color: p.color }} />
+                  </div>
                   <span className="text-xs font-bold" style={{ color: p.color }}>{p.label}</span>
                 </button>
               ))}
             </div>
           </div>
+        )}
 
-          {/* Smartcard number */}
-          <div>
-            <label className="text-sm font-semibold text-foreground mb-1.5 block">Smartcard / IUC Number</label>
-            <Input {...form.register("smartcardNumber")} inputMode="numeric"
-              placeholder="Enter smartcard number" className="h-13 text-base rounded-xl border-border/60" />
-            {form.formState.errors.smartcardNumber && <p className="text-xs text-destructive mt-1">{form.formState.errors.smartcardNumber.message}</p>}
-          </div>
-
-          {/* Plans */}
-          <div>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
-            <div className="space-y-2">
-              {plans.map(plan => (
-                <button key={plan.name} type="button"
-                  onClick={() => { setSelectedPlanName(plan.name); form.setValue("planName", plan.name); }}
-                  className={`w-full flex items-center justify-between p-4 rounded-2xl border-2 text-left transition-all active:scale-[0.99] ${
-                    selectedPlanName === plan.name ? "border-primary bg-primary/5 shadow-sm" : "border-border/50 bg-card hover:border-primary/30"
-                  }`}
-                >
-                  <div>
-                    <p className="font-bold text-sm text-foreground">{selectedProvider} {plan.name}</p>
-                    <p className="text-xs text-muted-foreground mt-0.5">Monthly subscription</p>
-                  </div>
-                  <p className={`font-black text-base ${selectedPlanName === plan.name ? "text-primary" : "text-foreground"}`}>
-                    ₦{plan.price.toLocaleString()}
-                  </p>
-                </button>
-              ))}
+        {/* STEP: DETAILS */}
+        {step === "details" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">{selectedProvider} Subscription</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Enter smartcard number and choose a plan</p>
             </div>
-            {form.formState.errors.planName && <p className="text-xs text-destructive mt-1">{form.formState.errors.planName.message}</p>}
-          </div>
 
-          {/* Summary */}
-          {chosenPlan && (
-            <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
-              <div className="flex justify-between">
-                <span className="text-sm text-muted-foreground">{selectedProvider} {chosenPlan.name}</span>
-                <span className="font-bold text-primary text-lg">₦{chosenPlan.price.toLocaleString()}</span>
+            {/* Smartcard number */}
+            <div>
+              <label className="text-sm font-semibold text-foreground mb-1.5 block">Smartcard / IUC Number</label>
+              <Input
+                value={smartcardNumber}
+                onChange={(e) => setSmartcardNumber(e.target.value.replace(/\D/g, ""))}
+                inputMode="numeric"
+                placeholder="Enter smartcard number"
+                className="h-13 text-base rounded-xl border-border/60"
+              />
+            </div>
+
+            {/* Plans */}
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
+              <div className="space-y-2">
+                {plans.map(plan => (
+                  <button
+                    key={plan.name}
+                    type="button"
+                    onClick={() => setSelectedPlanName(plan.name)}
+                    className={`w-full flex items-center justify-between p-4 rounded-2xl border-2 text-left transition-all active:scale-[0.99] ${
+                      selectedPlanName === plan.name ? "border-primary bg-primary/5 shadow-sm" : "border-border/50 bg-card hover:border-primary/30"
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold text-sm text-foreground">{selectedProvider} {plan.name}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">Monthly subscription</p>
+                    </div>
+                    <p className={`font-black text-base ${selectedPlanName === plan.name ? "text-primary" : "text-foreground"}`}>
+                      ₦{plan.price.toLocaleString()}
+                    </p>
+                  </button>
+                ))}
               </div>
-              {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance — top up your wallet first</p>}
             </div>
-          )}
 
-          <Button type="submit" className="w-full h-14 rounded-2xl text-base font-bold"
-            disabled={mutation.isPending || insufficient || !selectedPlanName}>
-            {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2"/>Processing...</> : "Subscribe Now"}
-          </Button>
-        </form>
+            {/* Summary */}
+            {chosenPlan && (
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
+                <div className="flex justify-between">
+                  <span className="text-sm text-muted-foreground">{selectedProvider} {chosenPlan.name}</span>
+                  <span className="font-bold text-primary text-lg">₦{chosenPlan.price.toLocaleString()}</span>
+                </div>
+                {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
+              </div>
+            )}
+
+            <Button
+              className="w-full h-12 rounded-xl font-bold"
+              disabled={insufficient || !selectedPlanName || smartcardNumber.length < 10}
+              onClick={() => {
+                if (smartcardNumber.length < 10) {
+                  setValidationError("Smartcard number must be at least 10 digits");
+                  return;
+                }
+                if (!selectedPlanName) {
+                  setValidationError("Please select a plan");
+                  return;
+                }
+                setValidationError("");
+                setStep("review");
+              }}
+            >
+              Continue to Review <ArrowRight className="w-4 h-4 ml-2" />
+            </Button>
+            {validationError && <p className="text-xs text-destructive font-medium mt-2">{validationError}</p>}
+          </div>
+        )}
+
+        {/* STEP: REVIEW */}
+        {step === "review" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-xl font-bold">Review Subscription</h2>
+              <p className="text-sm text-muted-foreground mt-0.5">Confirm your cable TV payment</p>
+            </div>
+
+            <div className="rounded-2xl border border-border/60 bg-card overflow-hidden">
+              <div className="px-5 py-3 border-b border-border/40 flex items-center gap-2">
+                <Tv className="w-4 h-4 text-primary" />
+                <span className="text-sm font-bold text-foreground">Cable TV Subscription</span>
+              </div>
+
+              <div className="px-5 py-4 space-y-3.5">
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Provider</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{selectedProvider}</span>
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Smartcard Number</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{smartcardNumber}</span>
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Plan</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{selectedProvider} {chosenPlan?.name}</span>
+                </div>
+                <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
+                  <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
+                  <span className="text-base font-black text-primary">₦{chosenPlan?.price.toLocaleString()}</span>
+                </div>
+              </div>
+            </div>
+
+            <Button
+              className="w-full h-14 rounded-2xl text-base font-bold"
+              onClick={handleSubmit}
+              disabled={mutation.isPending}
+            >
+              {mutation.isPending ? <><Loader2 className="w-5 h-5 animate-spin mr-2" />Processing...</> : `Subscribe Now`}
+            </Button>
+          </div>
+        )}
       </div>
 
-      <DuplicateTransactionModal open={showDuplicateModal} onClose={() => setShowDuplicateModal(false)}
-        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }} />
+      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {showPinSetup && (
+        <PinSetupModal
+          open={showPinSetup}
+          hasPin={!!(user as any)?.pinReady}
+          onClose={() => setShowPinSetup(false)}
+          onSuccess={async () => {
+            setShowPinSetup(false);
+            setPinError(null);
+            await new Promise((r) => setTimeout(r, 300));
+            setStep("pin");
+          }}
+        />
+      )}
+
+      {/* The step-up itself. Closing it returns to review with the details intact —
+          nothing has been sent, so nothing is half-done. */}
+      {step === "pin" && (
+        <PinVerifyModal
+          open={true}
+          onClose={() => { setStep("review"); setPinError(null); }}
+          pinError={pinError}
+          attemptsLeft={pinAttemptsLeft}
+          onVerified={(pin) => submitPayment(pin)}
+          webauthnScope="transfer"
+          onWebauthnAuthorized={(nonce) => submitPayment(undefined, nonce)}
+          loading={mutation.isPending}
+        />
+      )}
+
+      <DuplicateTransactionModal
+        open={showDuplicateModal}
+        onClose={() => setShowDuplicateModal(false)}
+        onViewHistory={() => { setShowDuplicateModal(false); navigate("/transactions"); }}
+      />
     </Layout>
   );
 }

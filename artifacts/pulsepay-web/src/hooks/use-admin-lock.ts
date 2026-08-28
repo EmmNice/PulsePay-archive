@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useRef } from "react";
 import { apiRequest } from "@/lib/queryClient";
+import { PERSISTENT_STORAGE_KEYS } from "@/lib/storageKeys";
 
 const LOGOUT_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 const LAST_ACTIVITY_KEY = "admin_last_activity";
@@ -26,7 +27,7 @@ export function useAdminInactivityLogout() {
     if (timerRef.current) clearTimeout(timerRef.current);
     try { await apiRequest("POST", "/api/auth/logout"); } catch (_) {}
     try {
-      const keep = ["pulsepay_device_id", "pulsepay-ui-theme", "pulsepay_device_verified"];
+      const keep = PERSISTENT_STORAGE_KEYS;
       Object.keys(localStorage).filter(k => !keep.includes(k)).forEach(k => localStorage.removeItem(k));
     } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}

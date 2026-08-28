@@ -26,6 +26,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { api } from "@/lib/api-routes";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 const subscriptionSchema = api.subscriptions.create.input;
 
@@ -74,12 +75,18 @@ export default function Subscriptions() {
     });
   };
 
-  const handleCancel = (id: number) => {
-    if (confirm("Are you sure you want to cancel this subscription?")) {
-      cancelMutation.mutate(id, {
-        onSuccess: () => toast({ title: "Subscription cancelled" }),
-      });
-    }
+  // Which subscription the customer is being asked to confirm cancelling.
+  const [cancelTarget, setCancelTarget] = useState<number | null>(null);
+
+  const confirmCancel = () => {
+    if (cancelTarget == null) return;
+    cancelMutation.mutate(cancelTarget, {
+      onSuccess: () => {
+        toast({ title: "Subscription cancelled" });
+        setCancelTarget(null);
+      },
+      onError: () => setCancelTarget(null),
+    });
   };
 
   const [date, setDate] = useState<Date | undefined>(new Date());
@@ -94,7 +101,7 @@ export default function Subscriptions() {
           </div>
           <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
             <DialogTrigger asChild>
-              <Button className="rounded-xl shadow-lg shadow-primary/20 bg-primary">
+              <Button className="rounded-xl shadow-lg  bg-primary">
                 <Plus className="w-4 h-4 mr-2" />
                 Add New
               </Button>
@@ -189,7 +196,7 @@ export default function Subscriptions() {
                       <CardTitle className="text-xl font-display">{sub.name}</CardTitle>
                       <CardDescription className="capitalize mt-1">
                         {sub.frequency} • {sub.isActive ? (
-                          <span className="text-green-600 font-medium">Active</span>
+                          <span className="text-success font-medium">Active</span>
                         ) : (
                           <span className="text-muted-foreground font-medium">Cancelled</span>
                         )}
@@ -213,7 +220,7 @@ export default function Subscriptions() {
                       variant="ghost" 
                       size="icon" 
                       className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                      onClick={() => handleCancel(sub.id)}
+                      onClick={() => setCancelTarget(sub.id)}
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -224,6 +231,18 @@ export default function Subscriptions() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={cancelTarget !== null}
+        onOpenChange={(o) => !o && setCancelTarget(null)}
+        title="Cancel this subscription?"
+        description="No further payments will be taken. Any payment already in progress will still complete."
+        confirmLabel="Cancel subscription"
+        cancelLabel="Keep it"
+        tone="destructive"
+        pending={cancelMutation.isPending}
+        onConfirm={confirmCancel}
+      />
     </Layout>
   );
 }

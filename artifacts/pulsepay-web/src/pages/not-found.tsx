@@ -31,7 +31,7 @@ export default function NotFound() {
         </p>
 
         <Link href="/dashboard">
-          <button className="w-full py-3.5 rounded-2xl bg-primary text-white font-semibold text-sm hover:bg-primary/90 transition-colors active:scale-[0.98] mb-3">
+          <button className="w-full py-3.5 rounded-2xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:bg-primary/90 transition-colors active:scale-[0.98] mb-3">
             Go to Dashboard
           </button>
         </Link>

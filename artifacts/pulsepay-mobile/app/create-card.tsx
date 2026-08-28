@@ -1,120 +1,386 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { Button } from '@/components/Button';
+import { toUserMessage } from '@/lib/errors';
+import type { Card, CardPricing } from '@/lib/types';
 
-// Backend: POST /api/cards/create { currency }  — nameOnCard derived from user profile
-// Requires kycTier >= 2
+/**
+ * Create a virtual card — a close port of web's create screen.
+ *
+ * ## Why it is a port and not an interpretation
+ *
+ * The two apps offered visibly different products for the same feature. Web showed
+ * currency tiles, a fee table, and a plain-English paragraph explaining the FX
+ * rate and what happens if a maintenance fee goes unpaid; mobile showed a single
+ * hardcoded currency row and one sentence. Same account, same card, two different
+ * levels of disclosure — and only one of them told the customer what they were
+ * about to be charged.
+ *
+ * ## The two reasons a create attempt used to fail
+ *
+ * Both were client-side gates that disagreed with the server, so the customer was
+ * invited to do something that was always going to be refused:
+ *
+ *   1. **Tier.** The server requires KYC Tier 2 (`KYC_TIER_REQUIRED`). Nothing here
+ *      checked the tier at all, so a Tier 1 customer read the fees, tapped a button
+ *      priced "$3", and got an error.
+ *   2. **One card per currency.** The server permits one live card per currency
+ *      (`CARD_LIMIT_REACHED`). Nothing here knew that, so somebody who already had
+ *      a USD card was offered a second one.
+ *
+ * Both are now stated before the button rather than discovered after it.
+ */
 const CURRENCIES = [
-  { id: 'USD', label: 'USD · US Dollar', flag: '🇺🇸' },
+  {
+    id: 'USD' as const,
+    title: 'USD Card',
+    hint: 'For global online payments',
+    flag: '🇺🇸',
+  },
+  {
+    id: 'NGN' as const,
+    title: 'NGN Card',
+    hint: 'For local Nigerian payments',
+    flag: '🇳🇬',
+  },
 ];
+
+/** The server's own threshold. A client gate that differs from it is worse than none. */
+const MIN_CARD_TIER = 2;
+
+const naira = (amount: number, dp = 2) =>
+  `₦${amount.toLocaleString('en-NG', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
 
 export default function CreateCardScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [currency, setCurrency] = useState('USD');
+  const queryClient = useQueryClient();
+
+  const [currency, setCurrency] = useState<'USD' | 'NGN'>('NGN');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+
+  const profileQ = useQuery<{ kycTier?: number | null }>({
+    queryKey: ['auth', 'user'],
+    queryFn: () => api.get('/api/auth/user'),
+    staleTime: 60_000,
+  });
+
+  /*
+   * What a card costs, from the server.
+   *
+   * The server owns the FX rate the USD price converts at, so the price cannot be
+   * computed here. The button stays disabled until this loads — nobody is charged
+   * a figure they were not shown first.
+   */
+  const pricingQ = useQuery<CardPricing>({
+    queryKey: ['cards-pricing'],
+    queryFn: () => api.get('/api/cards/pricing'),
+    staleTime: 5 * 60_000,
+  });
+
+  // Existing cards, so a currency the customer already holds is shown as taken.
+  const cardsQ = useQuery<Card[]>({
+    queryKey: ['cards'],
+    queryFn: () => api.get('/api/cards'),
+    staleTime: 30_000,
+  });
+
+  const tier = profileQ.data?.kycTier ?? 0;
+  const tierKnown = profileQ.data !== undefined;
+  const needsTier = tierKnown && tier < MIN_CARD_TIER;
+
+  const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
+  const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
+  const selectedHeld = heldCurrencies.has(currency);
+
+  const pricing = pricingQ.data;
+  const issuance = pricing?.issuance?.[currency];
+  const maintenance = pricing?.maintenance?.[currency];
+
+  const blocked = needsTier || selectedHeld || !pricing;
 
   const handleCreate = async () => {
     setError('');
     setLoading(true);
     try {
-      // Backend: { currency } — nameOnCard comes from user profile
       await api.post('/api/cards/create', { currency });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setSuccess(true);
+      // The list and the wallet both changed — the issuance fee was just debited.
+      await queryClient.invalidateQueries({ queryKey: ['cards'] });
+      await queryClient.invalidateQueries({ queryKey: ['wallet'] });
+      router.replace('/(tabs)/cards');
     } catch (err: any) {
-      // Common failure: kycTier < 2
-      setError(err?.message || 'Failed to create card. KYC Tier 2 is required.');
+      setError(toUserMessage(err, 'card'));
     } finally {
       setLoading(false);
     }
   };
 
-  if (success) {
-    return (
-      <View style={[styles.success, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-          <Feather name="credit-card" size={48} color={colors.success} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Card Created!</Text>
-        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          Your virtual {currency} card is ready to use
-        </Text>
-        <Button title="View Cards" onPress={() => router.replace('/(tabs)/cards')} style={{ marginTop: 16, width: '80%' }} />
-      </View>
-    );
-  }
+  const ctaLabel = () => {
+    if (pricingQ.isLoading) return 'Checking price…';
+    if (!pricing) return 'Pricing unavailable';
+    if (needsTier) return 'Tier 2 verification needed';
+    if (selectedHeld) return `You already have a ${currency} card`;
+    if (!issuance || issuance.amountNgn === 0) return `Create ${currency} Card`;
+    return currency === 'USD'
+      ? `Create USD Card — ${issuance.priced}`
+      : `Create NGN Card — ${naira(issuance.amountNgn)}`;
+  };
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
-          <Feather name="x" size={22} color={colors.foreground} />
+      <View style={[styles.header, { paddingTop: insets.top + 12, borderBottomColor: colors.border }]}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.back} hitSlop={10}>
+          <Feather name="arrow-left" size={22} color={colors.foreground} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Create Virtual Card</Text>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>New Card</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <View style={styles.content}>
-        <View style={[styles.infoBox, { backgroundColor: `${colors.primary}10`, borderRadius: colors.radius }]}>
-          <Feather name="info" size={16} color={colors.primary} />
-          <Text style={[styles.infoText, { color: colors.foreground }]}>
-            Virtual cards are USD-denominated and can be used for online payments worldwide. KYC Tier 2 is required.
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View>
+          <Text style={[styles.h2, { color: colors.foreground }]}>Create Virtual Card</Text>
+          <Text style={[styles.sub, { color: colors.mutedForeground }]}>
+            Choose your card currency type.
           </Text>
         </View>
 
-        <View style={{ gap: 8 }}>
-          <Text style={[styles.label, { color: colors.foreground }]}>Currency</Text>
-          {CURRENCIES.map((c) => (
-            <TouchableOpacity
-              key={c.id}
-              style={[
-                styles.currencyBtn,
-                {
-                  borderColor: currency === c.id ? colors.primary : colors.border,
-                  backgroundColor: currency === c.id ? `${colors.primary}10` : colors.card,
-                  borderRadius: colors.radius,
-                },
-              ]}
-              onPress={() => setCurrency(c.id)}
-            >
-              <Text style={styles.flag}>{c.flag}</Text>
-              <Text style={[styles.currencyLabel, { color: colors.foreground }]}>{c.label}</Text>
-              {currency === c.id && <Feather name="check-circle" size={18} color={colors.primary} />}
-            </TouchableOpacity>
-          ))}
+        {/* Currency tiles, side by side as on web. */}
+        <View style={styles.tiles}>
+          {CURRENCIES.map((c) => {
+            const held = heldCurrencies.has(c.id);
+            const selected = currency === c.id;
+            return (
+              <TouchableOpacity
+                key={c.id}
+                onPress={() => !held && setCurrency(c.id)}
+                disabled={held}
+                activeOpacity={0.8}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected, disabled: held }}
+                style={[
+                  styles.tile,
+                  {
+                    borderColor: held ? colors.border : selected ? colors.primary : colors.border,
+                    backgroundColor: held
+                      ? colors.muted
+                      : selected
+                        ? `${colors.primary}0F`
+                        : colors.card,
+                    opacity: held ? 0.6 : 1,
+                    borderRadius: 16,
+                  },
+                ]}
+              >
+                <View style={styles.tileTop}>
+                  <Text style={styles.flag}>{c.flag}</Text>
+                  {/*
+                    Web tints this badge with its `info` token. The mobile palette
+                    has no `info`, and inventing one to match a single badge would
+                    put a colour in the theme that nothing else uses and nobody
+                    maintains. The flag and the "USD Card" / "NGN Card" title
+                    already distinguish the two tiles, so the badge stays neutral.
+                  */}
+                  <View style={[styles.badge, { backgroundColor: colors.muted }]}>
+                    <Text style={[styles.badgeText, { color: colors.mutedForeground }]}>{c.id}</Text>
+                  </View>
+                </View>
+                <Text style={[styles.tileTitle, { color: colors.foreground }]}>{c.title}</Text>
+                <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
+                  {held ? 'You already have one — terminate it to create another' : c.hint}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
-        {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <Button title="Create Card" onPress={handleCreate} loading={loading} size="lg" />
-      </View>
+        {/*
+          THE FEE TABLE. Creating a card is an immediate, real wallet debit, so the
+          price is on screen before the customer commits. Mobile previously showed
+          no price at all — the fee simply appeared on their statement afterwards.
+        */}
+        <View
+          style={[
+            styles.feeCard,
+            { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 },
+          ]}
+        >
+          <View style={styles.feeRow}>
+            <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>
+              One-off issuance fee
+            </Text>
+            <Text style={[styles.feeValue, { color: colors.foreground }]}>
+              {pricingQ.isLoading
+                ? '…'
+                : !issuance
+                  ? 'Unavailable'
+                  : currency === 'USD'
+                    ? `${issuance.priced} (≈ ${naira(issuance.amountNgn)})`
+                    : naira(issuance.amountNgn)}
+            </Text>
+          </View>
+          <View style={[styles.feeDivider, { backgroundColor: colors.border }]} />
+          <View style={styles.feeRow}>
+            <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>
+              Maintenance
+              {maintenance?.everyDays ? ` (every ${maintenance.everyDays} days)` : ''}
+            </Text>
+            <Text style={[styles.feeValue, { color: colors.foreground }]}>
+              {pricingQ.isLoading
+                ? '…'
+                : !maintenance
+                  ? 'Unavailable'
+                  : maintenance.amountNgn === 0
+                    ? 'Free'
+                    : currency === 'USD'
+                      ? `${maintenance.priced} (≈ ${naira(maintenance.amountNgn)})`
+                      : naira(maintenance.amountNgn)}
+            </Text>
+          </View>
+        </View>
+
+        {/*
+          The explainer, in the customer's language. Word-for-word the same
+          substance as web's, because the two apps must not describe the same
+          product differently — particularly the part about a card being suspended
+          and then terminated for non-payment, which costs somebody their card.
+        */}
+        <View
+          style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}
+        >
+          <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+            {currency === 'USD'
+              ? `USD cards are issued by our licensed card partner and funded from your wallet at the current NGN/USD rate` +
+                (pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString('en-NG')}/$1)` : '') +
+                ` plus our FX spread.` +
+                (maintenance?.freeForFirstDays && pricing?.nonPayment?.warningAfterDays && pricing?.nonPayment?.terminatedAfterDays
+                  ? ` The first ${maintenance.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.`
+                  : '')
+              : 'NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee.'}
+          </Text>
+        </View>
+
+        {/* Tier 2, when it is actually outstanding — routed, not just stated. */}
+        {needsTier && (
+          <TouchableOpacity
+            style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}
+            onPress={() => router.push('/kyc')}
+            accessibilityRole="button"
+          >
+            <Feather name="shield" size={16} color={colors.warning} />
+            <Text style={[styles.noticeText, { color: colors.foreground }]}>
+              {tier >= 1
+                ? 'Virtual cards need Tier 2 verification (your NIN). Your BVN is already verified. Tap to continue.'
+                : 'Virtual cards need Tier 2 verification. Start with your BVN, then your NIN.'}
+            </Text>
+            <Feather name="chevron-right" size={16} color={colors.warning} />
+          </TouchableOpacity>
+        )}
+
+        {/* The per-currency limit, stated rather than left to the server to reject. */}
+        {selectedHeld && !needsTier && (
+          <View style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}>
+            <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+              You already have a live {currency} card. PulsePay allows one card per currency —
+              terminate the existing one from its Card Settings first, and withdraw any balance
+              before you do.
+            </Text>
+          </View>
+        )}
+
+        {pricingQ.isError && (
+          <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+            <Feather name="alert-circle" size={16} color={colors.destructive} />
+            <Text style={[styles.noticeText, { color: colors.destructive }]}>
+              We couldn't load the current card pricing. We won't create a card until we can show
+              you exactly what it costs — please try again in a moment.
+            </Text>
+          </View>
+        )}
+
+        {error ? (
+          <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
+            <Feather name="alert-circle" size={16} color={colors.destructive} />
+            <Text style={[styles.noticeText, { color: colors.destructive }]}>{error}</Text>
+          </View>
+        ) : null}
+
+        <Button
+          title={ctaLabel()}
+          onPress={handleCreate}
+          loading={loading || pricingQ.isLoading}
+          size="lg"
+          disabled={blocked}
+          icon={!blocked ? <Feather name="plus" size={16} color="#FFFFFF" /> : undefined}
+        />
+
+        {pricingQ.isLoading && (
+          <View style={styles.pricingLoading}>
+            <ActivityIndicator size="small" color={colors.mutedForeground} />
+            <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
+              Checking today's price…
+            </Text>
+          </View>
+        )}
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 16 },
-  infoBox: { flexDirection: 'row', gap: 10, padding: 14, alignItems: 'flex-start' },
-  infoText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1, lineHeight: 18 },
-  label: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
-  currencyBtn: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: 1.5 },
+  h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 3 },
+
+  tiles: { flexDirection: 'row', gap: 12 },
+  tile: { flex: 1, padding: 14, borderWidth: 1.5, gap: 4 },
+  tileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   flag: { fontSize: 20 },
-  currencyLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15, flex: 1 },
-  errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  success: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
-  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
-  successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
+  badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+  badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.4 },
+  tileTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5, marginTop: 6 },
+  tileHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
+
+  feeCard: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  feeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  feeDivider: { height: StyleSheet.hairlineWidth },
+  feeLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
+  feeValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5, textAlign: 'right' },
+
+  explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
+  explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
+
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },
+  noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, flex: 1, lineHeight: 18 },
+
+  pricingLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center' },
 });

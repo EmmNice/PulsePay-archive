@@ -20,8 +20,19 @@ import type {
 export class FlutterwaveInboundWebhook implements InboundWebhookProvider {
   readonly name = "flutterwave";
 
+  /*
+   * Both secrets, not just the API key.
+   *
+   * This returned `flw.flutterwaveEnabled`, which is derived from FLW_SECRET_KEY —
+   * but `authenticate()` needs FLW_SECRET_HASH. With the key set and the hash unset
+   * the route reported itself enabled and then answered 401 to every genuine
+   * delivery, so inbound settlements were silently dropped and the only trace was
+   * webhook_signature_fail noise that reads like an attack. Reporting "not
+   * configured" is the difference between a 503 an operator can act on and a hole
+   * nobody notices.
+   */
   get enabled(): boolean {
-    return flw.flutterwaveEnabled;
+    return flw.flutterwaveEnabled && !!(process.env.FLW_SECRET_HASH ?? "").trim();
   }
 
   authenticate(ctx: InboundWebhookContext): boolean {
@@ -67,10 +78,35 @@ export class FlutterwaveInboundWebhook implements InboundWebhookProvider {
       return { confirmed: false, message: `unexpected currency ${s.currency}`, raw: s.raw };
     }
 
+    /*
+     * Refuse a body that pairs one transaction's id with another's reference.
+     *
+     * `providerTxId` comes from the webhook body and decides WHICH transaction we
+     * verify, while `evt.providerRef` (our tx_ref) is what the credit is deduped
+     * and attributed by. Nothing previously required the two to describe the same
+     * transaction, so a caller could quote a real successful transaction id under a
+     * reference of their choosing. Flutterwave tells us the tx_ref it holds for
+     * that id; if it disagrees with the one we were sent, the delivery is not
+     * describing a transaction we recognise.
+     */
+    if (s.txRef && evt.providerRef && s.txRef !== evt.providerRef) {
+      return {
+        confirmed: false,
+        message: `tx_ref mismatch: webhook said ${evt.providerRef}, provider holds ${s.txRef}`,
+        raw: s.raw,
+      };
+    }
+
+    // Beneficiary from the VERIFIED payload's metadata, never the webhook body.
+    const verifiedMeta = (s.meta ?? {}) as Record<string, unknown>;
+    const verifiedUserId = verifiedMeta.userId ?? verifiedMeta.user_id;
+
     return {
       confirmed: s.status === "SUCCESSFUL",
       amount: s.amount,
       message: s.rawStatus,
+      beneficiaryUserId: verifiedUserId ? String(verifiedUserId) : null,
+      merchantRef: s.txRef || null,
       raw: s.raw,
     };
   }

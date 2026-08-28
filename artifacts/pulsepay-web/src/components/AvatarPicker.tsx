@@ -29,7 +29,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md hover:scale-105 transition-transform border-2 border-background"
+        className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-full bg-primary-fill text-primary-foreground flex items-center justify-center shadow-md hover:scale-105 transition-transform border-2 border-background"
         aria-label="Change photo"
       >
         <Camera className="w-3.5 h-3.5" />
@@ -38,7 +38,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-sm" onClick={() => setOpen(false)}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={() => setOpen(false)}>
       <div className="w-full max-w-md bg-card rounded-t-3xl border-t border-border/60 shadow-2xl pb-8"
         onClick={e => e.stopPropagation()}>
 

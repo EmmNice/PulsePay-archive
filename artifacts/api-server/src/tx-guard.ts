@@ -12,7 +12,18 @@ import { db } from "./db";
 import { transactions, wallets } from "@workspace/db";
 import { eq } from "drizzle-orm";
 
-export const TERMINAL_TX_STATUSES = new Set(["completed", "failed"]);
+/**
+ * Statuses that must never be edited again.
+ *
+ * `refunded` was missing. It is as final as `completed` — money has been returned
+ * to the customer — but its absence meant an admin could push a refunded bill
+ * transaction back to `pending` or `completed`, which both misstates the ledger
+ * and makes the row eligible for handling a second time. `processing` is likewise
+ * treated as immutable-by-admin: it means a provider call is in flight, and the
+ * one thing that must not happen while money is moving is a human editing its
+ * status underneath the code that is waiting on it.
+ */
+export const TERMINAL_TX_STATUSES = new Set(["completed", "failed", "refunded", "processing"]);
 
 export class TerminalStateError extends Error {
   readonly txId: number;

@@ -12,6 +12,32 @@ if (!allaweeEnabled) {
   console.warn("[Allawee] ALLAWEE_API_KEY not set — virtual card features disabled in dev mode.");
 }
 
+/**
+ * A failed Allawee call, with the provider's own answer preserved.
+ *
+ * Every failure used to collapse into `new Error(data.message)`, discarding the
+ * HTTP status, the provider error code and any field-level validation detail.
+ * That is what made a rejected card creation indistinguishable from an expired
+ * key at the call site: both arrived as one sentence with no structure.
+ */
+export class AllaweeError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly operation: string;
+  /** Provider response body, truncated. May echo request fields — never return
+   *  it to a customer; scrub before storing (see providerDiag). */
+  readonly detail?: string;
+
+  constructor(args: { message: string; status: number; code?: string; operation: string; detail?: string }) {
+    super(args.message);
+    this.name = "AllaweeError";
+    this.status = args.status;
+    this.code = args.code;
+    this.operation = args.operation;
+    this.detail = args.detail;
+  }
+}
+
 async function allaweeRequest<T = any>(method: string, path: string, body?: object): Promise<T> {
   if (!ALLAWEE_API_KEY) throw new Error("Allawee API key not configured");
 
@@ -26,11 +52,34 @@ async function allaweeRequest<T = any>(method: string, path: string, body?: obje
   });
 
   const text = await res.text();
+  const operation = `${method} ${path}`;
   let data: any;
-  try { data = JSON.parse(text); } catch { throw new Error(`Allawee non-JSON: ${text.slice(0, 200)}`); }
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new AllaweeError({
+      message: `Allawee returned a non-JSON response`,
+      status: res.status,
+      operation,
+      detail: text.slice(0, 400),
+    });
+  }
 
   if (!res.ok || data.status === "error") {
-    throw new Error(data.message || `Allawee ${method} ${path} failed: ${res.status}`);
+    // Providers spread field-level detail across several shapes; keep whichever
+    // is present rather than throwing it away.
+    const detail = [data.errors, data.error, data.data]
+      .filter((v) => v !== undefined && v !== null)
+      .map((v) => (typeof v === "string" ? v : JSON.stringify(v)))
+      .join(" | ")
+      .slice(0, 400);
+    throw new AllaweeError({
+      message: data.message || `Allawee ${operation} failed: ${res.status}`,
+      status: res.status,
+      code: typeof data.code === "string" ? data.code : undefined,
+      operation,
+      detail: detail || undefined,
+    });
   }
 
   return data.data ?? data;

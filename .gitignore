@@ -44,6 +44,54 @@ Thumbs.db
 .cursor/rules/nx-rules.mdc
 .github/instructions/nx.instructions.md
 
-# Replit
+# Local tool caches
 .cache/
 .local/
+
+# Pre-monorepo source tree, removed 2026-08-12. It was 205 MB / 538 files of dead
+# code that no build config referenced, and it still contained a hardcoded KYC
+# bypass and hardcoded admin credentials that had already been removed from the
+# live tree — so every repo-wide grep for those hazards returned false positives.
+# Recoverable from git history if ever needed.
+.migration-backup/
+
+
+# Local document storage. This is where the local-disk provider in
+# src/documentStorage keeps KYC identity documents during development — customer
+# passports, driver's licences and utility bills. Nothing here may ever be
+# committed. In production these live in S3 (KYC_S3_BUCKET) and this directory
+# should not exist at all.
+uploads/
+
+
+# Environment files.
+#
+# Nothing here was ever committed — `git log --all --diff-filter=A` confirms it —
+# but nothing was stopping it either, and this repository's env holds live 9PSB,
+# Allawee, Flutterwave, Resend and AWS credentials plus SESSION_SECRET and
+# KYC_ENCRYPTION_KEY. A single `git add .` from a contributor's machine is all it
+# would take, and a leaked KYC_ENCRYPTION_KEY retroactively decrypts every stored
+# identity document.
+#
+# `.env.example` is deliberately NOT ignored: a committed template of the REQUIRED
+# VARIABLE NAMES with empty values is how a new environment gets configured
+# correctly, and it must never contain values.
+.env
+.env.*
+!.env.example
+*.env
+
+# Private keys and certificates.
+*.pem
+*.p12
+*.pfx
+*.key
+!**/public.key
+id_rsa
+id_ed25519
+
+# Provider credential dumps people generate while debugging.
+service-account*.json
+gcp-credentials*.json
+aws-credentials*
+.db-transfer/

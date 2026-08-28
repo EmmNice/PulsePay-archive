@@ -5,6 +5,18 @@ import { useAuth } from "@/hooks/use-auth";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { format, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
+import {
+  MAX_STATEMENT_DAYS,
+  STATEMENT_PRESETS,
+  formatYmd,
+  lagosToday,
+  presetRange,
+  resolveStatementPeriod,
+  statementFilename,
+  statementPeriodLabel,
+  type StatementPresetId,
+} from "@workspace/statement-period";
 import {
   ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight,
   Download, FileText, Search, Filter, Loader2, X, Mail,
@@ -33,8 +45,8 @@ function typeLabel(t: string) {
 }
 
 function typeIcon(t: string, isIn: boolean) {
-  if (isIn) return <ArrowDownLeft className="w-4 h-4 text-emerald-600" />;
-  return <ArrowUpRight className="w-4 h-4 text-red-500" />;
+  if (isIn) return <ArrowDownLeft className="w-4 h-4 text-money-in" />;
+  return <ArrowUpRight className="w-4 h-4 text-muted-foreground" />;
 }
 
 function isIncoming(t: any) {
@@ -70,26 +82,119 @@ export default function Transactions() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [showFilter, setShowFilter] = useState(false);
 
-  // ── Statement request modal ───────────────────────────────────────
+  /*
+   * ── Statement request modal ───────────────────────────────────────
+   *
+   * The period is a real date range, not a month. It used to be two dropdowns — a
+   * month and one of three years — so "15 March to 20 August" was simply not
+   * expressible, and a customer needing a six-month statement for a visa application
+   * had to request six separate documents.
+   *
+   * The shortcuts, the parsing, the Lagos day boundaries and the 12-month limit all
+   * come from @workspace/statement-period, which is the same module the server
+   * validates with. So the error text below is the error text the API would return,
+   * and a range this screen accepts is a range the API accepts.
+   */
   const [showStatement, setShowStatement] = useState(false);
-  const [stmtEmail, setStmtEmail] = useState(user?.email || "");
-  const [stmtMonth, setStmtMonth] = useState(viewMonth);
-  const [stmtYear,  setStmtYear]  = useState(viewYear);
+  const [preset, setPreset] = useState<StatementPresetId>("last_30_days");
+  const today = useMemo(() => lagosToday(), []);
+  const initialRange = useMemo(() => presetRange("last_30_days", today)!, [today]);
+  const [startDate, setStartDate] = useState(initialRange.startDate);
+  const [endDate, setEndDate] = useState(initialRange.endDate);
+
+  const todayYmd = formatYmd(today);
+
+  /** Applying a shortcut sets both dates; "Custom range" leaves them for the customer. */
+  function applyPreset(id: StatementPresetId) {
+    setPreset(id);
+    const range = presetRange(id, today);
+    if (range) {
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
+  }
+
+  /*
+   * Editing a date by hand is what "custom" means.
+   *
+   * Without this the chip would keep claiming "Last 30 days" while the inputs said
+   * something else — the screen would be lying about what it is going to send.
+   */
+  function editStart(value: string) {
+    setStartDate(value);
+    setPreset("custom");
+  }
+  function editEnd(value: string) {
+    setEndDate(value);
+    setPreset("custom");
+  }
+
+  const period = useMemo(() => resolveStatementPeriod({ startDate, endDate }), [startDate, endDate]);
+  const periodLabel = period.ok ? statementPeriodLabel(period.from, period.to) : null;
+  const periodProblem = period.ok ? null : period.message;
+
+  const [downloading, setDownloading] = useState(false);
+
+  /**
+   * Fetch the PDF and save it.
+   *
+   * Deliberately fetch-then-blob rather than pointing the browser at the URL: the
+   * endpoint requires the session cookie and returns JSON on error, so a plain
+   * navigation would either download an error document or leave the customer on a
+   * blank tab with no explanation.
+   */
+  async function downloadStatement() {
+    if (!period.ok) return;
+    setDownloading(true);
+    try {
+      /*
+       * Plain `YYYY-MM-DD`, not `toISOString()`.
+       *
+       * The old code sent a UTC instant built from the browser's local midnight, so
+       * the server received a moment that could belong to the day before or after the
+       * one the customer picked. Sending the calendar date lets the server apply Lagos
+       * day boundaries, which is what a Nigerian bank statement's days are.
+       */
+      const res = await apiRequest(
+        "GET",
+        `/api/transactions/statement.pdf?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
+      );
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = statementFilename(period.from, period.to);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setShowStatement(false);
+    } catch (e: any) {
+      toast({ title: "Could not download", description: toUserMessage(e, "load"), variant: "destructive" });
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   const stmtMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/transactions/statement", {
-        email: stmtEmail,
-        month: stmtMonth + 1,
-        year: stmtYear,
+        startDate,
+        endDate,
       });
       return res.json();
     },
-    onSuccess: () => {
-      toast({ title: "Statement requested ✓", description: "Your PDF statement will be sent to " + stmtEmail });
+    onSuccess: (data: any) => {
+      // The server echoes the period it actually issued, which is what to confirm —
+      // not what this screen believes it asked for.
+      const label = data?.period?.label ? ` for ${data.period.label}` : "";
+      toast({
+        title: "Statement sent",
+        description: `Your PDF statement${label} is on its way to ${data?.sentTo ?? "your email"}.`,
+      });
       setShowStatement(false);
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "load"), variant: "destructive" }),
   });
 
   // ── Filter transactions ─────────────────────────────────────────
@@ -157,24 +262,24 @@ export default function Transactions() {
         <div className="grid grid-cols-3 gap-3">
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <TrendingDown className="w-3.5 h-3.5 text-red-500" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Spent</span>
+              <TrendingDown className="w-3.5 h-3.5 text-destructive" />
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Spent</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.outflow)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Received</span>
+              <TrendingUp className="w-3.5 h-3.5 text-money-in" />
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Received</span>
             </div>
             <p className="font-bold text-sm text-foreground">{fmt(summary.inflow)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
               <BarChart3 className="w-3.5 h-3.5 text-primary" />
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase">Net</span>
+              <span className="text-micro font-semibold text-muted-foreground uppercase">Net</span>
             </div>
-            <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-emerald-600" : "text-red-500")}>{fmt(Math.abs(summary.net))}</p>
+            <p className={"font-bold text-sm " + (summary.net >= 0 ? "text-money-in" : "text-destructive")}>{fmt(Math.abs(summary.net))}</p>
           </div>
         </div>
 
@@ -232,7 +337,7 @@ export default function Transactions() {
                 <div key={t.id || idx}
                   className={"flex items-center gap-3 px-4 py-3.5 " + (idx < filtered.length - 1 ? "border-b border-border/50" : "")}>
                   {/* Icon */}
-                  <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-emerald-50 dark:bg-emerald-900/20" : "bg-red-50 dark:bg-red-900/20")}>
+                  <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-money-in-surface" : "bg-muted")}>
                     {typeIcon(t.type, incoming)}
                   </div>
                   {/* Info */}
@@ -242,14 +347,14 @@ export default function Transactions() {
                       <span className="text-xs text-muted-foreground">{typeLabel(t.type)}</span>
                       {bank && <><span className="text-muted-foreground text-xs">·</span><span className="text-xs text-muted-foreground truncate max-w-[100px]">{bank}</span></>}
                     </div>
-                    {date && <p className="text-[10px] text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
+                    {date && <p className="text-micro text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
                   </div>
                   {/* Amount + status */}
                   <div className="text-right shrink-0">
-                    <p className={"font-bold text-sm " + (incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground")}>
+                    <p className={"font-bold text-sm " + (incoming ? "text-money-in" : "text-foreground")}>
                       {incoming ? "+" : "-"}{fmt(amt)}
                     </p>
-                    <span className={"text-[10px] font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : t.status === "pending" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-500")}>
+                    <span className={"text-micro font-semibold px-1.5 py-0.5 rounded-full " + (t.status === "completed" || t.status === "successful" ? "bg-success-surface text-success" : t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive")}>
                       {t.status || "completed"}
                     </span>
                   </div>
@@ -262,7 +367,7 @@ export default function Transactions() {
 
       {/* ── Bank Statement Modal ── */}
       {showStatement && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4">
           <div className="w-full max-w-md bg-card rounded-2xl shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border">
               <div>
@@ -274,46 +379,105 @@ export default function Transactions() {
               </button>
             </div>
             <div className="p-5 space-y-4">
-              {/* Period selection */}
+              {/* Shortcuts, then the dates they fill in. */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Period</label>
+                <div className="flex flex-wrap gap-2">
+                  {STATEMENT_PRESETS.map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applyPreset(p.id)}
+                      data-testid={`stmt-preset-${p.id}`}
+                      aria-pressed={preset === p.id}
+                      className={`h-9 px-3 rounded-full border text-xs font-semibold transition-colors ${
+                        preset === p.id
+                          ? "border-primary bg-primary-surface text-primary"
+                          : "border-border bg-background text-muted-foreground hover:bg-muted"
+                      }`}>
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Month</label>
-                  <select value={stmtMonth} onChange={e => setStmtMonth(+e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
-                    {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Year</label>
-                  <select value={stmtYear} onChange={e => setStmtYear(+e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none">
-                    {[now.getFullYear(), now.getFullYear()-1, now.getFullYear()-2].map(y => (
-                      <option key={y} value={y}>{y}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {/* Email */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email Address</label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <label htmlFor="stmt-start" className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                    Start date
+                  </label>
                   <input
-                    type="email"
-                    value={stmtEmail}
-                    onChange={e => setStmtEmail(e.target.value)}
-                    placeholder="your@email.com"
-                    className="w-full h-11 pl-9 pr-4 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    id="stmt-start"
+                    type="date"
+                    value={startDate}
+                    max={todayYmd}
+                    onChange={e => editStart(e.target.value)}
+                    data-testid="stmt-start-date"
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
                   />
                 </div>
-                <p className="text-xs text-muted-foreground">Statement for {MONTHS[stmtMonth]} {stmtYear} will be emailed as a PDF.</p>
+                <div className="space-y-1.5">
+                  <label htmlFor="stmt-end" className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                    End date
+                  </label>
+                  <input
+                    id="stmt-end"
+                    type="date"
+                    value={endDate}
+                    max={todayYmd}
+                    onChange={e => editEnd(e.target.value)}
+                    data-testid="stmt-end-date"
+                    className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+              </div>
+
+              {/*
+                The reason a range is refused, in the server's own words — the check is
+                the same function the API validates with, so the customer is not told
+                one thing here and another by the response.
+              */}
+              {periodProblem && (
+                <p data-testid="stmt-period-error" role="alert" className="text-xs font-medium text-destructive">
+                  {periodProblem}
+                </p>
+              )}
+              {/*
+                The destination is the account's registered address, shown but not
+                editable. It used to be a free-text field passed straight through to
+                the mailer, so an authenticated session could have a full statement —
+                balances, counterparties, account number — delivered anywhere.
+              */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Delivered to</label>
+                <div className="flex h-11 items-center gap-2 rounded-xl border border-border bg-muted/40 px-3">
+                  <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate text-sm text-foreground" data-testid="stmt-destination">
+                    {user?.email ?? "No email on your account"}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground" data-testid="stmt-period-summary">
+                  {periodLabel
+                    ? `Statement for ${periodLabel}, attached as a PDF.`
+                    : `A statement can cover up to ${MAX_STATEMENT_DAYS - 1} days.`}{" "}
+                  To change this address, update your email in Settings.
+                </p>
               </div>
               <button
+                onClick={() => downloadStatement()}
+                disabled={downloading || !period.ok}
+                data-testid="btn-download-statement"
+                className="w-full h-12 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+                {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                Download PDF
+              </button>
+              <button
                 onClick={() => stmtMutation.mutate()}
-                disabled={!stmtEmail || stmtMutation.isPending}
-                className="w-full h-12 rounded-xl bg-primary text-primary-foreground font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
+                disabled={!user?.email || stmtMutation.isPending || !period.ok}
+                data-testid="btn-email-statement"
+                className="w-full h-11 rounded-xl border border-border bg-background font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2">
                 {stmtMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
-                Send Statement to Email
+                Email it to me instead
               </button>
             </div>
           </div>

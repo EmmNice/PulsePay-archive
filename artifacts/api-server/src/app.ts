@@ -1,21 +1,48 @@
 import express, { type Express } from "express";
-import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace } from "./env";
+import compression from "compression";
+import { requestTiming } from "./requestTiming";
+import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, productionInferredFromPlatform, testModeRequestedButRefused } from "./env";
 import { createServer } from "http";
 import fs from "fs";
 import path from "path";
 import { logger } from "./lib/logger";
+import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
+import { runPushDevicesMigration } from "./migrate_push_devices";
+import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
+import { scheduleCronJob } from "./cron-utils";
+import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
   generalApiLimiter,
   securityHeaders,
-  inactivityCheck,
-  adminPortalKeyGuard,
 } from "./security";
 import { runMigrations } from "./migrate_security";
+import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
+import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
+import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
+import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
+import { runCardFxMigrations } from "./migrate_card_fx";
+import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
+import { runSupportTicketMigration } from "./migrate_support_tickets";
+import { runSupportEmailMigration } from "./migrate_support_email";
+import { runIdempotencyMigration } from "./migrate_idempotency";
+import { runFraudMigration } from "./migrate_fraud";
+import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
+import { runStatementVerificationMigration } from "./migrate_statement_verification";
+import { diagnoseBootFailure } from "./dbConfig";
+import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
+import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
+import { runAccountSecurityMigration } from "./migrate_account_security";
+import { runReferralCashMigration } from "./migrate_referral_cash";
+import { runBiometricLoginMigration } from "./migrate_biometric_login";
+import { runTxnBiometricMigration } from "./migrate_txn_biometric";
+import { runRequestSigningMigration } from "./migrate_request_signing";
+import { runWebauthnMigration } from "./migrate_webauthn";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -29,8 +56,19 @@ process.on("uncaughtException", (err: Error) => {
 const app: Express = express();
 const httpServer = createServer(app);
 
-// Trust the first proxy layer (required for correct IP in rate limiters on Replit)
+// Trust the first proxy layer — required for correct client IP in rate
+// limiters behind any reverse proxy (Railway included).
 app.set("trust proxy", 1);
+
+/*
+ * Stop announcing the framework.
+ *
+ * Express sends `X-Powered-By: Express` by default. It changes nothing about how
+ * hard the platform is to break into, but it hands a scanner the one fact it needs
+ * to pick a payload set, and there is no reason to volunteer it. Removing it costs
+ * nothing.
+ */
+app.disable("x-powered-by");
 
 // ── Cross-Origin Resource Sharing ─────────────────────────────────────────────
 const _hardcodedOrigins = new Set([
@@ -39,10 +77,38 @@ const _hardcodedOrigins = new Set([
   "https://admin.pulsepay.com.ng",
 ]);
 
+/**
+ * Normalise a configured origin so it can actually match an `Origin` header.
+ *
+ * A browser's `Origin` is scheme + host + optional port, with NO path and NO
+ * trailing slash. An operator copying a URL out of the address bar naturally
+ * pastes `https://example.vercel.app/`, and the trailing slash makes the entry
+ * unmatchable — the allowlist silently contains something no request can ever
+ * equal. The live deployment was configured exactly that way, so its own admin
+ * portal was not actually allowlisted, and the symptom is an opaque
+ * "Failed to fetch" in the browser rather than anything naming CORS.
+ *
+ * The dangerous part is the fix people reach for next: faced with an allowlist
+ * that "doesn't work", the temptation is to re-open the wildcard.
+ */
+function normaliseOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    // `new URL().origin` drops any path, query and trailing slash, and lowercases
+    // the host — exactly the shape an Origin header arrives in.
+    return new URL(trimmed).origin;
+  } catch {
+    // Not a parseable URL; fall back to stripping trailing slashes so a value like
+    // "example.com/" is at least no worse than it was.
+    return trimmed.replace(/\/+$/, "") || null;
+  }
+}
+
 const _envOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+  .map(normaliseOrigin)
+  .filter((o): o is string => !!o);
 _envOrigins.forEach((o) => _hardcodedOrigins.add(o));
 
 /**
@@ -130,8 +196,25 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   if (_devCorsEnabled) {
     if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return true;
     if (/^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)) return true;
-    if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)) return true;
-    if (origin.endsWith(".replit.dev")) return true;
+    /*
+     * Deliberately NO hosting-platform wildcards here any more.
+     *
+     * This block used to also allow `https://<anything>.vercel.app` and anything
+     * ending `.replit.dev`. Combined with `Access-Control-Allow-Credentials: true`
+     * and production cookies at SameSite=None, that handed full credentialed read
+     * access to whoever could register a free subdomain on those hosts — and
+     * `.replit.dev` was an unanchored `endsWith`, so it did not even require a
+     * subdomain boundary.
+     *
+     * It was gated behind ALLOW_DEV_CORS, which is a control that depends on nobody
+     * ever setting one variable on a deployment serving real users. There is already
+     * a correct mechanism for preview deployments: CORS_ORIGIN_SUFFIXES, which is
+     * HTTPS-only, rejects path smuggling, and refuses any suffix less specific than
+     * a registrable domain. Use that instead — `-your-team.vercel.app`, not
+     * `.vercel.app`.
+     *
+     * localhost and 127.0.0.1 stay: they cannot be registered by a stranger.
+     */
   }
   return false;
 }
@@ -141,12 +224,12 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 console.log(
   `[CORS] strict allowlist${_devCorsEnabled ? " + dev patterns (OPT-IN ACTIVE)" : ""} — ` +
   `allowed origins: ${Array.from(_hardcodedOrigins).join(", ")}` +
-  (_devCorsEnabled ? " (+ localhost, *.vercel.app, *.replit.dev)" : ""),
+  (_devCorsEnabled ? " (+ localhost, 127.0.0.1)" : ""),
 );
 if (_devCorsEnabled) {
   console.warn(
-    "[CORS] Dev CORS patterns are ACTIVE: any *.vercel.app or localhost origin may make " +
-    "credentialed requests. Never enable this on a deployment serving real users.",
+    "[CORS] Dev CORS patterns are ACTIVE: localhost and 127.0.0.1 may make credentialed " +
+    "requests. Prefer CORS_ORIGINS/CORS_ORIGIN_SUFFIXES on any deployment serving real users.",
   );
 }
 if (_originSuffixes.length > 0) {
@@ -176,6 +259,41 @@ if (nodeEnvHasWhitespace) {
     "still read by startup validation, so leaving it will keep causing confusing behaviour.",
   );
 }
+/*
+ * A MISSING NODE_ENV is the other half of the same problem, and trimming does not
+ * help with it: Railway does not set the variable, so until somebody adds it by
+ * hand `NODE_ENV === "production"` is false on a live deployment and cookies,
+ * HSTS and the CSP all take their development branch. Production is now inferred
+ * from the platform's own markers — say so, so it is not a silent inference.
+ */
+console.log(adminHostBootMessage());
+if (productionInferredFromPlatform) {
+  console.warn(
+    `[env] NODE_ENV is ${JSON.stringify(RAW_NODE_ENV || "(unset)")} but this is a hosted ` +
+    "deployment, so production protections (Secure/SameSite=None cookies, HSTS, the strict " +
+    "CSP) are ON. Set NODE_ENV=production anyway: some dependencies read process.env.NODE_ENV " +
+    "directly and cannot be told this.",
+  );
+}
+
+/*
+ * ALLOW_TEST_MODE fabricates state a real customer would have to earn: skipping an
+ * email OTP, revealing a fixed OTP, crediting a wallet with no payment behind it.
+ * The production deployment was found running with it set, which left
+ * /api/auth/test-verify reachable unauthenticated in production.
+ *
+ * The switches now also require a non-production environment, so the flag is
+ * inert here — but it must be shouted about, because an operator who set it
+ * believes those shortcuts are working and will otherwise not find out they are not.
+ */
+if (testModeRequestedButRefused) {
+  console.error(
+    "[env] ALLOW_TEST_MODE=true is set on a PRODUCTION deployment. Every test-mode " +
+    "shortcut is being REFUSED (they fabricate identity and money, so they are " +
+    "environment-gated as well as flag-gated). Remove ALLOW_TEST_MODE from this " +
+    "environment: leaving it set is misleading and will mask a real misconfiguration.",
+  );
+}
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
@@ -189,6 +307,57 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") { res.status(204).end(); return; }
   next();
 });
+
+/*
+ * ── Response compression ──────────────────────────────────────────────────────
+ *
+ * There was none. Every JSON response — including the transaction history, which is
+ * the largest payload the product sends — went over the wire uncompressed. For a
+ * customer on a Nigerian 3G connection that is the single largest avoidable cost in
+ * the whole request path: transaction JSON is highly repetitive (the same field names
+ * on every row) and typically compresses by 80-90%.
+ *
+ * Placed BEFORE the body parsers and all routes so it wraps every response, and after
+ * CORS so a preflight is still answered without doing compression work.
+ *
+ * `threshold: 1024` — below about a kilobyte the gzip header plus the CPU cost is not
+ * repaid, and most of our responses under that size are on latency-sensitive paths
+ * (session checks, balance polls) where adding work would be a net loss.
+ *
+ * The `filter` is the part worth reading. `compression`'s default would happily
+ * re-compress a PDF, and the statement route streams pdfkit output directly into the
+ * socket — buffering that through gzip would both waste CPU on already-compact data
+ * and interfere with the streaming behaviour that keeps memory flat. So anything that
+ * is not text/JSON is passed through untouched, and a handler can opt out explicitly
+ * with `X-No-Compression` if it ever needs to.
+ */
+/*
+ * Request timing, first in the chain so it measures everything that follows —
+ * compression, body parsing, the middleware stack and the handler.
+ *
+ * There was no HTTP timing of any kind before this: provider calls and cron jobs were
+ * timed, but the thing customers actually wait for was not. "The app feels slow" could
+ * not be turned into "this endpoint takes 3 seconds", which makes every optimisation
+ * unverifiable. Records the route PATTERN only — never a populated URL, which in this
+ * product can contain an account number or a user id.
+ */
+app.use(requestTiming);
+
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.headers["x-no-compression"]) return false;
+      const type = String(res.getHeader("Content-Type") ?? "");
+      // Only the things that actually benefit. PDFs, images and octet-streams are
+      // either already compressed or streamed.
+      if (type && !/^(application\/json|application\/.*\+json|text\/)/i.test(type)) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
 
 // rawBody capture for webhook signature verification
 declare module "http" {
@@ -206,9 +375,37 @@ app.use(
   }),
 );
 
-app.use(express.urlencoded({ extended: false }));
+/*
+ * The same rawBody capture as the JSON parser above.
+ *
+ * Allawee's and Resend's signatures are computed over the exact bytes we received,
+ * and `verify` is the only hook that can see them. Without it here, a delivery sent
+ * as application/x-www-form-urlencoded left `req.rawBody` undefined —
+ * `createHmac().update(undefined)` throws inside the route's try/catch and becomes
+ * a 500 rather than a clean 401, and any future verifier that treated a missing
+ * body as "nothing to check" would fail OPEN. A provider chooses its own content
+ * type; signature verification must not depend on which one it picked.
+ */
+app.use(
+  express.urlencoded({
+    extended: false,
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
 // Defensive HTTP headers
+/*
+ * Admin/customer isolation, before anything else reads the request.
+ *
+ * The shim first, so the session middleware downstream sees a renamed cookie under
+ * its new name; then the host guard, so an admin path on the customer host is a 404
+ * before any route, limiter or session lookup has considered it.
+ */
+app.use(legacySessionCookieShim);
+app.use(adminHostGuard);
+
 app.use(securityHeaders);
 
 // General API rate limit
@@ -223,6 +420,77 @@ app.use("/api/", generalApiLimiter);
     await runProviderRenameMigrations();
   } catch (e) {
     logger.error({ err: e }, "Provider rename migration FAILED — ledger columns may be inconsistent");
+  }
+  /*
+   * Immediately after the renames, and before anything reads an account: label every
+   * virtual account with the integration that opened it.
+   *
+   * Ordering matters twice over. It must run before `drizzle-kit push` would add the
+   * column itself (push would fill every row with the 'legacy' default, including real
+   * 9PSB accounts, and every customer's account number would appear to vanish). And it
+   * must run before the first request, because the read paths now refuse to serve a row
+   * that is not labelled 'psb' — an unlabelled database would look like nobody has an
+   * account.
+   */
+  try {
+    await runVirtualAccountProviderMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Virtual-account provider migration FAILED — accounts may be unlabelled and will NOT be served",
+    );
+  }
+  /*
+   * Then make uniqueness a DATABASE guarantee: audit the duplicates, retire the ones
+   * that are provably safe to retire, create the indexes, and verify they exist.
+   *
+   * Strictly after the provider migration, because every safe-resolution rule it
+   * applies is expressed in terms of `provider` — "retire the retired provider's row,
+   * keep the current one". Run before that column is populated and it would have no
+   * basis on which to choose, and could retire the wrong row.
+   *
+   * Failure here is logged rather than fatal: an unenforced constraint also raises a
+   * CRITICAL security event from inside the migration, which pages a human, and the
+   * application-level guards hold money rather than misdirecting it in the meantime.
+   */
+  try {
+    await runAccountUniquenessMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Account-uniqueness migration FAILED — the database may not be enforcing one account number per customer",
+    );
+  }
+  /*
+   * The suspense account for inbound credits that cannot be attributed to exactly one
+   * customer. Must exist before the first webhook: the quarantine write happens inside
+   * the handler's async block, after the provider has already been acked, so a missing
+   * table there would lose the deposit — the precise failure this replaces.
+   */
+  try {
+    await ensureCreditQuarantineTable();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
+    );
+  }
+  /*
+   * The indexes the hot read paths need. Uses CREATE INDEX CONCURRENTLY, so it does not
+   * lock the tables it builds on — important because `transactions` is on every customer
+   * read path and a plain CREATE INDEX would block the whole product for the duration.
+   *
+   * Deliberately NOT fatal: a missing index is a slow product, not a broken one, and
+   * refusing to boot over one would turn a performance problem into an outage. Failures
+   * are logged per index and `verify:performance-indexes` exits non-zero.
+   */
+  try {
+    await runPerformanceIndexMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Performance-index migration FAILED — hot queries may fall back to sequential scans",
+    );
   }
   // Revenue margin columns + fee-engine tables. Deploys do not run
   // `drizzle-kit push`, so these must be ensured here or the transfer path
@@ -241,12 +509,338 @@ app.use("/api/", generalApiLimiter);
   } catch (e) {
     logger.error({ err: e }, "Flat pricing migration FAILED — transfer fees may not match the intended ₦50");
   }
+  /*
+   * FX snapshot columns on card_transactions + the FX settings rows.
+   *
+   * Logged rather than fatal, but note what a failure means: funding still works
+   * and still converts correctly, it just cannot record the rate it used, so the
+   * admin FX ledger and reversals fall back to the live rate for those rows.
+   */
+  try {
+    await runCardFxMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Card FX migration FAILED — conversions will not record the rate they used");
+  }
+  /*
+   * Staged onboarding columns + contact_verifications, and the backfill that puts
+   * every pre-existing customer at COMPLETE.
+   *
+   * A failure here is worse than most: without the backfill, existing verified
+   * customers default to onboarding_step='ACCOUNT' and get sent back through
+   * registration. Logged loudly, and the onboarding endpoints treat a missing
+   * column as "not migrated" rather than "not onboarded".
+   */
+  try {
+    await runOnboardingMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Onboarding migration FAILED — existing users may be routed back into onboarding");
+  }
+  /*
+   * CHECK constraints on the columns that hold money.
+   *
+   * The backstop for the negative/NaN subscription amount: the application code is
+   * fixed, and this makes the database refuse the shape regardless. Logged rather
+   * than fatal — the app is safe without it because the route validates too — but
+   * a failure here means the last line of defence is missing and should be chased.
+   */
+  try {
+    await runWalletIntegrityMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Wallet integrity constraints FAILED — money columns are unguarded at the database level");
+  }
+  /*
+   * The table behind the QR code on every Statement of Account.
+   *
+   * Logged rather than fatal: statements are still issued without it, just without
+   * a verification code (recordStatementIssue returns null and the renderer prints
+   * "verification unavailable" instead of a QR). A customer being able to get their
+   * statement matters more than the statement being machine-verifiable.
+   */
+  try {
+    await runStatementVerificationMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Statement verification migration FAILED — statements will be issued without QR verification codes");
+  }
+  /*
+   * Unified support cases. Creates the three ticket tables and carries the four
+   * previous support systems into them. Logged rather than fatal: a deploy that
+   * cannot migrate old cases should still serve the app, because new tickets work
+   * regardless and the old rows are only read, never destroyed.
+   */
+  try {
+    const result = await runSupportTicketMigration();
+    const carried =
+      result.migratedSupportMessages +
+      result.migratedChatRooms +
+      result.migratedGuestThreads +
+      result.migratedDisputes;
+    if (carried > 0) {
+      logger.info({ ...result }, `Support consolidation: carried ${carried} legacy record(s) into support_tickets`);
+    }
+  } catch (e) {
+    logger.error({ err: e }, "Support ticket migration FAILED — the support queue may be missing historical cases");
+  }
+  /*
+   * Email channel on the support cases. Must run AFTER the support tables exist.
+   *
+   * Not fatal. Email is a channel into support, not the ledger: booting without it
+   * costs the ability to open a case by email, which is strictly better than
+   * refusing to serve wallets and transfers over it. The inbound route reports
+   * itself unconfigured rather than half-working.
+   */
+  try {
+    const email = await runSupportEmailMigration();
+    if (email.columnsAdded.length || email.attachmentsTableCreated) {
+      logger.info({ ...email }, "Support email channel schema applied");
+    }
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Support email migration FAILED — inbound email cannot be threaded onto cases",
+    );
+  }
+  /*
+   * Payment idempotency. FATAL on failure, unlike the migrations above.
+   *
+   * Every money-moving route now claims a key before it moves anything, and
+   * `idempotent()` answers a failed claim with 503 rather than proceeding
+   * unprotected. So a missing table does not quietly disable idempotency — it
+   * stops payments. Serving in that state would look like a total outage with no
+   * obvious cause, and the alternative (degrade to unprotected) is precisely the
+   * double-debit this exists to prevent. Refusing to boot is the honest failure.
+   */
+  try {
+    const idem = await runIdempotencyMigration();
+    if (idem.created) logger.info("Created idempotency_keys — payment idempotency is now enforced");
+  } catch (e) {
+    logger.error({ err: e }, "Idempotency migration FAILED — refusing to serve, as money routes cannot be protected");
+    throw e;
+  }
   try {
     await runMigrations();
   } catch (e) {
-    logger.warn({ err: e }, "Startup migrations failed (non-fatal)");
+    logger.error({ err: e }, "Required security/KYC migrations failed — refusing to serve an unsafe partial schema");
+    throw e;
+  }
+  try {
+    // Creates the fraud tables, backfills the compliance tables that no migration
+    // ever declared, and installs the append-only triggers that the audit log was
+    // documented as having but never actually had.
+    //
+    // Fail-closed: serving money routes with no fraud monitoring and a mutable
+    // compliance trail is not an acceptable degraded mode for a regulated wallet.
+    const fraud = await runFraudMigration();
+    if (fraud.createdTables.length) {
+      logger.info({ tables: fraud.createdTables }, "Created fraud monitoring tables");
+    }
+  } catch (e) {
+    logger.error({ err: e }, "Fraud/audit migration FAILED — refusing to serve without transaction monitoring or an append-only audit trail");
+    throw e;
+  }
+  try {
+    // Encrypts any remaining plaintext PAN and destroys every stored CVV.
+    // Fail-closed for the same reason as the security migration: serving the card
+    // product while payment credentials sit in plaintext is not an acceptable
+    // degraded mode.
+    await runCardPciMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Card PCI migration failed — refusing to serve with unprotected card credentials at rest");
+    throw e;
+  }
+  try {
+    // The subscription biller's at-most-once guarantee IS the partial unique index
+    // this creates. Booting without it means a recurring debit whose only
+    // protection against charging twice is control flow.
+    await runSubscriptionDunningMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Subscription dunning migration FAILED — refusing to serve a recurring biller without its idempotency index");
+    throw e;
+  }
+  try {
+    // Lockout, restriction, cool-off, device and facial-verification columns. Every
+    // one of them is read by a control that decides whether money may leave an
+    // account; a missing column would make those checks silently no-op.
+    await runAccountSecurityMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Account security migration FAILED — refusing to serve without the lockout and restriction columns");
+    throw e;
+  }
+  try {
+    /*
+     * Referral cash-reward columns and their operator controls.
+     *
+     * NOT fatal, unlike the migration above: no money-movement control reads these
+     * columns, so a failure means the referral bonus does not work rather than that a
+     * debit escapes a limit check. Refusing to boot the bank over a promotional table
+     * would be the wrong trade.
+     *
+     * It is logged at error level anyway, because the failure is otherwise invisible:
+     * `checkAndProcessMilestone` deliberately catches its own errors so a reward
+     * failure cannot break the BVN verification that triggered it, which means a
+     * missing column would leave every referral stuck at `pending` with nothing
+     * surfacing except this line.
+     */
+    await runReferralCashMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Referral cash migration FAILED — referral rewards will not be recorded or paid",
+    );
+  }
+  try {
+    /*
+     * Biometric quick sign-in columns.
+     *
+     * Not fatal: quick sign-in stands in for the password, so without these
+     * columns enrolment errors and customers sign in with their password exactly
+     * as they do today. Nothing about money movement depends on it. Logged at
+     * error level because the failure is otherwise invisible — the feature would
+     * look implemented and silently never work.
+     */
+    await runBiometricLoginMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Biometric quick sign-in migration FAILED — biometric login will not be available",
+    );
+  }
+  try {
+    /*
+     * Biometric authorisation of the TRANSACTION PIN — a separate credential from
+     * quick sign-in above, in separate columns, on purpose. A login credential
+     * must never authorise a payment.
+     *
+     * Not fatal, and the failure mode is the safe direction: with these columns
+     * missing, enrolment errors, no grant is ever found, and every money-out
+     * action asks for the 4-digit PIN — which is exactly today's behaviour. The
+     * opposite failure, a debit proceeding without either factor, is not reachable
+     * from here: `checkPinForDebit` requires a positive grant, so absent columns
+     * mean absent grant mean PIN required.
+     */
+    await runTxnBiometricMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Biometric transaction-PIN migration FAILED — biometric payment authorisation " +
+        "will be unavailable and every money-out action will require the 4-digit PIN",
+    );
+  }
+  try {
+    /*
+     * HMAC request-signing columns — see requestSigning.ts.
+     *
+     * Not fatal, and the failure mode is the safe direction: with these columns
+     * missing, no account can ever have a secret, `verifySignedRequest` finds
+     * none for every account, and `requireSignedRequestIfEnrolled` lets every
+     * request through exactly as it did before this feature existed. Nothing
+     * about money movement depends on it.
+     */
+    await runRequestSigningMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Request-signing migration FAILED — HMAC request signing will be unavailable; " +
+        "money-moving endpoints remain protected by the transaction PIN, session " +
+        "authentication and idempotency as before",
+    );
+  }
+  try {
+    /*
+     * WebAuthn/Passkey columns — see webauthn.ts.
+     *
+     * Not fatal: this is the web equivalent of the mobile biometric-PIN
+     * shortcut, not a replacement for the transaction PIN itself. With these
+     * columns missing, no account can register a passkey, every step-up on web
+     * falls back to the PIN pad, and nothing about money movement is affected.
+     */
+    await runWebauthnMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "WebAuthn migration FAILED — passkey step-up will be unavailable on web; " +
+        "the transaction PIN remains the money-out gate as before",
+    );
+  }
+  try {
+    /*
+     * push_devices, push_outbox, push_receipts — and the drop of push_subscriptions,
+     * the Web Push table they replace.
+     *
+     * Deliberately NOT fatal, unlike the five above. Those guard money: idempotency,
+     * fraud monitoring, card encryption, the biller's uniqueness index, the lockout
+     * columns. Serving without them is worse than an outage. Push is not in that
+     * category — an account that cannot send a notification still holds the customer's
+     * money correctly, and refusing to boot would turn a silent notification into a
+     * total outage.
+     */
+    await runPushDevicesMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Push devices migration failed — notifications will not be delivered, continuing to serve");
   }
   await registerRoutes(httpServer, app);
+
+  /*
+   * ── Notification delivery ──────────────────────────────────────────────────
+   *
+   * Two passes, separate because Expo answers asynchronously.
+   *
+   * `drainOutbox` sends what is queued. `pollReceipts` asks what became of it — and
+   * that second question is the only reliable source of dead tokens, because
+   * DeviceNotRegistered normally arrives in a receipt minutes to hours after a send
+   * that reported success.
+   *
+   * `scheduleCronJob` supplies the 60-second timeout guard and swallows errors, so
+   * neither pass can wedge the event loop or take the process down. Neither runs on a
+   * request path.
+   *
+   * The drain interval is short because these are transaction alerts: a customer being
+   * told about a debit two minutes later is fine, twenty is not. The receipt interval
+   * is 30 minutes because Expo asks for at least 15 before a ticket is queried at all.
+   */
+  scheduleCronJob("push-outbox-drain", 60_000, async () => {
+    await drainOutbox();
+  });
+  scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
+    await pollReceipts();
+    await pruneSentOutbox();
+  }, false);
+
+  /*
+   * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.
+   *
+   * `users.identityStatus = 'PENDING'` had exactly one exit: an inbound
+   * `account_upgrade` webhook. No poll existed, `upgrade_status` was only ever
+   * called from inside the webhook's own confirm(), and the admin KYC queue filters
+   * on `kycStatus` — which a Tier 2 upgrade never sets. So a lost webhook left the
+   * customer on "Under review" forever: unable to retry (the milestone is
+   * intentionally non-interactive while pending), capped at Tier 1, no virtual card,
+   * and invisible to staff. This is that missing exit.
+   *
+   * HOURLY, and `runOnBoot: false`.
+   *
+   * The interval is set from 9PSB's stated production approval window of 24 to 48
+   * hours. It was 15 minutes, chosen before that was known, which meant every pending
+   * customer was asked about roughly 100 to 200 times before their review could
+   * plausibly have concluded — each one a billable provider call sharing the rate limit
+   * with live transfers and name enquiries. Hourly cuts that fourfold and loses
+   * nothing: this job exists to catch a LOST webhook, and detecting one within the hour
+   * is far inside a two-day SLA.
+   *
+   * Not on boot, because a deploy should not open with a burst of provider traffic
+   * before the process is serving requests — and a review measured in days is not
+   * urgent to the hour.
+   */
+  scheduleCronJob("kyc-upgrade-reconcile", 60 * 60_000, async () => {
+    await reconcilePendingUpgrades();
+  }, false);
+
+  // ── Deep-link association documents — MUST stay above serveStatic ───────────
+  // The mobile app claims https://pulsepay.com.ng/app on both platforms, and each
+  // claim needs a document served from this domain to verify. serveStatic()'s
+  // catch-all was answering both URLs with index.html at status 200, so the
+  // verifiers got HTML instead of JSON and neither platform's links ever verified.
+  // Order is the whole point: below serveStatic this route is unreachable.
+  registerWellKnownRoutes(app);
 
   // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
   // serveStatic() installs a catch-all that returns index.html for ANY unhandled
@@ -268,7 +862,57 @@ app.use("/api/", generalApiLimiter);
   } else {
     logger.info("No dist/public found — skipping static serving (dev mode)");
   }
-})();
+})().catch((err) => {
+  /*
+   * THE FATAL MIGRATIONS WERE NOT ACTUALLY FATAL WITHOUT THIS.
+   *
+   * Four migrations above deliberately rethrow, with comments explaining that serving
+   * money routes without idempotency, fraud monitoring, card encryption or the
+   * subscription biller's uniqueness index is worse than an outage. That reasoning was
+   * right and the mechanism did not work.
+   *
+   * This IIFE is not awaited by anybody. A throw inside it became an unhandled
+   * rejection, which the guard at the top of this file logs and then deliberately
+   * survives — that guard exists so a stray runtime rejection cannot take a payment
+   * server down, and it is worth keeping. The result was that a "fatal" migration
+   * failure produced:
+   *
+   *   1. one ERROR line in the logs,
+   *   2. a process that stayed up,
+   *   3. `registerRoutes` never running, so NO /api route existed at all,
+   *   4. `httpServer.listen()` in index.ts succeeding regardless, because it does not
+   *      wait for this IIFE — so the log still said "Server listening".
+   *
+   * Railway's healthcheck hits /api/health, which is registered inside
+   * `registerRoutes`, so the deploy would fail its healthcheck and the platform would
+   * keep the previous release serving. Nothing would be down and nothing would alert:
+   * exactly the silent-rollback failure that verify-bundle.mjs was written to catch,
+   * reached by a different route. Merged work would sit undeployed behind a container
+   * that starts, listens, and answers 404 to everything.
+   *
+   * Verified against a real Postgres: with an empty database the ALTERs threw, every
+   * fatal migration failed, and the process still reported "Server listening".
+   *
+   * Exiting non-zero makes the intent real. The container dies, the platform reports a
+   * crash rather than an unhealthy deploy, and the reason is the last thing in the log.
+   */
+  logger.error({ err }, "[BOOT] Startup failed — exiting rather than serving without a verified schema");
+
+  /*
+   * Say WHY, in one line, when the cause is recognisable.
+   *
+   * Every migration above logs its own failure, so a single root cause produces a dozen
+   * lines of consequence with the cause nowhere among them. During a provider migration
+   * that log cost two rounds of guessing before the actual problem — first an unparseable
+   * connection string, then a closed security group — was identified. The remedies for a
+   * missing schema, a wrong database name, bad credentials and a firewall are completely
+   * different, so naming which one it is saves the next person that time.
+   */
+  const diagnosis = diagnoseBootFailure(err);
+  if (diagnosis) logger.error(`[BOOT] ${diagnosis}`);
+
+  process.exit(1);
+});
 
 export { app, httpServer };
 export default app;

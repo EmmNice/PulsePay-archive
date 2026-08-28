@@ -13,7 +13,39 @@
  * the root of the base URL.
  */
 
-const PSB_BASE_URL = process.env.PSB_BASE_URL || "http://102.216.128.75:9090";
+import { recordProviderFailure, scrubProviderMessage } from "./providerDiag";
+
+import { lazyProviderBaseUrl } from "./env";
+/*
+ * The sandbox default is used ONLY outside production.
+ *
+ * This was a bare `process.env.PSB_BASE_URL || "http://102.216.128.75:9090"`, so a
+ * missing or misspelled variable in production silently pointed every wallet,
+ * transfer and bill operation at 9PSB's SANDBOX over plain HTTP — and they would
+ * all appear to succeed, because the sandbox answers exactly like production.
+ * `resolveProviderBaseUrl` refuses to start instead. See env.ts.
+ */
+/**
+ * The WaaS host, WITHOUT the `/waas` segment.
+ *
+ * Every path in this module composes `${psbBaseUrl()}/waas/...`, so the configured
+ * value must stop at the host. 9PSB's own Postman collection resolves its
+ * `{{baseUrl}}` variable to a value that ALREADY includes `/waas` — their requests
+ * read `{{baseUrl}}/api/v1/wallet_upgrade` while ours must read
+ * `${host}/waas/api/v1/wallet_upgrade` to reach the same endpoint.
+ *
+ * So an operator handed `{{baseUrl}}` by 9PSB and pasting it verbatim into
+ * PSB_BASE_URL would produce `/waas/waas/api/v1/...` and 404 every single call.
+ * A trailing `/waas` is therefore stripped here rather than trusted. This module
+ * has been broken by exactly this class of mistake before — see the note in
+ * `waasRequest` about all 19 call sites 404'ing on a missing prefix.
+ */
+const psbBaseUrlRaw = lazyProviderBaseUrl(
+  "PSB_BASE_URL",
+  () => process.env.PSB_BASE_URL,
+  "http://102.216.128.75:9090",
+);
+const psbBaseUrl = (): string => psbBaseUrlRaw().replace(/\/waas\/*$/i, "");
 const PSB_WAAS_USERNAME      = process.env.PSB_WAAS_USERNAME;
 const PSB_WAAS_PASSWORD      = process.env.PSB_WAAS_PASSWORD;
 const PSB_WAAS_CLIENT_ID     = process.env.PSB_WAAS_CLIENT_ID;
@@ -35,21 +67,48 @@ async function getToken(): Promise<string> {
   // NOTE: WAAS authenticate lives at /waas/api/v1/authenticate on the shared
   // 9PSB host — confirmed against the real test credentials doc (differs from
   // the Postman collection's {{baseUrl}}/api/v1/authenticate placeholder).
-  const res = await fetch(`${PSB_BASE_URL}/waas/api/v1/authenticate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "*/*" },
-    body: JSON.stringify({
-      username:     PSB_WAAS_USERNAME,
-      password:     PSB_WAAS_PASSWORD,
-      clientId:     PSB_WAAS_CLIENT_ID,
-      clientSecret: PSB_WAAS_CLIENT_SECRET,
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${psbBaseUrl()}/waas/api/v1/authenticate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "*/*" },
+      body: JSON.stringify({
+        username:     PSB_WAAS_USERNAME,
+        password:     PSB_WAAS_PASSWORD,
+        clientId:     PSB_WAAS_CLIENT_ID,
+        clientSecret: PSB_WAAS_CLIENT_SECRET,
+      }),
+      signal: controller.signal,
+    });
+  } catch (fetchErr: any) {
+    clearTimeout(timeoutId);
+    if (fetchErr.name === "AbortError" || fetchErr.message?.includes("aborted")) {
+      console.error("[9PSB] AUTH TIMEOUT: authenticate did not respond within timeout");
+      throw new Error(`9PSB auth timeout: authentication service did not respond within ${WAAS_REQUEST_TIMEOUT_MS}ms`);
+    }
+    const code = fetchErr.cause?.code ?? fetchErr.code ?? "";
+    console.error(`[9PSB] AUTH NETWORK ERROR: ${fetchErr.message} (code: ${code})`);
+    throw new Error(`9PSB auth network error: ${fetchErr.message}`);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const text = await res.text();
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error(`9PSB auth non-JSON: ${text.slice(0, 300)}`); }
-  if (!res.ok) throw new Error(`9PSB auth failed ${res.status}: ${text.slice(0, 300)}`);
+  if (!res.ok) {
+    const isAuthFailure = res.status === 401 || res.status === 403;
+    console.error(
+      `[9PSB] AUTH ${isAuthFailure ? "CREDENTIALS REJECTED" : "FAILED"}: ` +
+      `HTTP ${res.status} — ${text.slice(0, 200)}`,
+    );
+    throw new Error(
+      `9PSB auth failed (${res.status}): ${isAuthFailure ? "Invalid credentials — check PSB_WAAS_USERNAME/PASSWORD/CLIENT_ID/CLIENT_SECRET" : text.slice(0, 300)}`,
+    );
+  }
 
   const token     = data.accessToken;
   const expiresIn = Number(data.expiresIn) || 3600;
@@ -66,11 +125,14 @@ export function invalidateToken(): void {
 
 // ── Generic request helper ────────────────────────────────────────────────────
 
+/** Default timeout for all WAAS requests (30 seconds). */
+const WAAS_REQUEST_TIMEOUT_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
+
 async function waasRequest<T = any>(
   method: string,
   path: string,
   body?: object,
-  baseUrl = PSB_BASE_URL,
+  baseUrl = psbBaseUrl(),
 ): Promise<T> {
   const token = await getToken();
   // BUG FOUND 2026-08-04 via live E2E test: every WAAS business endpoint sits
@@ -79,15 +141,47 @@ async function waasRequest<T = any>(
   // (and all 18 other waasRequest call sites) 404'd. Never caught before
   // because prior diagnostics only exercised authenticate, which builds its
   // URL separately and already had /waas hardcoded in.
-  const res = await fetch(`${baseUrl}/waas${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+
+  // AbortController enforces a hard timeout so requests don't hang indefinitely
+  // when 9PSB is unresponsive (the root cause of the BVN verification "not
+  // responding" issue).
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/waas${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (fetchErr: any) {
+    clearTimeout(timeoutId);
+    // Classify the fetch-level error for better upstream handling
+    if (fetchErr.name === "AbortError" || fetchErr.message?.includes("aborted")) {
+      const err: any = new Error(
+        `9PSB request timeout: ${method} ${path} did not respond within ${WAAS_REQUEST_TIMEOUT_MS}ms`,
+      );
+      err.code = "ETIMEDOUT";
+      console.error(`[9PSB] TIMEOUT: ${method} ${path} after ${WAAS_REQUEST_TIMEOUT_MS}ms`);
+      throw err;
+    }
+    // Network-level errors (ECONNREFUSED, ENOTFOUND, etc.)
+    const code = fetchErr.cause?.code ?? fetchErr.code ?? "";
+    console.error(`[9PSB] NETWORK ERROR: ${method} ${path} — ${fetchErr.message} (code: ${code})`);
+    const err: any = new Error(
+      `9PSB network error: ${method} ${path} — ${fetchErr.message}`,
+    );
+    err.code = code || "NETWORK_ERROR";
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const text = await res.text();
   let data: any;
@@ -109,12 +203,91 @@ async function waasRequest<T = any>(
     status === "SUCCESS" || status === "PENDING" || status === "APPROVED" ||
     responseCode === "00" || responseCode === "0";
   if (!res.ok || (status && !isSuccess)) {
+    // Log detailed error context for debugging
+    const isAuthError = res.status === 401 || res.status === 403;
+    if (isAuthError) {
+      console.error(`[9PSB] AUTH ERROR on ${method} ${path}: HTTP ${res.status} — token may be expired or revoked`);
+      invalidateToken(); // Force re-auth on next request
+    } else {
+      console.error(`[9PSB] REQUEST FAILED: ${method} ${path} — HTTP ${res.status}, status="${status}", responseCode="${responseCode}"`);
+    }
     const err: any = new Error(data?.message || `9PSB ${method} ${path} failed: ${res.status}`);
     err.raw = data;
+    err.httpStatus = res.status;
+    /*
+     * Record before throwing, because everything above this point is lost by the
+     * time a route sees the error: classifyProviderError rewrites it into a
+     * provider-agnostic type, and the KYC routes then map that to a customer
+     * sentence. Diagnosing "why did verification fail" from the outside meant
+     * having nothing but a response code. providerDiag scrubs long digit runs, so
+     * a BVN echoed back in a provider message cannot come to rest here.
+     */
+    recordProviderFailure("9psb", `${method} ${path}`, {
+      message: data?.message ?? err.message,
+      status: res.status,
+      code: String(responseCode || ""),
+      detail: typeof data?.data === "object" ? JSON.stringify(data.data) : undefined,
+    });
     throw err;
   }
 
   return data;
+}
+
+/**
+ * Raw diagnostic call — returns 9PSB's answer without interpreting it.
+ *
+ * `waasRequest` throws on any non-success envelope, and the thrown error keeps
+ * only `message` plus `raw`, which is then re-classified further up the stack.
+ * By the time an identity failure reaches a route it has been through two
+ * translation layers, so "responseCode 41" is all that survives — not the
+ * message, not the data, not which reference the provider actually recognised.
+ * Diagnosing an identity problem without provider logs needs the unedited
+ * envelope.
+ *
+ * Exported for the admin sandbox diagnostics only. It performs no state change
+ * of its own; callers must gate it on super-admin and sandbox mode, because the
+ * response can contain a real person's identity record.
+ */
+export async function rawWaasCall(
+  method: string,
+  path: string,
+  body?: object,
+): Promise<{ url: string; httpStatus: number; ok: boolean; body: unknown }> {
+  const token = await getToken();
+  const url = `${psbBaseUrl()}/waas${path}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WAAS_REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { parsed = text.slice(0, 1000); }
+    return { url, httpStatus: res.status, ok: res.ok, body: parsed };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * The base URL in use, for diagnostics. Never includes credentials.
+ *
+ * A FUNCTION, not a resolved constant. As a constant it evaluated at module load,
+ * which reintroduced exactly the eager-throw problem `lazyProviderBaseUrl` exists
+ * to avoid: a production deploy with PSB_BASE_URL unset would die during import,
+ * before it could serve the very diagnostic endpoint that reports the fault.
+ */
+export function psbBaseUrlInUse(): string {
+  return psbBaseUrl();
 }
 
 // ── Standard response envelope ────────────────────────────────────────────────
@@ -189,7 +362,65 @@ export async function openWallet(p: OpenWalletParams): Promise<OpenWalletResult>
     );
   }
 
-  const res: PsbEnvelope<OpenWalletResult> = await waasRequest("POST", "/api/v1/open_wallet", body);
+  /*
+   * On failure, emit a diagnostic that can be handed to 9PSB verbatim.
+   *
+   * 9PSB's answer to our provisioning questions (2026-08-29) was "kindly share the
+   * payload and response body", and we could not: the generic handler logs only
+   * `status` and `responseCode`, and by the time the error reaches a route it has been
+   * through `classifyProviderError` and a customer-facing message, so the provider's
+   * own wording is gone. Reproducing a failure on demand is not an option either —
+   * it happens to real customers during identity verification.
+   *
+   * So the request is described FIELD BY FIELD with values replaced by their shape,
+   * and the provider's response is included scrubbed. `gender` is the exception and is
+   * printed literally: it is the field under dispute, 0/1 is not personal data, and the
+   * whole point is to show 9PSB what we sent.
+   *
+   * Nothing identifying is emitted. A BVN, date of birth, phone number, address and
+   * full name are all in this payload, and a log line is the wrong place for every one
+   * of them.
+   */
+  let res: PsbEnvelope<OpenWalletResult>;
+  try {
+    res = await waasRequest("POST", "/api/v1/open_wallet", body);
+  } catch (err: any) {
+    const describe = (v: unknown): string => {
+      if (v === undefined) return "<omitted>";
+      if (v === null) return "<null>";
+      if (typeof v === "number") return `<number>`;
+      const s = String(v);
+      if (s === "") return "<empty string>";
+      if (/^\d+$/.test(s)) return `<${s.length} digits>`;
+      return `<string, ${s.length} chars>`;
+    };
+    console.error(
+      "[9PSB] open_wallet FAILED — request field shapes (values withheld): " +
+      JSON.stringify(
+        {
+          bvn: describe(body.bvn),
+          dateOfBirth: describe(body.dateOfBirth),
+          // Literal, deliberately: this is the field 9PSB asked us about.
+          gender: body.gender,
+          lastName: describe(body.lastName),
+          otherNames: describe(body.otherNames),
+          phoneNo: describe(body.phoneNo),
+          transactionTrackingRef: describe(body.transactionTrackingRef),
+          placeOfBirth: describe(body.placeOfBirth),
+          address: describe(body.address),
+          nationalIdentityNo: describe(body.nationalIdentityNo),
+          ninUserId: describe(body.ninUserId),
+          nextOfKinName: describe(body.nextOfKinName),
+          nextOfKinPhoneNo: describe(body.nextOfKinPhoneNo),
+          email: describe(body.email),
+        },
+        null,
+        0,
+      ) +
+      ` | provider response: ${scrubProviderMessage(JSON.stringify(err?.raw ?? err?.message ?? "none")).slice(0, 600)}`,
+    );
+    throw err;
+  }
   const d = res.data ?? {};
   return {
     orderRef:      d.orderRef      ?? "",
@@ -255,6 +486,206 @@ export interface OtherBankAccountResult {
   bankCode:      string;
 }
 
+/**
+ * Is this value a person's / business's name, as opposed to an account number?
+ *
+ * 9PSB echoes the account number back alongside the name, and in some payload
+ * variants the number is what sits under a key called `number` next to `name`.
+ * A pure digit run is therefore rejected outright: sending money to an account
+ * whose "name" is 9041572827 is the same failure as sending it with no name.
+ */
+function looksLikeAccountName(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const s = v.trim();
+  return s.length > 1 && !/^[\d\s-]+$/.test(s);
+}
+
+/**
+ * The key structure of a payload, with every value discarded.
+ *
+ * Printed when a name enquiry succeeds but no name can be found. The whole
+ * reason this bug survived is that the failure was silent: `?? ""` turned an
+ * unrecognised payload shape into a confident empty answer, and nothing was
+ * logged, so the shape 9PSB actually returns was never learnable from the
+ * outside. Keys only — a name enquiry response contains a real person's name
+ * and account number, neither of which belongs in a log line.
+ */
+function payloadShape(v: unknown, depth = 0): string {
+  if (v === null || v === undefined) return "null";
+  if (Array.isArray(v)) return depth >= 4 ? "[…]" : `[${v.length ? payloadShape(v[0], depth + 1) : ""}]`;
+  if (typeof v !== "object") return typeof v;
+  if (depth >= 4) return "{…}";
+  return `{${Object.keys(v as object)
+    .map((k) => `${k}:${payloadShape((v as any)[k], depth + 1)}`)
+    .join(",")}}`;
+}
+
+const ACCOUNT_NAME_KEY =
+  /^(account_?name|beneficiary_?name|customer_?name|acct_?name|full_?name|name)$/i;
+
+/**
+ * Pull the account name out of a 9PSB name-enquiry payload.
+ *
+ * The success shape is genuinely not documented: `docs/9psb-waas.postman.json`
+ * ships `{}` as its only 200 example for this endpoint, so the field name cannot
+ * be read off the contract. The previous implementation guessed three paths
+ * (`accountName`, `name`, `account.name`) and silently returned "" for anything
+ * else — including `customer.account.name`, which is the shape that mirrors the
+ * request body we send.
+ *
+ * So: try the known-plausible paths in priority order, then fall back to a
+ * bounded search for any name-ish key. Containers whose key mentions "bank" are
+ * skipped — `bank.name` is the institution, and returning "Paycom(opay)" as the
+ * account holder's name would be worse than returning nothing.
+ *
+ * Exported for unit testing against captured payloads.
+ */
+export function extractAccountName(payload: unknown): string {
+  const d: any = payload ?? {};
+
+  const direct = [
+    d.customer?.account?.name,
+    d.customer?.account?.accountName,
+    d.accountName,
+    d.account_name,
+    d.AccountName,
+    d.beneficiaryName,
+    d.beneficiary_name,
+    d.account?.name,
+    d.account?.accountName,
+    d.customer?.name,
+    d.customerName,
+    d.name,
+  ];
+  for (const c of direct) if (looksLikeAccountName(c)) return c.trim();
+
+  // Bounded breadth-first sweep for anything name-shaped we did not predict.
+  const queue: unknown[] = [d];
+  for (let i = 0; i < 200 && queue.length; i++) {
+    const node = queue.shift();
+    if (!node || typeof node !== "object") continue;
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (/bank/i.test(k)) continue; // the institution, not the account holder
+      if (ACCOUNT_NAME_KEY.test(k) && looksLikeAccountName(v)) return v.trim();
+      if (v && typeof v === "object") queue.push(v);
+    }
+  }
+  return "";
+}
+
+/**
+ * 9PSB's own institution code, as it appears in `get_banks`.
+ *
+ * Named rather than written inline because it is now a routing decision, not just a
+ * label: an account at this code is one of 9PSB's own NUBANs and is looked up through
+ * `wallet_enquiry`, not pushed out through NIBSS via `other_banks_enquiry`.
+ */
+export const PSB_BANK_CODE = "120001";
+
+/** Is this bank code 9PSB itself? Tolerates padding/whitespace from a client. */
+export function isPsbBankCode(bankCode: string | null | undefined): boolean {
+  return String(bankCode ?? "").trim() === PSB_BANK_CODE;
+}
+
+/**
+ * Name enquiry for a NUBAN held at 9PSB itself.
+ *
+ * ## Why this is separate from `other_banks_enquiry`
+ *
+ * `other_banks_enquiry` is an *inter-bank* lookup — it leaves 9PSB and goes out over
+ * NIBSS. Asking it about 9PSB's own account is asking the network to route back to the
+ * institution we are already talking to, and 9PSB have a direct endpoint for exactly
+ * this: `wallet_enquiry`, which takes a bare `accountNo` and no bank at all.
+ *
+ * It also happens to be the only name enquiry that can be TESTED right now. 9PSB have
+ * confirmed (2026-08-04, re-confirmed 2026-08-29) that their sandbox only simulates
+ * 9PSB-to-9PSB, bank code 120001, and that other Nigerian banks work only in
+ * production. And unlike `other_banks_enquiry` — whose success shape is still unknown,
+ * because the only 200 example we were given is `{}` — `wallet_enquiry` has a
+ * documented response with the name at `data.name`. So this path is verifiable and the
+ * other one is not, which is why sending 120001 through the inter-bank call was
+ * silently costing us our only testable case.
+ *
+ * ## What must not leak
+ *
+ * `wallet_enquiry` answers with far more than a name: the account holder's BVN, email,
+ * phone number, tier, and their ledger and available BALANCES. That is a third party's
+ * personal and financial data. This function deliberately narrows the result to
+ * `OtherBankAccountResult` — name, number, bank code — so the extra fields cannot reach
+ * a route, a response body, or a log. Do not widen the return type.
+ */
+export async function verifyPsbWalletAccount(
+  accountNumber: string,
+): Promise<OtherBankAccountResult> {
+  const w = await walletEnquiry(accountNumber);
+
+  /*
+   * `name` is the documented field. `firstName`/`lastName` are the fallback, because
+   * `walletEnquiry` coalesces a missing name to "" rather than throwing and a wallet
+   * that carries only its parts is still an identified account.
+   *
+   * `looksLikeAccountName` gates both, so an echoed account number can never be
+   * presented to a customer as the person they are about to pay.
+   */
+  const composed = [w.firstName, w.lastName].filter(Boolean).join(" ").trim();
+  const accountName = looksLikeAccountName(w.name)
+    ? w.name.trim()
+    : looksLikeAccountName(composed)
+      ? composed
+      : "";
+
+  /*
+   * Same invariant as the inter-bank path, for the same reason: an enquiry that returns
+   * no name is a FAILED enquiry. `isSuccessful` is checked alongside it because a
+   * non-existent wallet is the expected answer to a mistyped account number, and that
+   * must read as "not found", never as a confirmed account with a blank name.
+   */
+  if (!w.isSuccessful || !accountName) {
+    console.error(
+      `[9PSB] wallet_enquiry returned no usable account name ` +
+      `(isSuccessful=${w.isSuccessful}) — payload shape: ${payloadShape(w.raw)}`,
+    );
+    const err: any = new Error(
+      "We could not find a 9PSB account with that number. " +
+      "Check the account number and try again.",
+    );
+    err.code = "NAME_ENQUIRY_EMPTY";
+    throw err;
+  }
+
+  return {
+    accountName,
+    accountNumber: w.number || accountNumber,
+    bankCode:      PSB_BANK_CODE,
+  };
+}
+
+/**
+ * THE name-enquiry entry point. Every caller should use this, not the two below.
+ *
+ * It picks the right 9PSB endpoint for the destination institution:
+ *   • 120001 (9PSB itself) → `wallet_enquiry`      — direct, documented, testable today
+ *   • anything else        → `other_banks_enquiry` — inter-bank, via NIBSS
+ *
+ * The branch lives here, in the provider module, rather than in either of the two
+ * seams that call it (`psb-transfers.verifyBankAccount` and
+ * `PsbAdapter.verifyBankAccount`). Putting it in one seam would have left the other
+ * still routing 9PSB accounts over NIBSS, and a third seam added later would not think
+ * to ask. Deciding it once, at the point where the provider's endpoints are known, is
+ * what makes it impossible to get wrong.
+ */
+export async function resolveBankAccountName(
+  accountNumber: string,
+  bankCode:      string,
+): Promise<OtherBankAccountResult> {
+  if (isPsbBankCode(bankCode)) return verifyPsbWalletAccount(accountNumber);
+  return verifyOtherBankAccount(accountNumber, bankCode);
+}
+
+/**
+ * Inter-bank name enquiry. Prefer `resolveBankAccountName` — it routes 9PSB's own
+ * account numbers to `wallet_enquiry` instead of sending them out over NIBSS.
+ */
 export async function verifyOtherBankAccount(
   accountNumber: string,
   bankCode:      string,
@@ -263,9 +694,40 @@ export async function verifyOtherBankAccount(
     customer: { account: { bank: bankCode, number: accountNumber } },
   });
   const d = res.data ?? {};
+
+  // Look in `data` first, then the whole envelope — some 9PSB endpoints answer at
+  // the top level rather than nesting under `data`.
+  const accountName = extractAccountName(d) || extractAccountName(res);
+
+  /*
+   * A successful HTTP call with no name in it is a FAILED enquiry, and must be
+   * reported as one.
+   *
+   * This is the bug behind "I put the account number and the name doesn't
+   * appear": `accountName` was coalesced to "" here, the route then answered
+   * `{ resolved: true, accountName: "" }`, and both clients read `resolved` as
+   * the success signal — so the UI drew its green confirmed-account tick beside
+   * an empty string and unlocked Continue. The customer got a form that looked
+   * verified, and `POST /api/transfers/external` was handed "" as the
+   * beneficiary name. Failing loudly is the only safe answer: no name means the
+   * account is unconfirmed, and unconfirmed accounts do not get paid.
+   */
+  if (!accountName) {
+    console.error(
+      `[9PSB] other_banks_enquiry returned no usable account name (bank ${bankCode}) — ` +
+      `payload shape: ${payloadShape(res)}`,
+    );
+    const err: any = new Error(
+      "The bank did not return an account name for this number. " +
+      "Check the account number and the bank, then try again.",
+    );
+    err.code = "NAME_ENQUIRY_EMPTY";
+    throw err;
+  }
+
   return {
-    accountName:   d.accountName   ?? d.name          ?? d.account?.name ?? "",
-    accountNumber: d.accountNumber ?? d.account?.number ?? accountNumber,
+    accountName,
+    accountNumber: d.accountNumber ?? d.customer?.account?.number ?? d.account?.number ?? accountNumber,
     bankCode:      d.bankCode      ?? bankCode,
   };
 }
@@ -529,10 +991,24 @@ export async function walletTransactions(p: WalletTransactionsParams): Promise<P
 //     ⚠️  No /api/v1/ prefix. Multipart form-data (handled by caller).
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Returns the raw fetch response so the caller can pipe the multipart body. */
+/**
+ * Returns the raw fetch response so the caller can pipe the multipart body.
+ *
+ * The `/waas` prefix is REQUIRED here, and was missing.
+ *
+ * In 9PSB's collection this endpoint is `{{baseUrl}}/wallet_upgrade_file_upload`
+ * and the JSON upgrade is `{{baseUrl}}/api/v1/wallet_upgrade` — the same
+ * `{{baseUrl}}`. Since reaching the latter demonstrably needs `${host}/waas/...`
+ * (that is what every `waasRequest` call site does, after they all 404'd without
+ * it), `{{baseUrl}}` includes `/waas`, and so this path needs it too. It was the
+ * only endpoint in the module composing a bare `${psbBaseUrl()}/...`, so it would
+ * have 404'd — silently, because Tier 3 multipart upload is a rarely-walked path.
+ *
+ * Derived from the committed collection (docs/9psb-waas.postman.json), not guessed.
+ */
 export async function walletUpgradeFileUploadRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/wallet_upgrade_file_upload`, {
+  return fetch(`${psbBaseUrl()}/waas/wallet_upgrade_file_upload`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     // Do NOT set Content-Type — the browser/node sets it with the boundary
@@ -585,7 +1061,7 @@ export async function walletUpgrade(p: WalletUpgradeParams): Promise<PsbEnvelope
 
 export async function walletUpgradeTier3MultipartRaw(formData: FormData): Promise<Response> {
   const token = await getToken();
-  return fetch(`${PSB_BASE_URL}/api/v1/walletUpgrade-tier3-multipart`, {
+  return fetch(`${psbBaseUrl()}/waas/api/v1/walletUpgrade-tier3-multipart`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     body: formData as any,
@@ -826,7 +1302,35 @@ export async function identityVerifyOtp(
   transactionRef: string,
   otp:            string,
 ): Promise<IdentityVerifyOtpResult> {
-  const res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
+  let res: any;
+  try {
+    res = await waasRequest("POST", "/api/v1/identity/verify-otp", { transactionRef, otp });
+  } catch (error: any) {
+    const raw = error?.raw ?? {};
+    const responseCode = String(raw.responseCode ?? raw.data?.responseCode ?? "");
+
+    /*
+     * Code 41 is an OTP-domain rejection. Treat it as a normal failed
+     * verification so the API can return a safe 4xx; otherwise the generic
+     * provider classifier rewrites "session not found" into the misleading
+     * internal message "completeIdentityOtp not found".
+     *
+     * NOTE, WaaS v3.1: 41 appears in NEITHER documented response-code table —
+     * not the debit/credit set (00, 42, 51, 93, 94, 95, 96, 97, 99) nor the
+     * wallet-to-other-banks set. So this branch is derived from observed sandbox
+     * behaviour, not from the specification, and 9PSB should be asked to document
+     * it. Keeping the observation recorded here is what stops someone "tidying up"
+     * a branch that has no reference to point at.
+     */
+    if (responseCode === "41") {
+      return {
+        status: "FAILED",
+        responseCode,
+        message: raw.message || "Invalid or expired verification code. Please start BVN verification again.",
+      };
+    }
+    throw error;
+  }
   const d = res.data ?? {};
   const ok = String(res.status ?? "").toUpperCase() === "SUCCESS";
   return {
@@ -865,4 +1369,231 @@ export function mapDisbursementStatus(
   if (responseCode === "09") return "PROCESSING"; // "Request Processing In Progress" — TSQ required
   if (["96", "97", "98", "99", "68"].includes(responseCode)) return "PENDING"; // ambiguous — needs TSQ
   return "FAILED";
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CORPORATE ACCOUNTS  (WaaS §CORPORATE)
+//
+// Three operations, taken verbatim from 9PSB's own Postman collection
+// (attached_assets/WALLET_AS_A_SERVICE_-_July2027.postman_collection):
+//
+//   POST /api/v1/corporates/submit    multipart/form-data
+//   POST /api/v1/corporates/update    multipart/form-data
+//   GET  /api/v1/corporates/status?tin=<tin>
+//
+// plus an inbound webhook delivered to our own URL with `?event=corporate-account`.
+//
+// Nothing here is invented. The field names below are exactly the formdata keys in
+// their collection, INCLUDING the bracketed array notation
+// (`directors[0].firstName`, `accountSignatories[0].idCardFront`) — those are wire
+// field names, not a JSON structure, and flattening them differently is the kind of
+// mismatch that produces 9PSB's generic "Validation failed" with no field named.
+//
+// ⚠️  DOCUMENTATION INCONSISTENCY TO RAISE WITH 9PSB: their ID-type table lists
+// `CEPARC` while the sample payload uses `CERPAC`. CERPAC (Combined Expatriate
+// Residence Permit and Aliens Card) is the real document, so `CERPAC` is almost
+// certainly correct and `CEPARC` a transposition — but we do not guess on a
+// provider contract, so both are accepted locally and the value is passed through
+// unchanged for them to validate.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A director or account signatory, as 9PSB names the fields. */
+export interface CorporateMember {
+  firstName: string;
+  lastName: string;
+  otherNames?: string;
+  address: string;
+  gender: string;
+  dateOfBirth: string;
+  email: string;
+  phoneNo: string;
+  bankVerificationNumber: string;
+  nationalIdentityNo?: string;
+  identificationType?: string;
+  nationality?: string;
+  otherNationalityType?: string;
+  nextOfKinName?: string;
+  nextOfKinPhoneNumber?: string;
+  pep?: string;
+  /** File fields, as base64 or Buffer. Signatories additionally take a signature. */
+  passportPhoto?: Buffer | string;
+  idCardFront?: Buffer | string;
+  idCardBack?: Buffer | string;
+  proofOfAddressVerification?: Buffer | string;
+  signature?: Buffer | string;
+}
+
+export interface CorporateSubmitParams {
+  taxIDNo: string;
+  businessName: string;
+  email: string;
+  phoneNo: string;
+  address: string;
+  industrialSector: string;
+  businessType: string;
+  companyRegDate?: string;
+  contactPersonFirstName: string;
+  contactPersonLastName: string;
+  webAddress?: string;
+  dateIncorporated?: string;
+  businessCommencementDate?: string;
+  registrationNumber: string;
+  postalAddress?: string;
+  authorityToDebitSearch?: string;
+  directors: CorporateMember[];
+  accountSignatories: CorporateMember[];
+  /** Company-level documents. Keys are 9PSB's own formdata names. */
+  documents?: {
+    cacCertificate?: Buffer | string;
+    scumlCertificate?: Buffer | string;
+    regulatoryLicenseFintech?: Buffer | string;
+    utilityBill?: Buffer | string;
+    proofOfAddressVerification?: Buffer | string;
+    memart?: Buffer | string;
+    tinCertificate?: Buffer | string;
+    cacOrStatusReport?: Buffer | string;
+    partnershipDeed?: Buffer | string;
+    certificateOfRegistration?: Buffer | string;
+    letterOfBoardResolution?: Buffer | string;
+    letterOfReference?: Buffer | string;
+    letterOfIndemnity?: Buffer | string;
+  };
+}
+
+/**
+ * ID types 9PSB's corporate documentation lists.
+ *
+ * Both spellings of the residence-permit card are accepted because their own
+ * documentation disagrees with itself — see the note above. We validate that the
+ * value is one of the documented options and otherwise pass it through untouched
+ * rather than silently rewriting what an operator entered.
+ */
+export const CORPORATE_ID_TYPES = [
+  "NIN", "DRIVERS_LICENSE", "VOTERS_CARD", "INTERNATIONAL_PASSPORT",
+  "CERPAC", "CEPARC",
+] as const;
+
+function appendFile(fd: FormData, key: string, value: Buffer | string | undefined): void {
+  if (value === undefined || value === null) return;
+  if (typeof value === "string") {
+    // Already base64/text — 9PSB's JSON variants take base64, and their multipart
+    // form accepts a text part for the same field.
+    fd.append(key, value);
+    return;
+  }
+  fd.append(key, new Blob([new Uint8Array(value)]), key);
+}
+
+function appendMember(fd: FormData, prefix: string, m: CorporateMember): void {
+  const text: Array<[string, unknown]> = [
+    ["firstName", m.firstName], ["lastName", m.lastName], ["otherNames", m.otherNames],
+    ["address", m.address], ["gender", m.gender], ["dateOfBirth", m.dateOfBirth],
+    ["email", m.email], ["phoneNo", m.phoneNo],
+    ["bankVerificationNumber", m.bankVerificationNumber],
+    ["nationalIdentityNo", m.nationalIdentityNo],
+    ["identificationType", m.identificationType], ["nationality", m.nationality],
+    ["otherNationalityType", m.otherNationalityType],
+    ["nextOfKinName", m.nextOfKinName], ["nextOfKinPhoneNumber", m.nextOfKinPhoneNumber],
+    ["pep", m.pep],
+  ];
+  for (const [k, v] of text) {
+    if (v !== undefined && v !== null && v !== "") fd.append(`${prefix}.${k}`, String(v));
+  }
+  appendFile(fd, `${prefix}.passportPhoto`, m.passportPhoto);
+  appendFile(fd, `${prefix}.idCardFront`, m.idCardFront);
+  appendFile(fd, `${prefix}.idCardBack`, m.idCardBack);
+  appendFile(fd, `${prefix}.proofOfAddressVerification`, m.proofOfAddressVerification);
+  appendFile(fd, `${prefix}.signature`, m.signature);
+}
+
+/** Build the multipart body for submit/update. Exported so it can be tested. */
+export function buildCorporateFormData(p: CorporateSubmitParams): FormData {
+  const fd = new FormData();
+  const scalars: Array<[string, unknown]> = [
+    ["taxIDNo", p.taxIDNo], ["businessName", p.businessName], ["email", p.email],
+    ["phoneNo", p.phoneNo], ["address", p.address],
+    ["industrialSector", p.industrialSector], ["businessType", p.businessType],
+    ["companyRegDate", p.companyRegDate],
+    ["contactPersonFirstName", p.contactPersonFirstName],
+    ["contactPersonLastName", p.contactPersonLastName],
+    ["webAddress", p.webAddress], ["dateIncorporated", p.dateIncorporated],
+    ["businessCommencementDate", p.businessCommencementDate],
+    ["registrationNumber", p.registrationNumber], ["postalAddress", p.postalAddress],
+    ["authorityToDebitSearch", p.authorityToDebitSearch],
+  ];
+  for (const [k, v] of scalars) {
+    if (v !== undefined && v !== null && v !== "") fd.append(k, String(v));
+  }
+
+  // Bracketed indices are the wire field names in 9PSB's collection, not a JSON
+  // shape. Emitting `directors[0].firstName` is what their parser expects.
+  p.directors.forEach((d, i) => appendMember(fd, `directors[${i}]`, d));
+  p.accountSignatories.forEach((s, i) => appendMember(fd, `accountSignatories[${i}]`, s));
+
+  for (const [k, v] of Object.entries(p.documents ?? {})) {
+    appendFile(fd, k, v as Buffer | string | undefined);
+  }
+  return fd;
+}
+
+/** POST /api/v1/corporates/submit — returns the raw response for the caller to read. */
+export async function corporateSubmitRaw(p: CorporateSubmitParams): Promise<Response> {
+  const token = await getToken();
+  return fetch(`${psbBaseUrl()}/waas/api/v1/corporates/submit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    // No Content-Type — the runtime sets it with the multipart boundary.
+    body: buildCorporateFormData(p) as any,
+  });
+}
+
+/** POST /api/v1/corporates/update — same body shape, for correcting a submission. */
+export async function corporateUpdateRaw(p: CorporateSubmitParams): Promise<Response> {
+  const token = await getToken();
+  return fetch(`${psbBaseUrl()}/waas/api/v1/corporates/update`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: buildCorporateFormData(p) as any,
+  });
+}
+
+export interface CorporateStatusResult {
+  /** APPROVED | DECLINED | PENDING | "" when unknown. */
+  finalStatus: string;
+  tin: string;
+  accountNumber?: string;
+  accountName?: string;
+  /** Per-item rejection reasons, keyed by field. */
+  declinedItems?: Record<string, unknown>;
+  members?: Array<{ bvn?: string; name?: string; type?: string; status?: string; declinedItems?: Record<string, unknown> }>;
+  raw: any;
+}
+
+/**
+ * GET /api/v1/corporates/status?tin=<tin>
+ *
+ * Keyed on the TIN, which is why the TIN is mandatory on our own application
+ * record — without it there is no way to ask 9PSB what happened.
+ */
+export async function corporateStatus(tin: string): Promise<CorporateStatusResult> {
+  const token = await getToken();
+  const res = await fetch(
+    `${psbBaseUrl()}/waas/api/v1/corporates/status?tin=${encodeURIComponent(tin)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+  );
+  const text = await res.text();
+  let data: any;
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+
+  const org = data?.organization ?? data?.data?.organization ?? {};
+  return {
+    finalStatus: String(data?.finalStatus ?? org?.status ?? "").toUpperCase(),
+    tin: org?.tin ?? tin,
+    accountNumber: org?.accountNumber,
+    accountName: org?.accountName,
+    declinedItems: org?.declinedItems,
+    members: data?.members ?? data?.data?.members,
+    raw: data,
+  };
 }

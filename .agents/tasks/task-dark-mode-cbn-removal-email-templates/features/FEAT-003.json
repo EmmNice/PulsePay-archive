@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-003",
+  "type": "fix",
+  "description": "Upgrade the account statement email template from plain/basic HTML to a professional design matching the existing PulsePay email template system (emailWrapper pattern). Also fix transaction type labels (Transfer_out -> Transfer Out, Card_funding -> Card Funding, etc.).",
+  "status": "completed",
+  "steps": [
+    "1. In artifacts/api-server/src/routes/routes.ts, find the POST /api/transactions/statement endpoint (around line 7454). Currently it builds raw HTML inline with basic styling. Refactor to use the emailWrapper() from email.ts for consistent branding.",
+    "2. Create a new exported function in artifacts/api-server/src/email.ts called `accountStatementEmailHtml()` that accepts: firstName, monthName, year, transactions array, accountEmail. It should: (a) Use emailWrapper() for consistent header/footer branding, (b) Include a professional header section showing account holder name, period, and generation date, (c) Format the transaction table with proper styling matching other PulsePay emails (rounded corners, proper font sizes, colored amounts), (d) Format transaction types properly: replace underscores with spaces, capitalize each word (transfer_out -> Transfer Out, card_funding -> Card Funding, airtime -> Airtime, etc.), (e) Show credit amounts in green and debit amounts in red, (f) Include a summary section at the bottom with total credits, total debits, and net change, (g) Include proper footer with PulsePay branding.",
+    "3. Update the POST /api/transactions/statement route handler to call the new accountStatementEmailHtml() function instead of building HTML inline.",
+    "4. Ensure the import of the new function is added to the routes.ts import block."
+  ],
+  "acceptance_criteria": [
+    "Account statement email uses the emailWrapper() layout with PulsePay branded header",
+    "Transaction types display as human-readable labels (no underscores, properly capitalized)",
+    "Credit amounts show in green, debit amounts show in red",
+    "Statement includes summary totals (credits, debits, net)",
+    "Professional look matching other PulsePay transactional emails",
+    "pnpm run typecheck passes",
+    "API server builds successfully"
+  ],
+  "verification": [
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm --filter @workspace/api-server run build"
+  ],
+  "blocked_reason": null,
+  "findings": "Implementation complete. Created accountStatementEmailHtml() in email.ts with full emailWrapper branding. Updated routes.ts import and replaced inline HTML with template call. Both typecheck and API build pass cleanly."
+}

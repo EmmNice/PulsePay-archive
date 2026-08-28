@@ -3,20 +3,36 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * PulsePay badge — for labels and counts.
+ *
+ * For anything that represents the STATE of money or of an account
+ * (successful / pending / processing / failed / refunded / reversed, card and
+ * KYC states), use `<StatusBadge>` from `@/components/ds` instead. It owns the
+ * status vocabulary so wording and colour cannot drift between screens.
+ *
+ * Fixed in the design-system pass: removed the undefined `hover-elevate`
+ * class (badges are not interactive) and added the semantic tints so screens
+ * stop hand-rolling hardcoded palette combinations that ignore
+ * dark mode.
+ */
 const badgeVariants = cva(
-  // Whitespace-nowrap: Badges should never wrap.
-  "whitespace-nowrap inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2" +
-  " hover-elevate " ,
+  "whitespace-nowrap inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-micro font-semibold [&_svg]:size-3 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
-        default:
-          "border-transparent bg-primary text-primary-foreground shadow-xs",
+        default: "border-transparent bg-primary-fill text-primary-foreground",
         secondary: "border-transparent bg-secondary text-secondary-foreground",
-        destructive:
-          "border-transparent bg-destructive text-destructive-foreground shadow-xs",
+        destructive: "border-transparent bg-destructive text-destructive-foreground",
+        outline: "border-[color:var(--badge-outline)] bg-transparent text-foreground",
+        muted: "border-transparent bg-muted text-muted-foreground",
 
-        outline: " border [border-color:var(--badge-outline)] shadow-xs",
+        /* Semantic tints — same palette as StatusBadge. */
+        success: "border-transparent bg-success-surface text-success",
+        warning: "border-transparent bg-warning-surface text-warning",
+        info: "border-transparent bg-info-surface text-info",
+        pending: "border-transparent bg-pending-surface text-pending",
+        accent: "border-accent-border bg-primary-surface text-accent-foreground",
       },
     },
     defaultVariants: {

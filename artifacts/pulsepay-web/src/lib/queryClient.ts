@@ -1,4 +1,8 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import { adminHeadersFor } from "@admin-headers";
+import { API_BASE } from "./apiBase";
+
+export { API_BASE };
 
 /** Enriched error that carries the server's `code`, HTTP `status`, optional `waitSeconds`, and full `data` from the response body. */
 export class ApiError extends Error {
@@ -37,62 +41,27 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
-// API routing:
-// - When VITE_API_BASE_URL is set (Vercel env var) → use it directly
-// - When running on Railway (pulsepay.com.ng) or localhost → relative URLs (same origin)
-// - When running on Vercel (admin.pulsepay.com.ng / *.vercel.app) → call Railway backend
-const _envBase = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
-const _hostname = typeof window !== "undefined" ? window.location.hostname : "";
-
-// Hosts where the API and frontend share the same origin — use relative URLs
-const _isSameOriginBackend =
-  _hostname === "localhost" ||
-  _hostname === "127.0.0.1" ||
-  _hostname === "pulsepay.com.ng" ||
-  _hostname === "www.pulsepay.com.ng" ||
-  _hostname.endsWith(".railway.app") ||
-  _hostname.endsWith(".up.railway.app") ||
-  _hostname.endsWith(".replit.dev") ||
-  _hostname.endsWith(".picard.replit.dev");
-
-// Vercel-hosted admin portal → always call Railway backend explicitly
-export const API_BASE = _envBase || (_isSameOriginBackend ? "" : "https://pulsepay.com.ng");
-
-// When on Vercel (cross-origin to Railway), Safari/iOS block the third-party
-// session cookie. Send the signed admin token issued by /api/admin/otp/verify so
-// the backend can authenticate the request without cookie transport.
-//
-// X-User-ID is still sent because the pre-OTP login endpoints use it to look up
-// which admin is signing in — but it is NO LONGER accepted as authentication for
-// any admin data endpoint. Only X-Admin-Token is, and it is an HMAC the server
-// signed, not a guessable identifier.
-function getCrossOriginAdminHeaders(): Record<string, string> {
-  if (!API_BASE) return {};
-  if (typeof window === "undefined") return {};
-  const headers: Record<string, string> = {};
-  const uid =
-    sessionStorage.getItem("adminUserId") ||
-    localStorage.getItem("adminUserId") ||
-    "";
-  if (uid) headers["X-User-ID"] = uid;
-  const token =
-    sessionStorage.getItem("adminToken") ||
-    localStorage.getItem("adminToken") ||
-    "";
-  if (token) headers["X-Admin-Token"] = token;
-  return headers;
-}
-
+/*
+ * API base and the admin bearer provider both live outside this file now.
+ *
+ * `adminHeadersFor` comes from `@admin-headers`, which is aliased at build time: the
+ * admin build resolves it to the real implementation, the customer build to a stub
+ * that returns nothing. That is what keeps the admin token plumbing — the header
+ * name and the sessionStorage read — out of the customer artifact rather than merely
+ * out of its execution path. See vite.config.ts and lib/adminHeaders.admin.ts.
+ */
 export async function apiRequest(
   method: string,
   url: string,
   data?: unknown | undefined,
+  options?: { idempotencyKey?: string },
 ): Promise<Response> {
   const res = await fetch(`${API_BASE}${url}`, {
     method,
     headers: {
       ...(data ? { "Content-Type": "application/json" } : {}),
-      ...getCrossOriginAdminHeaders(),
+      ...adminHeadersFor(url),
+      ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
@@ -102,15 +71,40 @@ export async function apiRequest(
   return res;
 }
 
+/**
+ * Mint an idempotency key for one logical money-moving action.
+ *
+ * Call this ONCE when the user commits to a payment — on opening the confirmation
+ * sheet, not inside the submit handler. The whole guarantee rests on the key being
+ * stable across retries: generating it per attempt would give every double-tap a
+ * fresh key, the server would see two distinct payments, and the customer would be
+ * debited twice. Generating it per payment is what makes a retry a retry.
+ *
+ * Conversely, a new payment must get a new key, which is why this is not derived
+ * from the request contents: paying the same person the same amount twice is a
+ * legitimate thing to do and must not collapse into one debit.
+ */
+export function newIdempotencyKey(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  // Older Safari/WebView: still needs to be unguessable and collision-free per
+  // user, and it is only ever compared for equality.
+  const bytes = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === "function") c.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 type UnauthorizedBehavior = "returnNull" | "throw";
 export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
   async ({ queryKey }) => {
-    const res = await fetch(`${API_BASE}${queryKey.join("/")}`, {
+    const url = queryKey.join("/");
+    const res = await fetch(`${API_BASE}${url}`, {
       credentials: "include",
-      headers: getCrossOriginAdminHeaders(),
+      headers: adminHeadersFor(url),
     });
 
     if (unauthorizedBehavior === "returnNull" && res.status === 401) {

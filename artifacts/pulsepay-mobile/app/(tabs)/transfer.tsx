@@ -1,46 +1,81 @@
-import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 
-interface Option {
+/**
+ * The Pay hub — moving money only.
+ *
+ * ## Matched to web
+ *
+ * Web's version of this screen renders `PAYMENT_GROUPS` from `lib/navigation.ts`: a
+ * single group titled "Move money" with exactly two rows — "Send money / To any
+ * Nigerian bank account" and "Add money / Fund your wallet". This screen now says the
+ * same things in the same order.
+ *
+ * Three things changed, and each was a real difference a customer would notice:
+ *
+ *  1. **The title was "Transfer".** Web calls the tab and the page "Pay", because the
+ *     hub covers funding as well as sending, and "Transfer" describes only half of it.
+ *
+ *  2. **Every row had its own colour** — coral, violet, green. Web deliberately removed
+ *     exactly that treatment; the note in its Dashboard calls the result "a tray of
+ *     unrelated coloured chips". Unrelated hues imply the rows belong to different
+ *     systems, and on a payments screen that is a claim about where the money goes. One
+ *     brand tint, and the icon carries the meaning.
+ *
+ *  3. **Send money was split into two cards** — "Send to PulsePay" and "Bank Transfer" —
+ *     which asks the customer to know, before they have entered anything, whether the
+ *     recipient banks with us. Web asks for the account number first and then routes:
+ *     `/resolve-account` checks PulsePay's own accounts before spending a provider name
+ *     enquiry, so a PulsePay number is recognised automatically and offered the instant,
+ *     free route. `send-external.tsx` already implements that offer. Leading with one
+ *     "Send money" row lets it do its job instead of pre-empting it.
+ *
+ * The rows are grouped under a heading rather than floating, so adding a second group
+ * later (web's `NavGroup[]` shape allows it) does not require re-laying-out the screen.
+ */
+interface PayItem {
   icon: keyof typeof Feather.glyphMap;
-  title: string;
-  subtitle: string;
+  label: string;
+  description: string;
   route: string;
-  color: string;
 }
 
-const OPTIONS: Option[] = [
+interface PayGroup {
+  id: string;
+  title: string;
+  items: PayItem[];
+}
+
+/** Mirrors web's PAYMENT_GROUPS — same order, same labels, same descriptions. */
+const PAYMENT_GROUPS: PayGroup[] = [
   {
-    icon: 'users',
-    title: 'Send to PulsePay',
-    subtitle: 'Transfer to another PulsePay user instantly',
-    route: '/send-internal',
-    color: '#2563EB',
-  },
-  {
-    icon: 'globe',
-    title: 'Bank Transfer',
-    subtitle: 'Send to any Nigerian bank account',
-    route: '/send-external',
-    color: '#7C3AED',
-  },
-  {
-    icon: 'plus-circle',
-    title: 'Add Money',
-    subtitle: 'Fund your wallet via bank transfer or card',
-    route: '/add-money',
-    color: '#059669',
+    id: 'move-money',
+    title: 'Move money',
+    items: [
+      {
+        icon: 'repeat',
+        label: 'Send money',
+        description: 'To any Nigerian bank account',
+        // Bank transfer is the general case and recognises a PulsePay account
+        // number on its own, offering the free internal route when it finds one.
+        route: '/send-external',
+      },
+      {
+        icon: 'credit-card',
+        label: 'Add money',
+        description: 'Fund your wallet',
+        route: '/add-money',
+      },
+    ],
   },
 ];
 
-export default function TransferScreen() {
+export default function PayScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   return (
     <ScrollView
@@ -48,45 +83,67 @@ export default function TransferScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
       showsVerticalScrollIndicator={false}
     >
-      <Text style={[styles.heading, { color: colors.foreground }]}>Transfer</Text>
-      <Text style={[styles.sub, { color: colors.mutedForeground }]}>
-        Move money to anyone, anywhere
-      </Text>
+      <Text style={[styles.heading, { color: colors.foreground }]}>Pay</Text>
 
-      <View style={styles.list}>
-        {OPTIONS.map((opt) => (
-          <TouchableOpacity
-            key={opt.route}
-            style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
-            onPress={() => router.push(opt.route as any)}
-            activeOpacity={0.8}
+      {PAYMENT_GROUPS.map((group) => (
+        <View key={group.id} style={styles.group}>
+          <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>{group.title}</Text>
+
+          <View
+            style={[
+              styles.groupCard,
+              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+            ]}
           >
-            <View style={[styles.iconWrap, { backgroundColor: `${opt.color}15` }]}>
-              <Feather name={opt.icon} size={24} color={opt.color} />
-            </View>
-            <View style={styles.info}>
-              <Text style={[styles.title, { color: colors.foreground }]}>{opt.title}</Text>
-              <Text style={[styles.desc, { color: colors.mutedForeground }]}>{opt.subtitle}</Text>
-            </View>
-            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-          </TouchableOpacity>
-        ))}
-      </View>
+            {group.items.map((item, i) => (
+              <TouchableOpacity
+                key={item.route}
+                style={[
+                  styles.row,
+                  // Hairline between rows, none after the last — the grouped-list
+                  // treatment web uses for every one of its hub screens.
+                  i < group.items.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                ]}
+                onPress={() => router.push(item.route as any)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.label}. ${item.description}`}
+              >
+                {/* One tint for every row. See point 2 in the note above. */}
+                <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name={item.icon} size={19} color={colors.primary} />
+                </View>
+                <View style={styles.info}>
+                  <Text style={[styles.label, { color: colors.foreground }]}>{item.label}</Text>
+                  <Text style={[styles.desc, { color: colors.mutedForeground }]}>{item.description}</Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      ))}
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, gap: 8 },
-  heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
-  sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginBottom: 12 },
-  list: { gap: 10 },
-  card: { flexDirection: 'row', alignItems: 'center', padding: 16, borderWidth: StyleSheet.hairlineWidth, gap: 14 },
-  iconWrap: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  info: { flex: 1, gap: 3 },
-  title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  content: { paddingHorizontal: 20 },
+  heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5, marginBottom: 18 },
+  group: { gap: 8, marginBottom: 18 },
+  groupTitle: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  groupCard: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 14, gap: 13 },
+  iconWrap: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  info: { flex: 1, gap: 2 },
+  label: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   desc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 18 },
 });

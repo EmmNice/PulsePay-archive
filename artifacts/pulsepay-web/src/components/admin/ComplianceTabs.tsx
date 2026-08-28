@@ -32,7 +32,7 @@ function RiskBadge({ rating }: { rating: string }) {
     BLOCKED: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
   };
   return (
-    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${styles[rating] ?? "bg-muted text-muted-foreground"}`}>
+    <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase ${styles[rating] ?? "bg-muted text-muted-foreground"}`}>
       {rating}
     </span>
   );
@@ -45,14 +45,14 @@ function SeverityBadge({ severity }: { severity: string }) {
     CRITICAL: "bg-red-100 text-red-700 animate-pulse",
   };
   return (
-    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${styles[severity] ?? "bg-muted text-muted-foreground"}`}>
+    <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase ${styles[severity] ?? "bg-muted text-muted-foreground"}`}>
       {severity}
     </span>
   );
 }
 
 function KycStatusBadge({ status }: { status: string | null }) {
-  if (!status) return <span className="text-[10px] text-muted-foreground">—</span>;
+  if (!status) return <span className="text-micro text-muted-foreground">—</span>;
   const styles: Record<string, string> = {
     VERIFIED: "text-emerald-600",
     APPROVED: "text-emerald-600",
@@ -61,7 +61,7 @@ function KycStatusBadge({ status }: { status: string | null }) {
     FAILED: "text-red-600",
   };
   return (
-    <span className={`text-[10px] font-semibold ${styles[status.toUpperCase()] ?? "text-muted-foreground"}`}>
+    <span className={`text-micro font-semibold ${styles[status.toUpperCase()] ?? "text-muted-foreground"}`}>
       {status}
     </span>
   );
@@ -155,7 +155,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
           <p className="text-xs text-muted-foreground">User ID: <span className="font-mono">{overrideUserId}</span></p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">New Risk Rating</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">New Risk Rating</label>
               <select
                 value={overrideRating}
                 onChange={e => setOverrideRating(e.target.value)}
@@ -167,7 +167,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Reason (required)</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">Reason (required)</label>
               <input
                 value={overrideReason}
                 onChange={e => setOverrideReason(e.target.value)}
@@ -189,14 +189,14 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border/50 bg-muted/30">
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">User</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Identity KYC</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Card Provider</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">BVN/NIN</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Tier</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Risk</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Failures</th>
-                <th className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Action</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">User</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Identity KYC</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Card Provider</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">BVN/NIN</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Tier</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Risk</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Failures</th>
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/40">
@@ -219,25 +219,25 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                   <tr key={u.id} className="hover:bg-muted/20 transition-colors">
                     <td className="px-4 py-3">
                       <p className="font-medium text-sm truncate max-w-[140px]">{u.firstName} {u.lastName}</p>
-                      <p className="text-[10px] text-muted-foreground truncate max-w-[140px]">{u.email}</p>
+                      <p className="text-micro text-muted-foreground truncate max-w-[140px]">{u.email}</p>
                     </td>
                     <td className="px-4 py-3"><KycStatusBadge status={u.identityStatus} /></td>
                     <td className="px-4 py-3"><KycStatusBadge status={u.allaweeStatus} /></td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
                         {u.bvnVerified ? (
-                          <span className="text-[10px] font-mono text-emerald-600">BVN ✓</span>
+                          <span className="text-micro font-mono text-emerald-600">BVN ✓</span>
                         ) : (
-                          <span className="text-[10px] font-mono text-muted-foreground">BVN —</span>
+                          <span className="text-micro font-mono text-muted-foreground">BVN —</span>
                         )}
                         {u.ninVerified ? (
-                          <span className="text-[10px] font-mono text-emerald-600">NIN ✓</span>
+                          <span className="text-micro font-mono text-emerald-600">NIN ✓</span>
                         ) : (
-                          <span className="text-[10px] font-mono text-muted-foreground">NIN —</span>
+                          <span className="text-micro font-mono text-muted-foreground">NIN —</span>
                         )}
                       </div>
                       {u.bvnHash && (
-                        <p className="text-[9px] font-mono text-muted-foreground">****{u.bvnHash}</p>
+                        <p className="text-micro font-mono text-muted-foreground">****{u.bvnHash}</p>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -253,7 +253,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                       {isSuperAdmin && (
                         <button
                           onClick={() => { setOverrideUserId(u.id); setOverrideRating(u.riskRating ?? "MEDIUM"); setOverrideReason(""); }}
-                          className="text-[10px] font-semibold text-primary hover:underline"
+                          className="text-micro font-semibold text-primary hover:underline"
                         >
                           Override
                         </button>
@@ -267,7 +267,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         </div>
         {totalPages > 1 && (
           <div className="flex items-center justify-between px-4 py-3 border-t border-border/50">
-            <p className="text-[10px] text-muted-foreground">{total} users · Page {page} of {totalPages}</p>
+            <p className="text-micro text-muted-foreground">{total} users · Page {page} of {totalPages}</p>
             <div className="flex gap-1">
               <Button variant="outline" size="sm" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>←</Button>
               <Button variant="outline" size="sm" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>→</Button>
@@ -319,7 +319,7 @@ export function TxMonitorTab() {
             </div>
           )}
           {dataUpdatedAt > 0 && (
-            <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+            <p className="text-micro text-muted-foreground flex items-center gap-1">
               <Clock className="w-3 h-3" /> Updated {format(new Date(dataUpdatedAt), "HH:mm:ss")}
             </p>
           )}
@@ -351,14 +351,14 @@ export function TxMonitorTab() {
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
           <Activity className="w-4 h-4 text-blue-500" />
           <h3 className="font-bold text-sm">Recent Transactions</h3>
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-semibold ml-auto">30s auto-refresh</span>
+          <span className="text-micro px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-semibold ml-auto">30s auto-refresh</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border/50 bg-muted/30">
                 {["ID", "User", "Type", "Amount", "Status", "Risk", "Time"].map(h => (
-                  <th key={h} className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide">{h}</th>
+                  <th key={h} className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">{h}</th>
                 ))}
               </tr>
             </thead>
@@ -391,13 +391,13 @@ export function TxMonitorTab() {
                       <span className="text-xs font-bold">₦{parseFloat(tx.amount || "0").toLocaleString("en-NG")}</span>
                     </td>
                     <td className="px-4 py-3">
-                      <span className={`text-[10px] font-semibold ${tx.status === "completed" ? "text-emerald-600" : tx.status === "failed" ? "text-red-600" : "text-amber-600"}`}>
+                      <span className={`text-micro font-semibold ${tx.status === "completed" ? "text-emerald-600" : tx.status === "failed" ? "text-red-600" : "text-amber-600"}`}>
                         {tx.status}
                       </span>
                     </td>
                     <td className="px-4 py-3"><RiskBadge rating={tx.riskRating ?? "LOW"} /></td>
                     <td className="px-4 py-3">
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-micro text-muted-foreground">
                         {tx.createdAt ? format(new Date(tx.createdAt), "MMM d HH:mm") : "—"}
                       </span>
                     </td>
@@ -468,29 +468,29 @@ export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
           <p className="text-sm font-bold">New Compliance Document</p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Title</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">Title</label>
               <input value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
                 placeholder="e.g. AML/CFT Policy" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary" />
             </div>
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Category</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">Category</label>
               <select value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
                 className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none">
                 {Object.entries(categoryLabel).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Version</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">Version</label>
               <input value={form.version} onChange={e => setForm(f => ({ ...f, version: e.target.value }))}
                 placeholder="1.0" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary" />
             </div>
             <div>
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">File URL (optional)</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">File URL (optional)</label>
               <input value={form.fileUrl} onChange={e => setForm(f => ({ ...f, fileUrl: e.target.value }))}
                 placeholder="https://..." className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary" />
             </div>
             <div className="col-span-2">
-              <label className="text-[10px] font-bold text-muted-foreground uppercase">Notes</label>
+              <label className="text-micro font-bold text-muted-foreground uppercase">Notes</label>
               <input value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))}
                 placeholder="Internal notes…" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-1 focus:ring-primary" />
             </div>
@@ -523,16 +523,16 @@ export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-sm">{doc.title}</p>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">v{doc.version}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 font-semibold">
+                    <span className="text-micro px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">v{doc.version}</span>
+                    <span className="text-micro px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 font-semibold">
                       {categoryLabel[doc.category] ?? doc.category}
                     </span>
                     {!doc.isActive && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Archived</span>
+                      <span className="text-micro px-2 py-0.5 rounded-full bg-muted text-muted-foreground">Archived</span>
                     )}
                   </div>
                   {doc.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{doc.notes}</p>}
-                  <p className="text-[10px] text-muted-foreground mt-0.5">
+                  <p className="text-micro text-muted-foreground mt-0.5">
                     Added {doc.uploadedAt ? format(new Date(doc.uploadedAt), "d MMM yyyy") : "—"}
                     {doc.uploadedBy && ` · by ${doc.uploadedBy}`}
                   </p>
@@ -645,14 +645,14 @@ export function StrReportTab() {
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
           <AlertOctagon className="w-4 h-4 text-red-500" />
           <h3 className="font-bold text-sm">Flagged Transactions</h3>
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold ml-auto">NFIU Format</span>
+          <span className="text-micro px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold ml-auto">NFIU Format</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border/50 bg-muted/30">
                 {["transaction_id", "date", "amount_ngn", "sender_id", "type", "risk_flag", "flagged_at"].map(h => (
-                  <th key={h} className="px-4 py-3 text-left text-[10px] font-bold text-muted-foreground uppercase tracking-wide font-mono">{h}</th>
+                  <th key={h} className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide font-mono">{h}</th>
                 ))}
               </tr>
             </thead>
@@ -690,7 +690,7 @@ export function StrReportTab() {
         </div>
       </div>
 
-      <p className="text-[10px] text-muted-foreground text-center">
+      <p className="text-micro text-muted-foreground text-center">
         NFIU Reporting Format · Exported columns: transaction_id, date, amount_ngn, sender_id, receiver_id, type, risk_flag, flagged_at
       </p>
     </div>

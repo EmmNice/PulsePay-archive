@@ -24,12 +24,12 @@ export default function Security() {
         <div className="max-w-7xl mx-auto px-5">
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {SECURITY.map((s) => (
-              <div key={s.title} className="rounded-3xl border border-slate-100 bg-white p-8 hover:shadow-xl hover:shadow-slate-200/60 transition-all" data-testid={`security-${s.title}`}>
+              <div key={s.title} className="rounded-3xl border border-border bg-card p-8 hover:shadow-e2 transition-all" data-testid={`security-${s.title}`}>
                 <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-6">
                   <s.icon className="w-7 h-7 text-primary" />
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 mb-2">{s.title}</h3>
-                <p className="text-sm text-slate-500 leading-relaxed">{s.desc}</p>
+                <h3 className="text-lg font-bold text-foreground mb-2">{s.title}</h3>
+                <p className="text-sm text-muted-foreground leading-relaxed">{s.desc}</p>
               </div>
             ))}
           </div>
@@ -37,10 +37,10 @@ export default function Security() {
       </section>
       <section className="py-16 lg:py-24">
         <div className="max-w-3xl mx-auto px-5 text-center">
-          <h2 className="text-3xl font-display font-extrabold text-slate-900 mb-4">Bank with confidence.</h2>
-          <p className="text-slate-500 mb-8">Open a wallet that guards your money as seriously as you do.</p>
+          <h2 className="text-3xl font-display font-extrabold text-foreground mb-4">Bank with confidence.</h2>
+          <p className="text-muted-foreground mb-8">Open a wallet that guards your money as seriously as you do.</p>
           <Link href="/signup">
-            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-xl shadow-primary/30" data-testid="button-security-cta">
+            <Button size="lg" className="rounded-full h-14 px-9 font-bold shadow-e2 " data-testid="button-security-cta">
               Open Account <ArrowRight className="ml-2 w-5 h-5" />
             </Button>
           </Link>

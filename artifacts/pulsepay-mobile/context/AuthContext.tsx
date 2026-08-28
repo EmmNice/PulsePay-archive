@@ -1,22 +1,155 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 import { api, ApiError, apiFetch, clearSession, getOrCreateDeviceId } from '@/lib/api';
+import {
+  attemptBiometricUnlock,
+  checkBiometricAvailability,
+  type BiometricAvailability,
+  type BiometricUnlockOutcome,
+} from '@/lib/appLock';
+import { getCachedPushToken } from '@/lib/notifications';
+import {
+  clearBiometricToken,
+  persistRotatedToken,
+  readBiometricToken,
+  storeBiometricToken,
+} from '@/lib/biometricLogin';
+import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
+import {
+  shouldClearStoredSession,
+  shouldForgetBiometricCredentialForStatus,
+  transientFailureMessage,
+} from '@/lib/authFailure';
+import { storeSigningSecret } from '@/lib/requestSigning';
+import { clearQueryCacheForAuthChange } from '@/lib/queryClient';
 import type { User } from '@/lib/types';
 
-const BIOMETRIC_PREF_KEY = 'pulsepay_biometric_enabled';
+/** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
+export interface PinVerifyResult {
+  valid: boolean;
+  /** Backend code, e.g. WRONG_PIN | ACCOUNT_LOCKED | PIN_SETUP_REQUIRED. */
+  code?: string;
+  message?: string;
+  /** Tries left before the 24-hour money-out restriction. */
+  attemptsLeft?: number;
+  locked?: boolean;
+  /** ISO timestamp the restriction lifts, when locked. */
+  restrictedUntil?: string;
+}
+
+/** Outcome of the password fallback on the lock screen. */
+export interface PasswordUnlockResult {
+  unlocked: boolean;
+  message?: string;
+  attemptsRemaining?: number;
+  /** The 24-hour sign-in lock is in force. */
+  blocked?: boolean;
+  /** The session died while locked — the customer must sign in again. */
+  sessionExpired?: boolean;
+}
 
 export type LoginResult =
   | { type: 'success' }
   | { type: 'otp_required' }
   /** Backend returns 202 + { code: "REQUIRES_REACTIVATION", userId, maskedEmail } */
-  | { type: 'device_conflict'; userId: string; maskedEmail?: string };
+  | { type: 'device_conflict'; userId: string; maskedEmail?: string }
+  /**
+   * 403 EMAIL_NOT_VERIFIED. The account exists and the password was accepted; the
+   * email was simply never confirmed. Reported as its own outcome so the customer
+   * is sent to the code screen rather than being told their credentials are wrong.
+   */
+  | { type: 'email_unverified' }
+  /**
+   * 403 FACIAL_VERIFICATION_REQUIRED. Survives a password reset by design, so it
+   * has to be handled at login — there is no other route past it.
+   */
+  | { type: 'facial_required'; userId: string; maskedEmail?: string };
+
+/**
+ * The four onboarding steps the server recognises.
+ *
+ * `PERSONAL` and `ADDRESS` were merged into `PROFILE`, but `buildOnboardingStatus`
+ * on the server returns `user.onboardingStep` without normalising it — so a row
+ * created before the merge still reports the old value. Posting to the old
+ * endpoints answers 409 ONBOARDING_STEPS_MERGED, so the client has to fold the
+ * legacy values itself or those customers get stuck on a step that no longer has
+ * a screen.
+ */
+export type OnboardingStep = 'ACCOUNT' | 'VERIFY' | 'PROFILE' | 'COMPLETE';
+
+export function normaliseOnboardingStep(value: unknown): OnboardingStep {
+  switch (value) {
+    case 'VERIFY':
+      return 'VERIFY';
+    case 'PERSONAL':
+    case 'ADDRESS':
+    case 'PROFILE':
+      return 'PROFILE';
+    case 'COMPLETE':
+      return 'COMPLETE';
+    default:
+      return 'ACCOUNT';
+  }
+}
+
+/** What `POST /api/auth/signup` returns on 201. */
+export interface SignupResult {
+  pendingVerification: boolean;
+  /** True when an existing unverified account was continued rather than created. */
+  resumed?: boolean;
+  email: string;
+  firstName?: string;
+  onboardingStep?: string;
+  verification: {
+    email: { masked?: string; sent: boolean };
+    phone: {
+      masked?: string;
+      sent: boolean;
+      required: boolean;
+      /** No SMS provider is configured and no sandbox code is available. */
+      undeliverable?: boolean;
+      /** Present only when the server has no SMS provider. Never in production. */
+      sandboxCode?: string | null;
+    };
+  };
+}
+
+export interface VerifyEmailResult {
+  onboardingStep: OnboardingStep;
+  phoneVerificationRequired: boolean;
+}
+
+export interface VerifyPhoneResult {
+  alreadyVerified: boolean;
+  onboardingStep: OnboardingStep;
+}
+
+export interface ResendResult {
+  channel: 'email' | 'phone';
+  masked?: string;
+  sent: boolean;
+  undeliverable: boolean;
+  sandboxCode?: string;
+}
 
 export interface SignupData {
   firstName: string;
+  /** Optional, matching the web form. */
+  middleName?: string;
   lastName: string;
   email: string;
+  /**
+   * REQUIRED. Mobile did not collect a phone number at all, while the server now
+   * requires one — 9PSB cannot open a wallet without it, and signup used to accept
+   * anything (including nothing) and fail much later at provisioning.
+   */
+  phone: string;
   password: string;
+  /**
+   * REQUIRED. The server rejects a signup without it and records the timestamp,
+   * version and IP. The checkbox already existed on this screen; its value was
+   * simply never sent.
+   */
+  termsAccepted: boolean;
   referralCode?: string;
 }
 
@@ -25,18 +158,77 @@ interface AuthContextType {
   isLoading: boolean;
   biometricEnabled: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
-  signup: (data: SignupData) => Promise<void>;
+  /** Returns the 201 body — the phone verification state lives in it. */
+  signup: (data: SignupData) => Promise<SignupResult>;
   /** Backend: POST /api/auth/verify-otp with { email, code } */
-  verifyOtp: (email: string, code: string) => Promise<void>;
-  /** Backend: POST /api/auth/reactivate with { userId, otp, deviceId } */
+  verifyOtp: (email: string, code: string) => Promise<VerifyEmailResult>;
+  /** Backend: POST /api/auth/verify-phone with { email, code } */
+  verifyPhone: (email: string, code: string) => Promise<VerifyPhoneResult>;
+  /** Backend: POST /api/auth/resend-otp with { email, channel } */
+  resendOtp: (email: string, channel: 'email' | 'phone') => Promise<ResendResult>;
+  /**
+   * Backend: POST /api/auth/reactivate with { otp, deviceId }.
+   * The account comes from the session the password step created, so `userId` is
+   * sent only so the server can refuse a mismatch.
+   */
   reactivate: (userId: string, otp: string) => Promise<void>;
   logout: () => Promise<void>;
-  biometricUnlock: () => Promise<boolean>;
-  enableBiometric: () => Promise<void>;
+  /** Fails closed — see lib/appLock.ts. Never returns unlocked without an OS success. */
+  biometricUnlock: () => Promise<BiometricUnlockOutcome>;
+  /** Server-verified fallback, and the only unlock path on hardware without biometrics. */
+  unlockWithPassword: (password: string) => Promise<PasswordUnlockResult>;
+  /** Returns availability so the caller can explain why it could not be enabled. */
+  enableBiometric: () => Promise<BiometricAvailability>;
   disableBiometric: () => Promise<void>;
+  /**
+   * Sign in with Face ID / fingerprint instead of a password.
+   *
+   * Distinct from `biometricUnlock`, and the distinction matters: that one lifts
+   * the privacy lock over a session that already exists, and it cannot create one.
+   * This exchanges a device-bound server-issued token — released by the OS only
+   * after it authenticates the user — for a real session.
+   */
+  biometricLogin: () => Promise<BiometricLoginResult>;
+  /** Enrol this device for quick sign-in. Requires a recent authenticated session. */
+  enableBiometricLogin: () => Promise<BiometricLoginEnrolResult>;
+  disableBiometricLogin: () => Promise<void>;
   refreshUser: () => Promise<void>;
-  verifyPin: (pin: string) => Promise<boolean>;
+  verifyPin: (pin: string) => Promise<PinVerifyResult>;
 }
+
+/** Outcome of a biometric sign-in attempt. */
+export type BiometricLoginResult =
+  | { type: 'success' }
+  /**
+   * No usable credential on this device: nothing enrolled, or the OS refused to
+   * release it (cancelled, failed, or the keystore entry invalidated because the
+   * device's biometric enrolment changed).
+   */
+  /**
+   * ...or the attempt never reached a verdict: no signal, a rate limit, a 5xx. The
+   * enrolment is deliberately KEPT in that case, so `message` explains a temporary
+   * failure rather than a withdrawn credential.
+   */
+  | { type: 'unavailable'; message?: string }
+  /** The server refused the token. It has been discarded locally. */
+  | { type: 'password_required'; message: string };
+
+export type BiometricLoginEnrolResult =
+  | { enrolled: true }
+  | {
+      enrolled: false;
+      reason:
+        | 'unsupported_platform'
+        | 'no_hardware'
+        | 'not_enrolled'
+        | 'error'
+        /** The Keychain/Keystore would not store the token behind an OS auth gate. */
+        | 'keystore_refused'
+        /** The session is too old to authorise minting a password-equivalent. */
+        | 'step_up_required'
+        | 'refused';
+      message?: string;
+    };
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -49,16 +241,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void initAuth();
   }, []);
 
+  /**
+   * Restore the session at cold start.
+   *
+   * ## What was wrong
+   *
+   * This was one `Promise.all` in a `try` with a bare `catch { await clearSession() }`,
+   * and both halves of that were bugs:
+   *
+   *   - **Any** failure signed the customer out. Opening the app with no signal, or
+   *     during an API deploy, or on a 502 from the proxy, deleted a session that was
+   *     still perfectly valid on the server. Nothing had rejected them; the request
+   *     simply had not arrived. This is the "it makes me sign in again for no
+   *     reason" report, and it is why the session must only be cleared on a 401 —
+   *     see lib/authFailure.ts.
+   *   - The two reads were a single unit, so when `/api/auth/me` failed the
+   *     biometric preference was never loaded either. That flag is what puts the
+   *     "Use biometrics" option on the lock screen, so a failed refresh also
+   *     silently turned the lock screen into password-only.
+   *
+   * The preference is now read independently and first, because it is local, cannot
+   * fail for network reasons, and is needed whether or not the profile loads.
+   */
   const initAuth = async () => {
+    const bioPref = await preferenceStore
+      .get(PREFERENCE_KEYS.biometricPreferred)
+      .catch(() => null);
+    setBiometricEnabled(bioPref === 'true');
+
     try {
-      const [me, bioPref] = await Promise.all([
-        api.get<User>('/api/auth/me'),
-        AsyncStorage.getItem(BIOMETRIC_PREF_KEY),
-      ]);
+      const me = await api.get<User>('/api/auth/me');
       setUser(me);
-      setBiometricEnabled(bioPref === 'true');
-    } catch {
-      await clearSession();
+    } catch (err) {
+      if (shouldClearStoredSession(err)) {
+        // A real 401: the server has ended this session. Forget the cookie so the
+        // next start does not present a credential that cannot work.
+        await clearSession();
+      }
+      /*
+       * Otherwise keep the session and leave `user` null for now. The customer sees
+       * the sign-in screen for this launch — there is no profile to render without
+       * the API — but the cookie survives, so the next launch with a working
+       * connection restores them without typing anything.
+       */
     } finally {
       setIsLoading(false);
     }
@@ -73,6 +298,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();
+
+    /*
+     * Clear the cache on the way IN as well as on the way out.
+     *
+     * Signing out is not the only way a session ends. A crash, the OS killing the app,
+     * or a session expiring server-side all leave cached responses behind that were
+     * fetched as somebody else — and on a shared handset the next customer's first
+     * screen would be rendered from them. Clearing here means the first thing a
+     * customer sees can only have been fetched as that customer.
+     *
+     * Before the network call, so a slow login cannot show stale data in the meantime.
+     */
+    await clearQueryCacheForAuthChange();
 
     // Use apiFetch so we can inspect the raw HTTP status code.
     // The backend returns 202 for REQUIRES_REACTIVATION (not a throw),
@@ -107,6 +345,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ) {
         return { type: 'otp_required' };
       }
+
+      /*
+       * These two 403s are not authentication failures, they are unfinished steps
+       * with a specific destination. Letting them throw means the customer is shown
+       * "we could not sign you in" for a problem that has an obvious next action,
+       * and in the facial case no way at all to proceed — the requirement outlives
+       * a password reset, so login is the only place it can be cleared from.
+       */
+      if (response.status === 403 && body?.code === 'EMAIL_NOT_VERIFIED') {
+        return { type: 'email_unverified' };
+      }
+      if (response.status === 403 && body?.code === 'FACIAL_VERIFICATION_REQUIRED') {
+        return {
+          type: 'facial_required',
+          userId: String(body.userId ?? ''),
+          maskedEmail: body.maskedEmail as string | undefined,
+        };
+      }
+
       throw new ApiError(
         (body?.message as string) || (body?.error as string) || `Login failed (${response.status})`,
         response.status,
@@ -126,87 +383,473 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
+    /*
+     * Store this device's HMAC request-signing secret, returned exactly once by
+     * the server at the moment it bound this device — see
+     * lib/requestSigning.ts and api-server/src/requestSigning.ts. Best-effort:
+     * a missing secret (an older server) or a write failure both leave
+     * requests going out unsigned, which the server accepts.
+     */
+    const signingSecret = body?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
+
     if (body?.user) setUser(body.user as User);
     else await refreshUser();
     return { type: 'success' };
   }, [refreshUser]);
 
-  const signup = useCallback(async (data: SignupData) => {
+  /**
+   * Sign in with the device's biometrics instead of a password.
+   *
+   * The biometric is enforced by the OPERATING SYSTEM, not by this function:
+   * `readBiometricToken()` asks the Keychain / Keystore for a value stored with
+   * `requireAuthentication: true`, so the platform refuses to release it until it
+   * has authenticated the user itself. No token means no request to make. See
+   * lib/biometricLogin.ts for why a boolean from `expo-local-authentication`
+   * could not be used for this on its own.
+   *
+   * Every failure resolves to a result rather than throwing, because the caller's
+   * response to all of them is identical — show the password form — and an
+   * exception would make a cancelled Face ID prompt look like a fault.
+   */
+  const biometricLogin = useCallback(async (): Promise<BiometricLoginResult> => {
     const deviceId = await getOrCreateDeviceId();
-    await api.post('/api/auth/signup', { ...data, deviceId });
+
+    // This is the line that raises the OS prompt.
+    const token = await readBiometricToken();
+    if (!token) return { type: 'unavailable' };
+
+    // Same reason as the password path: an auth boundary must not inherit a cache.
+    // Quick sign-in is the most likely route back in on a shared handset.
+    await clearQueryCacheForAuthChange();
+
+    const response = await apiFetch('/api/auth/biometric/login', {
+      method: 'POST',
+      body: JSON.stringify({ token, deviceId }),
+    });
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = await response.json();
+    } catch {}
+
+    if (!response.ok) {
+      /*
+       * Forget the token only when the server actually refused it.
+       *
+       * A 401 or 403 means this copy is spent or was revoked — the server rotates on
+       * every redemption and revokes on a credential change, suspension or device
+       * mismatch — so keeping it would offer a button that authenticates the
+       * customer and then fails.
+       *
+       * This used to delete the token on EVERY non-2xx, which is the "biometric
+       * stops working later" bug: the route sits behind the auth rate limiter, so
+       * two quick taps returned 429 and permanently un-enrolled the device. A
+       * transient 500 during a deploy did the same. In both cases the credential was
+       * still valid and the customer was never told a switch had turned itself off.
+       * See lib/authFailure.ts.
+       */
+      if (shouldForgetBiometricCredentialForStatus(response.status)) {
+        await clearBiometricToken().catch(() => {});
+        return {
+          type: 'password_required',
+          message: (body?.message as string) || 'Please sign in with your password.',
+        };
+      }
+      // Keep the enrolment; this attempt simply did not get through.
+      return {
+        type: 'unavailable',
+        message: (body?.message as string) || transientFailureMessage({ status: response.status }),
+      };
+    }
+
+    /*
+     * Store the ROTATED token. Rotation is what makes a captured token
+     * unreplayable, so the replacement has to be persisted or quick sign-in works
+     * exactly once. `persistRotatedToken` discards the credential entirely if the
+     * write fails, which degrades to the password rather than to a broken button.
+     */
+    const rotated = body?.biometricToken as string | undefined;
+    const email = (body?.email as string | undefined) ?? '';
+    if (rotated) await persistRotatedToken(rotated, email);
+    else await clearBiometricToken().catch(() => {});
+
+    // Same request-signing secret as an ordinary login — biometric sign-in
+    // still binds a device, so it still gets one.
+    const signingSecret = body?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
+
+    setUser(body as unknown as User);
+    return { type: 'success' };
   }, []);
 
   /**
-   * Backend: POST /api/auth/verify-otp
-   * Body: { email, code }   ← field is "code", not "otp"
+   * Turn quick sign-in on for this device.
+   *
+   * Order matters: the server issues the token first, and it is only stored if the
+   * Keychain accepts `requireAuthentication`. If the platform refuses that — an
+   * Android device with no secure lock screen — the token is NOT kept in
+   * unprotected storage as a consolation. A password-equivalent readable without
+   * authentication is worse than not having the feature, so the enrolment is
+   * revoked server-side and the customer keeps using their password.
    */
-  const verifyOtp = useCallback(async (email: string, code: string) => {
-    const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
-      email,
-      code,
-    });
-    if (result?.user) setUser(result.user as User);
-    else await refreshUser();
-  }, [refreshUser]);
+  const enableBiometricLogin = useCallback(async (): Promise<BiometricLoginEnrolResult> => {
+    const availability = await checkBiometricAvailability();
+    if (!availability.available) return { enrolled: false, reason: availability.reason };
+
+    const deviceId = await getOrCreateDeviceId();
+    try {
+      const issued = await api.post<{ token: string; expiresAt: string }>(
+        '/api/auth/biometric/enroll',
+        { deviceId },
+      );
+      const stored = await storeBiometricToken(issued.token, user?.email ?? '');
+      if (!stored) {
+        // Do not leave a live server-side credential with no protected local copy.
+        await api.post('/api/auth/biometric/revoke', {}).catch(() => {});
+        return { enrolled: false, reason: 'keystore_refused' };
+      }
+      return { enrolled: true };
+    } catch (err: any) {
+      /*
+       * `requireRecentActivity` answers 403 when the session is too old to
+       * authorise this. Surfaced distinctly so the screen can ask for the password
+       * instead of reporting a generic failure.
+       */
+      if (err?.status === 403 && err?.data?.code === 'STEP_UP_REQUIRED') {
+        return { enrolled: false, reason: 'step_up_required' };
+      }
+      return { enrolled: false, reason: 'refused', message: err?.message };
+    }
+  }, [user?.email]);
+
+  /** Turn quick sign-in off, locally and on the server. */
+  const disableBiometricLogin = useCallback(async () => {
+    await clearBiometricToken().catch(() => {});
+    await api.post('/api/auth/biometric/revoke', {}).catch(() => {});
+  }, []);
+
+  /**
+   * Create the account, and RETURN the server's response.
+   *
+   * This previously returned `Promise<void>`, discarding the whole 201 body. That
+   * one detail made mobile onboarding impossible to finish, because the body is
+   * where the server states whether a phone code was actually delivered:
+   *
+   *   verification.phone = { required, masked, sent, undeliverable, sandboxCode }
+   *
+   * Phone verification is mandatory (`phoneVerificationEnforced()` always returns
+   * true), and `advanceIfContactsVerified` will not move the customer past VERIFY
+   * until both channels are confirmed. So without this body the app could not tell
+   * the customer which number to check, could not know an SMS had failed, and in a
+   * sandbox without an SMS provider could not show the test code — leaving signup
+   * as a dead end where every later step answers 409 VERIFY_CONTACTS_FIRST.
+   */
+  const signup = useCallback(async (data: SignupData): Promise<SignupResult> => {
+    const deviceId = await getOrCreateDeviceId();
+    return api.post<SignupResult>('/api/auth/signup', { ...data, deviceId });
+  }, []);
+
+  /**
+   * Verify the EMAIL code. Backend: POST /api/auth/verify-otp { email, code }.
+   *
+   * The response is a flat safe-user object with `onboardingStep` and
+   * `phoneVerificationRequired` alongside it — there is no `{ user: ... }` wrapper,
+   * which is why the old `result.user` check always missed and fell through to a
+   * second network call. Both fields are returned so the caller can route to the
+   * phone step instead of dropping the customer on the dashboard mid-onboarding.
+   */
+  const verifyOtp = useCallback(
+    async (email: string, code: string): Promise<VerifyEmailResult> => {
+      /*
+       * An auth boundary, so the cache is emptied first — same as `login` and
+       * `biometricLogin`.
+       *
+       * This endpoint CREATES A SESSION, which makes it a way into the app that was not
+       * covered. In practice it is reached from signup, where `login` has usually cleared
+       * already, but "usually" is the wrong standard for a guard against showing one
+       * customer another's balance. Every path that ends with a session gets the same
+       * treatment, so none of them depends on the others having run.
+       */
+      await clearQueryCacheForAuthChange();
+      const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
+        email,
+        code,
+      });
+
+      // The endpoint creates the session, so the user is now signed in.
+      setUser(result as unknown as User);
+
+      return {
+        onboardingStep: normaliseOnboardingStep(result.onboardingStep),
+        phoneVerificationRequired: result.phoneVerificationRequired === true,
+      };
+    },
+    [],
+  );
+
+  /**
+   * Verify the PHONE code. Backend: POST /api/auth/verify-phone.
+   *
+   * Takes `email` because the phone can legitimately be verified before the email,
+   * at which point there is no session yet and the server has no other way to
+   * identify the account.
+   *
+   * Note the deliberate asymmetry with verify-otp: this endpoint does NOT remap
+   * `NO_CODE`/`EXPIRED` to `OTP_EXPIRED`, so callers must handle the raw codes.
+   */
+  const verifyPhone = useCallback(
+    async (email: string, code: string): Promise<VerifyPhoneResult> => {
+      const result = await api.post<Record<string, unknown>>('/api/auth/verify-phone', {
+        email,
+        code,
+      });
+      await refreshUser();
+      return {
+        alreadyVerified: result.alreadyVerified === true,
+        onboardingStep: normaliseOnboardingStep(result.onboardingStep),
+      };
+    },
+    [refreshUser],
+  );
+
+  /**
+   * Re-issue a code on either channel. Backend: POST /api/auth/resend-otp.
+   *
+   * Issuing supersedes any outstanding code for that channel, so a customer who
+   * requests a new one cannot then succeed with the old one.
+   */
+  const resendOtp = useCallback(
+    async (email: string, channel: 'email' | 'phone'): Promise<ResendResult> => {
+      const result = await api.post<Record<string, unknown>>('/api/auth/resend-otp', {
+        email,
+        channel,
+      });
+      return {
+        channel,
+        masked: typeof result.masked === 'string' ? result.masked : undefined,
+        sent: result.sent === true,
+        undeliverable: result.undeliverable === true,
+        sandboxCode:
+          typeof result.sandboxCode === 'string' ? result.sandboxCode : undefined,
+      };
+    },
+    [],
+  );
 
   /**
    * Backend: POST /api/auth/reactivate
-   * Body: { userId, otp, deviceId }
-   * (NOT email/password)
+   * Body: { otp, deviceId } — plus the userId login handed us, which the server
+   * checks against its own session rather than trusting.
+   *
+   * This depends on the session cookie login stored (see lib/api.ts): the server
+   * will not reactivate an account on the strength of an id in a request body.
    */
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
+    // Creates a session, so it is an auth boundary — cleared before the request, like
+    // `login`, `biometricLogin` and `verifyOtp`.
+    await clearQueryCacheForAuthChange();
     const result = await api.post<Record<string, unknown>>('/api/auth/reactivate', {
       userId,
       otp,
       deviceId,
     });
+    // Same request-signing secret as an ordinary login — device reactivation
+    // is a device (re)bind exactly like login's, so it gets a fresh one too.
+    const signingSecret = result?.requestSigningSecret as string | undefined;
+    if (signingSecret) await storeSigningSecret(signingSecret);
+
     if (result?.user) setUser(result.user as User);
     else await refreshUser();
   }, [refreshUser]);
 
   const logout = useCallback(async () => {
+    /*
+     * Unregister the device BEFORE the session is destroyed.
+     *
+     * The endpoint is authenticated, so it has to happen while the cookie is still
+     * valid — after `clearSession()` the request would 401 and the device would stay
+     * attached to this account.
+     *
+     * It matters on a shared handset. Expo issues one push token per install, so
+     * without this the next person to sign in inherits a row still pointing at the
+     * previous customer until their own registration reassigns it — and in the gap,
+     * this phone would be delivered someone else's transaction alerts.
+     *
+     * Best-effort: a failure here must not prevent signing out. The server-side
+     * reassignment on the next registration is the backstop.
+     */
+    /*
+     * Both best-effort calls are TIME-BOXED, because everything below them is the part
+     * that actually protects the customer.
+     *
+     * They were awaited with no timeout, so on a dead or slow connection the session
+     * teardown, the cache clear and `setUser(null)` all waited behind them — leaving the
+     * previous customer's name, balance and account number on screen for as long as the
+     * network took to give up. Signing out is not something a customer should be able to
+     * watch fail.
+     *
+     * Three seconds each: enough for these to succeed on a working 3G connection, short
+     * enough that a broken one does not hold the sign-out open. Both already have
+     * server-side backstops — the push row is reassigned on the next registration, and the
+     * session cookie is destroyed locally regardless of whether the server agreed.
+     */
+    const withTimeout = <T,>(p: Promise<T>, ms = 3000) =>
+      Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+
     try {
-      await api.post('/api/auth/logout');
+      const token = await withTimeout(getCachedPushToken());
+      if (token) await withTimeout(api.delete('/api/push/expo-token', { token }));
+    } catch {}
+    try {
+      await withTimeout(api.post('/api/auth/logout'));
     } catch {}
     await clearSession();
+    /*
+     * Drop every cached response. This was missing entirely, and its absence was a
+     * cross-customer data leak.
+     *
+     * The QueryClient is a module-level singleton that outlives every navigation and
+     * every auth transition, so signing out left customer A's account number, wallet
+     * balance, transactions and notifications sitting in memory. With the 5-minute
+     * default `gcTime` and a 10-minute `staleTime` on `['virtual-account']`, customer B
+     * signing in on the same handset within that window saw A's account number rendered
+     * immediately, from cache, with no refetch.
+     *
+     * It is also how a retired provider's account survives a migration: the server
+     * begins returning the correct 9PSB account and a long-lived session keeps showing
+     * the old Wema one.
+     *
+     * See lib/queryClient.ts. Placed after `clearSession()` so that anything the cancel
+     * step aborts cannot re-authenticate and refill the cache on its way out.
+     */
+    await clearQueryCacheForAuthChange();
+    /*
+     * The biometric sign-in credential deliberately SURVIVES a logout.
+     *
+     * Signing out and then getting back in with Face ID is the entire point of the
+     * feature — clearing it here would mean quick sign-in only ever worked until
+     * the first deliberate logout, i.e. never in the situation customers actually
+     * want it. `clearCustomerSession()` keeps the device id for a related reason.
+     *
+     * It stays safe because the credential is not readable by holding the handset:
+     * the Keychain / Keystore will not release it until the OS has authenticated
+     * the user, and both platforms invalidate the entry when the device's biometric
+     * enrolment changes — so a new fingerprint added by somebody else destroys it
+     * rather than inheriting it. Turning quick sign-in off is a separate, explicit
+     * action (`disableBiometricLogin`), which is where a customer handing on a
+     * phone should go, and any credential change revokes it server-side anyway.
+     */
     setUser(null);
   }, []);
 
-  const biometricUnlock = useCallback(async (): Promise<boolean> => {
-    if (Platform.OS === 'web') return true;
+  /**
+   * Ask the OS to authenticate the holder of the device.
+   *
+   * Delegates to `lib/appLock`, which fails CLOSED. The previous implementation
+   * here returned `true` — unlocked — when running on web, when the device had no
+   * enrolled biometric, and inside a bare `catch`. Any of those three defeated the
+   * lock entirely, which made the fingerprint prompt decoration rather than a
+   * control. See the docblock in lib/appLock.ts.
+   *
+   * The outcome is returned in full rather than as a boolean so the unlock screen
+   * can distinguish "cancelled, offer the password" from "no hardware, go straight
+   * to the password" and say something accurate.
+   */
+  const biometricUnlock = useCallback(async (): Promise<BiometricUnlockOutcome> => {
+    return attemptBiometricUnlock();
+  }, []);
+
+  /**
+   * Unlock with the account password.
+   *
+   * The fallback for every non-success biometric outcome, and the only unlock path
+   * that exists on hardware without biometrics. Verified by the SERVER — the
+   * device is never the judge of whether a password is correct, and the endpoint
+   * shares the account's failed-attempt counter and 24-hour lockout, so this
+   * cannot be used to brute-force around the login limiter.
+   */
+  const unlockWithPassword = useCallback(async (password: string): Promise<PasswordUnlockResult> => {
     try {
-      const LocalAuth = await import('expo-local-authentication');
-      const hasHardware = await LocalAuth.hasHardwareAsync();
-      const isEnrolled = await LocalAuth.isEnrolledAsync();
-      if (!hasHardware || !isEnrolled) return true;
-      const result = await LocalAuth.authenticateAsync({
-        promptMessage: 'Unlock PulsePay',
-        fallbackLabel: 'Use password',
-        cancelLabel: 'Cancel',
-      });
-      return result.success;
-    } catch {
-      return true;
+      const res = await api.post<{ valid?: boolean }>('/api/auth/verify-password', { password });
+      return res?.valid === true
+        ? { unlocked: true }
+        : { unlocked: false, message: 'That password is incorrect.' };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        // The session died while the app was locked; the customer has to sign in
+        // again rather than being told their password is wrong.
+        if (err.status === 401 && data.code === 'SESSION_IDLE_EXPIRED') {
+          return { unlocked: false, sessionExpired: true, message: 'Your session expired. Please sign in again.' };
+        }
+        if (data.code === 'LOGIN_BLOCKED') {
+          return {
+            unlocked: false,
+            blocked: true,
+            message: typeof data.message === 'string' ? data.message : 'Too many attempts.',
+          };
+        }
+        return {
+          unlocked: false,
+          message: typeof data.message === 'string' ? data.message : err.message,
+          attemptsRemaining: typeof data.attemptsRemaining === 'number' ? data.attemptsRemaining : undefined,
+        };
+      }
+      return { unlocked: false, message: 'We could not verify your password. Check your connection.' };
     }
   }, []);
 
-  const enableBiometric = useCallback(async () => {
-    await AsyncStorage.setItem(BIOMETRIC_PREF_KEY, 'true');
+  /**
+   * Record the customer's preference for the biometric prompt.
+   *
+   * Deliberately gated on the OS actually offering biometrics. Storing `true` on a
+   * device with nothing enrolled would show a "Biometric unlock: On" row that does
+   * nothing — which is how the web app's inert toggle came to overstate the
+   * customer's security posture.
+   */
+  const enableBiometric = useCallback(async (): Promise<BiometricAvailability> => {
+    const availability = await checkBiometricAvailability();
+    if (!availability.available) return availability;
+    await preferenceStore.set(PREFERENCE_KEYS.biometricPreferred, 'true');
     setBiometricEnabled(true);
+    return availability;
   }, []);
 
   const disableBiometric = useCallback(async () => {
-    await AsyncStorage.setItem(BIOMETRIC_PREF_KEY, 'false');
+    await preferenceStore.set(PREFERENCE_KEYS.biometricPreferred, 'false');
     setBiometricEnabled(false);
   }, []);
 
-  const verifyPin = useCallback(async (pin: string): Promise<boolean> => {
+  /**
+   * Verify the transaction PIN against the backend.
+   *
+   * Returns the backend's security signal rather than collapsing it to a boolean.
+   * This used to be `catch { return false }`, which discarded `attemptsLeft` and
+   * the `ACCOUNT_LOCKED` state — so the customer could not be told how many tries
+   * remained, or that four wrong PINs had just paused their outgoing payments for
+   * 24 hours. That is exactly what the web PIN modal shows.
+   */
+  const verifyPin = useCallback(async (pin: string): Promise<PinVerifyResult> => {
     try {
       await api.post('/api/pin/verify', { pin });
-      return true;
-    } catch {
-      return false;
+      return { valid: true };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err.data ?? {}) as Record<string, unknown>;
+        const code = typeof data.code === 'string' ? data.code : undefined;
+        return {
+          valid: false,
+          code,
+          message: typeof data.message === 'string' ? data.message : err.message,
+          attemptsLeft: typeof data.attemptsLeft === 'number' ? data.attemptsLeft : undefined,
+          locked: code === 'ACCOUNT_LOCKED',
+          restrictedUntil:
+            typeof data.transfersRestrictedUntil === 'string' ? data.transfersRestrictedUntil : undefined,
+        };
+      }
+      return { valid: false, message: 'We could not check your PIN. Check your connection and try again.' };
     }
   }, []);
 
@@ -219,11 +862,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         signup,
         verifyOtp,
+        verifyPhone,
+        resendOtp,
         reactivate,
         logout,
         biometricUnlock,
+        unlockWithPassword,
         enableBiometric,
         disableBiometric,
+        biometricLogin,
+        enableBiometricLogin,
+        disableBiometricLogin,
         refreshUser,
         verifyPin,
       }}

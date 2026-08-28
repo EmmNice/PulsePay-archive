@@ -34,13 +34,21 @@ import * as allawee from "../../allawee.js";
 
 // ── Mock-mode tests (no ALLAWEE_API_KEY or test key) ─────────────────────────
 
-describe("AllaweeAdapter — MOCK MODE (no live key)", () => {
+describe("AllaweeAdapter — MOCK MODE (ALLOW_MOCK_CARDS=true)", () => {
   const adapter = new AllaweeAdapter();
 
   beforeEach(() => {
-    // Ensure effectiveMock=true (no key or non-live_ key)
+    // Mock issuance is now gated solely on ALLOW_MOCK_CARDS. It used to be
+    // inferred from a missing/non-live API key, which meant a misconfigured
+    // production deploy would quietly hand out fabricated cards — so the opt-in
+    // is explicit and has to be set here.
     delete process.env.ALLAWEE_API_KEY;
+    process.env.ALLOW_MOCK_CARDS = "true";
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete process.env.ALLOW_MOCK_CARDS;
   });
 
   it("createVirtualCard returns a mock card with correct structure", async () => {
@@ -61,19 +69,33 @@ describe("AllaweeAdapter — MOCK MODE (no live key)", () => {
     expect(allawee.createCard).not.toHaveBeenCalled();
   });
 
-  it("createVirtualCard always mocks NGN cards (even with live key)", async () => {
-    process.env.ALLAWEE_API_KEY = "live_key_abc123";
-
+  it("mocks an NGN card only because the opt-in is set", async () => {
     const card = await adapter.createVirtualCard({
       userId: "user-001",
-      currency: "NGN", // NGN is always mocked
+      currency: "NGN",
       nameOnCard: "JANE DOE",
     });
 
     expect(card.isMock).toBe(true);
     expect(card.currency).toBe("NGN");
     expect(card.cardType).toBe("VERVE");
+  });
 
+  it("does NOT mock an NGN card once the opt-in is removed", async () => {
+    // Inverted deliberately. This previously asserted that NGN cards are "always
+    // mocked, even with a live key" — which was true, and was the bug: no NGN
+    // virtual card had ever been real, while customers were shown a PAN and CVV
+    // for it. Locking in the corrected behaviour so it cannot regress.
+    delete process.env.ALLOW_MOCK_CARDS;
+    process.env.ALLAWEE_API_KEY = "live_key_abc123";
+    vi.mocked(allawee.createCard).mockRejectedValueOnce(new Error("Allawee 503"));
+
+    await expect(
+      adapter.createVirtualCard({ userId: "user-001", currency: "NGN", nameOnCard: "JANE DOE" }),
+    ).rejects.toThrow();
+
+    // It attempted a real issuance rather than fabricating one.
+    expect(allawee.createCard).toHaveBeenCalledOnce();
     delete process.env.ALLAWEE_API_KEY;
   });
 
@@ -100,23 +122,95 @@ describe("AllaweeAdapter — MOCK MODE (no live key)", () => {
     expect(allawee.getCardTransactions).not.toHaveBeenCalled();
   });
 
-  it("listMerchantTokens returns mock merchant tokens for mock cards", async () => {
+  /*
+   * These two tests used to assert the opposite: that a mock card returns a list of
+   * merchant tokens, and that revoking one reports success.
+   *
+   * That behaviour was the reported bug. `MOCK_MERCHANT_TOKENS` was a hardcoded
+   * Netflix / Spotify / ChatGPT Plus array, and because `isMockCard()` also
+   * returned true for any card id beginning "MOCK-" or "PENDING-" — with no
+   * environment gate at all — real customers opening Connected Subscriptions on
+   * their own card were shown three subscriptions they had never signed up for,
+   * each with a Revoke button that only mutated an in-memory Set and forgot it on
+   * the next deploy.
+   *
+   * So the assertions are inverted deliberately. There is no honest list of
+   * merchants for a card that cannot be charged, and a revocation that did not
+   * reach the issuer must never be reported as one.
+   */
+  it("listMerchantTokens returns nothing for a mock card — it invents no subscriptions", async () => {
     const tokens = await adapter.listMerchantTokens("MOCK-USD-001");
-    expect(tokens.length).toBeGreaterThan(0);
-    expect(tokens[0]).toMatchObject({
-      merchantName: expect.any(String),
-      currency: "USD",
-      status: "active",
+    expect(tokens).toEqual([]);
+    expect(allawee.listMerchantTokens).not.toHaveBeenCalled();
+  });
+
+  it("never fabricates a well-known merchant name", async () => {
+    const tokens = await adapter.listMerchantTokens("MOCK-USD-001");
+    const names = tokens.map((t) => t.merchantName);
+    expect(names).not.toContain("Netflix");
+    expect(names).not.toContain("Spotify");
+    expect(names).not.toContain("ChatGPT Plus");
+  });
+});
+
+/*
+ * The prefix branch, tested on its own.
+ *
+ * `MOCK-` / `PENDING-` ids are cards that exist in our database but not at the
+ * issuer. They used to take the fabricating branch in EVERY environment, flags
+ * off, production included — which is how a fabricated funding confirmation could
+ * be returned for a real customer's real wallet debit. They must now refuse.
+ */
+describe("AllaweeAdapter — un-issued cards refuse rather than fabricate (live mode)", () => {
+  let adapter: AllaweeAdapter;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Live mode: a real key, and mock issuance explicitly OFF. This is the
+    // production-shaped configuration in which the prefix branch used to fire.
+    process.env.ALLAWEE_API_KEY = "live_test_key";
+    delete process.env.ALLOW_MOCK_CARDS;
+    adapter = new AllaweeAdapter();
+  });
+
+  afterEach(() => {
+    delete process.env.ALLAWEE_API_KEY;
+  });
+
+  const cardId = "MOCK-USD-001";
+
+  it("refuses to report a funding confirmation", async () => {
+    await expect(adapter.fundVirtualCard(cardId, 10)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.fundCard).not.toHaveBeenCalled();
+  });
+
+  it("refuses to report the card as frozen", async () => {
+    await expect(adapter.freezeVirtualCard(cardId)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.freezeCard).not.toHaveBeenCalled();
+  });
+
+  it("refuses to list merchant tokens", async () => {
+    await expect(adapter.listMerchantTokens(cardId)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
     });
   });
 
-  it("revokeMerchantToken removes token from mock list (in-memory)", async () => {
-    const before = await adapter.listMerchantTokens("MOCK-USD-001");
-    const tokenId = before[0].id;
+  it("refuses to report a revocation", async () => {
+    await expect(adapter.revokeMerchantToken(cardId, "tok_netflix_001")).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.revokeMerchantToken).not.toHaveBeenCalled();
+  });
 
-    const result = await adapter.revokeMerchantToken("MOCK-USD-001", tokenId);
-    expect(result.success).toBe(true);
-    expect(result.merchantName).toBe(before[0].merchantName);
+  it("still allows termination, so a dead card can be removed", async () => {
+    // The one exception: nothing to send upstream genuinely means success here, and
+    // refusing would trap the card in the customer's list with no way to delete it.
+    await expect(adapter.terminateVirtualCard(cardId)).resolves.toBeUndefined();
+    expect(allawee.terminateCard).not.toHaveBeenCalled();
   });
 });
 
@@ -162,18 +256,18 @@ describe("AllaweeAdapter — LIVE MODE (live_ key present)", () => {
     expect(card.maskedNumber).toBe("•••• •••• •••• 1234");
   });
 
-  it("createVirtualCard falls back to mock when allawee.createCard throws", async () => {
+  it("surfaces the issuer error instead of fabricating a card", async () => {
+    // Inverted deliberately. This used to assert that a failed issuance "falls
+    // back" to a mock card — the single most dangerous behaviour in the card
+    // path: the customer is shown a PAN, expiry and CVV belonging to no card at
+    // any issuer, and every payment silently declines with nothing to explain
+    // why. Making the old assertion pass again would reintroduce that, so the
+    // test now pins the opposite guarantee.
     vi.mocked(allawee.createCard).mockRejectedValueOnce(new Error("Allawee 503"));
 
-    const card = await adapter.createVirtualCard({
-      userId: "user-001",
-      currency: "USD",
-      nameOnCard: "JANE DOE",
-    });
-
-    // Fallback — should still return a valid mock card
-    expect(card.isMock).toBe(true);
-    expect(card.cardId).toMatch(/^MOCK-/);
+    await expect(
+      adapter.createVirtualCard({ userId: "user-001", currency: "USD", nameOnCard: "JANE DOE" }),
+    ).rejects.toThrow(/Allawee 503|card/i);
   });
 
   it("freezeVirtualCard calls allawee.freezeCard for live card IDs", async () => {
@@ -192,6 +286,49 @@ describe("AllaweeAdapter — LIVE MODE (live_ key present)", () => {
     const result = await adapter.freezeVirtualCard("allawee-card-001");
     expect(allawee.freezeCard).toHaveBeenCalledWith("allawee-card-001");
     expect(result.status).toBe("frozen");
+  });
+
+  it("unfreezeVirtualCard calls allawee.unblockCard for live card IDs", async () => {
+    vi.mocked(allawee.unfreezeCard).mockResolvedValueOnce({
+      id: "allawee-card-001",
+      cardNumber: "•••• •••• •••• 1234",
+      expiryMonth: "12",
+      expiryYear: "2028",
+      currency: "USD",
+      balance: 0,
+      status: "active",
+      cardType: "MASTERCARD",
+      createdAt: new Date().toISOString(),
+    });
+
+    const result = await adapter.unfreezeVirtualCard("allawee-card-001");
+    expect(allawee.unfreezeCard).toHaveBeenCalledWith("allawee-card-001");
+    expect(result.status).toBe("active");
+  });
+
+  /*
+   * Termination is the single most consequential card operation: it is
+   * irreversible at the issuer and there is no reactivate endpoint. The whole
+   * lifecycle design rests on the claim that we never record "terminated"
+   * locally unless the provider actually terminated the card — yet nothing
+   * asserted the provider is contacted at all. These two tests pin that.
+   */
+  it("terminateVirtualCard reaches the provider for live card IDs", async () => {
+    vi.mocked(allawee.terminateCard).mockResolvedValueOnce(undefined as any);
+
+    await adapter.terminateVirtualCard("allawee-card-001");
+
+    expect(allawee.terminateCard).toHaveBeenCalledOnce();
+    expect(allawee.terminateCard).toHaveBeenCalledWith("allawee-card-001");
+  });
+
+  it("terminateVirtualCard propagates an issuer failure instead of reporting success", async () => {
+    // If this ever swallows the error, the route above it will write
+    // status:"terminated" for a card the issuer still considers live — the exact
+    // divergence the lifecycle is designed to prevent.
+    vi.mocked(allawee.terminateCard).mockRejectedValueOnce(new Error("Allawee 502"));
+
+    await expect(adapter.terminateVirtualCard("allawee-card-001")).rejects.toThrow(/502|terminate/i);
   });
 
   it("createCustomer maps AllaweeCustomer to CustomerDTO", async () => {

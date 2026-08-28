@@ -14,8 +14,10 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { PinStepUp } from '@/components/PinStepUp';
 
 const DISCOS = [
   { id: 'IKEJA', label: 'Ikeja Electric' },
@@ -39,14 +41,36 @@ export default function ElectricityScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  /*
+   * The PIN step. This screen had none, so every purchase was refused: the route
+   * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
+   * required." was rendered as if it were a form validation error. See
+   * lib/pinOutcome.ts for the full account.
+   */
+  const [step, setStep] = useState<'form' | 'pin'>('form');
+  const [pinError, setPinError] = useState('');
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   const [token, setToken] = useState('');
 
-  const handlePay = async () => {
+  /** Validate, then hand over to the PIN step. Nothing is sent from here. */
+  const handlePay = () => {
     if (!disco) { setError('Select a DisCo'); return; }
     if (!meterNumber.trim()) { setError('Enter meter number'); return; }
     const amt = parseFloat(amount);
     if (!amt || amt < 500) { setError('Minimum amount is ₦500'); return; }
     setError('');
+    setPinError('');
+    setAttemptsLeft(null);
+    setStep('pin');
+  };
+
+  /**
+   * Authorise and pay in one request — `/api/electricity/pay` is behind
+   * `requirePinForDebit`, so without a PIN it always refused. See lib/pinOutcome.ts.
+   */
+  const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
+    const amt = parseFloat(amount);
+    setPinError('');
     setLoading(true);
     try {
       // Backend: { disco, meterNumber (min 10), type ('prepaid'|'postpaid'), amount (string) }
@@ -55,12 +79,25 @@ export default function ElectricityScreen() {
         meterNumber: meterNumber.trim(),
         type: meterType,
         amount: String(amt),
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setToken(res?.token ?? '');
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || 'Payment failed');
+    } catch (err: unknown) {
+      const outcome = describePinOutcome(err);
+      if (outcome.keepPinOpen) {
+        setPinError(outcome.message);
+        setAttemptsLeft(outcome.attemptsLeft);
+        if (outcome.sendToPinSetup) {
+          setStep('form');
+          router.push('/(auth)/pin-setup');
+        }
+        return;
+      }
+      setStep('form');
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
@@ -80,6 +117,35 @@ export default function ElectricityScreen() {
           </View>
         ) : null}
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  if (step === 'pin') {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
+        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
+          {/*
+            Back returns to the form with everything still filled in. Nothing has
+            been sent at this point, so abandoning the PIN step cannot leave a
+            half-finished payment behind.
+          */}
+          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm payment</Text>
+          <View style={{ width: 32 }} />
+        </View>
+        <PinStepUp
+          summary={`Pay ₦${parseFloat(amount || '0').toLocaleString('en-NG')} to ${disco} for meter ${meterNumber}.`}
+          note="The money leaves your PulsePay wallet as soon as this is authorised."
+          onComplete={(pin) => void submitPayment(pin)}
+          biometricScope="transfer"
+          onBiometricAuthorized={(nonce) => void submitPayment(undefined, nonce)}
+          error={pinError}
+          loading={loading}
+          attemptsLeft={attemptsLeft}
+        />
       </View>
     );
   }

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -10,65 +11,220 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { PinStepUp } from '@/components/PinStepUp';
+import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 
-// Backend enum values (exact casing)
+/*
+ * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
+ * it. `label` is what the customer reads.
+ *
+ * 9mobile rebranded to T2, so the label is "T2" while the id stays "9mobile" —
+ * changing the id would fail server-side validation and break every data
+ * purchase on that network. The two are deliberately allowed to differ for
+ * exactly this reason.
+ */
 const NETWORKS = [
   { id: 'MTN', label: 'MTN', color: '#FFCC00' },
   { id: 'Airtel', label: 'Airtel', color: '#E4003A' },
   { id: 'Glo', label: 'Glo', color: '#40B53A' },
-  { id: '9mobile', label: '9mobile', color: '#00693A' },
+  { id: '9mobile', label: 'T2', color: '#00693A' },
 ];
 
-const DATA_PLANS = [
-  { id: 'daily-100mb', label: '100MB', desc: '1 Day', amount: 100 },
-  { id: 'daily-500mb', label: '500MB', desc: '1 Day', amount: 200 },
-  { id: 'weekly-1gb', label: '1GB', desc: '7 Days', amount: 500 },
-  { id: 'monthly-2gb', label: '2GB', desc: '30 Days', amount: 1000 },
-  { id: 'monthly-5gb', label: '5GB', desc: '30 Days', amount: 2000 },
-  { id: 'monthly-10gb', label: '10GB', desc: '30 Days', amount: 3500 },
-];
+/**
+ * The catalogue comes from the provider, per phone number — mirrors web's
+ * DataTopup.tsx exactly (same interfaces, same endpoint, same cadence
+ * grouping).
+ *
+ * This screen previously carried its own hardcoded DATA_PLANS list (six
+ * generic bundles — 100MB/1d ₦100 up to 10GB/30d ₦3500 — shown IDENTICALLY
+ * for every network, including 9mobile). Those ids ("daily-100mb", etc.) were
+ * invented client-side and meant nothing to 9PSB, so a purchase against them
+ * could never have priced or fulfilled correctly. Web already replaced its
+ * own equivalent hardcoded list with a live per-number catalogue (see the
+ * comment on the identical types in DataTopup.tsx) — this brings mobile to
+ * the same place, using the same `/api/data/plans?phone=` endpoint, so
+ * 9mobile (and every other network) shows its own real, live-priced plans
+ * instead of a generic list that happened to also appear under 9mobile's tab.
+ */
+interface LivePlan {
+  planId: string;
+  size: string;
+  /** The size on its own — "135MB" — for the tile title. */
+  headline: string;
+  /** Whatever the provider said beyond the size, shown small. */
+  detail: string | null;
+  validity: string;
+  days: number | null;
+  price: number;
+  cadence: 'daily' | 'weekly' | 'monthly' | 'extended';
+  bucket: string;
+  label: string;
+}
+
+interface PlanBucket {
+  id: string;
+  label: string;
+  hint: string;
+  count: number;
+}
+
+interface PlanCatalogue {
+  available: boolean;
+  reason?: string;
+  network: string | null;
+  plans: LivePlan[];
+  /** Duration groups, in display order, empty ones already removed by the server. */
+  buckets?: PlanBucket[];
+}
 
 export default function DataPlansScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [network, setNetwork] = useState('MTN');
+  /*
+   * No default network.
+   *
+   * It used to be `'MTN'`, and that default was the bug: the chip said MTN while the
+   * plan list header said "GLO · live prices" for the same number, because the plans
+   * came from the provider's lookup on the typed line and the chip came from nowhere.
+   * The chip is what gets posted and forwarded to the telecoms partner, so it is not a
+   * cosmetic mismatch — it buys on the wrong network's product key.
+   *
+   * `null` until we know: detected from the number as it is typed, then corrected by
+   * the provider's own answer, which is the only source that knows about ported lines.
+   */
+  const [network, setNetwork] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [planId, setPlanId] = useState('');
-  const [planAmount, setPlanAmount] = useState(0);
+  const [bucketId, setBucketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  /*
+   * The PIN step. This screen had none, so every purchase was refused: the route
+   * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
+   * required." was rendered as if it were a form validation error. See
+   * lib/pinOutcome.ts for the full account.
+   */
+  const [step, setStep] = useState<'form' | 'pin'>('form');
+  const [pinError, setPinError] = useState('');
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
-  const handleBuy = async () => {
-    if (!phoneNumber || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
+  // Only ask once the number is plausibly complete — see web's identical
+  // `phoneReady` gate. Querying on every keystroke would hammer the provider
+  // and show a catalogue for the wrong number halfway through typing.
+  const digits = phoneNumber.replace(/\D/g, '');
+  const phoneReady = digits.length >= 11;
+
+  const catalogueQ = useQuery({
+    queryKey: ['data-plans', digits],
+    queryFn: () => api.get<PlanCatalogue>(`/api/data/plans?phone=${digits}`),
+    enabled: phoneReady,
+    staleTime: 15 * 60 * 1000,
+  });
+
+  const plans = catalogueQ.data?.available ? catalogueQ.data.plans : [];
+  const chosenPlan = plans.find((p) => p.planId === planId);
+  const buckets = catalogueQ.data?.buckets ?? [];
+
+  /*
+   * The provider's answer wins.
+   *
+   * `getPhoneNetwork` on the server asks the telco, so it is right about a ported
+   * number and a prefix table never can be. When it disagrees with what we guessed
+   * while the customer was typing, the chip moves — silently, because the customer did
+   * not choose the guess and does not need to be told it was replaced.
+   */
+  const providerNetwork = normaliseNetworkName(catalogueQ.data?.network);
+  useEffect(() => {
+    if (providerNetwork && providerNetwork !== network) {
+      setNetwork(providerNetwork);
+      setPlanId('');
+    }
+  }, [providerNetwork, network]);
+
+  /** Default to the first group with plans, and follow the catalogue when it changes. */
+  useEffect(() => {
+    if (!buckets.length) {
+      if (bucketId !== null) setBucketId(null);
+      return;
+    }
+    if (!bucketId || !buckets.some((b) => b.id === bucketId)) {
+      setBucketId(buckets[0]!.id);
+    }
+  }, [buckets, bucketId]);
+
+  const visiblePlans = useMemo(
+    () => plans.filter((p) => p.bucket === bucketId),
+    [plans, bucketId],
+  );
+
+  /** Detect from the prefix as the customer types, so the chip is right immediately. */
+  const handlePhoneChange = (text: string) => {
+    const cleaned = text.replace(/\D/g, '').slice(0, 11);
+    setPhoneNumber(cleaned);
+    setPlanId('');
+    const detected = detectNetwork(cleaned);
+    if (detected) setNetwork(detected);
+  };
+
+  /** Validate, then hand over to the PIN step. Nothing is sent from here. */
+  const handleBuy = () => {
+    if (!phoneNumber || digits.length < 11) { setError('Enter a valid phone number'); return; }
+    if (!network) { setError('Choose the network for this number'); return; }
     if (!planId) { setError('Select a data plan'); return; }
     setError('');
+    setPinError('');
+    setAttemptsLeft(null);
+    setStep('pin');
+  };
+
+  /**
+   * Authorise and buy in one request — `/api/data/topup` is behind
+   * `requirePinForDebit`, so without a PIN it always refused. See lib/pinOutcome.ts.
+   */
+  const submitPurchase = async (pin?: string, biometricAuthorization?: string) => {
+    setPinError('');
     setLoading(true);
     try {
-      // Backend: { network (enum), phoneNumber, planId, amount (string) }
+      // No `amount`: the server prices this from the provider's own catalogue
+      // for this number — the exact fix web's comment documents, now applied
+      // here too. Sending a client-computed amount was the pricing hole.
       await api.post('/api/data/topup', {
         network,
         phoneNumber: phoneNumber.trim(),
         planId,
-        amount: String(planAmount),
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || 'Data purchase failed');
+    } catch (err: unknown) {
+      const outcome = describePinOutcome(err);
+      if (outcome.keepPinOpen) {
+        setPinError(outcome.message);
+        setAttemptsLeft(outcome.attemptsLeft);
+        if (outcome.sendToPinSetup) {
+          setStep('form');
+          router.push('/(auth)/pin-setup');
+        }
+        return;
+      }
+      setStep('form');
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
   };
 
   if (success) {
-    const plan = DATA_PLANS.find((p) => p.id === planId);
     return (
       <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
         <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
@@ -76,9 +232,38 @@ export default function DataPlansScreen() {
         </View>
         <Text style={[styles.successTitle, { color: colors.foreground }]}>Data Activated!</Text>
         <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          {plan?.label} data sent to {phoneNumber}
+          {chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data'} sent to {phoneNumber}
         </Text>
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  if (step === 'pin') {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
+        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
+          {/*
+            Back returns to the form with everything still filled in. Nothing has
+            been sent at this point, so abandoning the PIN step cannot leave a
+            half-finished payment behind.
+          */}
+          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
+          <View style={{ width: 32 }} />
+        </View>
+        <PinStepUp
+          summary={`Buy ${chosenPlan ? `${chosenPlan.size} (${chosenPlan.validity})` : 'a data plan'} for ${phoneNumber}.`}
+          note="The money leaves your PulsePay wallet as soon as this is authorised."
+          onComplete={(pin) => void submitPurchase(pin)}
+          biometricScope="transfer"
+          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
+          error={pinError}
+          loading={loading}
+          attemptsLeft={attemptsLeft}
+        />
       </View>
     );
   }
@@ -98,7 +283,13 @@ export default function DataPlansScreen() {
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
           <View style={styles.networkRow}>
             {NETWORKS.map((n) => (
-              <TouchableOpacity key={n.id} style={[styles.networkBtn, { borderColor: network === n.id ? n.color : colors.border, backgroundColor: network === n.id ? `${n.color}18` : colors.card, borderRadius: colors.radius }]} onPress={() => setNetwork(n.id)}>
+              <TouchableOpacity
+                key={n.id}
+                style={[styles.networkBtn, { borderColor: network === n.id ? n.color : colors.border, backgroundColor: network === n.id ? `${n.color}18` : colors.card, borderRadius: colors.radius }]}
+                onPress={() => { setNetwork(n.id); setPlanId(''); }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: network === n.id }}
+              >
                 <View style={[styles.networkDot, { backgroundColor: n.color }]} />
                 <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
               </TouchableOpacity>
@@ -110,30 +301,162 @@ export default function DataPlansScreen() {
           label="Phone number"
           placeholder="08012345678"
           value={phoneNumber}
-          onChangeText={(t) => setPhoneNumber(t.replace(/\D/g, '').slice(0, 11))}
+          onChangeText={handlePhoneChange}
           keyboardType="phone-pad"
           leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
         />
 
         <View style={{ gap: 8 }}>
-          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Select Plan</Text>
-          <View style={styles.plansGrid}>
-            {DATA_PLANS.map((p) => (
-              <TouchableOpacity
-                key={p.id}
-                style={[styles.planCard, { borderColor: planId === p.id ? colors.primary : colors.border, backgroundColor: planId === p.id ? `${colors.primary}10` : colors.card, borderRadius: colors.radius }]}
-                onPress={() => { setPlanId(p.id); setPlanAmount(p.amount); }}
-              >
-                <Text style={[styles.planLabel, { color: planId === p.id ? colors.primary : colors.foreground }]}>{p.label}</Text>
-                <Text style={[styles.planDesc, { color: colors.mutedForeground }]}>{p.desc}</Text>
-                <Text style={[styles.planAmount, { color: planId === p.id ? colors.primary : colors.foreground }]}>₦{p.amount.toLocaleString()}</Text>
-              </TouchableOpacity>
-            ))}
+          <View style={styles.plansHeader}>
+            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>How long do you need?</Text>
+            {/*
+              The network as the PROVIDER reports it, labelled as confirmation rather
+              than as a second opinion. Previously this read "GLO · live prices" beside a
+              chip that said MTN, with nothing reconciling the two.
+            */}
+            {providerNetwork && (
+              <Text style={[styles.plansHint, { color: colors.mutedForeground }]}>
+                {networkLabel(providerNetwork as any)} · live prices
+              </Text>
+            )}
           </View>
+
+          {!phoneReady && (
+            <View style={[styles.notice, { borderColor: colors.border, backgroundColor: colors.muted }]}>
+              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+                Enter the full phone number to see the plans available on that line.
+              </Text>
+            </View>
+          )}
+
+          {phoneReady && catalogueQ.isLoading && (
+            <View style={styles.loadingRow}>
+              <ActivityIndicator color={colors.primary} />
+              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>Loading plans…</Text>
+            </View>
+          )}
+
+          {/*
+            Honest unavailability — matches web. When the provider catalogue
+            cannot be reached, this says so instead of falling back to a stale
+            hardcoded list. Showing prices we cannot honour is how a customer
+            gets debited for a bundle that never arrives.
+          */}
+          {phoneReady && !catalogueQ.isLoading && !catalogueQ.data?.available && (
+            <View style={[styles.notice, { borderColor: colors.warning, backgroundColor: `${colors.warning}12` }]}>
+              <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Data plans unavailable</Text>
+              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+                {catalogueQ.data?.reason ?? 'We could not load data bundles just now. Please try again shortly.'}
+              </Text>
+            </View>
+          )}
+
+          {/*
+            Duration first, then the plans for it.
+            
+            Every plan for every duration used to be rendered at once, in three-across
+            tiles titled with the provider's raw bundle field — so a Glo tile read
+            "135MB (WhatsApp, Twitter, Facebook,TikTok, snapchat, …)" over eight lines
+            and the page went on for screens. A customer knows how long they want
+            before they know how many gigabytes, which is how every bank does it.
+            
+            The groups come from the server (`catalogue.buckets`), already ordered and
+            with empty ones removed, so the phone and the browser cannot disagree about
+            what "Weekly" means.
+          */}
+          {phoneReady && !catalogueQ.isLoading && catalogueQ.data?.available && (
+            <View style={{ gap: 14 }}>
+              <View style={styles.durationRow}>
+                {buckets.map((b) => {
+                  const active = b.id === bucketId;
+                  return (
+                    <TouchableOpacity
+                      key={b.id}
+                      onPress={() => { setBucketId(b.id); setPlanId(''); }}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.durationChip,
+                        {
+                          borderColor: active ? colors.primary : colors.border,
+                          backgroundColor: active ? `${colors.primary}14` : colors.card,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.durationChipText,
+                          { color: active ? colors.primary : colors.foreground },
+                        ]}
+                      >
+                        {b.label}
+                      </Text>
+                      <Text style={[styles.durationChipCount, { color: colors.mutedForeground }]}>
+                        {b.count}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ gap: 10 }}>
+                {visiblePlans.map((p) => {
+                  const selected = planId === p.planId;
+                  return (
+                    <TouchableOpacity
+                      key={p.planId}
+                      style={[
+                        styles.planRow,
+                        {
+                          borderColor: selected ? colors.primary : colors.border,
+                          backgroundColor: selected ? `${colors.primary}10` : colors.card,
+                          borderRadius: colors.radius,
+                        },
+                      ]}
+                      onPress={() => setPlanId(p.planId)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={[styles.planLabel, { color: selected ? colors.primary : colors.foreground }]}>
+                          {p.headline}
+                        </Text>
+                        {/*
+                          The provider's extra wording, capped at two lines. Kept
+                          because for some bundles it is the whole product ("+ 1GB
+                          YouTube Night"), truncated because for others it is a list of
+                          nine apps.
+                        */}
+                        {p.detail ? (
+                          <Text style={[styles.planDesc, { color: colors.mutedForeground }]} numberOfLines={2}>
+                            {p.detail}
+                          </Text>
+                        ) : null}
+                        <Text style={[styles.planValidity, { color: colors.mutedForeground }]}>{p.validity}</Text>
+                      </View>
+                      <Text style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}>
+                        ₦{p.price.toLocaleString()}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
         </View>
 
+        {chosenPlan && (
+          <View style={[styles.summary, { backgroundColor: colors.muted, borderRadius: colors.radius }]}>
+            <Text style={[styles.summaryText, { color: colors.mutedForeground }]}>
+              {chosenPlan.size} · {chosenPlan.validity}
+            </Text>
+            <Text style={[styles.summaryAmount, { color: colors.primary }]}>₦{chosenPlan.price.toLocaleString()}</Text>
+          </View>
+        )}
+
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <Button title="Buy Data" onPress={handleBuy} loading={loading} size="lg" />
+        <Button title="Buy Data" onPress={handleBuy} loading={loading} size="lg" disabled={!chosenPlan} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -150,11 +473,46 @@ const styles = StyleSheet.create({
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
   networkDot: { width: 10, height: 10, borderRadius: 5 },
   networkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  plansGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  planCard: { width: '30%', padding: 12, borderWidth: 1.5, alignItems: 'center', gap: 4 },
-  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 16 },
-  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
-  planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  plansHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
+  plansHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  sectionRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  durationRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  durationChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    height: 36,
+    borderWidth: 1.5,
+    borderRadius: 999,
+  },
+  durationChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  durationChipCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  /*
+   * A full-width row per plan, not a third-width tile.
+   *
+   * The tiles were 30% wide with the provider's whole bundle description as the title,
+   * which is what produced the eight-line cards. A row gives the name somewhere to go
+   * and puts the price where a customer compares it — on the right, aligned down the list.
+   */
+  planRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderWidth: 1.5,
+  },
+  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 16 },
+  planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
+  planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  notice: { padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, borderRadius: 14 },
+  noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+  noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
+  summary: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14 },
+  summaryText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  summaryAmount: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },

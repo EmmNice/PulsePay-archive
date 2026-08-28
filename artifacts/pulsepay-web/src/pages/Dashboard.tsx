@@ -3,6 +3,7 @@ import { API_BASE } from "@/lib/queryClient";
 import { Layout } from "@/components/Layout";
 import { TransactionReceipt } from "@/components/TransactionReceipt";
 import { Link, useLocation } from "wouter";
+import { AccountState } from "@/features/onboarding/AccountState";
 import {
   Smartphone,
   Wifi,
@@ -18,10 +19,8 @@ import {
   ArrowUpRight,
   ArrowLeftRight,
   PiggyBank,
-  Wallet,
   Copy,
   Check,
-  Bell,
   ShieldCheck,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -33,8 +32,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
 // ── Animated balance counter ──────────────────────────────────────────────────
-// Counts from `from` to `to` over ~600 ms using requestAnimationFrame.
-// Re-mounts (and re-runs) whenever `to` changes via the `key` prop trick.
 function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   from: number; to: number; prefix?: string; suffix?: string; decimals?: number;
 }) {
@@ -46,7 +43,6 @@ function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
     let raf: number;
     function tick(now: number) {
       const progress = Math.min((now - start) / duration, 1);
-      // ease-out cubic
       const eased = 1 - Math.pow(1 - progress, 3);
       setDisplay(from + (to - from) * eased);
       if (progress < 1) raf = requestAnimationFrame(tick);
@@ -62,15 +58,26 @@ function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   return <>{prefix}{formatted}{suffix}</>;
 }
 
+/*
+ * Quick actions all wear the brand.
+ *
+ * These previously had a different hue each — amber Airtime, blue Data, green Add
+ * Funds, red Cards — which made Home read as a tray of unrelated coloured chips
+ * instead of one product. Colour here carried no meaning: nothing about buying
+ * data is "informational", and nothing about the Cards shortcut is destructive.
+ *
+ * Semantic colours are reserved for state that MEANS something (success, error,
+ * warning, pending). A shortcut is not a state, so every tile now uses the coral
+ * brand surface and the icon alone distinguishes the action.
+ */
 const quickActions = [
-  { href: "/airtime",    label: "Airtime",     icon: Smartphone,   bg: "bg-orange-50 dark:bg-orange-900/20",   color: "text-orange-500" },
-  { href: "/data",       label: "Data",        icon: Wifi,         bg: "bg-blue-50 dark:bg-blue-900/20",       color: "text-blue-500" },
-  { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-indigo-50 dark:bg-indigo-900/20", color: "text-indigo-500" },
-  { href: "/add-funds",  label: "Add Funds",   icon: Wallet,       bg: "bg-green-50 dark:bg-green-900/20",    color: "text-green-600" },
-  { href: "/electricity",label: "Electricity", icon: Zap,          bg: "bg-yellow-50 dark:bg-yellow-900/20",  color: "text-yellow-600" },
-  { href: "/cable",      label: "Cable TV",    icon: Tv,           bg: "bg-purple-50 dark:bg-purple-900/20",  color: "text-purple-500" },
-  { href: "/vault",      label: "Vault",       icon: PiggyBank,    bg: "bg-teal-50 dark:bg-teal-900/20",      color: "text-teal-600" },
-  { href: "/cards",      label: "Cards",       icon: CreditCard,   bg: "bg-rose-50 dark:bg-rose-900/20",      color: "text-rose-500" },
+  { href: "/airtime",    label: "Airtime",     icon: Smartphone,     bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/data",       label: "Data",        icon: Wifi,           bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/transfer",   label: "Transfer",    icon: ArrowLeftRight, bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/electricity",label: "Electricity", icon: Zap,            bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/cable",      label: "Cable TV",    icon: Tv,             bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/vault",      label: "Vault",       icon: PiggyBank,      bg: "bg-primary-surface", color: "text-primary" },
+  { href: "/cards",      label: "Cards",       icon: CreditCard,     bg: "bg-primary-surface", color: "text-primary" },
 ];
 
 function getTxIcon(type: string) {
@@ -90,18 +97,10 @@ function isCredit(type: string) {
 function getTxLabel(note: string, type: string): string {
   if (!note) return type.replace(/_/g, " ");
   const n = note.toLowerCase();
-  // Strip legacy "admin credit" / "admin debit" prefixes (with or without colon)
   if (/^admin credit/i.test(n)) return note.replace(/^admin credit:?\s*/i, "").trim().slice(0, 42) || "System Adjustment";
   if (/^admin debit/i.test(n))  return note.replace(/^admin debit:?\s*/i, "").trim().slice(0, 42) || "Balance Adjustment";
   if (n.includes("vault matured")) return note.replace(/admin credit:?\s*/i, "").trim();
-  return note.length > 42 ? note.slice(0, 42) + "…" : note;
-}
-
-function getGreeting() {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
+  return note.length > 42 ? note.slice(0, 42) + "..." : note;
 }
 
 // ── Banner Carousel ──────────────────────────────────────────────────────────
@@ -147,50 +146,55 @@ function BannerCarousel({ banners }: { banners: any[] }) {
   if (!b) return null;
 
   return (
-    <div className="relative rounded-2xl overflow-hidden shadow-md select-none" data-testid="active-banner">
+    <div className="banner-frame relative rounded-2xl overflow-hidden bg-card select-none" data-testid="active-banner">
       <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         {b.imageUrl ? (
           <div className="relative">
+            {/* Artwork is admin-owned: rendered as uploaded, never recoloured,
+                filtered or replaced by the app. */}
             <img
               src={b.imageUrl}
               alt={b.title || "Promo"}
               className="w-full object-cover"
               style={{ maxHeight: 180, minHeight: 100 }}
               draggable={false}
+              loading="lazy"
+              decoding="async"
             />
             {(b.title || b.ctaText) && (
-              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent flex flex-col justify-end p-4">
-                {b.title && <p className="text-white font-bold text-sm drop-shadow">{b.title}</p>}
-                {b.message && <p className="text-white/80 text-xs mt-0.5 drop-shadow">{b.message}</p>}
+              <div className="banner-scrim absolute inset-0 flex flex-col justify-end p-4">
+                {b.title && <p className="font-bold text-sm">{b.title}</p>}
+                {b.message && <p className="text-xs mt-0.5 opacity-85">{b.message}</p>}
                 {b.ctaText && b.ctaUrl && (
                   <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
-                    className="inline-block mt-2 text-xs font-bold text-white bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
-                    {b.ctaText} →
+                    className="inline-block mt-2 text-xs font-bold bg-white/20 px-3 py-1 rounded-full hover:bg-white/30 transition-colors self-start">
+                    {b.ctaText}
                   </a>
                 )}
               </div>
             )}
           </div>
         ) : (
-          <div className="p-4 min-h-[80px] flex flex-col justify-center"
-            style={{ backgroundColor: b.bgColor || "#6366f1", color: b.textColor || "#fff" }}>
+          <div className="p-4 min-h-[80px] flex flex-col justify-center bg-primary-fill text-primary-foreground">
             <p className="font-bold text-sm">{b.title}</p>
             <p className="text-xs mt-0.5 opacity-90">{b.message}</p>
             {b.ctaText && b.ctaUrl && (
               <a href={b.ctaUrl} target="_blank" rel="noopener noreferrer"
-                className="inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full bg-white/20 hover:bg-white/30 transition-colors self-start">
-                {b.ctaText} →
+                className="inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full bg-primary-foreground/20 hover:bg-primary-foreground/30 transition-colors self-start">
+                {b.ctaText}
               </a>
             )}
           </div>
         )}
       </div>
 
-      {/* Dot indicators — only shown when multiple banners */}
       {banners.length > 1 && (
         <div className="absolute bottom-2 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
           {banners.map((_, i) => (
-            <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-white" : "w-1.5 bg-white/50"}`} />
+            /* Dots sit on top of arbitrary artwork, so they are fixed white
+               rather than --primary-foreground, which is near-ink in dark mode
+               and disappeared against darker images. */
+            <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-4 bg-white" : "w-1.5 bg-white/50"} shadow-e1`} />
           ))}
         </div>
       )}
@@ -204,10 +208,11 @@ export default function Dashboard() {
   const [, navigate] = useLocation();
   const { data: walletData, isLoading: walletLoading } = useWallet();
 
-  // Force PIN setup gate — if admin cleared the user's PIN they must set a new one
+  // Force PIN setup gate. Points at Security centre because that is where the
+  // PIN flow now lives; it auto-opens the PIN screen when forcesPinReset is set.
   useEffect(() => {
     if (user && (user as any).forcesPinReset) {
-      navigate("/settings");
+      navigate("/security-center");
     }
   }, [(user as any)?.forcesPinReset]);
   const { data: transactions, isLoading: txLoading } = useTransactions();
@@ -229,29 +234,28 @@ export default function Dashboard() {
   });
 
   const balance = Number((walletData as any)?.balance ?? 0);
-  // Track previous balance so the animated counter knows where to count FROM
   const prevBalanceRef = useRef<number>(balance);
   const prevBalance = prevBalanceRef.current;
   useEffect(() => { prevBalanceRef.current = balance; }, [balance]);
 
-  // Card-specific transactions (funding, withdrawal, fees) are shown only in Card Details, not here
   const CARD_TX_TYPES = ["card_funding", "card_withdrawal", "card_maintenance_fee"];
   const recentTxs = (transactions as any[])?.filter((t: any) => !CARD_TX_TYPES.includes(t.type)).slice(0, 6) ?? [];
 
   const balanceStr = showBalance
     ? `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : "₦ •••••";
+    : "₦ *****";
 
   const balanceFontClass = !showBalance
-    ? "text-2xl"
-    : balanceStr.length <= 9  ? "text-[1.9rem]"
-    : balanceStr.length <= 12 ? "text-[1.65rem]"
-    : balanceStr.length <= 15 ? "text-xl"
-    : "text-lg";
+    ? "text-title"
+    : balanceStr.length <= 9  ? "text-display"
+    : balanceStr.length <= 12 ? "text-title"
+    : balanceStr.length <= 15 ? "text-heading"
+    : "text-subheading";
 
   const accountNumber = virtualAccount?.accountNumber;
-  const bankName = virtualAccount?.bankName || "Wema Bank";
-  const firstName = (user as any)?.firstName || (user as any)?.username || "there";
+  // The provider's own bank name is the customer's actual bank and is shown as
+  // given; only the placeholder for a record we do not have yet is generic.
+  const bankName = virtualAccount?.bankName || "PulsePay";
 
   function copyAccount() {
     if (!accountNumber) return;
@@ -266,90 +270,94 @@ export default function Dashboard() {
     <Layout>
       <div className="max-w-md mx-auto space-y-5">
 
-        {/* ── Mandatory KYC banner (blocks all spending until BVN verified) ── */}
+        {/* ── Mandatory KYC banner ── */}
         {!((user as any)?.bvnVerified || ((user as any)?.kycTier ?? 0) >= 1) && (
           <Link href="/kyc">
             <div
-              className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-800/40 p-4 cursor-pointer hover:bg-amber-100/70 dark:hover:bg-amber-900/30 transition-colors"
+              className="flex items-center gap-3 rounded-2xl border border-warning/20 bg-warning-surface p-4 cursor-pointer hover:bg-warning-surface/80 transition-colors"
               data-testid="banner-kyc-verify"
+              role="alert"
             >
-              <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-800/40 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <div className="w-10 h-10 rounded-full bg-warning-surface flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-warning" aria-hidden="true" />
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-amber-800 dark:text-amber-300">Verify your identity to start transacting</p>
-                <p className="text-xs text-amber-700/80 dark:text-amber-400/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
+                <p className="text-sm font-bold text-warning">Verify your identity to start transacting</p>
+                <p className="text-xs text-warning/80 mt-0.5">Add your BVN to send money, buy airtime and pay bills. Takes about a minute.</p>
               </div>
-              <ChevronRight className="w-5 h-5 text-amber-500 shrink-0" />
+              <ChevronRight className="w-5 h-5 text-warning shrink-0" aria-hidden="true" />
             </div>
           </Link>
         )}
 
-        {/* ── 1. Wallet Balance Card ── */}
+        {/* ── 1. Premium Wallet Balance Card ── */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.06 }}
         >
-          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-2xl
-            bg-gradient-to-br from-blue-700 via-blue-600 to-violet-600 shadow-blue-500/25
-            dark:from-[#111827] dark:via-[#1a2236] dark:to-[#111827] dark:shadow-black/40 dark:border dark:border-white/[0.06]">
+          {/* The hero surface. `hero-balance` (index.css) is the only place in
+              the product allowed an aqua glow — see the note there before
+              reusing it anywhere else. */}
+          <div className="hero-balance relative overflow-hidden rounded-2xl border bg-card p-6 text-foreground shadow-e3">
 
-            <div className="absolute -top-12 -right-12 w-48 h-48 bg-white/[0.07] rounded-full pointer-events-none" />
-            <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-white/[0.05] rounded-full pointer-events-none" />
+            {/* Institutional pattern overlay */}
+            <div className="absolute inset-0 pointer-events-none overflow-hidden">
+              <div className="absolute -top-16 -right-16 w-56 h-56 bg-foreground/5 rounded-full" />
+              <div className="absolute -bottom-12 -left-12 w-44 h-44 bg-foreground/5 rounded-full" />
+              <div className="absolute top-1/2 right-1/4 w-20 h-20 bg-foreground/3 rounded-full" />
+            </div>
 
             <div className="relative z-10">
+              {/* Header row */}
               <div className="flex items-start justify-between mb-5">
                 <div>
-                  <p className="text-white/60 text-[10px] font-bold uppercase tracking-[.1em]">Total Balance</p>
-                  <p className="text-white/40 text-[10px] mt-0.5">NGN Wallet</p>
+                  <p className="text-primary text-xs font-bold uppercase tracking-wider">Total Balance</p>
+                  <p className="text-muted-foreground text-xs mt-0.5">NGN Wallet</p>
                 </div>
                 <button
                   onClick={() => setShowBalance(!showBalance)}
-                  className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors shrink-0 backdrop-blur-sm"
+                  className="p-2 rounded-full bg-foreground/10 hover:bg-foreground/20 transition-colors shrink-0"
                   data-testid="button-toggle-balance"
-                  aria-label="Toggle balance visibility"
+                  aria-label={showBalance ? "Hide balance" : "Show balance"}
+                  aria-pressed={showBalance}
                 >
-                  {showBalance ? <EyeOff className="w-[15px] h-[15px]" /> : <Eye className="w-[15px] h-[15px]" />}
+                  {showBalance ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                 </button>
               </div>
 
+              {/* Balance */}
               {walletLoading ? (
-                <Skeleton className="h-12 w-44 bg-white/20 mb-1" />
+                <Skeleton className="h-12 w-44 bg-foreground/20 mb-1" />
               ) : (
                 <div
-                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-2 transition-all tabular-nums`}
+                  className={`${balanceFontClass} font-extrabold tracking-tight leading-none mb-3 transition-all tabular-nums`}
                   data-testid="text-balance"
+                  aria-label={showBalance ? `${balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Naira` : "Balance hidden"}
+                  aria-live="polite"
                 >
                   {showBalance ? (
                     <AnimatedNumber from={prevBalance} to={balance} prefix="₦" decimals={2} />
                   ) : (
-                    "₦ •••••"
+                    "₦ *****"
                   )}
                 </div>
               )}
 
-              {/* Bank account chip */}
-              {virtualAccount ? (
-                <button
-                  onClick={copyAccount}
-                  className="inline-flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/20 border border-white/20 rounded-full px-3 py-1 text-[11px] text-white/70 font-mono transition-colors mb-5 backdrop-blur-sm"
-                  data-testid="button-copy-account"
-                  title="Tap to copy account number"
-                >
-                  {bankName} · {accountNumber}
-                  {copied
-                    ? <Check className="w-3 h-3 text-green-300 ml-0.5" />
-                    : <Copy className="w-2.5 h-2.5 opacity-60 ml-0.5" />}
-                </button>
-              ) : (
-                <div className="mb-5" />
-              )}
+              {/*
+                Account number, or an explanation and a way forward.
+                This was `{virtualAccount ? <chip/> : <div className="mb-5" />}` —
+                an empty spacer. A customer with no account was told nothing at
+                all, and the query threw away the 404 body that already carried
+                the reason.
+              */}
+              <AccountState />
 
+              {/* Action buttons */}
               <div className="flex gap-3">
                 <Link href="/add-funds" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white/[0.14] hover:bg-white/[0.22] border border-white/25 rounded-2xl px-4 py-3 text-sm font-semibold transition-all active:scale-95 backdrop-blur-sm"
+                    className="w-full flex items-center justify-center gap-2 bg-foreground/10 hover:bg-foreground/18 border border-foreground/20 rounded-lg px-4 py-3 text-sm font-semibold transition-all active:scale-95"
                     data-testid="button-add-money"
                   >
                     <PlusCircle className="w-4 h-4" />
@@ -358,7 +366,7 @@ export default function Dashboard() {
                 </Link>
                 <Link href="/transfer" className="flex-1">
                   <button
-                    className="w-full flex items-center justify-center gap-2 bg-white dark:bg-white/[0.12] text-blue-700 dark:text-white rounded-2xl px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-white/95 dark:hover:bg-white/[0.18] shadow-lg shadow-black/15 dark:border dark:border-white/20"
+                    className="w-full flex items-center justify-center gap-2 bg-primary-fill text-primary-foreground rounded-lg px-4 py-3 text-sm font-bold transition-all active:scale-95 hover:bg-primary-hover shadow-e2"
                     data-testid="button-send"
                   >
                     <ArrowUpRight className="w-4 h-4" />
@@ -384,13 +392,15 @@ export default function Dashboard() {
           transition={{ duration: 0.4, delay: 0.13 }}
         >
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-bold text-foreground">Quick Actions</h2>
+            <h2 className="text-sm font-display font-bold text-foreground">Quick Actions</h2>
             <button
               className="text-xs font-semibold text-primary flex items-center gap-0.5 active:opacity-70 transition-opacity"
               onClick={() => setShowAllActions((v) => !v)}
               data-testid="button-see-all-actions"
+              aria-expanded={showAllActions}
+              aria-label={showAllActions ? "Show fewer quick actions" : "Show all quick actions"}
             >
-              {showAllActions ? "See less" : "See more"} <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showAllActions ? "rotate-90" : ""}`} />
+              {showAllActions ? "See less" : "See more"} <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showAllActions ? "rotate-90" : ""}`} aria-hidden="true" />
             </button>
           </div>
           <div className="grid grid-cols-4 gap-2.5">
@@ -403,13 +413,13 @@ export default function Dashboard() {
               >
                 <Link href={action.href}>
                   <div
-                    className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-card border border-border/60 hover:border-primary/20 hover:shadow-sm transition-all active:scale-95 cursor-pointer"
+                    className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-card border border-border/50 hover:border-primary/30 hover:shadow-e1 transition-all active:scale-95 cursor-pointer group"
                     data-testid={`action-${action.label.toLowerCase().replace(/\s/g, "-")}`}
                   >
-                    <div className={`w-11 h-11 rounded-[14px] ${action.bg} flex items-center justify-center`}>
-                      <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} />
+                    <div className={`w-11 h-11 rounded-lg ${action.bg} flex items-center justify-center group-hover:scale-105 transition-transform`}>
+                      <action.icon className={`w-[19px] h-[19px] ${action.color}`} strokeWidth={1.8} aria-hidden="true" />
                     </div>
-                    <span className="text-[10px] font-semibold text-foreground text-center leading-tight">{action.label}</span>
+                    <span className="text-xs font-semibold text-foreground text-center leading-tight">{action.label}</span>
                   </div>
                 </Link>
               </motion.div>
@@ -424,7 +434,7 @@ export default function Dashboard() {
           transition={{ duration: 0.4, delay: 0.24 }}
         >
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-bold text-foreground">Recent Activity</h2>
+            <h2 className="text-sm font-display font-bold text-foreground">Recent Activity</h2>
             <Link href="/transactions">
               <button
                 className="text-xs font-semibold text-primary flex items-center gap-0.5 hover:underline"
@@ -435,12 +445,12 @@ export default function Dashboard() {
             </Link>
           </div>
 
-          <div className="rounded-2xl border border-border/60 bg-card overflow-hidden shadow-sm">
+          <div className="rounded-2xl border border-border/50 bg-card overflow-hidden shadow-e1">
             {txLoading ? (
               <div className="divide-y divide-border/40">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="flex items-center gap-3 p-4">
-                    <Skeleton className="w-10 h-10 rounded-xl shrink-0" />
+                    <Skeleton className="w-10 h-10 rounded-lg shrink-0" />
                     <div className="flex-1 space-y-2">
                       <Skeleton className="h-3.5 w-32" />
                       <Skeleton className="h-3 w-20" />
@@ -458,45 +468,55 @@ export default function Dashboard() {
                 <p className="text-xs opacity-60">Fund your wallet to get started</p>
               </div>
             ) : (
-              <div className="divide-y divide-border/40">
+              <div className="divide-y divide-border/30">
                 {recentTxs.map((t: any) => {
                   const incoming = isCredit(t.type);
                   const TxIcon = getTxIcon(t.type);
+                  const txLabel = getTxLabel(t.note, t.type);
+                  const txAmount = Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 });
                   return (
                     <div
                       key={t.id}
                       className="flex items-center gap-3 px-4 py-3.5 hover:bg-muted/30 transition-colors cursor-pointer active:bg-muted/50"
                       data-testid={`tx-row-${t.id}`}
                       onClick={() => setSelectedTx(t)}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${txLabel}, ${incoming ? "credit" : "debit"} ${txAmount} Naira, ${t.status || "completed"}`}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedTx(t); } }}
                     >
-                      <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
                         incoming
-                          ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400"
+                          ? "bg-money-in-surface text-money-in"
                           : "bg-muted/60 text-muted-foreground"
                       }`}>
-                        <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} />
+                        <TxIcon className="w-[18px] h-[18px]" strokeWidth={1.8} aria-hidden="true" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-sm text-foreground truncate">
-                          {getTxLabel(t.note, t.type)}
+                          {txLabel}
                         </p>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
+                          <span className="text-xs text-muted-foreground capitalize">{t.type?.replace(/_/g, " ")}</span>
                           {t.status && t.status !== "completed" && (
-                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${t.status === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" : "bg-red-100 text-red-500"}`}>
+                            <span
+                              className={`text-xs font-bold px-1.5 py-0.5 rounded-sm ${t.status === "pending" ? "bg-pending-surface text-pending" : "bg-destructive-surface text-destructive"}`}
+                              role="status"
+                              aria-label={`Status: ${t.status}`}
+                            >
                               {t.status}
                             </span>
                           )}
                         </div>
-                        <p className="text-[10px] text-muted-foreground/60 mt-0.5">
-                          {format(new Date(t.createdAt), "d MMM · h:mm a")}
+                        <p className="text-xs text-muted-foreground/60 mt-0.5">
+                          {format(new Date(t.createdAt), "d MMM | h:mm a")}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className={`font-bold text-sm ${incoming ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"}`}>
-                          {incoming ? "+" : "−"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                        <p className={`font-bold text-sm tabular-nums ${incoming ? "text-money-in" : "text-foreground"}`}>
+                          {incoming ? "+" : "-"}₦{Number(t.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                         </p>
-                        <p className={`text-[10px] font-semibold mt-0.5 ${incoming ? "text-emerald-600/70 dark:text-emerald-400/70" : "text-muted-foreground"}`}>
+                        <p className={`text-xs font-medium mt-0.5 ${incoming ? "text-money-in/70" : "text-muted-foreground"}`}>
                           {incoming ? "Credit" : "Debit"}
                         </p>
                       </div>

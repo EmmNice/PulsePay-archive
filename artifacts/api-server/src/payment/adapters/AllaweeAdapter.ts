@@ -16,6 +16,7 @@
 
 import * as allawee from "../../allawee.js";
 import { paymentConfig } from "../config/PaymentConfig.js";
+import { recordProviderFailure } from "../../providerDiag.js";
 import { classifyProviderError, UnsupportedOperationError } from "../types/errors.js";
 import type { IPaymentProvider, ProviderName } from "../types/IPaymentProvider.js";
 import type {
@@ -122,46 +123,24 @@ function toMerchantTokenDTO(raw: allawee.MerchantToken): MerchantTokenDTO {
   };
 }
 
-// ── Mock merchant tokens ──────────────────────────────────────────────────────
-
-const MOCK_MERCHANT_TOKENS: allawee.MerchantToken[] = [
-  {
-    id: "tok_netflix_001",
-    merchantName: "Netflix",
-    merchantId: "netflix.com",
-    category: "Entertainment",
-    lastChargeDate: new Date(Date.now() - 5 * 86400_000).toISOString(),
-    lastChargeAmount: 7.99,
-    currency: "USD",
-    status: "active",
-    createdAt: new Date(Date.now() - 90 * 86400_000).toISOString(),
-  },
-  {
-    id: "tok_spotify_002",
-    merchantName: "Spotify",
-    merchantId: "spotify.com",
-    category: "Music",
-    lastChargeDate: new Date(Date.now() - 12 * 86400_000).toISOString(),
-    lastChargeAmount: 9.99,
-    currency: "USD",
-    status: "active",
-    createdAt: new Date(Date.now() - 180 * 86400_000).toISOString(),
-  },
-  {
-    id: "tok_openai_003",
-    merchantName: "ChatGPT Plus",
-    merchantId: "openai.com",
-    category: "AI & Productivity",
-    lastChargeDate: new Date(Date.now() - 2 * 86400_000).toISOString(),
-    lastChargeAmount: 20.0,
-    currency: "USD",
-    status: "active",
-    createdAt: new Date(Date.now() - 45 * 86400_000).toISOString(),
-  },
-];
-
-// In-memory set of revoked mock tokens (cleared on restart — fine for dev/test)
-const revokedMockTokens = new Set<string>();
+/*
+ * REMOVED: MOCK_MERCHANT_TOKENS — a hardcoded Netflix / Spotify / ChatGPT Plus
+ * array, and the in-memory `revokedMockTokens` Set that went with it.
+ *
+ * These were served to real customers. `isMockCard()` returned true for any card
+ * whose id begins "MOCK-" or "PENDING-" regardless of environment (see the note
+ * on `assertIssuedAtProvider` below), and every card in the database was a
+ * `MOCK-` card for a long stretch of this project's history. So a customer
+ * opening Card Settings → Connected Subscriptions on their own card was shown
+ * three subscriptions they had never signed up for, with plausible-looking
+ * "last charged" dates computed from `Date.now()`, each with a working Revoke
+ * button that added the id to an in-memory Set, reported success, wrote a
+ * `card_token_revoked` audit row, and forgot the whole thing on next deploy.
+ *
+ * There is nothing to replace it with: `allawee.listMerchantTokens` already
+ * fetches the real linked accounts from the issuer. Cards the issuer has never
+ * heard of now refuse the operation instead of inventing an answer.
+ */
 
 // ── Adapter ───────────────────────────────────────────────────────────────────
 
@@ -172,8 +151,55 @@ export class AllaweeAdapter implements IPaymentProvider {
     return paymentConfig.allawee.effectiveMock;
   }
 
-  private isMockCard(cardId: string): boolean {
-    return this.effectiveMock || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-");
+  /**
+   * Mock mode, and ONLY mock mode.
+   *
+   * This used to read
+   *
+   *     this.effectiveMock || cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")
+   *
+   * and that was the single most damaging line in the payment layer. `effectiveMock`
+   * is properly double-gated (`ALLOW_MOCK_CARDS === "true" && !isProduction`, see
+   * PaymentConfig), but the two prefix clauses were gated on **nothing**. They are
+   * keyed on persisted data, so they fired in production, with every flag off, for
+   * any legacy card — and the comments in PaymentConfig and MockFacialProvider record
+   * that every card in the database was a `MOCK-` card at one point.
+   *
+   * The consequence was not a cosmetic placeholder. It fabricated funding
+   * confirmations (`fundVirtualCard` returned `balance: amountUsd` without ever
+   * contacting the issuer), fabricated freeze and terminate results, fabricated card
+   * faces bearing "MOCK CARD", and fabricated the connected-subscriptions list.
+   * `readiness.ts` could not see any of it, because `fabricatedDataSwitches` only
+   * inspects the env flags — so the readiness report said "no fabricated data" while
+   * this branch was serving it.
+   */
+  private isMockCard(_cardId: string): boolean {
+    return this.effectiveMock;
+  }
+
+  /**
+   * Refuse an operation on a card the issuer has never heard of.
+   *
+   * `MOCK-` and `PENDING-` ids are cards that exist in our database but not at
+   * Allawee — `cards/lifecycle.ts` uses the same prefix test to mean exactly that.
+   * Sending such an id to the real API would produce an opaque 404; fabricating a
+   * response is what caused the reported bug. Neither is acceptable, so the
+   * operation is refused with a sentence that says what is actually true.
+   */
+  private assertIssuedAtProvider(cardId: string, operation: string): void {
+    if (cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) {
+      const err: any = new Error(
+        "This card was never issued by our card partner, so it cannot be used or managed. " +
+        "Please contact support to have it removed and a real card issued.",
+      );
+      err.code = "CARD_NOT_ISSUED";
+      err.operation = operation;
+      console.error(
+        `[AllaweeAdapter] ${operation} refused for un-issued card ${cardId} — ` +
+        "no provider record exists. Refusing to fabricate a response.",
+      );
+      throw err;
+    }
   }
 
   // ── Virtual Cards ──────────────────────────────────────────────────────────
@@ -184,8 +210,21 @@ export class AllaweeAdapter implements IPaymentProvider {
     nameOnCard: string;
     fundingAmountUsd?: number;
   }): Promise<VirtualCardDTO> {
-    if (this.effectiveMock || params.currency === "NGN") {
+    // Mock issuance only when explicitly opted in. The old condition also mocked
+    // ANY NGN card unconditionally, so NGN virtual cards have never been real —
+    // see the note on mockCardsAllowed in PaymentConfig.
+    if (this.effectiveMock) {
+      console.warn(
+        `[AllaweeAdapter] ALLOW_MOCK_CARDS=true — issuing a MOCK ${params.currency} card. ` +
+        "This card does not exist at the issuer and cannot transact.",
+      );
       return makeMockCard(params);
+    }
+    if (!paymentConfig.allawee.enabled) {
+      throw new Error(
+        "Virtual cards are unavailable: ALLAWEE_API_KEY is not configured. " +
+        "Refusing to issue a card that does not exist at the issuer.",
+      );
     }
     try {
       const raw = await allawee.createCard({
@@ -196,14 +235,29 @@ export class AllaweeAdapter implements IPaymentProvider {
       });
       return toVirtualCardDTO(raw, params.nameOnCard);
     } catch (err) {
-      console.error("[AllaweeAdapter] createVirtualCard failed — fallback to mock:", (err as Error).message);
-      return makeMockCard(params);
+      // NEVER silently substitute a fabricated card for a failed issuance. The
+      // customer would be shown a PAN and CVV that belong to no card, and every
+      // payment attempt would fail with no explanation. Surface the real error.
+      const msg = (err as Error).message;
+      console.error(`[AllaweeAdapter] createVirtualCard FAILED for ${params.currency}: ${msg}`);
+      /*
+       * Recorded here, at the boundary, rather than in the route.
+       *
+       * Wrapping discards the provider's status, code and field-level detail —
+       * the route sees only this sentence — so a refusal recorded upstream of
+       * the wrap is the only place the diagnosis survives. `cause` keeps the
+       * original for anything that wants to inspect it.
+       */
+      recordProviderFailure("allawee", (err as any)?.operation ?? "POST /cards", err);
+      throw new Error(`Card issuance failed at the provider: ${msg}`, { cause: err });
     }
   }
 
   async getVirtualCard(cardId: string): Promise<VirtualCardDTO> {
     if (this.isMockCard(cardId)) {
-      // Return a synthetic card for mock IDs — callers persist real fields in DB
+      // Dev/test only, and now honest about it: `nameOnCard: "MOCK CARD"` was the
+      // same class of defect as the "JOHN DOE (Dev Mode)" name that was removed
+      // from the transfer name enquiry — a placeholder identity presented as real.
       return {
         cardId,
         maskedNumber: "•••• •••• •••• 0000",
@@ -218,6 +272,7 @@ export class AllaweeAdapter implements IPaymentProvider {
         isMock: true,
       };
     }
+    this.assertIssuedAtProvider(cardId, "getVirtualCard");
     try {
       const raw = await allawee.getCard(cardId);
       return toVirtualCardDTO(raw, "");
@@ -238,6 +293,9 @@ export class AllaweeAdapter implements IPaymentProvider {
 
   async freezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
     if (this.isMockCard(cardId)) return { cardId, status: "frozen" };
+    // Reporting "frozen" for a card we never told the issuer about is the worst
+    // possible lie in a card product: the customer believes the card is blocked.
+    this.assertIssuedAtProvider(cardId, "freezeVirtualCard");
     try {
       await allawee.freezeCard(cardId);
       return { cardId, status: "frozen" };
@@ -248,6 +306,7 @@ export class AllaweeAdapter implements IPaymentProvider {
 
   async unfreezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
     if (this.isMockCard(cardId)) return { cardId, status: "active" };
+    this.assertIssuedAtProvider(cardId, "unfreezeVirtualCard");
     try {
       await allawee.unfreezeCard(cardId);
       return { cardId, status: "active" };
@@ -258,6 +317,22 @@ export class AllaweeAdapter implements IPaymentProvider {
 
   async terminateVirtualCard(cardId: string): Promise<void> {
     if (this.isMockCard(cardId)) return;
+    /*
+     * Deliberately NOT refused for un-issued cards.
+     *
+     * Terminating a card the issuer never had is a no-op at the provider and the
+     * right outcome locally: the customer wants the dead card gone, and our own
+     * lifecycle transition is what actually removes it. Refusing here would trap
+     * a `MOCK-` card in the customer's list with no way to delete it. This is the
+     * one operation where "nothing to send upstream" genuinely means success.
+     */
+    if (cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) {
+      console.warn(
+        `[AllaweeAdapter] terminateVirtualCard: ${cardId} was never issued at the provider — ` +
+        "nothing to terminate upstream, allowing local removal to proceed.",
+      );
+      return;
+    }
     try {
       await allawee.terminateCard(cardId);
     } catch (err) {
@@ -281,6 +356,16 @@ export class AllaweeAdapter implements IPaymentProvider {
         isMock: true,
       };
     }
+    /*
+     * The most serious of the fabrications this branch used to produce.
+     *
+     * `balance: amountUsd` was returned without any call to the issuer, so the
+     * customer was told their money had landed on the card. Their wallet was
+     * genuinely debited by the route; the card was never credited, because the
+     * card does not exist. Money left and nothing arrived, and the response said
+     * it had worked.
+     */
+    this.assertIssuedAtProvider(cardId, "fundVirtualCard");
     try {
       const raw = await allawee.fundCard(cardId, amountUsd);
       return toVirtualCardDTO(raw, "");
@@ -305,6 +390,7 @@ export class AllaweeAdapter implements IPaymentProvider {
         isMock: true,
       };
     }
+    this.assertIssuedAtProvider(cardId, "withdrawFromVirtualCard");
     try {
       const raw = await allawee.withdrawFromCard(cardId, amountUsd);
       return toVirtualCardDTO(raw, "");
@@ -315,6 +401,7 @@ export class AllaweeAdapter implements IPaymentProvider {
 
   async getCardTransactions(cardId: string): Promise<CardTransactionDTO[]> {
     if (this.isMockCard(cardId)) return [];
+    this.assertIssuedAtProvider(cardId, "getCardTransactions");
     try {
       const raw = await allawee.getCardTransactions(cardId);
       return (raw ?? []).map((t: any) => ({
@@ -387,15 +474,22 @@ export class AllaweeAdapter implements IPaymentProvider {
   // ── Merchant Tokens ────────────────────────────────────────────────────────
 
   async listMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]> {
-    if (this.isMockCard(cardId)) {
-      return MOCK_MERCHANT_TOKENS.filter((t) => !revokedMockTokens.has(t.id)).map(toMerchantTokenDTO);
-    }
+    // In mock mode there are no linked accounts, and there is no honest way to
+    // invent any. An empty list is the truth for a card that cannot be charged.
+    if (this.isMockCard(cardId)) return [];
+    this.assertIssuedAtProvider(cardId, "listMerchantTokens");
     try {
       const raw = await allawee.listMerchantTokens(cardId);
       return raw.map(toMerchantTokenDTO);
     } catch (err) {
-      console.warn("[AllaweeAdapter] listMerchantTokens failed:", (err as Error).message);
-      return [];
+      /*
+       * Previously `return []` — which rendered the "No merchants connected"
+       * empty state. That reads as "nothing can charge this card", a security
+       * assurance, when the truth was "we could not reach the issuer and do not
+       * know". A customer checking what can bill their card deserves the
+       * difference. Propagate, and let the screen show its error state.
+       */
+      throw classifyProviderError(PROVIDER, err, "listMerchantTokens");
     }
   }
 
@@ -403,13 +497,33 @@ export class AllaweeAdapter implements IPaymentProvider {
     cardId: string,
     tokenId: string,
   ): Promise<{ success: boolean; merchantName: string }> {
-    const mockToken = MOCK_MERCHANT_TOKENS.find((t) => t.id === tokenId);
-    const merchantName = mockToken?.merchantName ?? tokenId;
+    /*
+     * No mock branch. It used to add the id to an in-memory Set and report
+     * success — so the customer was told "Netflix can no longer charge this card",
+     * a `card_token_revoked` audit row was written, and the subscription
+     * reappeared on the next deploy. A revocation that did not happen must never
+     * be reported as one.
+     */
+    this.assertIssuedAtProvider(cardId, "revokeMerchantToken");
 
-    if (this.isMockCard(cardId)) {
-      revokedMockTokens.add(tokenId);
-      return { success: true, merchantName };
+    /*
+     * Resolve the merchant's real name from the issuer before revoking, so the
+     * confirmation the customer reads and the audit row we write both name the
+     * merchant that was actually removed. This replaces a lookup against the
+     * hardcoded mock array, which meant a genuine revoke could be reported under
+     * a fabricated merchant name if the token ids happened to collide.
+     *
+     * Best-effort: a failure here must not block the revocation itself, which is
+     * the security-relevant action.
+     */
+    let merchantName = tokenId;
+    try {
+      const tokens = await allawee.listMerchantTokens(cardId);
+      merchantName = tokens.find((t) => t.id === tokenId)?.merchantName ?? tokenId;
+    } catch {
+      // Leave the id as the label; the revoke below still runs.
     }
+
     try {
       await allawee.revokeMerchantToken(cardId, tokenId);
       return { success: true, merchantName };

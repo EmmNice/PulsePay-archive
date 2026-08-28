@@ -6,6 +6,10 @@
  */
 
 import { logger } from "./lib/logger";
+import { aiConfig } from "./ai/config/AIConfig";
+import { emailConfig } from "./email/config";
+import { activeEmailProvider, activeEmailProviderProblem } from "./email/registry";
+import { storageConfig } from "./documentStorage/config/StorageConfig";
 
 interface EnvCheck {
   name: string;
@@ -92,16 +96,39 @@ function check(): void {
       prodOnly: true,
     },
     {
-      name: "RESEND_API_KEY",
-      valid: () => !!process.env.RESEND_API_KEY,
-      message: "RESEND_API_KEY not set — email notifications will be disabled.",
+      /*
+       * Provider-agnostic. Checking RESEND_API_KEY by name warned about a missing
+       * Resend credential even on a deployment that had deliberately moved to
+       * another provider, and stayed silent about the case that actually matters:
+       * EMAIL_PROVIDER naming a provider this build has no adapter for.
+       */
+      name: "EMAIL_PROVIDER",
+      valid: () => {
+        const provider = activeEmailProvider();
+        return !!provider && provider.enabled && emailConfig.providerSupported;
+      },
+      get message(): string {
+        return (
+          activeEmailProviderProblem() ??
+          `Email is not deliverable — EMAIL_PROVIDER="${emailConfig.providerName}" has no credentials configured.`
+        );
+      },
       severity: "warn",
       prodOnly: true,
-    },
+    } as EnvCheck,
     {
-      name: "GEMINI_API_KEY",
-      valid: () => !!process.env.GEMINI_API_KEY,
-      message: "GEMINI_API_KEY not set — AI support chat will be disabled.",
+      /*
+       * Provider-agnostic on purpose. This used to check GEMINI_API_KEY and warn
+       * that "AI support chat will be disabled", which stopped being true the
+       * moment a second provider existed: a deployment running on Bedrock would
+       * be warned about a missing key it does not use, and one with no provider
+       * at all would look fine as long as an unused Gemini key was present.
+       */
+      name: "AI provider (AI_PROVIDER + credentials)",
+      valid: () => aiConfig.bedrock.configured || aiConfig.gemini.configured,
+      message:
+        "No AI provider is configured — PulseAssist and Fin will fall back to non-model responses. " +
+        "Set AI_PROVIDER=bedrock with AWS_REGION and credentials, or AI_PROVIDER=gemini with GEMINI_API_KEY.",
       severity: "warn",
       prodOnly: true,
     },
@@ -109,6 +136,29 @@ function check(): void {
       name: "KYC_ENCRYPTION_KEY",
       valid: () => !!process.env.KYC_ENCRYPTION_KEY && process.env.KYC_ENCRYPTION_KEY.length >= 32,
       message: "KYC_ENCRYPTION_KEY not set or too short — PII encryption will use an insecure fallback key.",
+      severity: "warn",
+      prodOnly: true,
+    },
+    /*
+     * Document durability.
+     *
+     * `warn`, not `critical`, even though losing AML records is severe — a
+     * critical check calls process.exit(1) in production, and refusing to boot
+     * the whole platform (wallets, transfers, bills) because Tier 3 uploads are
+     * not durable would take down far more than it protects. It is also what
+     * `verify-bundle.mjs` runs into, which boots with NODE_ENV=production and no
+     * S3 variables at all.
+     *
+     * The loud version of this lives where it can be acted on: the readiness
+     * report marks it blocking, and computeSecurityConfig words it plainly.
+     */
+    {
+      name: "KYC_S3_BUCKET",
+      valid: () => storageConfig.provider === "s3" && storageConfig.s3.configured,
+      message:
+        "No durable document storage — KYC identity documents will be written to the container " +
+        "filesystem and DESTROYED on the next deploy or restart. Set KYC_S3_BUCKET with " +
+        "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.",
       severity: "warn",
       prodOnly: true,
     },

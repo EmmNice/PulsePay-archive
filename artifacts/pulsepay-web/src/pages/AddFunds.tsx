@@ -20,6 +20,7 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { toUserMessage } from "@/lib/errors";
 
 interface BankAccount {
   bankName: string;
@@ -33,6 +34,13 @@ interface VirtualAccount {
   accountName: string;
   accountNumber: string;
   bankName: string;
+  bankCode?: string | null;
+  /**
+   * Monnify-era column, no longer rendered — see the note in the component.
+   *
+   * Kept on the type because the server still returns it, so declaring it is honest
+   * about the response shape. Nothing reads it.
+   */
   allAccounts?: string;
   createdAt?: string;
 }
@@ -64,7 +72,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
           </div>
           <span className="font-semibold text-sm">{acct.bankName}</span>
         </div>
-        {isFirst && <Badge variant="secondary" className="text-[10px]">Primary</Badge>}
+        {isFirst && <Badge variant="secondary" className="text-micro">Primary</Badge>}
       </div>
       <p className="text-xs text-muted-foreground mb-0.5">Account Number</p>
       <div className="flex items-center gap-2">
@@ -77,7 +85,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
           data-testid={`btn-copy-account-${acct.bankCode}`}
           title="Copy account number"
         >
-          {copied ? <CheckCircle2 className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+          {copied ? <CheckCircle2 className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
         </button>
       </div>
       <p className="text-xs text-muted-foreground mt-1">Account Name: <span className="font-medium text-foreground">{acct.accountName}</span></p>
@@ -103,7 +111,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
       }
     },
     onError: (e: any) => {
-      toast({ title: "Payment failed", description: e.message || "Please try again", variant: "destructive" });
+      toast({ title: "Payment failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 
@@ -119,12 +127,14 @@ function PayWithCard({ walletId }: { walletId?: number }) {
   return (
     <div className="rounded-2xl border border-border/60 bg-card p-5 space-y-4">
       <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/20 flex items-center justify-center shrink-0">
-          <CreditCard className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+        <div className="w-10 h-10 rounded-xl bg-success-surface flex items-center justify-center shrink-0">
+          <CreditCard className="w-5 h-5 text-success" />
         </div>
         <div>
           <p className="font-semibold text-sm">Pay with Debit / Credit Card</p>
-          <p className="text-xs text-muted-foreground">Instant funding via Flutterwave — all Nigerian cards accepted</p>
+          {/* No processor named: which gateway clears the card is our arrangement,
+              not something the customer chose or can act on. */}
+          <p className="text-xs text-muted-foreground">Instant funding — all Nigerian cards accepted</p>
         </div>
       </div>
 
@@ -159,7 +169,7 @@ function PayWithCard({ walletId }: { walletId?: number }) {
         </div>
 
         <Button
-          className="w-full h-11 bg-emerald-600 hover:bg-emerald-700 text-white"
+          className="w-full h-11 bg-success hover:bg-success/90 text-success-foreground"
           onClick={handlePay}
           disabled={!amount || parseFloat(amount) < 100 || initMutation.isPending}
           data-testid="btn-pay-with-card"
@@ -171,8 +181,8 @@ function PayWithCard({ walletId }: { walletId?: number }) {
           )}
         </Button>
 
-        <p className="text-[11px] text-center text-muted-foreground">
-          Secured by Flutterwave · 256-bit SSL encryption
+        <p className="text-caption text-center text-muted-foreground">
+          Secured payment · 256-bit SSL encryption
         </p>
       </div>
     </div>
@@ -194,7 +204,7 @@ export default function AddFunds() {
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       toast({
-        title: "Payment successful! 🎉",
+        title: "Payment successful",
         description: amount
           ? `₦${Number(amount).toLocaleString("en-NG")} has been added to your wallet.`
           : "Your wallet has been funded.",
@@ -242,17 +252,34 @@ export default function AddFunds() {
       toast({ title: "Virtual account generated!", description: "You can now receive money directly to your PulsePay account." });
     },
     onError: (e: any) => {
-      toast({ title: "Generation failed", description: e.message || "Please try again", variant: "destructive" });
+      toast({ title: "Generation failed", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 
-  const bankAccounts: BankAccount[] = va?.allAccounts
-    ? (() => {
-        try { return JSON.parse(va.allAccounts); }
-        catch { return [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]; }
-      })()
-    : va
-    ? [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]
+  /*
+   * ONE account, from the canonical record. `allAccounts` is no longer parsed here.
+   *
+   * NOTE: this page is currently UNROUTED — `/add-funds` renders `FundWallet` — so this
+   * is defence in depth rather than a live fix. It is corrected anyway because the bug
+   * would come back the moment anyone routed it.
+   *
+   * It used to `JSON.parse(va.allAccounts)` with no validation and render each element as
+   * its own fundable account, badging the FIRST element "Primary". `all_accounts` is a
+   * Monnify-era column: it held the several *collection* banks that provider returned for
+   * one reference. 9PSB returns exactly one wallet. So on a legacy record this rendered
+   * the retired provider's Wema account as a real, copyable, fundable account number —
+   * and called it Primary.
+   *
+   * `bankCode: "primary"` was also client-invented: a fabricated routing identifier
+   * attached to a real account number. The server's own bank code is used instead.
+   */
+  const bankAccounts: BankAccount[] = va
+    ? [{
+        bankName: va.bankName,
+        bankCode: va.bankCode || "",
+        accountNumber: va.accountNumber,
+        accountName: va.accountName,
+      }]
     : [];
 
   return (
@@ -330,9 +357,9 @@ export default function AddFunds() {
               ))}
 
               {/* How it works */}
-              <div className="flex gap-2.5 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
-                <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-                <div className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
+              <div className="flex gap-2.5 p-3.5 rounded-xl bg-info-surface border border-info/30">
+                <Info className="w-4 h-4 text-info shrink-0 mt-0.5" />
+                <div className="text-xs text-info leading-relaxed">
                   Transfer any amount to the account number(s) above from any Nigerian bank. Your wallet will be credited automatically within minutes.
                 </div>
               </div>
@@ -410,8 +437,8 @@ function RecentTopups({ walletId }: { walletId?: number }) {
       <div className="space-y-3">
         {topups.map((tx: any) => (
           <div key={tx.id} className="flex items-center gap-3" data-testid={`row-topup-${tx.id}`}>
-            <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-900/20 flex items-center justify-center shrink-0">
-              <ArrowDownLeft className="w-5 h-5 text-green-600 dark:text-green-400" />
+            <div className="w-10 h-10 rounded-xl bg-money-in-surface flex items-center justify-center shrink-0">
+              <ArrowDownLeft className="w-5 h-5 text-money-in" />
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium truncate text-foreground">
@@ -421,7 +448,7 @@ function RecentTopups({ walletId }: { walletId?: number }) {
                 {tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : ""}
               </p>
             </div>
-            <p className="text-sm font-bold text-green-600 dark:text-green-400 shrink-0" data-testid={`text-topup-amount-${tx.id}`}>
+            <p className="text-sm font-bold text-money-in shrink-0" data-testid={`text-topup-amount-${tx.id}`}>
               +₦{Number(tx.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </p>
           </div>

@@ -1,20 +1,23 @@
 import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
+import { Avatar } from '@/components/Avatar';
+import { initials } from '@/lib/profileLogic';
+import { TIER_DISPLAY } from '@/lib/kyc';
 import type { Vault } from '@/lib/types';
+import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const { topPad, tabBarClearance } = useScreenLayout();
 
   const vaultQ = useQuery({
     queryKey: ['vaults'],
@@ -24,18 +27,25 @@ export default function MoreScreen() {
 
   const vaults = (vaultQ.data ?? []).slice(0, 2);
 
-  interface SettingRow {
-    icon: keyof typeof Feather.glyphMap;
-    label: string;
-    route?: string;
-    action?: () => void;
-    color?: string;
-  }
-
-  const settings: SettingRow[] = [
-    { icon: 'gift', label: 'Referrals', route: '/referrals', color: colors.primary },
-    { icon: 'settings', label: 'Settings', route: '/settings', color: colors.foreground },
-  ];
+  /*
+   * The rows come from `lib/homeActions.ts`, which also owns the Home grid.
+   *
+   * Both lists live in one module because they are now defined against each other: this
+   * tab is "what Home does not already offer". Airtime, Data, Electricity, Cable TV and
+   * Subscriptions were all here as well — five of nine rows repeating the Home tiles one
+   * tap away — which made Services read as a second dashboard rather than somewhere to
+   * find something else.
+   *
+   * The comment that used to sit here defended that duplication as matching web. Web can
+   * afford it: its Services hub is a page you navigate to, not a tab you land on beside
+   * the dashboard. Here the two screens are siblings in the same bar.
+   *
+   * `action` and `color` are gone from the row type: every remaining row is a plain
+   * navigation to a route, and Sign out — the only `action` there ever was — is rendered
+   * separately below. Colour was `colors.primary` on all nine, which is what the icon
+   * would have been anyway.
+   */
+  const settings = SERVICE_ROWS;
 
   const handleLogout = async () => {
     await logout();
@@ -48,13 +58,20 @@ export default function MoreScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
       showsVerticalScrollIndicator={false}
     >
-      {/* Profile chip */}
-      <View style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-        <View style={[styles.avatar, { backgroundColor: `${colors.primary}20` }]}>
-          <Text style={[styles.avatarText, { color: colors.primary }]}>
-            {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
-          </Text>
-        </View>
+      {/*
+        Profile chip — opens the account hub (My account), the same
+        destination as tapping the avatar on the Home header. Personal
+        details, verification, security and app preferences all live there
+        now; this chip is an entry point to it, not a duplicate of it.
+      */}
+      <TouchableOpacity
+        style={[styles.profileCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}
+        onPress={() => router.push('/account')}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="My account"
+      >
+        <Avatar url={user?.profileImageUrl} size={52} fallback={initials(user ?? {})} radius={26} />
         <View style={styles.profileInfo}>
           <Text style={[styles.profileName, { color: colors.foreground }]}>
             {user?.firstName} {user?.lastName}
@@ -64,11 +81,13 @@ export default function MoreScreen() {
           </Text>
           <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
             <Text style={[styles.tierText, { color: colors.primary }]}>
-              KYC Tier {user?.kycTier ?? 0}
+              {TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
+                `Tier ${user?.kycTier ?? 0}`}
             </Text>
           </View>
         </View>
-      </View>
+        <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+      </TouchableOpacity>
 
       {/* Pulse Vault */}
       <View style={styles.section}>
@@ -106,9 +125,9 @@ export default function MoreScreen() {
         )}
       </View>
 
-      {/* Settings rows */}
+      {/* Services rows */}
       <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Account</Text>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Services</Text>
         <View style={[styles.settingsCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
           {settings.map((s, i) => (
             <TouchableOpacity
@@ -117,10 +136,12 @@ export default function MoreScreen() {
                 styles.settingRow,
                 i < settings.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
               ]}
-              onPress={s.route ? () => router.push(s.route as any) : s.action}
+              onPress={() => router.push(s.route as any)}
             >
-              <View style={[styles.settingIcon, { backgroundColor: `${s.color}15`, borderRadius: 10 }]}>
-                <Feather name={s.icon} size={18} color={s.color} />
+              {/* Brand tint for every row. It already was on all of them; carrying a
+                  per-row `color` that never varied only invited one to diverge. */}
+              <View style={[styles.settingIcon, { backgroundColor: `${colors.primary}15`, borderRadius: 10 }]}>
+                <Feather name={s.icon as keyof typeof Feather.glyphMap} size={18} color={colors.primary} />
               </View>
               <Text style={[styles.settingLabel, { color: colors.foreground }]}>{s.label}</Text>
               <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
@@ -138,7 +159,7 @@ export default function MoreScreen() {
         <Text style={[styles.logoutText, { color: colors.destructive }]}>Sign out</Text>
       </TouchableOpacity>
 
-      <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 80 }} />
+      <View style={{ height: tabBarClearance }} />
     </ScrollView>
   );
 }

@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Complete Send Money flow redesign: Transform the existing Transfer.tsx (1150 lines) from a basic form into a premium step-by-step banking transfer experience with proper review, PIN authorization, processing animation, and result screen. Also redesign bill payment flows (Airtime, Data, Electricity, CableTV) with step-by-step experience, proper receipts, and electricity token display.",
+  "status": "completed",
+  "steps": [
+    "1. Redesign Transfer.tsx with a clear step-based UI flow: STEP 1 (Transfer Type - internal vs bank), STEP 2 (Recipient selection with beneficiary list and bank account resolution), STEP 3 (Amount entry with balance display and fee preview), STEP 4 (Review screen showing all details before confirmation), STEP 5 (PIN authorization using PinVerifyModal), STEP 6 (Processing animation), STEP 7 (Result with unified receipt). Use a state machine pattern (step variable) to drive the flow. The existing transfer mutations and API calls should be preserved - only the UI flow changes.",
+    "2. Create a new unified receipt component at artifacts/pulsepay-web/src/components/UnifiedReceipt.tsx that handles ALL transaction types (transfer, airtime, data, electricity, cable). It should: (a) Accept a generic ReceiptData interface, (b) Show premium receipt card with status indicator (success/pending/failed), (c) Show transaction-specific details (electricity token for prepaid, data plan for data, etc.), (d) Have share/download/copy reference actions, (e) Have a 'Done' button and optional 'Send Again' button. Follow the existing receipt design pattern from TransactionReceipt.tsx and PaymentReceipt.tsx but consolidate into one component.",
+    "3. Redesign Electricity.tsx: Add step-based flow (Select DISCO > Enter meter > Enter amount > Review > PIN > Processing > Result). For prepaid electricity, the result screen MUST prominently display the electricity token/code in a large, copyable format with a dedicated section. Use the UnifiedReceipt component for the result. Keep all existing API calls and mutations.",
+    "4. Redesign Airtime.tsx and DataTopup.tsx: Add step-based flow (Select network > Enter phone > Enter amount/plan > Review > Confirm > Result). Use UnifiedReceipt for results. Keep existing API logic.",
+    "5. Redesign CableTV.tsx: Add step-based flow (Select provider > Enter smartcard > Select plan > Review > Confirm > Result). Use UnifiedReceipt for results. Keep existing API logic.",
+    "6. Handle failure/pending/refund states in all payment flows: Show appropriate result screen for failed transactions (with retry option), pending transactions (with 'check status later' messaging), and refunded transactions. The UnifiedReceipt component should render differently based on status."
+  ],
+  "acceptance_criteria": [
+    "Transfer page shows a clear step-by-step flow with back navigation between steps",
+    "Transfer review step shows all details (recipient, amount, fee, total) before PIN",
+    "UnifiedReceipt component exists and handles all transaction types",
+    "Electricity result prominently displays the token/code with copy functionality",
+    "All bill payment pages (Airtime, Data, Electricity, CableTV) have step-based flows",
+    "Failed/pending states are handled with appropriate UI in all flows",
+    "All existing API calls and mutations are preserved (no backend changes needed)",
+    "pnpm run typecheck passes with 0 errors"
+  ],
+  "verification": [
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "Run: export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All verification passed: typecheck 0 errors, web build OK, design lint at 817/817 baseline. Replaced arbitrary font sizes (text-[10px], text-[11px]) with design system token text-micro. Transfer.tsx reduced from 1151 lines to a cleaner step-based flow. Bill payment pages all converted from single-form to multi-step wizard pattern. UnifiedReceipt handles success/pending/failed states and prominently displays electricity tokens with copy button. Removed PaymentReceipt import from Transfer.tsx since UnifiedReceipt now handles all receipt rendering."
+}

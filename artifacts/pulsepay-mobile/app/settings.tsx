@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,21 +15,233 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
+import { useThemePreference, type ThemePreference } from '@/context/ThemeContext';
+import { Avatar } from '@/components/Avatar';
+import { initials } from '@/lib/profileLogic';
+import {
+  DEFAULT_LOCK_MODE,
+  LOCK_MODES,
+  LOCK_MODE_LABELS,
+  checkBiometricAvailability,
+  readLockMode,
+  writeLockMode,
+  type LockMode,
+} from '@/lib/appLock';
+import { api } from '@/lib/api';
+import { enablePush, getPushState } from '@/lib/notifications';
+import { describePushState, type PushState } from '@/lib/notificationsLogic';
+
+const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
+  { value: 'light', label: 'Light', icon: 'sun' },
+  { value: 'dark', label: 'Dark', icon: 'moon' },
+  { value: 'system', label: 'System', icon: 'smartphone' },
+];
 
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, logout, biometricEnabled, enableBiometric, disableBiometric } = useAuth();
+  const {
+    user,
+    logout,
+    biometricEnabled,
+    enableBiometric,
+    disableBiometric,
+    enableBiometricLogin,
+    disableBiometricLogin,
+  } = useAuth();
+  const { accountNumber } = useAccountNumber();
+  const { preference, setPreference } = useThemePreference();
   const [biometricToggling, setBiometricToggling] = useState(false);
+  const [push, setPush] = useState<PushState | null>(null);
+  const [pushToggling, setPushToggling] = useState(false);
+  /*
+   * Seeded from the shared default rather than a hardcoded 'immediately', which was
+   * a second place the default lived: change it in lockPolicy.ts and this screen
+   * would still tick "Immediately" for the moment before `readLockMode` resolves,
+   * showing the customer a setting the gate was not using.
+   */
+  const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
+  /*
+   * Quick sign-in enrolment, read from the SERVER.
+   *
+   * Deliberately not inferred from local storage: the server revokes the token on
+   * any credential change (see transferHold.ts), so a local flag would keep
+   * claiming quick sign-in was on after a password reset had silently withdrawn it.
+   * The switch has to reflect what will actually happen.
+   */
+  const [quickEnrolled, setQuickEnrolled] = useState<boolean | null>(null);
+  const [quickToggling, setQuickToggling] = useState(false);
+  const [quickHardware, setQuickHardware] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    void readLockMode().then((mode) => {
+      if (!cancelled) setLockMode(mode);
+    });
+    void api
+      .get<{ enrolled: boolean }>('/api/auth/biometric/status')
+      .then((status) => {
+        if (!cancelled) setQuickEnrolled(status.enrolled);
+      })
+      .catch(() => {
+        if (!cancelled) setQuickEnrolled(false);
+      });
+    // Whether the hardware could support it at all, so the row is hidden rather
+    // than shown as a switch that can only ever fail.
+    void checkBiometricAvailability().then((availability) => {
+      if (!cancelled) setQuickHardware(availability.available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLockModeChange = async (mode: LockMode) => {
+    setLockMode(mode);
+    await writeLockMode(mode);
+  };
+
+  // Read the live OS permission rather than a stored preference. A preference goes
+  // stale the moment notifications are turned off in system settings, and the stale
+  // value is the one that reads "On".
+  useEffect(() => {
+    let cancelled = false;
+    void getPushState().then((state) => {
+      if (!cancelled) setPush(state);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * The switch reflects the OS, and the OS is the only thing that can revoke it.
+   *
+   * There is no API to withdraw notification permission from inside the app, so a
+   * toggle that simply flipped itself off would be describing a state that had not
+   * changed — the same overstatement the biometric comment above is about, pointed
+   * the other way. Turning it off therefore offers system settings, which is where
+   * it can actually be done, and the row keeps showing what the OS reports.
+   */
+  const handlePushToggle = async (value: boolean) => {
+    setPushToggling(true);
+    try {
+      if (!value) {
+        Alert.alert(
+          'Turn off notifications',
+          'Notifications are controlled by your device settings. Open settings to turn them off for PulsePay.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ],
+        );
+        return;
+      }
+
+      const next = await enablePush();
+      setPush(next);
+
+      if (next.enabled) return;
+
+      if (next.reason === 'blocked') {
+        Alert.alert(
+          'Notifications are blocked',
+          'PulsePay cannot ask again. Allow notifications for PulsePay in your device settings to be told about transactions.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ],
+        );
+      } else if (next.reason === 'no_token') {
+        // Permission granted and still unreachable. Says so rather than showing On.
+        Alert.alert(
+          'Could not register this device',
+          'You allowed notifications, but this device could not be registered for delivery. This is expected on a simulator.',
+        );
+      }
+    } finally {
+      setPushToggling(false);
+    }
+  };
+
+  /**
+   * Turning biometrics on can legitimately fail — no sensor, or nothing enrolled.
+   * `enableBiometric` reports that instead of storing the preference, and the toggle
+   * has to say so. Showing "On" for something the device cannot do is how the web
+   * app's inert biometric toggle came to overstate the customer's protection.
+   */
   const handleBiometricToggle = async (value: boolean) => {
-    if (Platform.OS === 'web') return;
     setBiometricToggling(true);
     try {
-      if (value) await enableBiometric();
-      else await disableBiometric();
+      if (!value) {
+        await disableBiometric();
+        return;
+      }
+      const availability = await enableBiometric();
+      if (!availability.available) {
+        Alert.alert(
+          'Biometrics unavailable',
+          availability.reason === 'not_enrolled'
+            ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
+            : availability.reason === 'no_hardware'
+              ? 'This device does not have a biometric sensor. Your password will be used to unlock PulsePay.'
+              : 'We could not enable biometrics on this device. Your password will be used to unlock PulsePay.',
+        );
+      }
     } finally {
       setBiometricToggling(false);
+    }
+  };
+
+  /**
+   * Quick sign-in — signing IN with biometrics, not merely unlocking.
+   *
+   * A deliberately separate control from "Biometric unlock" above, because they are
+   * different powers and a customer is entitled to want one without the other:
+   *
+   *   Biometric unlock  — lifts the privacy overlay on a session that already
+   *                       exists. Cannot create one. Entirely on-device.
+   *   Quick sign-in     — exchanges a server-issued, device-bound credential for a
+   *                       new session, standing in for the password.
+   *
+   * Collapsing them into one switch would mean enabling a screen lock silently
+   * provisioned a password-equivalent on the handset.
+   */
+  const handleQuickSignInToggle = async (value: boolean) => {
+    setQuickToggling(true);
+    try {
+      if (!value) {
+        await disableBiometricLogin();
+        setQuickEnrolled(false);
+        return;
+      }
+      const result = await enableBiometricLogin();
+      if (result.enrolled) {
+        setQuickEnrolled(true);
+        return;
+      }
+      setQuickEnrolled(false);
+      Alert.alert(
+        'Quick sign-in unavailable',
+        result.reason === 'not_enrolled'
+          ? 'Set up Face ID or a fingerprint in your device settings first, then turn this on.'
+          : result.reason === 'no_hardware'
+            ? 'This device does not have a biometric sensor.'
+            : result.reason === 'keystore_refused'
+              /*
+               * The Keychain/Keystore would not hold the token behind an OS
+               * authentication gate. Stated plainly rather than silently storing it
+               * unprotected: an unprotected token is a password-equivalent readable
+               * by anything on the device.
+               */
+              ? 'Your device would not store the sign-in key securely. Add a screen lock (PIN, pattern or password) in your device settings, then try again.'
+              : result.reason === 'step_up_required'
+                ? 'For your security, sign in again before turning this on.'
+                : (result.message ?? 'We could not set up quick sign-in. Please try again.'),
+      );
+    } finally {
+      setQuickToggling(false);
     }
   };
 
@@ -61,20 +274,81 @@ export default function SettingsScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/*
+          Appearance — Light / Dark / System.
+          Mirrors web's identical 3-way segmented control on its own "App
+          preferences" page (Settings.tsx). This did not exist on mobile at
+          all before — there was no way to force Light or Dark independent of
+          the phone's own setting, and "System" wasn't a real choice because
+          it was the only possible behaviour.
+        */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>APPEARANCE</Text>
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <View style={styles.appearanceRow}>
+              <View
+                style={styles.segmented}
+                accessibilityRole="radiogroup"
+                accessibilityLabel="Appearance"
+              >
+                {APPEARANCE_OPTIONS.map((opt) => {
+                  const active = preference === opt.value;
+                  return (
+                    <TouchableOpacity
+                      key={opt.value}
+                      onPress={() => setPreference(opt.value)}
+                      style={[
+                        styles.segment,
+                        {
+                          backgroundColor: active ? colors.background : 'transparent',
+                          borderRadius: colors.radius - 4,
+                        },
+                      ]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      accessibilityLabel={opt.label}
+                    >
+                      <Feather
+                        name={opt.icon}
+                        size={14}
+                        color={active ? colors.foreground : colors.mutedForeground}
+                      />
+                      <Text
+                        style={[
+                          styles.segmentLabel,
+                          { color: active ? colors.foreground : colors.mutedForeground },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          </View>
+        </View>
+
         {/* Profile */}
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>PROFILE</Text>
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <View style={styles.profileRow}>
-              <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
-                <Text style={[styles.avatarText, { color: colors.primary }]}>
-                  {(user?.firstName?.[0] ?? '') + (user?.lastName?.[0] ?? '')}
-                </Text>
-              </View>
-              <View>
+              {/*
+                The real profile picture. This previously rendered initials and
+                nothing else — there was no image branch at all — so a customer
+                who had set a photo still saw their initials here forever.
+              */}
+              <Avatar url={user?.profileImageUrl} size={52} fallback={initials(user ?? {})} radius={26} />
+              <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: colors.foreground }]}>{user?.firstName} {user?.lastName}</Text>
                 <Text style={[styles.email, { color: colors.mutedForeground }]}>{user?.email}</Text>
-                <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {user?.accountNumber}</Text>
+                {/* Hidden entirely until there is a number, rather than printing
+                    "Acc: " followed by nothing — which is what the old read of
+                    `user.accountNumber` produced for every customer. */}
+                {accountNumber ? (
+                  <Text style={[styles.acct, { color: colors.mutedForeground }]}>Acc: {accountNumber}</Text>
+                ) : null}
               </View>
             </View>
           </View>
@@ -100,6 +374,102 @@ export default function SettingsScreen() {
                 />
               </View>
             )}
+
+            {/*
+              QUICK SIGN-IN — signing in with biometrics rather than a password.
+
+              A separate switch from "Biometric unlock" above on purpose. That one
+              lifts the privacy overlay on a session that already exists and cannot
+              create one; this one provisions a device-bound credential that stands
+              in for the password. Collapsing them would mean enabling a screen lock
+              silently put a password-equivalent on the handset.
+
+              Hidden entirely when the hardware cannot support it, rather than shown
+              as a switch that can only fail.
+            */}
+            {Platform.OS !== 'web' && quickHardware && (
+              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="user-check" size={18} color={colors.primary} />
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Quick sign-in</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    Sign in with your face or fingerprint instead of your password
+                  </Text>
+                </View>
+                <Switch
+                  value={quickEnrolled === true}
+                  onValueChange={handleQuickSignInToggle}
+                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+                  thumbColor={quickEnrolled ? colors.primary : colors.mutedForeground}
+                  // Disabled until the server has told us the real state, so the
+                  // switch cannot be flipped from a guessed position.
+                  disabled={quickToggling || quickEnrolled === null}
+                />
+              </View>
+            )}
+            {/*
+              How long the app may sit unused before it locks.
+              `lockPolicy.ts` has supported this from the start and there was no
+              way to set it, so every customer was pinned to the default. Without
+              a control, "Biometric unlock" means "prompt every single time you
+              switch apps", which is what trains people to turn it off.
+
+              The chosen duration now governs BOTH leaving the app and sitting
+              idle with it open — see `idleLockDelayFor`. Previously it only
+              applied to backgrounding, so choosing "After 1 minute" had no
+              observable effect on an app left open on a desk.
+            */}
+            {Platform.OS !== 'web' && (
+              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
+                <View style={styles.lockHeadRow}>
+                  <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                    <Feather name="clock" size={18} color={colors.primary} />
+                  </View>
+                  <View style={styles.rowText}>
+                    <Text style={[styles.rowLabel, { color: colors.foreground }]}>Lock after</Text>
+                    <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                      {lockMode === 'never'
+                        ? 'PulsePay stays unlocked'
+                        : lockMode === 'immediately'
+                          ? 'Locks as soon as you leave PulsePay'
+                          : `${LOCK_MODE_LABELS[lockMode]} away or inactive`}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.lockChips}>
+                  {LOCK_MODES.map((mode) => {
+                    const active = lockMode === mode;
+                    return (
+                      <TouchableOpacity
+                        key={mode}
+                        onPress={() => void handleLockModeChange(mode)}
+                        style={[
+                          styles.lockChip,
+                          {
+                            backgroundColor: active ? `${colors.primary}1E` : colors.background,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={LOCK_MODE_LABELS[mode]}
+                      >
+                        <Text
+                          style={[
+                            styles.lockChipText,
+                            { color: active ? colors.primary : colors.mutedForeground },
+                          ]}
+                        >
+                          {LOCK_MODE_LABELS[mode]}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
             <TouchableOpacity style={styles.row} onPress={handleSetPin}>
               <View style={[styles.rowIcon, { backgroundColor: `${colors.warning}18` }]}>
                 <Feather name="hash" size={18} color={colors.warning} />
@@ -111,6 +481,36 @@ export default function SettingsScreen() {
             </TouchableOpacity>
           </View>
         </View>
+
+        {/* Notifications */}
+        {Platform.OS !== 'web' && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>NOTIFICATIONS</Text>
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <View style={styles.row}>
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.success}18` }]}>
+                  <Feather name="bell" size={18} color={colors.success} />
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                    Transaction alerts
+                  </Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    {push ? describePushState(push) : 'Checking…'}
+                  </Text>
+                </View>
+                <Switch
+                  value={push?.enabled ?? false}
+                  onValueChange={handlePushToggle}
+                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
+                  thumbColor={push?.enabled ? colors.primary : colors.mutedForeground}
+                  // Nothing to toggle where push cannot work at all.
+                  disabled={pushToggling || !push || (!push.enabled && push.reason === 'unsupported')}
+                />
+              </View>
+            </View>
+          </View>
+        )}
 
         {/* Account info */}
         <View style={styles.section}>
@@ -160,6 +560,14 @@ const styles = StyleSheet.create({
   section: { gap: 8 },
   sectionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, letterSpacing: 0.8 },
   card: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  appearanceRow: { padding: 14 },
+  segmented: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
+  segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
+  segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  lockHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  lockChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  lockChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20, borderWidth: 1 },
+  lockChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
@@ -169,6 +577,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
   rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowLabel: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  rowText: { flex: 1 },
+  rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
   logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
 });

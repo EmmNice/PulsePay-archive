@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { toUserMessage } from "@/lib/errors";
 
 interface VirtualAccount {
   id: number;
@@ -55,10 +56,10 @@ export default function FundWallet() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/virtual-account"] });
-      toast({ title: "Account created!", description: "Your dedicated Wema Bank account is ready." });
+      toast({ title: "Account created!", description: "Your dedicated bank account is ready." });
     },
     onError: (e: any) => {
-      toast({ title: "Failed to create account", description: e.message, variant: "destructive" });
+      toast({ title: "Failed to create account", description: toUserMessage(e, "bill"), variant: "destructive" });
     },
   });
 
@@ -136,19 +137,60 @@ export default function FundWallet() {
     });
   }
 
-  const allAccounts: ParsedAccount[] = (() => {
-    if (!virtualAccount?.allAccounts) return [];
-    try { return JSON.parse(virtualAccount.allAccounts); } catch { return []; }
-  })();
+  /*
+   * ONE account, from the canonical record. `allAccounts` is no longer rendered.
+   *
+   * This used to `JSON.parse(virtualAccount.allAccounts)` with no validation and render
+   * each element as its own fundable account card, falling back to the top-level record
+   * only when the array was empty or unparseable.
+   *
+   * `all_accounts` is a Monnify-era column. It existed because that provider returned
+   * several *collection* banks for one reference — shared accounts, with the payer
+   * identified by a transaction reference. 9PSB returns exactly one wallet, so
+   * provisioning writes a single-element array and the column's meaning changed
+   * underneath the readers without a data migration.
+   *
+   * So on a legacy record this loop rendered the retired provider's Wema account as a
+   * real, copyable, fundable account number — the exact defect reported. It was the last
+   * client-side surface where a legacy row could still reach a customer, and it bypassed
+   * the top-level `bankName` the server normalises.
+   *
+   * The server is now provider-scoped (`GET /api/virtual-account` returns only an active
+   * 9PSB record), so the canonical fields are authoritative and are the only thing
+   * displayed. Bank name, account name and number therefore always come from the SAME
+   * record and cannot describe different accounts.
+   */
+  const accounts: ParsedAccount[] = virtualAccount
+    ? [{
+        bankName: virtualAccount.bankName,
+        bankCode: virtualAccount.bankCode || "",
+        accountNumber: virtualAccount.accountNumber,
+        accountName: virtualAccount.accountName,
+      }]
+    : [];
 
-  const accounts: ParsedAccount[] = allAccounts.length > 0
-    ? allAccounts
-    : virtualAccount
-      ? [{ bankName: virtualAccount.bankName, bankCode: virtualAccount.bankCode || "", accountNumber: virtualAccount.accountNumber, accountName: virtualAccount.accountName }]
-      : [];
-
-  const wemaAccounts = accounts.filter(a => a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
-  const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+  /*
+   * REMOVED: a filter that preferred a Wema Bank account over every other one.
+   *
+   * It read:
+   *
+   *     const wemaAccounts = accounts.filter(a =>
+   *       a.bankName?.toLowerCase().includes("wema") || a.bankCode === "035");
+   *     const displayAccounts = wemaAccounts.length > 0 ? wemaAccounts : accounts;
+   *
+   * That is left over from a previous provisioning provider whose accounts were
+   * issued through Wema. It hid every other account whenever a Wema one existed,
+   * and it is the same defect already recorded in docs/design/02-design-system.md:
+   * "Dashboard.tsx and FundWallet.tsx displayed 'Wema Bank' for the customer's own
+   * account in four places. 9PSB is the sole issuing bank ... A customer funding
+   * from another app would have been sent to the wrong institution." The hardcoded
+   * labels were removed then; this filter survived and could still put the wrong
+   * institution in front of a customer about to send real money to it.
+   *
+   * The bank name is now whatever the server says it is, for every account on the
+   * record, and the server is the only thing that decides it.
+   */
+  const displayAccounts = accounts;
   const hasAccount = !!virtualAccount && !(error as any);
 
   return (
@@ -170,7 +212,7 @@ export default function FundWallet() {
             <div>
               <p className="font-bold text-base text-foreground">Get Your Bank Account</p>
               <p className="text-sm text-muted-foreground mt-1">
-                Generate a dedicated Wema Bank account number. Transfer any amount from any bank to fund your wallet instantly.
+                Generate a dedicated account number for your wallet. Transfer any amount from any bank to fund your wallet instantly.
               </p>
             </div>
             <Button
@@ -193,13 +235,15 @@ export default function FundWallet() {
                 <Building2 className="w-5 h-5 text-primary" />
               </div>
               <div className="flex-1">
-                <p className="font-bold text-sm text-foreground">{acct.bankName || "Wema Bank"}</p>
+                {/* Real bank name when we have one — it is where the money lands.
+                    The fallback names no vendor. */}
+                <p className="font-bold text-sm text-foreground">{acct.bankName || "PulsePay"}</p>
                 <p className="text-xs text-muted-foreground">Bank Transfer · Instant · No fees</p>
               </div>
             </div>
             <div className="px-5 py-4 space-y-3">
               <div>
-                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
+                <p className="text-micro font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Number</p>
                 <div className="flex items-center justify-between">
                   <p className="text-2xl font-bold tracking-[0.15em] font-mono text-foreground" data-testid={`text-account-number-${idx}`}>
                     {acct.accountNumber}
@@ -214,7 +258,7 @@ export default function FundWallet() {
                 </div>
               </div>
               <div>
-                <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
+                <p className="text-micro font-semibold text-muted-foreground uppercase tracking-widest mb-1">Account Name</p>
                 <p className="font-semibold text-sm text-foreground">{acct.accountName}</p>
               </div>
             </div>
@@ -240,13 +284,21 @@ export default function FundWallet() {
 
       {/* ── Card Funding Modal ──────────────────────────────────────────────── */}
       <Dialog open={showCardModal} onOpenChange={(o) => { if (!o) closeCardModal(); }}>
-        <DialogContent className="rounded-3xl max-w-sm mx-auto" data-testid="card-funding-modal">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base font-bold">
-              <CreditCard className="w-4 h-4 text-primary" />
-              Fund via Card
-            </DialogTitle>
-          </DialogHeader>
+        <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="card-funding-modal">
+          {/* Premium colored header */}
+          <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
+            <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <CreditCard className="w-9 h-9" />
+            </div>
+            <DialogHeader>
+              <DialogTitle className="text-primary-foreground text-xl font-bold text-center">
+                Fund via Card
+              </DialogTitle>
+            </DialogHeader>
+            <p className="text-primary-foreground/80 text-sm mt-1">Add money using your debit card</p>
+          </div>
+
+          <div className="px-6 py-6 -mt-4 bg-card rounded-t-3xl">
 
           {/* Step: Enter Amount */}
           {(cardStep === "enter" || initMutation.isPending) && (
@@ -276,7 +328,7 @@ export default function FundWallet() {
                     key={q}
                     type="button"
                     onClick={() => { setCardAmount(String(q)); setCardError(""); }}
-                    className={`py-2 rounded-xl text-sm font-semibold border transition-all ${cardAmount === String(q) ? "bg-primary text-primary-foreground border-primary" : "bg-muted/40 border-border/50 hover:border-primary/40 text-foreground"}`}
+                    className={`py-2 rounded-xl text-sm font-semibold border transition-all ${cardAmount === String(q) ? "bg-primary-fill text-primary-foreground border-primary" : "bg-muted/40 border-border/50 hover:border-primary/40 text-foreground"}`}
                     data-testid={`quick-amount-${q}`}
                   >
                     ₦{q.toLocaleString()}
@@ -284,7 +336,7 @@ export default function FundWallet() {
                 ))}
               </div>
 
-              <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+              <div className="rounded-xl bg-warning-surface border border-warning/30 px-4 py-3 text-xs text-warning space-y-1">
                 <p className="font-semibold">How it works</p>
                 <p>Enter an amount, then securely pay with your debit or ATM card. Your wallet is credited instantly after payment.</p>
               </div>
@@ -316,20 +368,20 @@ export default function FundWallet() {
                       ₦{pendingRef.amount.toLocaleString()} will be credited to your wallet
                     </p>
                   </div>
-                  <div className="rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700/40 px-4 py-3 text-xs text-blue-700 dark:text-blue-300">
+                  <div className="rounded-xl bg-info-surface border border-info/30 px-4 py-3 text-xs text-info">
                     <p className="font-semibold">Test Mode Active</p>
-                    <p>Flutterwave API keys not yet configured. This is a simulated payment — no real card is charged.</p>
+                    <p>Card payments are not yet configured. This is a simulated payment — no real card is charged.</p>
                   </div>
                 </div>
               ) : (
                 <div className="rounded-2xl border border-border/60 bg-muted/30 p-5 space-y-3 text-center">
-                  <div className="w-12 h-12 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto">
-                    <CheckCircle2 className="w-6 h-6 text-green-600" />
+                  <div className="w-12 h-12 rounded-full bg-success-surface flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-6 h-6 text-success" />
                   </div>
                   <div>
                     <p className="font-bold text-base">Payment Page Opened</p>
                     <p className="text-sm text-muted-foreground mt-1">
-                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the Flutterwave window, then click below.
+                      Complete your ₦{pendingRef.amount.toLocaleString()} payment in the payment window, then click below.
                     </p>
                   </div>
                 </div>
@@ -375,19 +427,19 @@ export default function FundWallet() {
           {/* Step: Success */}
           {cardStep === "success" && cardResult && (
             <div className="space-y-5 pt-1">
-              <div className="rounded-2xl border border-green-200 dark:border-green-700/40 bg-green-50 dark:bg-green-900/20 p-6 text-center space-y-3">
-                <div className="w-14 h-14 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-7 h-7 text-green-600 dark:text-green-400" />
+              <div className="rounded-2xl border border-success/30 bg-success-surface p-6 text-center space-y-3">
+                <div className="w-14 h-14 rounded-full bg-success-surface flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7 text-success" />
                 </div>
                 <div>
-                  <p className="font-bold text-lg text-green-800 dark:text-green-200">
+                  <p className="font-bold text-lg text-success">
                     ₦{Number(cardResult.amount).toLocaleString()} Credited!
                   </p>
-                  <p className="text-sm text-green-700 dark:text-green-300 mt-1">
+                  <p className="text-sm text-success mt-1">
                     Your wallet has been funded successfully.
                   </p>
                 </div>
-                <div className="text-xs text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/40 rounded-xl px-4 py-2">
+                <div className="text-xs text-success bg-success-surface rounded-xl px-4 py-2">
                   New Balance: <span className="font-bold">₦{Number(cardResult.newBalance).toLocaleString()}</span>
                 </div>
               </div>
@@ -397,6 +449,7 @@ export default function FundWallet() {
             </div>
           )}
 
+          </div>
         </DialogContent>
       </Dialog>
     </Layout>

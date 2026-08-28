@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Comprehensive dark mode fix and brand font switch to Inter. Fix dark mode contrast across the entire app: balance card text visibility, virtual card washed-out appearance in dark mode, and general contrast issues. Also switch all font references from Outfit/Plus Jakarta Sans to Inter per brand guidelines.",
+  "status": "completed",
+  "steps": [
+    "In artifacts/pulsepay-web/src/index.css: Change --font-display from 'Outfit' to 'Inter'. Change --font-body and --font-sans from 'Plus Jakarta Sans' to 'Inter'.",
+    "In artifacts/pulsepay-web/src/index.css .dark block: Increase foreground brightness to ensure text is clearly visible. Key changes: --foreground should be brighter (e.g. 220 20% 98%), --card-foreground brighter, --muted-foreground brighter (at least 220 14% 72%), and ensure primary-foreground in dark mode is bright white or near-white so the balance card text is clearly readable.",
+    "In artifacts/pulsepay-web/src/pages/Dashboard.tsx: Review the balance card dark mode classes. The card currently uses 'dark:text-foreground' which should work with brighter foreground. Ensure the 'dark:bg-primary-surface' provides sufficient contrast with the text. If primary-surface is too dark/similar to text, adjust the CSS var or use a different dark mode bg class that ensures the white/bright text stands out.",
+    "In artifacts/pulsepay-web/src/pages/VirtualCards.tsx: The CardVisual component uses inline styles with hardcoded dark gradients. In dark mode the card background may look washed out because the surrounding page is also dark. Ensure the card's boxShadow and border remain visible in dark mode by checking that the card container does not inherit any opacity or filter that would wash it out. The card itself uses absolute dark colors (0a1628, 132040 etc) which are fine - the issue is likely that in dark mode the entire card section background blends with the card. Add a subtle border or ensure the card's outer container has a slightly different bg than the page background.",
+    "In artifacts/pulsepay-web/index.html: The Google Fonts link already includes Inter. Keep it as-is (Inter is already loaded). No change needed here unless we want to trim unused fonts.",
+    "Review other pages (Login.tsx, Signup.tsx, Home.tsx, Transactions.tsx, Transfer.tsx) for any hardcoded colors that would be invisible in dark mode. Common issues: text-gray-800 without a dark: variant, bg-white without dark:bg-card, border-gray-200 without dark:border-border. Fix any found instances.",
+    "Run typecheck and build to confirm no errors."
+  ],
+  "acceptance_criteria": [
+    "All font-display and font-body CSS vars reference 'Inter' instead of 'Outfit' or 'Plus Jakarta Sans'",
+    "In dark mode, balance card text (amount, labels, buttons) is clearly visible with high contrast",
+    "Virtual card visual in dark mode maintains its premium dark gradient appearance without looking washed out",
+    "Text throughout the app in dark mode has adequate contrast (foreground is bright on dark backgrounds)",
+    "pnpm run typecheck passes with 0 errors",
+    "pnpm --filter @workspace/pulsepay-web run build succeeds"
+  ],
+  "verification": [
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && pnpm run typecheck",
+    "export NVM_DIR=\"/root/.nvm\"; . \"$NVM_DIR/nvm.sh\"; nvm use 22 >/dev/null 2>&1; cd /projects/sandbox/PulsePay && BASE_PATH=/ PORT=3000 pnpm --filter @workspace/pulsepay-web run build"
+  ],
+  "blocked_reason": null,
+  "findings": "Font switch and dark mode contrast fixes applied. No hardcoded colors found in Login, Signup, Transactions, Transfer pages - they all use semantic tokens. Home.tsx also uses bg-background/text-foreground. The one bg-white usage in Home.tsx is intentional (white CTA button on primary-colored hero section). VirtualCards CardVisual uses absolute inline dark gradients which are already premium-looking. Added ring/shadow enhancement to card wrapper for better dark mode separation."
+}

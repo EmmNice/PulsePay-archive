@@ -6,13 +6,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, newIdempotencyKey } from "@/lib/queryClient";
 import { useWallet } from "@/hooks/use-wallet";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
   CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet
 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
+import { toUserMessage } from "@/lib/errors";
 
 interface VaultSaving {
   id: number;
@@ -34,16 +35,30 @@ type ViewState =
   | { screen: "deposit"; vault: VaultSaving };
 
 function statusLabel(v: VaultSaving): { label: string; color: string } {
-  if (v.isCompleted) return { label: "Matured", color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" };
+  if (v.isCompleted) return { label: "Matured", color: "bg-success-surface text-success" };
   if (v.isBroken) return { label: "Closed", color: "bg-muted text-muted-foreground" };
   const locked = v.isLocked && v.lockUntil && new Date() < new Date(v.lockUntil);
-  if (locked) return { label: "Locked", color: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" };
+  if (locked) return { label: "Locked", color: "bg-info-surface text-info" };
   return { label: "Active", color: "bg-primary/10 text-primary" };
 }
 
 function isLockActive(v: VaultSaving): boolean {
   return !!(v.isLocked && v.lockUntil && new Date() < new Date(v.lockUntil));
 }
+
+/**
+ * Early-break rate for STATIC PRODUCT COPY only — a button label and the
+ * create-vault explainer, neither of which has a vault to quote against yet.
+ *
+ * The server is authoritative. Every figure the customer actually confirms comes
+ * from GET /api/vault/:id/withdraw-preview, which is computed by the same
+ * function that performs the charge. This constant exists so the two remaining
+ * pieces of prose are not two more independent copies of the number; it must
+ * never be used to compute a payout.
+ *
+ * Mirrors VAULT_EARLY_BREAK_PENALTY_LABEL in api-server/src/vault/policy.ts.
+ */
+export const EARLY_BREAK_RATE_COPY = "2.5%";
 
 export default function Vault() {
   const { toast } = useToast();
@@ -92,7 +107,7 @@ export default function Vault() {
       setShowCreate(false);
       setNewName(""); setNewTarget(""); setLockOption("flexible"); setCustomDate("");
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "transfer"), variant: "destructive" }),
   });
 
   const depositMutation = useMutation({
@@ -115,8 +130,28 @@ export default function Vault() {
     },
   });
 
+  /**
+   * Authoritative penalty quote for the vault being withdrawn.
+   *
+   * Withdrawal is irreversible, so the customer must be shown the real cost
+   * before confirming — and it must be the server's figure, not a number the
+   * client derived for itself.
+   */
+  const withdrawVaultId = view.screen === "withdraw" ? view.vault.id : null;
+  const { data: quote, isLoading: quoteLoading, isError: quoteError } = useQuery<{
+    saved: number; penalty: number; payout: number; isEarlyBreak: boolean;
+    penaltyRate: number; penaltyRateLabel: string; lockUntil: string | null; message: string;
+  }>({
+    queryKey: ["/api/vault", withdrawVaultId, "withdraw-preview"],
+    queryFn: () => apiRequest("GET", `/api/vault/${withdrawVaultId}/withdraw-preview`).then((r) => r.json()),
+    enabled: withdrawVaultId !== null,
+    staleTime: 0,
+  });
+
   const withdrawMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`).then((r) => r.json()),
+    mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`, undefined, {
+      idempotencyKey: newIdempotencyKey(),
+    }).then((r) => r.json()),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
@@ -141,18 +176,22 @@ export default function Vault() {
   /* ── WITHDRAWAL SCREEN ── */
   if (view.screen === "withdraw") {
     const v = view.vault;
-    const saved = parseFloat(v.savedAmount);
-    const locked = isLockActive(v);
-    const PENALTY_RATE = 0.025;
-    const penalty = locked ? parseFloat((saved * PENALTY_RATE).toFixed(2)) : 0;
-    const payout = saved - penalty;
+
+    // The figures shown here are QUOTED BY THE SERVER, from the same function
+    // that performs the charge. They used to be recalculated in this component
+    // from its own hardcoded rate, which made the client a second, independent
+    // definition of the fee. If the two ever disagreed, the customer would
+    // confirm one number and be charged another — and the client's copy is the
+    // one they actually read before deciding.
+    const saved = quote ? quote.saved : parseFloat(v.savedAmount);
+    const locked = quote ? quote.isEarlyBreak : isLockActive(v);
+    const penalty = quote ? quote.penalty : 0;
+    const payout = quote ? quote.payout : saved;
+    const penaltyRateLabel = quote?.penaltyRateLabel ?? "";
 
     return (
-      <Layout>
+      <Layout title="Withdraw Funds" onBack={() => setView({ screen: "card", vault: v })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "card", vault: v })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Withdraw Funds</h2>
           <p className="text-sm text-muted-foreground mb-6">{v.name}</p>
 
@@ -162,9 +201,9 @@ export default function Vault() {
               <span className="text-sm text-muted-foreground">Original Principal</span>
               <span className="font-semibold text-sm">₦{saved.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
             </div>
-            {locked && (
+            {locked && penalty > 0 && (
               <div className="flex items-center justify-between px-4 py-3.5">
-                <span className="text-sm text-destructive">Early Break Penalty (2.5%)</span>
+                <span className="text-sm text-destructive">Early Break Penalty ({penaltyRateLabel})</span>
                 <span className="font-semibold text-sm text-destructive">− ₦{penalty.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
               </div>
             )}
@@ -174,26 +213,45 @@ export default function Vault() {
             </div>
           </div>
 
-          {locked && (
-            <div className="flex gap-2.5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 mb-5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+          {locked && penalty > 0 && (
+            <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/30 mb-5">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+              <div className="text-xs text-warning leading-relaxed">
                 <strong>Early withdrawal warning.</strong> This vault is locked until{" "}
                 {format(new Date(v.lockUntil!), "dd MMM yyyy")}. Breaking it early incurs a{" "}
-                <strong>2.5% penalty</strong> on your saved principal.
+                <strong>{penaltyRateLabel} penalty</strong> on your saved principal.
               </div>
             </div>
           )}
 
+          {quoteError && (
+            <div className="flex gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/30 mb-5">
+              <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+              <div className="text-xs text-destructive leading-relaxed">
+                We couldn't work out what this withdrawal would cost. Please try again in a moment
+                — we won't withdraw anything until we can show you the exact figure.
+              </div>
+            </div>
+          )}
+
+          {/*
+            Confirmation is blocked until the server has quoted the cost. Letting
+            the customer confirm against a placeholder would be agreeing to a
+            charge they were never shown.
+          */}
           <Button
             variant="destructive"
             className="w-full h-11 font-semibold"
             onClick={() => withdrawMutation.mutate(v.id)}
-            disabled={withdrawMutation.isPending}
+            disabled={withdrawMutation.isPending || quoteLoading || !quote}
             data-testid={`button-confirm-withdraw-${v.id}`}
           >
-            {withdrawMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-            Confirm — Receive ₦{payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+            {withdrawMutation.isPending || quoteLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            {quoteLoading
+              ? "Working out your payout…"
+              : !quote
+                ? "Payout unavailable"
+                : `Confirm — Receive ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
       </Layout>
@@ -208,11 +266,8 @@ export default function Vault() {
     const insufficient = depositParsed > 0 && depositParsed > walletBalance;
 
     return (
-      <Layout>
+      <Layout title="Add to Vault" onBack={() => setView({ screen: "card", vault: v })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "card", vault: v })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> Back
-          </button>
           <h2 className="text-xl font-bold mb-1">Add to Vault</h2>
           <p className="text-sm text-muted-foreground mb-6">{v.name}</p>
 
@@ -290,11 +345,8 @@ export default function Vault() {
     const { label, color } = statusLabel(v);
 
     return (
-      <Layout>
+      <Layout title="Vault" onBack={() => setView({ screen: "home" })}>
         <div className="max-w-md mx-auto">
-          <button onClick={() => setView({ screen: "home" })} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6">
-            <ChevronRight className="w-4 h-4 rotate-180" /> All Vaults
-          </button>
 
           {/* Clean vault card */}
           <div className="rounded-2xl border border-border/60 bg-card shadow-sm overflow-hidden mb-5" data-testid={`vault-detail-${v.id}`}>
@@ -353,7 +405,7 @@ export default function Vault() {
 
             {v.isCompleted && (
               <div className="px-5 pb-4">
-                <div className="flex items-center gap-2 text-sm text-green-600 dark:text-green-400 font-semibold">
+                <div className="flex items-center gap-2 text-sm text-success font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
                   Vault matured! Your funds are ready.
                 </div>
@@ -381,7 +433,7 @@ export default function Vault() {
                 data-testid={`button-withdraw-${v.id}`}
               >
                 {locked ? (
-                  <><Lock className="w-4 h-4 mr-2" />Break Vault (2.5% penalty)</>
+                  <><Lock className="w-4 h-4 mr-2" />Break Vault ({EARLY_BREAK_RATE_COPY} penalty)</>
                 ) : (
                   "Withdraw All Funds"
                 )}
@@ -486,10 +538,10 @@ export default function Vault() {
                 />
               )}
 
-              <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-amber-600 dark:text-amber-400"}`}>
+              <p className={`text-xs leading-relaxed ${lockOption === "flexible" ? "text-muted-foreground" : "text-warning"}`}>
                 {lockOption === "flexible"
                   ? "Flexible vault. Stash or withdraw your money anytime for free."
-                  : "Locked vault. Breaking this vault before the maturity date will incur a 2.5% early break penalty."}
+                  : `Locked vault. Breaking this vault before the maturity date will incur a ${EARLY_BREAK_RATE_COPY} early break penalty.`}
               </p>
             </div>
             <Button
@@ -549,7 +601,7 @@ export default function Vault() {
                     </div>
                     <div className="text-right">
                       <p className="font-bold text-sm text-foreground">₦{parseFloat(v.savedAmount).toLocaleString()}</p>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${color}`}>{label}</span>
+                      <span className={`text-micro font-semibold px-2 py-0.5 rounded-full ${color}`}>{label}</span>
                     </div>
                   </div>
 
