@@ -92,27 +92,44 @@ function workerUrl(): URL | null {
  * rejects merely because the worker was unavailable.
  */
 export async function renderStatementPdfToBuffer(data: StatementData): Promise<Buffer> {
-  const url = workerUrl();
-  if (!url) {
-    reportFallback("no bundled worker for this runtime");
-    return renderInline(data);
-  }
-
-  let Worker: typeof import("node:worker_threads").Worker;
+  /*
+   * ── EVERY worker failure falls back to inline. ────────────────────────────────
+   *
+   * This is the fix for a regression I shipped and the owner caught: statements
+   * started failing with "Could not generate your statement" within an hour of
+   * deploying the worker.
+   *
+   * The first version only caught a SYNCHRONOUS throw from `new Worker(...)`. But a
+   * worker that fails to load its module does not throw synchronously — it emits an
+   * `error` event asynchronously, and that path called `reject()`. So any problem
+   * inside the worker turned into a 500 and denied the customer a document that the
+   * main thread could have produced perfectly well.
+   *
+   * The rule is now absolute and stated once: THE WORKER IS AN OPTIMISATION, AND AN
+   * OPTIMISATION FAILING MUST NEVER BE VISIBLE TO A CUSTOMER. Only a failure of the
+   * inline renderer — which means the data itself is unusable — is allowed to surface.
+   *
+   * Falling back on a genuine render error costs one wasted retry and returns the same
+   * error, which is a much better trade than the alternative of trying to classify
+   * which worker failures are "real". Getting that classification wrong is what caused
+   * this.
+   */
   try {
-    ({ Worker } = await import("node:worker_threads"));
-  } catch {
-    reportFallback("worker_threads unavailable");
-    return renderInline(data);
-  }
-
-  let worker: import("node:worker_threads").Worker;
-  try {
-    worker = new Worker(url);
+    return await renderViaWorker(data);
   } catch (err: any) {
-    reportFallback(`worker failed to start: ${err?.message ?? err}`);
+    reportFallback(`worker path failed: ${err?.message ?? err}`);
     return renderInline(data);
   }
+}
+
+/** The worker attempt. Throws on any problem; the caller always has inline to fall to. */
+async function renderViaWorker(data: StatementData): Promise<Buffer> {
+  const url = workerUrl();
+  if (!url) throw new Error("no bundled worker for this runtime");
+
+  const { Worker } = await import("node:worker_threads");
+
+  const worker = new Worker(url);
 
   try {
     return await new Promise<Buffer>((resolve, reject) => {

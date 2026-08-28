@@ -141,10 +141,41 @@ describe("the fallback is safe by design", () => {
      * shipped all along. A customer told "could not generate your statement" because a
      * performance optimisation would not initialise is a REGRESSION caused by a fix.
      */
-    expect(SRC).toContain("renderInline");
-    expect(SRC).toMatch(/reportFallback\("no bundled worker/);
-    expect(SRC).toMatch(/reportFallback\("worker_threads unavailable"\)/);
-    expect(SRC).toMatch(/worker failed to start/);
+    expect(CODE).toContain("renderInline");
+    expect(CODE).toMatch(/catch[\s\S]{0,120}?reportFallback\(`worker path failed/);
+  });
+
+  it("REGRESSION: an ASYNC worker error falls back, it does not reject", () => {
+    /*
+     * The bug the owner caught within an hour of deploy. Statements began failing with
+     * "Could not generate your statement".
+     *
+     * The first version only caught a SYNCHRONOUS throw from `new Worker(...)`. A worker
+     * that fails to load its module does not throw synchronously — it emits an `error`
+     * event asynchronously, and that path called `reject()`. So any problem inside the
+     * worker became a 500 and denied the customer a document the main thread could have
+     * produced perfectly well.
+     *
+     * The structure that prevents it: the whole worker attempt is one `try`, and its
+     * `catch` goes to inline. `renderViaWorker` is allowed to reject freely BECAUSE
+     * nothing but `renderStatementPdfToBuffer` calls it.
+     */
+    // The public entry point wraps the worker attempt and catches everything.
+    expect(CODE).toMatch(
+      /export async function renderStatementPdfToBuffer[\s\S]{0,400}?try \{[\s\S]{0,120}?return await renderViaWorker\(data\)[\s\S]{0,200}?\} catch[\s\S]{0,200}?return renderInline\(data\)/,
+    );
+    // And renderViaWorker is only ever reached through that wrapper.
+    const callers = CODE.match(/renderViaWorker\(/g) ?? [];
+    expect(callers).toHaveLength(2); // the declaration and the single guarded call
+  });
+
+  it("states the rule once, so the next person does not re-classify failures", () => {
+    /*
+     * Trying to decide WHICH worker failures are "real" is what caused the regression.
+     * The rule is absolute: only a failure of the inline renderer — meaning the data
+     * itself is unusable — may reach the customer.
+     */
+    expect(SRC).toMatch(/OPTIMISATION FAILING MUST NEVER BE VISIBLE TO A CUSTOMER/);
   });
 
   it("warns once rather than on every statement", () => {
