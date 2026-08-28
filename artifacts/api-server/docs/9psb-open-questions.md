@@ -18,7 +18,7 @@ question 1.
 | 2 | `bankCode` or `nibssBankCode`? | "120001 only 9PSB — 9PSB test account is available on sandbox, other Bank is on production" | **Partially answered.** Confirms sandbox scope; does not resolve which field to send for a non-9PSB bank |
 | 3 | Sandbox limited to 9PSB-to-9PSB? | "This is still accurate" | **Answered** |
 | 4 | VAS credentials | Confirm whether we already hold VAS test credentials; if not, send an email address and they will generate them (cc IsmailYusuf) | **Action on us** |
-| 5 | `open_wallet` gender | "Kindly share the payload and response body" | **Action on us** — see §5 |
+| 5 | `open_wallet` gender | "Kindly share the payload and response body" → then **"0 = male, 1 = female"** and the sandbox returned `"Gender can not be null"` | **CLOSED — and the cause was ours.** See below |
 | 6 | Inbound credit callbacks | Send webhook URL + Basic auth username + strong password **privately to JanetKalu**. They also gave the exact ack body they expect | **Answered** |
 | 7 | Go-live | Guided after webhook testing. **Maximum 3 production IP addresses** may be whitelisted | **Answered enough to plan** |
 | — | Dedicated NUBAN per customer? | **"Yes 9psb has dedicated Nuban per customer"** | **Answered — see below** |
@@ -40,6 +40,36 @@ response IS documented with the name at `data.name`. `psb-waas.resolveBankAccoun
 now routes bank code `120001` there and everything else to `other_banks_enquiry`, so
 beneficiary-name confirmation is testable today. Question 1 still has to be answered
 before we can confirm transfers to other banks in production.
+
+### Question 5 is closed, and the fault was ours
+
+Two answers arrived. Their sandbox returned, verbatim:
+
+```json
+{ "status": "FAILED", "message": "Gender can not be null",
+  "data": { "creationMessage": "Gender can not be null" } }
+```
+
+and they then confirmed the codes: **`0` = male, `1` = female** — matching §3 and matching
+what `toPsbGender` already emits. So there was never anything wrong with the value we send.
+
+**A hypothesis that turned out to be wrong, recorded so nobody re-runs it.** We suspected
+9PSB's validation might treat the integer `0` as a missing field — it is a valid JSON value
+but falsy in most languages, which would have rejected every male customer while females
+succeeded. The rejection message reading "can not be **null**" was the first evidence
+against it (a null check passes `0`), and their confirmation that `0` is the male code
+settled it. The diagnostic built to test this
+(`POST /api/admin/diag/psb/open-wallet-gender-probe`) is still useful for any future
+"which values do you accept" question, but this particular concern is closed.
+
+**The real cause was our own form.** Both clients asked for gender *optionally* — web
+labelled it `(optional)`, mobile offered "Prefer not to say" — because the value is
+normally present on the verified BVN record. When it was not, `toPsbGender` correctly
+refused to guess, provisioning threw `GENDER_REQUIRED`, and the customer was left verified
+with no account number. 9PSB never saw those requests. Fixed by making the field required
+at BVN verification (`kyc-gender-required.test.ts`), and the mapping is now pinned by
+`psb-gender-mapping.test.ts` — it had none, despite having been inverted in production
+once before.
 
 The expected webhook ack body, quoted verbatim from their reply:
 
