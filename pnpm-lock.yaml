@@ -207,6 +207,9 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
@@ -529,6 +532,9 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
@@ -680,6 +686,9 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
@@ -925,6 +934,8 @@ importers:
   lib/nigeria: {}
 
   lib/onboarding-profile: {}
+
+  lib/pin-policy: {}
 
   lib/statement-period: {}
 

@@ -17,6 +17,8 @@ import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
+import { describePinWeakness } from '@/lib/pinPolicy';
+import { Banner } from '@/components/StateViews';
 import { CardItem } from '@/components/CardItem';
 import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -121,6 +123,8 @@ export default function CardDetailScreen() {
   const [cardPinStep, setCardPinStep] = useState<CardPinStep>('enter');
   const [newCardPin, setNewCardPin] = useState('');
   const [cardPinError, setCardPinError] = useState('');
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  const [cardPinWarning, setCardPinWarning] = useState('');
 
   // Card controls
   const [limitInput, setLimitInput] = useState('');
@@ -544,6 +548,7 @@ export default function CardDetailScreen() {
     setNewCardPin('');
     setCardPinStep('enter');
     setCardPinError('');
+    setCardPinWarning('');
     setMode('settings');
   };
 
@@ -1161,6 +1166,11 @@ export default function CardDetailScreen() {
                   </View>
                 </View>
 
+                {/* Weak-PIN advisory for the card PIN they just chose. Warns, never blocks. */}
+                {cardPinWarning && cardPinStep !== 'enter' ? (
+                  <Banner tone="warning" message={cardPinWarning} />
+                ) : null}
+
                 {cardPinStep === 'authorise' ? (
                   /*
                    * The last step switches to the TRANSACTION PIN, which is what the
@@ -1192,6 +1202,21 @@ export default function CardDetailScreen() {
                     onComplete={(pin) => {
                       if (cardPinStep === 'enter') {
                         setNewCardPin(pin);
+                        /*
+                         * Advisory only, and shown here rather than after submitting.
+                         *
+                         * The transaction-PIN flow has warned about 0000 / 1234 /
+                         * 1212 / birth years since it was written; the card PIN — the
+                         * one typed into ATMs and shop terminals — had no such check
+                         * at all. Same words, from the shared policy module, so the
+                         * warning the server would give and the warning shown here
+                         * cannot diverge.
+                         *
+                         * It does not block: the server does not refuse a weak PIN
+                         * either, and a client-only rule would mean a PIN that can be
+                         * set on web but not here.
+                         */
+                        setCardPinWarning(describePinWeakness(pin) ?? '');
                         setCardPinError('');
                         setCardPinStep('confirm');
                         return;
@@ -1204,6 +1229,7 @@ export default function CardDetailScreen() {
                          */
                         setCardPinError('Those PINs do not match. Start again.');
                         setNewCardPin('');
+                        setCardPinWarning('');
                         setCardPinStep('enter');
                         return;
                       }

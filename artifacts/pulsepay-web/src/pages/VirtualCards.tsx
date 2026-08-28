@@ -20,8 +20,9 @@ import {
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
   History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
-  Archive, ArrowLeft,
+  Archive, ArrowLeft, AlertCircle,
 } from "lucide-react";
+import { describePinWeakness } from "@workspace/pin-policy";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 
 interface VirtualCard {
@@ -1010,6 +1011,8 @@ export default function VirtualCards() {
   const [cardPinConfirm, setCardPinConfirm] = useState("");
   const [cardPinLoading, setCardPinLoading] = useState(false);
   const [cardPinError, setCardPinError] = useState("");
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  const [cardPinWarning, setCardPinWarning] = useState("");
   const [spendLimitInput, setSpendLimitInput] = useState("");
 
 
@@ -1610,12 +1613,23 @@ export default function VirtualCards() {
       if (cardPinStep === "enter") {
         if (cardPinValue.length !== 4) { setCardPinError("Enter all 4 digits"); return; }
         setCardPinError("");
+        /*
+         * Advisory only, from the shared policy module so it says exactly what
+         * mobile and the server say. The card PIN — the one typed into ATMs and
+         * shop terminals — had no weakness check at all, while the transaction PIN
+         * has warned about 0000 / 1234 / 1212 / birth years for a long time.
+         *
+         * Warns, never blocks: the server does not refuse a weak PIN either, and a
+         * web-only rule would mean a PIN settable on mobile but not here.
+         */
+        setCardPinWarning(describePinWeakness(cardPinValue) ?? "");
         setCardPinStep("confirm");
         return;
       }
       if (cardPinConfirm !== cardPinValue) {
         setCardPinError("PINs do not match");
         setCardPinConfirm("");
+        setCardPinWarning("");
         return;
       }
       setCardPinError("");
@@ -1685,6 +1699,17 @@ export default function VirtualCards() {
 
               {cardPinError && (
                 <p className="text-center text-sm text-destructive mb-4">{cardPinError}</p>
+              )}
+
+              {/* Weak-PIN advisory for the card PIN just chosen. Warns, never blocks. */}
+              {cardPinWarning && cardPinStep !== "enter" && (
+                <div
+                  className="mb-4 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2"
+                  role="status"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <p className="text-xs text-foreground">{cardPinWarning}</p>
+                </div>
               )}
 
               {/* Numpad */}
