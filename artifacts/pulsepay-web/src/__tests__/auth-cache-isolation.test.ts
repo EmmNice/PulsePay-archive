@@ -26,11 +26,22 @@
  *
  * ## Why the fix is a document reload and not `queryClient.clear()`
  *
- * `placeholderData` is held by the OBSERVER, not by the cache entry. Clearing the
- * cache cannot remove it while a component is mounted — the observer re-supplies it
- * on the next render. Removing the global default instead would stop the flash, and
- * would also make every metric card blink to zero on every routine refetch, which
- * trades a security bug for a visible regression on every screen.
+ * Because there are TWO mechanisms and `clear()` only reaches one. Both are
+ * measured against the real library in `query-cache-leak.test.ts`, which is where
+ * this reasoning is actually established — the assertions in THIS file are all
+ * source-level and prove only that the code says what it says.
+ *
+ *   1. Within `staleTime`, a component mounting in the new session reads the old
+ *      session's cache entry as `status: "success"`, `isStale: false`, and issues no
+ *      refetch. `clear()` fixes this one.
+ *   2. A component that stays MOUNTED keeps reporting its last result after
+ *      `clear()` — and after `resetQueries()` — with `isPlaceholderData: false`,
+ *      i.e. as current data for an account just logged out. `placeholderData` then
+ *      extends it across the next fetch. `clear()` does NOT fix this one.
+ *
+ * Removing the global default would shrink (2) and would also make every metric
+ * card blink to zero on every routine refetch, trading a security bug for a visible
+ * regression on every screen. A reload closes both, because it discards the heap.
  *
  * A full `window.location.replace("/")` discards the entire JavaScript heap:
  * observers, cache, and any module-level state. It is the only option here that is
@@ -131,9 +142,13 @@ describe("the global placeholderData default is understood, not accidentally rem
     );
   });
 
-  it("is documented as the reason a reload is required", () => {
+  it("is documented at the site of the code, with both mechanisms named", () => {
     // Whoever next tries to "simplify" the login redirect needs to find the reason
-    // at the site of the code, not in a commit message.
+    // here, not in a commit message — including the part that says clearing the
+    // cache is a PARTIAL fix, which is the detail that makes the reload look
+    // unnecessary if you only know about mechanism 1.
     expect(LOGIN).toMatch(/placeholderData/);
+    expect(LOGIN).toMatch(/staleTime/);
+    expect(LOGIN).toMatch(/query-cache-leak/);
   });
 });
