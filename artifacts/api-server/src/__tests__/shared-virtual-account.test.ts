@@ -50,24 +50,36 @@ function fn(src: string, signature: string): string {
   return src.slice(at, at + 2600);
 }
 
+/*
+ * The strict resolver now lives in `describeAccountOwner`, which returns the reason it
+ * refused as well as the answer, because a quarantined credit has to record whether the
+ * number matched nothing or matched several people. `resolveAccountOwner` is a one-line
+ * delegate kept for the callers that only need yes/no.
+ *
+ * These assertions therefore follow the query into `describeAccountOwner`. Every
+ * invariant they check is the same one as before — active-only, refuse on more than one,
+ * stop after two — because those are properties of the query, and the query moved.
+ */
 describe("attribution refuses to guess an owner", () => {
-  it("resolveAccountOwner exists and is the strict one", () => {
+  it("resolveAccountOwner exists and delegates to the strict one", () => {
     expect(STORAGE).toContain("async resolveAccountOwner(accountNumber: string)");
+    expect(fn(STORAGE, "async resolveAccountOwner(")).toContain("this.describeAccountOwner(accountNumber)");
   });
 
   it("it considers only active rows", () => {
-    const body = fn(STORAGE, "async resolveAccountOwner(");
+    const body = fn(STORAGE, "async describeAccountOwner(");
     expect(body).toContain("eq(virtualAccounts.isActive, true)");
   });
 
-  it("it returns null when more than one row matches, rather than picking one", () => {
-    const body = fn(STORAGE, "async resolveAccountOwner(");
+  it("it refuses when more than one row matches, rather than picking one", () => {
+    const body = fn(STORAGE, "async describeAccountOwner(");
     expect(body).toMatch(/rows\.length > 1/);
-    expect(body).toMatch(/return null/);
+    // The refusal must carry a null identity, not merely a flag a caller could ignore.
+    expect(body).toMatch(/userId: null, matchedRows: rows\.length, ambiguous: true/);
   });
 
   it("it stops looking after two, because two is enough to know the answer is unsafe", () => {
-    expect(fn(STORAGE, "async resolveAccountOwner(")).toContain(".limit(2)");
+    expect(fn(STORAGE, "async describeAccountOwner(")).toContain(".limit(2)");
   });
 });
 
@@ -91,8 +103,15 @@ describe("the internal-account guard still fails CLOSED", () => {
 });
 
 describe("inbound credits are attributed through the strict resolver", () => {
-  it("the webhook uses resolveAccountOwner, not a raw first-row read", () => {
-    expect(WEBHOOK).toContain("storage.resolveAccountOwner(evt.accountNumber)");
+  it("the webhook uses the strict resolver, not a raw first-row read", () => {
+    /*
+     * `describeAccountOwner`, which is `resolveAccountOwner`'s query plus the REASON it
+     * refused. The webhook needs the reason because an unattributable credit is now
+     * written to the quarantine queue, and "no active account holds this number" and
+     * "several do" send an operator to different work. Same query, same refusal — the
+     * strictness is unchanged, which is what this test is actually about.
+     */
+    expect(WEBHOOK).toContain("storage.describeAccountOwner(evt.accountNumber)");
   });
 
   it("the webhook no longer takes the first matching row itself, anywhere in the file", () => {

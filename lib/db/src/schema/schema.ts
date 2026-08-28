@@ -227,6 +227,27 @@ export const virtualAccounts = pgTable("virtual_accounts", {
   uniqueActiveAccountNumber: uniqueIndex("virtual_accounts_active_account_number_idx")
     .on(t.accountNumber)
     .where(sql`${t.isActive}`),
+
+  /**
+   * One person, one active funding account.
+   *
+   * The sibling index above stops two customers sharing a NUBAN. This one stops the
+   * mirror-image defect: one customer accumulating several live account numbers.
+   *
+   * That is not hypothetical here. Provisioning retries, an adopted 9PSB wallet found
+   * by BVN after a duplicate error, and the admin repair tool all insert into this
+   * table, and none of them could be stopped by the account-number index because each
+   * attempt legitimately carries a DIFFERENT number. Without this index a customer can
+   * end up with two live rows, `getVirtualAccount` returns whichever the planner emits
+   * first, and the number on their screen can change between two page loads while money
+   * sent to yesterday's number lands against a row nothing reads.
+   *
+   * Partial on `is_active` for the same reason as above: a customer whose account is
+   * legitimately replaced keeps the old row as evidence.
+   */
+  uniqueActiveUser: uniqueIndex("virtual_accounts_active_user_idx")
+    .on(t.userId)
+    .where(sql`${t.isActive}`),
 }));
 
 /**
@@ -660,6 +681,120 @@ export const webhookLogs = pgTable("webhook_logs", {
   uniqueProviderRef: uniqueIndex("webhook_logs_provider_event_ref_idx").on(t.provider, t.eventRef),
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
+
+// ── Inbound Credit Quarantine (suspense account) ───────────────────────────────
+//
+// Real money that arrived and CANNOT be attributed to exactly one customer.
+//
+// WHY THIS EXISTS
+// ─────────────────────────────────────────────────────────────────────────────
+// Attribution deliberately refuses to guess. `resolveAccountOwner` returns null when
+// a NUBAN maps to zero active current-provider accounts, or to more than one — the
+// latter being exactly what the retired provider's shared collection accounts
+// produced. Refusing is right: crediting an arbitrary customer with someone else's
+// deposit has to be clawed back from somebody who did nothing wrong.
+//
+// But refusing was where it stopped. The handler marked the webhook row `failed`
+// with the reason "unattributable", trimmed the queue payload, and returned. The
+// money was real, it had left the sender's account, and the only trace on our side
+// was a log line and a renamed `released:<ts>:<ref>` row. Nobody was told, and
+// nothing listed what was outstanding — so a customer's deposit could sit lost with
+// no one able to answer "where is my money?".
+//
+// This table is the suspense account: an explicit, queryable, alertable record of
+// every credit being held, with enough detail to reconcile it against the provider's
+// statement and hand it to the right person.
+//
+// WHAT IT IS NOT
+// ─────────────────────────────────────────────────────────────────────────────
+// It is not a ledger and it is NOT a balance. Nothing here has been credited to any
+// wallet. Resolving a row is a human decision recorded here; the money movement
+// still happens through the normal credit path so that it is a real transaction with
+// real idempotency.
+export const inboundCreditQuarantine = pgTable("inbound_credit_quarantine", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),
+  /** The provider's stable reference for the credit. The key to reconcile against. */
+  providerRef: text("provider_ref").notNull(),
+  eventKind: text("event_kind"),
+  /**
+   * The PROVIDER-CONFIRMED amount, never the webhook-stated one.
+   *
+   * The handler only reaches quarantine after a server-to-server confirmation, so
+   * this figure is the provider's. A webhook-stated amount is attacker-nameable and
+   * must not be recorded here as though it were fact.
+   */
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  /** The destination NUBAN the sender paid into — the thing that could not be resolved. */
+  accountNumber: text("account_number"),
+  /**
+   * Why it could not be attributed. Drives the operator's next step:
+   *   "no_active_account"  — the NUBAN matches no active current-provider row
+   *   "ambiguous_account"  — more than one active row holds it; a human must decide
+   *   "no_beneficiary"     — a card credit with no provider-verified beneficiary
+   */
+  reason: text("reason").notNull(),
+  /**
+   * Sender details, kept ONLY on this table and ONLY while a credit is outstanding.
+   *
+   * This is third-party PII, which is why the durable webhook queue stopped storing
+   * the raw body. It is retained here because it is the single most useful thing for
+   * identifying who a stranded payment belongs to, and because a sender who has lost
+   * money is entitled to have it traced.
+   */
+  senderName: text("sender_name"),
+  senderAccountNumber: text("sender_account_number"),
+  senderBank: text("sender_bank"),
+  /** open → resolved (credited to a customer) | returned (sent back) | rejected (not ours) */
+  status: text("status").notNull().default("open"),
+  /**
+   * How many times the provider has redelivered this credit while it stayed stuck.
+   *
+   * A failed event releases its mutex ref on purpose so provider retries remain a
+   * working recovery path — which means an unattributable credit arrives again and
+   * again. Counting the redeliveries on ONE row, rather than inserting a new row each
+   * time, is what keeps the queue readable.
+   */
+  attempts: integer("attempts").notNull().default(1),
+  lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+  /** Set when an operator closes the row. Free text: what was done and why. */
+  resolutionNote: text("resolution_note"),
+  /**
+   * The admin who closed it, and the customer it was ultimately credited to.
+   *
+   * Deliberately NOT foreign keys, which is a departure from the rest of this schema and
+   * is the point. This row records that a decision was taken about somebody else's money,
+   * and it has to survive both parties' accounts being deleted — a resolved quarantine
+   * entry is reconciliation evidence, and the value of "who authorised this" does not
+   * expire when that person leaves.
+   *
+   * A foreign key would force one of two bad outcomes when an account is hard-deleted
+   * (`POST /api/admin/users/bulk-delete` does exactly that, walking an explicit table
+   * list): either the delete fails on a table it has never heard of, or the reference is
+   * cascaded away and the audit trail quietly loses its author. Storing the id plainly
+   * keeps the record intact and leaves it to the reader to notice the account is gone.
+   */
+  resolvedBy: varchar("resolved_by"),
+  creditedUserId: varchar("credited_user_id"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * One row per stuck credit, for ever.
+   *
+   * Total, not partial on `status`: once a credit has been quarantined and resolved, a
+   * later redelivery of the same reference must NOT open a second quarantine row —
+   * that would invite an operator to credit the same money twice. The redelivery
+   * increments `attempts` on the closed row instead, where the resolution note is
+   * visible.
+   */
+  uniqueProviderRef: uniqueIndex("inbound_credit_quarantine_provider_ref_idx")
+    .on(t.provider, t.providerRef),
+}));
+export type InboundCreditQuarantine = typeof inboundCreditQuarantine.$inferSelect;
+
+/** An unattributable credit still waiting on a human. */
+export const QUARANTINE_STATUS_OPEN = "open" as const;
 
 // ── Outbound Request Idempotency ──────────────────────────────────────────────
 //

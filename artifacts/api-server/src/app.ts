@@ -18,6 +18,8 @@ import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
+import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
+import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -381,6 +383,41 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Virtual-account provider migration FAILED — accounts may be unlabelled and will NOT be served",
+    );
+  }
+  /*
+   * Then make uniqueness a DATABASE guarantee: audit the duplicates, retire the ones
+   * that are provably safe to retire, create the indexes, and verify they exist.
+   *
+   * Strictly after the provider migration, because every safe-resolution rule it
+   * applies is expressed in terms of `provider` — "retire the retired provider's row,
+   * keep the current one". Run before that column is populated and it would have no
+   * basis on which to choose, and could retire the wrong row.
+   *
+   * Failure here is logged rather than fatal: an unenforced constraint also raises a
+   * CRITICAL security event from inside the migration, which pages a human, and the
+   * application-level guards hold money rather than misdirecting it in the meantime.
+   */
+  try {
+    await runAccountUniquenessMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Account-uniqueness migration FAILED — the database may not be enforcing one account number per customer",
+    );
+  }
+  /*
+   * The suspense account for inbound credits that cannot be attributed to exactly one
+   * customer. Must exist before the first webhook: the quarantine write happens inside
+   * the handler's async block, after the provider has already been acked, so a missing
+   * table there would lose the deposit — the precise failure this replaces.
+   */
+  try {
+    await ensureCreditQuarantineTable();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
     );
   }
   // Revenue margin columns + fee-engine tables. Deploys do not run

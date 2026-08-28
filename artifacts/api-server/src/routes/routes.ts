@@ -58,6 +58,7 @@ import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
+import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -3549,7 +3550,16 @@ export async function registerRoutes(
    * inside a background task and take the process down.
    */
   async function recordProvisioningFailure(userId: string, err: any): Promise<void> {
-    const detail = err?.code === "GENDER_REQUIRED"
+    /*
+     * `VirtualAccountConflictError` messages are written for a customer to read — they
+     * name no account numbers and blame nobody — so they are passed through like
+     * GENDER_REQUIRED rather than replaced by the generic line. That matters because
+     * the generic line says "please try again shortly", and a collision is precisely
+     * the case where retrying will not help; the customer needs to be sent to support.
+     */
+    const customerReadable =
+      err?.code === "GENDER_REQUIRED" || err instanceof VirtualAccountConflictError;
+    const detail = customerReadable
       ? String(err.message)
       : "We could not finish opening your account with our banking partner. " +
         "Our team has been notified — please try again shortly.";
@@ -3732,7 +3742,27 @@ export async function registerRoutes(
 
     if (!created?.accountNumber) return null;
 
-    await storage.createVirtualAccount({
+    /*
+     * The database has the last word on whether this account number may be attached.
+     *
+     * The advisory lock taken at the top of this function is keyed
+     * `psb-wallet:<userId>`, so it serialises attempts for ONE customer and offers no
+     * protection at all against two DIFFERENT customers being handed the same NUBAN —
+     * which is the case that matters, because that is the one where money reaches the
+     * wrong person. Only a constraint spanning all rows can catch that, so
+     * `createVirtualAccount` inserts under the unique indexes and this block interprets
+     * the refusal.
+     *
+     * What must not happen on a collision, and used to be possible: attaching the
+     * existing number to this customer, overwriting the other row, deactivating the
+     * other row to make room, or picking a "next free" number. All four would give one
+     * customer a claim on money intended for another. The only correct action is to
+     * create nothing and escalate — the customer is left without an account number,
+     * which support can fix, rather than with somebody else's.
+     */
+    let createdAccount: Awaited<ReturnType<typeof storage.createVirtualAccount>>;
+    try {
+      createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
       accountName: acctName,
@@ -3757,7 +3787,59 @@ export async function registerRoutes(
        * called 9PSB and it actually returned an account.
        */
       provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
-    });
+      });
+    } catch (err: any) {
+      if (!(err instanceof VirtualAccountConflictError)) throw err;
+
+      if (err.kind === "account_number_taken" || err.kind === "unknown_constraint") {
+        /*
+         * A NUBAN the provider just issued is already live on this platform under
+         * another account. Nothing here tries to recover: it is a provider-side fault
+         * and a human has to establish how it happened before anyone touches either row.
+         */
+        const clashingOwner = await storage
+          .getVirtualAccountByNumber(created.accountNumber)
+          .catch(() => undefined);
+        await logSecurityEvent("virtual_account_number_collision", {
+          severity: "critical",
+          userId: opts.userId,
+          endpoint: "provisionPsbWallet",
+          details:
+            `9PSB issued account ${created.accountNumber} for user ${opts.userId}, but it is ` +
+            `already held by ${clashingOwner ? `user ${clashingOwner.user.id} ` : "another row "}` +
+            `(provider="${clashingOwner?.provider ?? "unknown"}", ` +
+            `active=${clashingOwner?.isActive ?? "unknown"}). ` +
+            "NO account was created and the existing number was NOT reassigned. " +
+            "Investigate with the provider before altering either row.",
+        }).catch(() => {});
+        /*
+         * `recordProviderFailure` too, so it shows up on the provider-health surface
+         * alongside other 9PSB faults. Its scrubber strips digit runs of 11 or more, so
+         * the NUBAN is not readable there — the security event above is where the number
+         * is recorded, and that is the right split: the health board says "9PSB is
+         * misbehaving", the security event says which number.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/open_wallet", {
+          message: "provider issued an account number that is already active on another account",
+          detail: `user=${opts.userId}`,
+        });
+        await recordProvisioningFailure(opts.userId, err);
+        throw err;
+      }
+
+      /*
+       * Otherwise this customer already has an account and a concurrent attempt won.
+       * `createVirtualAccount` only raises for these kinds when it could not read that
+       * winning row back, which means it is not servable — treat it as unprovisioned
+       * rather than returning a number we cannot stand behind.
+       */
+      console.warn(
+        `[ProvisionPsbWallet] Concurrent provisioning for ${opts.userId} (${err.kind}), and the ` +
+        "winning row is not servable. Reporting as not provisioned.",
+      );
+      return null;
+    }
+
     await db.update(users)
       .set({
         walletAccountReference: provisionRef,
@@ -3767,10 +3849,19 @@ export async function registerRoutes(
       })
       .where(eq(users.id, opts.userId));
 
+    /*
+     * Report the STORED row, not the provider's response.
+     *
+     * These are the same values on a clean first provisioning, and deliberately are not
+     * when a concurrent attempt for this customer won the race: `createVirtualAccount`
+     * then returns the account that actually exists, and returning `created.*` here
+     * would tell the caller — and the customer's screen — about an account number that
+     * was discarded and was never written anywhere.
+     */
     return {
-      accountNumber: created.accountNumber,
-      bankName: created.bankName,
-      bankCode: created.bankCode,
+      accountNumber: createdAccount.accountNumber,
+      bankName: createdAccount.bankName,
+      bankCode: createdAccount.bankCode ?? created.bankCode,
     };
     } finally {
       try {
@@ -5912,6 +6003,161 @@ export async function registerRoutes(
       } catch (e: any) {
         console.error("[AdminVirtualAccountRepair] Error:", e);
         internalError(res, e, "Failed to repair the virtual account.");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/credit-quarantine
+   *
+   * Money that has arrived and is being HELD because it cannot be attributed to
+   * exactly one customer.
+   *
+   * ## Why this endpoint exists
+   *
+   * Attribution refuses to guess — an inbound credit whose destination NUBAN matches no
+   * active account, or matches several, is never paid to "whoever came first". That was
+   * already true; what was missing was anywhere for the refused credit to GO. The
+   * webhook marked itself failed and returned, so the deposit left the sender's account
+   * and then existed nowhere on this platform. Support could not answer "where is my
+   * money?" because there was nothing to look at.
+   *
+   * This is that list. Oldest first, because age is the thing that matters: the top row
+   * is the customer who has been waiting longest.
+   *
+   * Read-only. Nothing here moves money.
+   */
+  app.get(
+    "/api/admin/credit-quarantine",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const status = typeof req.query?.status === "string" ? req.query.status : undefined;
+        const held = await storage.listQuarantinedCredits({
+          status,
+          limit: Number(req.query?.limit) || 100,
+        });
+        res.json({
+          count: held.length,
+          /*
+           * The outstanding total, computed over the rows returned.
+           *
+           * Summed in integer kobo. A held credit is a liability figure an operator will
+           * reconcile against a bank statement, and float addition over a page of
+           * decimals lands a kobo out often enough to make the two disagree for no
+           * reason.
+           */
+          totalHeld: koboToNumber(
+            held.reduce((sum, row) => sum + toKobo(row.amount ?? "0"), 0),
+          ),
+          items: held,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to list quarantined credits.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/credit-quarantine/:id/resolve
+   *
+   * Close a held credit, recording who decided and what they decided.
+   *
+   * ## What this deliberately does NOT do
+   *
+   * It does not credit anybody. There is exactly one path that puts money into a wallet
+   * — `creditWallet`, under the wallet row lock, behind the unique credit-marker index —
+   * and adding a second one here would be adding a second way to pay the same deposit
+   * twice, which is the failure mode this entire change exists to remove. An operator
+   * attributes the money through the normal funding path and then records that decision
+   * here, with `creditedUserId` pointing at who received it.
+   *
+   * Super-admin, not admin: releasing a claim on real money is a higher bar than reading
+   * the list. The `open`-only guard lives in the UPDATE's WHERE clause, so two
+   * administrators acting at the same moment cannot both close the same row.
+   */
+  app.post(
+    "/api/admin/credit-quarantine/:id/resolve",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ message: "A numeric quarantine id is required." });
+          return;
+        }
+        const status = String(req.body?.status ?? "");
+        if (status !== "resolved" && status !== "returned" && status !== "rejected") {
+          res.status(400).json({
+            code: "INVALID_STATUS",
+            message: 'status must be one of "resolved", "returned" or "rejected".',
+          });
+          return;
+        }
+        /*
+         * A note is mandatory, and long enough to be a sentence.
+         *
+         * This row is the only record of why somebody else's money was released. "ok" or
+         * "done" is not an audit trail, and the person who has to reconstruct this in six
+         * months will be a different person.
+         */
+        const resolutionNote = String(req.body?.resolutionNote ?? "").trim();
+        if (resolutionNote.length < 10) {
+          res.status(400).json({
+            code: "RESOLUTION_NOTE_REQUIRED",
+            message:
+              "Explain how this credit was reconciled — what evidence identified the owner, " +
+              "or why the money was returned. At least 10 characters.",
+          });
+          return;
+        }
+        /*
+         * `resolved` means "this money was credited to a customer", so it must name them.
+         * Accepting it without one would produce a closed row asserting money was paid
+         * out with no record of to whom — worse than leaving it open.
+         */
+        const creditedUserId = req.body?.creditedUserId ? String(req.body.creditedUserId) : null;
+        if (status === "resolved" && !creditedUserId) {
+          res.status(400).json({
+            code: "CREDITED_USER_REQUIRED",
+            message:
+              'Marking a credit "resolved" means it reached a customer, so creditedUserId is ' +
+              'required. Use "returned" if the money went back to the sender, or "rejected" if ' +
+              "it was never ours.",
+          });
+          return;
+        }
+
+        const row = await storage.resolveQuarantinedCredit({
+          id,
+          status,
+          resolvedBy: req.user.id,
+          resolutionNote,
+          creditedUserId,
+        });
+        if (!row) {
+          res.status(409).json({
+            code: "NOT_OPEN",
+            message:
+              "That quarantined credit is not open — it may already have been resolved by " +
+              "someone else. Re-read the list before acting.",
+          });
+          return;
+        }
+
+        logSecurityEvent("admin_virtual_account_repair", {
+          userId: req.user?.id,
+          ipAddress: getClientIp(req),
+          details:
+            `Resolved quarantined credit #${id} as "${status}" ` +
+            `(₦${row.amount}, ref ${row.providerRef}` +
+            `${creditedUserId ? `, credited to ${creditedUserId}` : ""}).`,
+        });
+        res.json({ resolved: true, item: row });
+      } catch (e: any) {
+        internalError(res, e, "Failed to resolve the quarantined credit.");
       }
     },
   );

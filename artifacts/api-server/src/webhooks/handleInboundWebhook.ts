@@ -24,7 +24,7 @@
 import type { Request, Response } from "express";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { db } from "../db";
-import { creditNoteTag } from "../idempotency";
+import { creditNoteTag, isDuplicateCreditMarker, isUniqueViolation } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
 import { storage } from "../storage";
 // `flutterwave.toKobo` is a thin wrapper over `money.toKobo` that rethrows as a
@@ -149,7 +149,37 @@ export async function handleInboundWebhook(
         })
         .returning({ id: webhookLogs.id });
       webhookLogId = row?.id ?? null;
-    } catch {
+    } catch (mutexErr: any) {
+      /*
+       * ONLY a unique violation means "the ref is taken". Anything else means the mutex
+       * itself is broken, and the two must not be conflated.
+       *
+       * This `catch` had no condition at all. Every failure — the database being
+       * unreachable, a connection killed mid-statement, a column missing after a bad
+       * deploy — was read as "already processed", and then one of two things happened:
+       * `reclaimAbandonedMutex` also failed or found nothing, so the event was acked as
+       * a duplicate and the deposit was silently dropped; or it "reclaimed" and
+       * processing continued with NO mutex held, which is the one condition under which
+       * two concurrent deliveries of the same credit can both reach the credit step.
+       *
+       * So a non-duplicate failure now stops the request and answers 500. The provider
+       * retries — 9PSB up to 5 times — which is exactly the behaviour wanted while our
+       * database is unwell: nothing is credited, nothing is acked, and the event comes
+       * back when we are healthy again.
+       */
+      if (!isUniqueViolation(mutexErr)) {
+        console.error(
+          `${tag} ⛔ Could not claim the idempotency mutex for ref=${evt.providerRef} and it was ` +
+            `NOT a duplicate: ${mutexErr?.code ?? "?"} ${mutexErr?.message ?? mutexErr}. Refusing ` +
+            "to process without a mutex — answering 500 so the provider retries.",
+        );
+        await markReceipt("mutex_error");
+        if (!res.headersSent) {
+          res.status(500).json({ success: false, message: "Temporarily unable to process" });
+        }
+        return;
+      }
+
       // The ref is taken. That is USUALLY a genuine redelivery of an event we
       // already handled — 9PSB §9a says to answer success in that case — but it
       // is also what an abandoned attempt looks like.
@@ -163,6 +193,27 @@ export async function handleInboundWebhook(
       const reclaimed = await reclaimAbandonedMutex(provider.name, evt.providerRef, tag);
       if (!reclaimed) {
         console.log(`${tag} Duplicate event — already processed ref: ${evt.providerRef}`);
+        /*
+         * Record the redelivery. `webhook_replay_attempt` existed in the event
+         * vocabulary and was never once raised, so the platform had no record of how
+         * often providers re-send events it has already settled — which is the only data
+         * that distinguishes a provider retrying normally from someone replaying a
+         * captured webhook against us.
+         *
+         * Severity is forced DOWN to "low" from the type's "high" default. A redelivery
+         * here is overwhelmingly a provider doing what its documentation says it will do,
+         * and at "high" this would email the administrator on every retry — which would
+         * teach whoever reads those emails to filter them, including the ones that
+         * matter. Low still persists the row, which is the point: it becomes countable.
+         */
+        logSecurityEvent("webhook_replay_attempt", {
+          severity: "low",
+          ipAddress: getClientIp(req as any),
+          endpoint: `/api/webhooks/${provider.name}`,
+          details:
+            `${provider.name} re-delivered ${evt.kind} ref=${evt.providerRef}, which is already ` +
+            "settled. Answered success without reprocessing.",
+        }).catch(() => {});
         res.status(200).json(provider.ack(evt));
         return;
       }
@@ -411,15 +462,82 @@ export async function handleInboundWebhook(
         }
 
         // ── Resolve the owning user ────────────────────────────────────────
-        const userId = await resolveUserId(evt, tag, confirmation);
-        if (!userId) {
+        const attribution = await resolveBeneficiary(evt, tag, confirmation);
+        if (attribution.reason) {
+          /*
+           * Real money that belongs to somebody, and we cannot say who.
+           *
+           * This used to end here: mark the log `failed` with the reason
+           * "unattributable", mark the queue failed, return. The amount was confirmed by
+           * the provider, so it had genuinely left the sender's account — and from the
+           * platform's point of view it then ceased to exist. Nothing listed it, nobody
+           * was told, and the only trace was a log line plus a `released:<ts>:<ref>` row
+           * whose purpose is to be ignored. A customer asking "where is my deposit?"
+           * could not be answered.
+           *
+           * It now goes to the suspense account: a queryable row with the confirmed
+           * amount, the destination number, the sender's details and the specific reason
+           * it could not be attributed. Still not credited — that decision stays with a
+           * human — but no longer lost.
+           */
+          const held = await storage
+            .quarantineInboundCredit({
+              provider: provider.name,
+              providerRef: evt.providerRef,
+              eventKind: evt.kind,
+              // The provider-confirmed figure, which is the only one with authority.
+              amount,
+              accountNumber: evt.accountNumber ?? null,
+              reason: attribution.reason,
+              senderName: evt.senderName ?? null,
+              senderAccountNumber: evt.senderAccountNumber ?? null,
+              senderBank: evt.senderBank ?? null,
+            })
+            .catch((qErr: any) => {
+              /*
+               * Quarantining failed. Do NOT let that be silent and do NOT credit
+               * anything: log at the highest volume available and still release the ref
+               * so the provider's retry gets another chance to record it.
+               */
+              console.error(
+                `${tag} ⛔⛔ Could not quarantine unattributable credit ref=${evt.providerRef} ` +
+                  `amount=₦${amount}: ${qErr?.message ?? qErr}. THIS MONEY IS UNRECORDED.`,
+              );
+              return null;
+            });
+
           console.error(
-            `${tag} Could not attribute ${evt.providerRef} to a user — manual reconciliation required.`,
+            `${tag} ⛔ Could not attribute ${evt.providerRef} (₦${amount}) to a user ` +
+              `(${attribution.reason}) — HELD in quarantine${held ? ` #${held.id}` : ""} for manual ` +
+              "reconciliation. Nothing was credited.",
           );
-          await markLog("failed", "unattributable");
-          await markQueue("failed", "unattributable");
+
+          /*
+           * Alert on the first quarantine only.
+           *
+           * `markLog("failed")` releases the mutex ref on purpose, so the provider keeps
+           * retrying and this same credit arrives repeatedly for as long as it stays
+           * stuck. Paging on every redelivery would bury the alert that matters under
+           * copies of itself, so `firstTime` — which comes from the quarantine row's own
+           * attempt counter, not from anything in memory — gates it.
+           */
+          if (held?.firstTime) {
+            await logSecurityEvent("inbound_credit_quarantined", {
+              severity: "critical",
+              endpoint: `/api/webhooks/${provider.name}`,
+              details:
+                `₦${amount} arrived for account ${evt.accountNumber ?? "unknown"} ` +
+                `(ref ${evt.providerRef}, ${attribution.reason}) and could not be attributed to ` +
+                `exactly one customer. Held as quarantine #${held.id}. Nothing was credited — ` +
+                "resolve it at GET /api/admin/credit-quarantine.",
+            }).catch(() => {});
+          }
+
+          await markLog("failed", attribution.reason);
+          await markQueue("failed", `quarantined: ${attribution.reason}`);
           return;
         }
+        const userId = attribution.userId;
 
         // Second idempotency layer, genuinely shared with the card
         // redirect-callback path now that both derive the marker from
@@ -483,6 +601,31 @@ export async function handleInboundWebhook(
             );
             await markLog("failed", "cap_exceeded");
             await markQueue("failed", "CAP_EXCEEDED");
+            return;
+          }
+          /*
+           * The credit-marker unique index refused the insert, which means this deposit
+           * was ALREADY credited — by the card redirect-callback path, or by a
+           * concurrent delivery of this same event that got there first.
+           *
+           * That is success, and treating it as one is not a nicety. The `already` SELECT
+           * above is a read, so it cannot exclude a concurrent writer; the index is what
+           * actually decides. Before this branch, losing that race threw, fell to the
+           * outer handler, and was recorded as `markLog("failed", "exception")` — which
+           * RELEASES the mutex ref. The provider then retried, raced again, failed again,
+           * and released again: an unbounded retry loop against a deposit that had been
+           * correctly credited all along, with each pass writing a fresh alarming log
+           * line about money that was never at risk.
+           *
+           * Marked `processed` so the ref stays locked and the loop ends.
+           */
+          if (isDuplicateCreditMarker(err)) {
+            console.log(
+              `${tag} Credit marker already present for ref=${evt.providerRef} — another path ` +
+                "credited it first. Treating as processed; no second credit.",
+            );
+            await markLog("processed");
+            await markQueue("done");
             return;
           }
           throw err;
@@ -570,11 +713,23 @@ async function reclaimAbandonedMutex(
  *   bank_credit — via the destination NUBAN on virtual_accounts
  *   card_credit — via the userId WE embedded in the charge metadata
  */
-async function resolveUserId(
+/** Why a credit could not be attributed. Recorded on the quarantine row. */
+type AttributionFailure = "no_active_account" | "ambiguous_account" | "no_beneficiary";
+
+async function resolveBeneficiary(
   evt: NormalizedInboundEvent,
   tag: string,
   confirmation?: InboundConfirmation,
-): Promise<string | null> {
+  /*
+   * `reason` is the discriminant, not `userId`.
+   *
+   * Narrowing on `!userId` would not work: `string` includes `""`, so TypeScript cannot
+   * rule out the success branch from a falsy check and every `attribution.reason` read
+   * would be an error. Discriminating on the reason — a union of string literals plus
+   * null — narrows exactly, which means the compiler now guarantees a caller cannot read
+   * a user id off a refusal.
+   */
+): Promise<{ userId: string; reason: null } | { userId: null; reason: AttributionFailure }> {
   if (evt.kind === "card_credit") {
     /*
      * The beneficiary must come from the provider's verified response.
@@ -592,15 +747,15 @@ async function resolveUserId(
      * released for reconciliation, which is the safe outcome.
      */
     const verified = confirmation?.beneficiaryUserId;
-    if (verified) return String(verified);
+    if (verified) return { userId: String(verified), reason: null };
     console.error(
       `${tag} card_credit ${evt.providerRef} carries no provider-verified beneficiary — ` +
         `refusing to attribute it from the webhook body. Manual reconciliation required.`,
     );
-    return null;
+    return { userId: null, reason: "no_beneficiary" };
   }
 
-  if (!evt.accountNumber) return null;
+  if (!evt.accountNumber) return { userId: null, reason: "no_active_account" };
 
   /*
    * Attribution by account number, and it must be UNAMBIGUOUS.
@@ -616,8 +771,15 @@ async function resolveUserId(
    * acceptable outcome — crediting an arbitrary customer with someone else's deposit
    * would then have to be clawed back from somebody who did nothing wrong.
    */
-  const owner = await storage.resolveAccountOwner(evt.accountNumber);
-  if (owner) return owner;
+  /*
+   * `describeAccountOwner` rather than `resolveAccountOwner` because the quarantine row
+   * has to say WHICH refusal this was. "No active 9PSB account holds this number" and
+   * "several do" look identical in a null, and they send an operator to different work:
+   * the first is a payment to a number we do not recognise, the second is a duplicate
+   * somebody has to adjudicate. The strictness is unchanged — same query, same refusal.
+   */
+  const owner = await storage.describeAccountOwner(evt.accountNumber);
+  if (owner.userId) return { userId: owner.userId, reason: null };
 
   /*
    * REMOVED: a fallback that matched the inbound account number against
@@ -649,10 +811,14 @@ async function resolveUserId(
    * somebody who did nothing wrong.
    */
   console.warn(
-    `${tag} No active 9PSB virtual account matches ${evt.accountNumber} — ` +
-      "manual reconciliation required. No legacy-provider fallback is attempted.",
+    `${tag} ${owner.ambiguous ? "More than one" : "No"} active 9PSB virtual account matches ` +
+      `${evt.accountNumber} — manual reconciliation required. No legacy-provider fallback is ` +
+      "attempted.",
   );
-  return null;
+  return {
+    userId: null,
+    reason: owner.ambiguous ? "ambiguous_account" : "no_active_account",
+  };
 }
 
 /**

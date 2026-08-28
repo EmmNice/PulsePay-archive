@@ -182,6 +182,37 @@ export type SecurityEventType =
   // The fraud engine itself failed. It fails OPEN, so this event is the only
   // signal that payments are currently going through unscored.
   | "fraud_engine_error"
+  /*
+   * Provisioning was handed an account number that ANOTHER active account already
+   * holds, and refused to attach it.
+   *
+   * Critical, and the most serious event in this file after a break-glass reset. It
+   * means the provider has issued a NUBAN that is already live on this platform, so
+   * until it is investigated there is a number in existence that two parties could
+   * believe is theirs. No account was created — the customer is left without one,
+   * which is recoverable — but somebody must find out why the provider reissued it.
+   */
+  | "virtual_account_number_collision"
+  /*
+   * The database is NOT enforcing account-number uniqueness — the unique index is
+   * absent, because conflicting rows are blocking its creation.
+   *
+   * Critical because it is the enforcement layer itself being down. The application
+   * guards still hold money rather than misdirecting it, so this is not an emergency
+   * in the "money is moving wrongly" sense; it is an emergency in the "the last line
+   * of defence is not there" sense, and it will not fix itself.
+   */
+  | "account_uniqueness_unenforced"
+  /*
+   * Real money arrived that cannot be attributed to exactly one customer, and has
+   * been placed in the suspense account instead of being credited.
+   *
+   * Critical because it is a customer's deposit sitting in limbo. Every hour it stays
+   * there is an hour somebody is asking where their money is. It is raised on the
+   * FIRST quarantine only, not on the provider's redeliveries, so it pages once per
+   * stuck payment rather than once per retry.
+   */
+  | "inbound_credit_quarantined"
   // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
   // card is left in a protected pending state, but somebody must know that the
   // card may still be live at Allawee.
@@ -402,6 +433,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   str_export: "medium",
   fraud_block: "critical",
   fraud_engine_error: "high",
+  // All three of these mean the one-number-one-owner invariant is in question.
+  // Nothing about them is routine, and each needs a human the same day.
+  virtual_account_number_collision: "critical",
+  account_uniqueness_unenforced: "critical",
+  inbound_credit_quarantined: "critical",
   card_provider_sync_failed: "critical",
   card_state_diverged: "high",
   card_auto_frozen: "high",
