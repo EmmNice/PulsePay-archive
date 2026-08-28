@@ -63,6 +63,7 @@ import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
+import { timingReport, timingTotals } from "../requestTiming";
 
 /**
  * When this process started, fixed at module load.
@@ -11588,6 +11589,45 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             "not 9PSB's answer about gender.",
         });
       }
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/performance — the slowest endpoints since this process started.
+   *
+   * ## Why this exists
+   *
+   * Nothing measured HTTP latency, so there was no way to answer "which endpoint is slow?"
+   * except by guessing. That makes a performance effort unfalsifiable: you cannot tell an
+   * optimisation that worked from one that did nothing.
+   *
+   * Ranked by AVERAGE, not total. Total ranks by popularity — the wallet endpoint would
+   * always come first simply because it is called most. Average identifies what is slow
+   * per call, which is what a customer actually experiences. `maxMs` sits alongside it
+   * because an endpoint that is usually fast and occasionally terrible is a different
+   * problem from one that is uniformly slow, and an average hides that entirely.
+   *
+   * In-process and reset by every deploy, deliberately. This is a "what is slow right
+   * now" tool, not a metrics store; persisting it would mean a table, a write on every
+   * request, and a retention policy — all to answer a question this answers for free.
+   *
+   * Admin-only. It exposes no customer data: route PATTERNS only, never a populated URL,
+   * which in this product can contain an account number or a user id.
+   */
+  app.get(
+    "/api/admin/diag/performance",
+    isAuthenticated,
+    isAdminMiddleware,
+    (_req, res) => {
+      const totals = timingTotals();
+      res.json({
+        ...totals,
+        slowThresholdMs: Number(process.env.SLOW_REQUEST_LOG_MS ?? 1000),
+        note:
+          "Averages since this process started; a deploy resets them. Ranked by average " +
+          "duration, so the top entries are slow PER CALL rather than merely popular.",
+        slowest: timingReport(30),
+      });
     },
   );
 

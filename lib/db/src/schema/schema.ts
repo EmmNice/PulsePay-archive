@@ -16,6 +16,17 @@ export const wallets = pgTable("wallets", {
 });
 
 // ── Transactions ─────────────────────────────────────────────────────────────
+// ── PERFORMANCE NOTE for the indexes at the bottom of this table ──────────────
+//
+// `transactions` is the largest table in the system and sits on the two hottest
+// customer read paths (history, and the money summary). It declared NO index of any
+// kind beyond the primary key and a unique on `wallet_transaction_reference`.
+//
+// Every read of a customer's ledger is `WHERE from_wallet_id = $1 OR to_wallet_id = $1`
+// followed by `ORDER BY created_at DESC` (see `walletStatementScope` in storage.ts), so
+// without an index that is a sequential scan of the whole table plus an in-memory sort —
+// on every request, for every customer, and the web client was polling it every 8
+// seconds.
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   // Immutable public reference for every ledger row (audit + reconciliation).
@@ -40,7 +51,32 @@ export const transactions = pgTable("transactions", {
   createdAt: timestamp("created_at").defaultNow(),
   assignedAdminId: text("assigned_admin_id"),
   transferNote: text("transfer_note"),
-});
+}, (t) => ({
+  /**
+   * The customer's ledger, in the order it is always read.
+   *
+   * TWO indexes rather than one composite, because the predicate is an OR over two
+   * different columns (`from_wallet_id = $1 OR to_wallet_id = $1`). No single index can
+   * serve both sides of an OR; PostgreSQL combines two with a BitmapOr instead. One
+   * index on `(from, to, created_at)` would serve only the leading column.
+   *
+   * `created_at DESC` is part of each index so the sort is satisfied by the scan. Without
+   * it the planner still has to sort the matched rows, which for an account with a long
+   * history is most of the cost.
+   */
+  walletHistoryOutgoing: index("transactions_from_wallet_created_idx")
+    .on(t.fromWalletId, t.createdAt.desc()),
+  walletHistoryIncoming: index("transactions_to_wallet_created_idx")
+    .on(t.toWalletId, t.createdAt.desc()),
+  /**
+   * The reconciliation sweeps: "pending rows older than X".
+   *
+   * `psb-bills.ts` and the pending-transfer cron both scan for stale rows by status and
+   * age. They run on a timer over the whole table, so without this they were the most
+   * expensive queries in the system despite touching almost no rows.
+   */
+  statusAge: index("transactions_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
 /*
@@ -291,7 +327,12 @@ export const bankTransfers = pgTable("bank_transfers", {
   refundActionedBy: varchar("refund_actioned_by"),
   refundActionedAt: timestamp("refund_actioned_at"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** The customer's transfer history — unindexed and unbounded before this. */
+  byUser: index("bank_transfers_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /** The stale-pending reconciliation sweep, which runs on a timer over the whole table. */
+  statusAge: index("bank_transfers_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
 export const virtualCards = pgTable("virtual_cards", {
@@ -386,7 +427,10 @@ export const virtualCards = pgTable("virtual_cards", {
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => ({
+  /** GET /api/cards — one query per card screen, previously a full scan. */
+  byUser: index("virtual_cards_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
@@ -422,7 +466,10 @@ export const platformRevenue = pgTable("platform_revenue", {
   referenceId: text("reference_id"),
   description: text("description"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** Revenue reporting, and the per-day loop in the admin analytics view. */
+  typeAge: index("platform_revenue_type_created_idx").on(t.type, t.createdAt),
+}));
 
 // ── Live Chat ────────────────────────────────────────────────────────────────
 export const chatRooms = pgTable("chat_rooms", {
@@ -882,7 +929,19 @@ export const securityEvents = pgTable("security_events", {
   endpoint: text("endpoint"),
   details: text("details"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * The fastest-growing table in the system — `logSecurityEvent` writes to it from the
+   * authentication paths — and it had the worst index coverage: none.
+   *
+   * The admin security view orders by recency and optionally filters by severity or type,
+   * so all three shapes are covered. Writes stay cheap because these are narrow b-trees
+   * on an append-only table.
+   */
+  recent: index("security_events_created_idx").on(t.createdAt.desc()),
+  bySeverity: index("security_events_severity_created_idx").on(t.severity, t.createdAt.desc()),
+  byType: index("security_events_type_created_idx").on(t.type, t.createdAt.desc()),
+}));
 export type SecurityEvent = typeof securityEvents.$inferSelect;
 
 // ── Active Sessions (user device tracker) ────────────────────────────────────
@@ -894,7 +953,10 @@ export const activeSessions = pgTable("active_sessions", {
   ipAddress: text("ip_address"),
   lastActive: timestamp("last_active").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** "My devices", and the revoke-all-others path. Only session_token was indexed. */
+  byUser: index("active_sessions_user_idx").on(t.userId),
+}));
 export type ActiveSession = typeof activeSessions.$inferSelect;
 
 // ── User Notifications ────────────────────────────────────────────────────────
@@ -906,7 +968,17 @@ export const notifications = pgTable("notifications", {
   type: text("type").notNull().default("info"),
   isRead: boolean("is_read").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (t) => ({
+  /**
+   * A customer's notification list, in the order it is read.
+   *
+   * `user_id` had no index — the `.references()` foreign key does NOT create one in
+   * PostgreSQL, which is the trap here. There are seven distinct query sites filtering on
+   * it, including the unread-count fetch both clients make on every app open, so this was
+   * a sequential scan of the global notifications table on a screen that renders on launch.
+   */
+  byUser: index("notifications_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 export type Notification = typeof notifications.$inferSelect;
 export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
 export type InsertNotification = typeof notifications.$inferInsert;
