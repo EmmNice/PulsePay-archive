@@ -428,6 +428,93 @@ export interface OtherBankAccountResult {
   bankCode:      string;
 }
 
+/**
+ * Is this value a person's / business's name, as opposed to an account number?
+ *
+ * 9PSB echoes the account number back alongside the name, and in some payload
+ * variants the number is what sits under a key called `number` next to `name`.
+ * A pure digit run is therefore rejected outright: sending money to an account
+ * whose "name" is 9041572827 is the same failure as sending it with no name.
+ */
+function looksLikeAccountName(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const s = v.trim();
+  return s.length > 1 && !/^[\d\s-]+$/.test(s);
+}
+
+/**
+ * The key structure of a payload, with every value discarded.
+ *
+ * Printed when a name enquiry succeeds but no name can be found. The whole
+ * reason this bug survived is that the failure was silent: `?? ""` turned an
+ * unrecognised payload shape into a confident empty answer, and nothing was
+ * logged, so the shape 9PSB actually returns was never learnable from the
+ * outside. Keys only — a name enquiry response contains a real person's name
+ * and account number, neither of which belongs in a log line.
+ */
+function payloadShape(v: unknown, depth = 0): string {
+  if (v === null || v === undefined) return "null";
+  if (Array.isArray(v)) return depth >= 4 ? "[…]" : `[${v.length ? payloadShape(v[0], depth + 1) : ""}]`;
+  if (typeof v !== "object") return typeof v;
+  if (depth >= 4) return "{…}";
+  return `{${Object.keys(v as object)
+    .map((k) => `${k}:${payloadShape((v as any)[k], depth + 1)}`)
+    .join(",")}}`;
+}
+
+const ACCOUNT_NAME_KEY =
+  /^(account_?name|beneficiary_?name|customer_?name|acct_?name|full_?name|name)$/i;
+
+/**
+ * Pull the account name out of a 9PSB name-enquiry payload.
+ *
+ * The success shape is genuinely not documented: `docs/9psb-waas.postman.json`
+ * ships `{}` as its only 200 example for this endpoint, so the field name cannot
+ * be read off the contract. The previous implementation guessed three paths
+ * (`accountName`, `name`, `account.name`) and silently returned "" for anything
+ * else — including `customer.account.name`, which is the shape that mirrors the
+ * request body we send.
+ *
+ * So: try the known-plausible paths in priority order, then fall back to a
+ * bounded search for any name-ish key. Containers whose key mentions "bank" are
+ * skipped — `bank.name` is the institution, and returning "Paycom(opay)" as the
+ * account holder's name would be worse than returning nothing.
+ *
+ * Exported for unit testing against captured payloads.
+ */
+export function extractAccountName(payload: unknown): string {
+  const d: any = payload ?? {};
+
+  const direct = [
+    d.customer?.account?.name,
+    d.customer?.account?.accountName,
+    d.accountName,
+    d.account_name,
+    d.AccountName,
+    d.beneficiaryName,
+    d.beneficiary_name,
+    d.account?.name,
+    d.account?.accountName,
+    d.customer?.name,
+    d.customerName,
+    d.name,
+  ];
+  for (const c of direct) if (looksLikeAccountName(c)) return c.trim();
+
+  // Bounded breadth-first sweep for anything name-shaped we did not predict.
+  const queue: unknown[] = [d];
+  for (let i = 0; i < 200 && queue.length; i++) {
+    const node = queue.shift();
+    if (!node || typeof node !== "object") continue;
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (/bank/i.test(k)) continue; // the institution, not the account holder
+      if (ACCOUNT_NAME_KEY.test(k) && looksLikeAccountName(v)) return v.trim();
+      if (v && typeof v === "object") queue.push(v);
+    }
+  }
+  return "";
+}
+
 export async function verifyOtherBankAccount(
   accountNumber: string,
   bankCode:      string,
@@ -436,9 +523,40 @@ export async function verifyOtherBankAccount(
     customer: { account: { bank: bankCode, number: accountNumber } },
   });
   const d = res.data ?? {};
+
+  // Look in `data` first, then the whole envelope — some 9PSB endpoints answer at
+  // the top level rather than nesting under `data`.
+  const accountName = extractAccountName(d) || extractAccountName(res);
+
+  /*
+   * A successful HTTP call with no name in it is a FAILED enquiry, and must be
+   * reported as one.
+   *
+   * This is the bug behind "I put the account number and the name doesn't
+   * appear": `accountName` was coalesced to "" here, the route then answered
+   * `{ resolved: true, accountName: "" }`, and both clients read `resolved` as
+   * the success signal — so the UI drew its green confirmed-account tick beside
+   * an empty string and unlocked Continue. The customer got a form that looked
+   * verified, and `POST /api/transfers/external` was handed "" as the
+   * beneficiary name. Failing loudly is the only safe answer: no name means the
+   * account is unconfirmed, and unconfirmed accounts do not get paid.
+   */
+  if (!accountName) {
+    console.error(
+      `[9PSB] other_banks_enquiry returned no usable account name (bank ${bankCode}) — ` +
+      `payload shape: ${payloadShape(res)}`,
+    );
+    const err: any = new Error(
+      "The bank did not return an account name for this number. " +
+      "Check the account number and the bank, then try again.",
+    );
+    err.code = "NAME_ENQUIRY_EMPTY";
+    throw err;
+  }
+
   return {
-    accountName:   d.accountName   ?? d.name          ?? d.account?.name ?? "",
-    accountNumber: d.accountNumber ?? d.account?.number ?? accountNumber,
+    accountName,
+    accountNumber: d.accountNumber ?? d.customer?.account?.number ?? d.account?.number ?? accountNumber,
     bankCode:      d.bankCode      ?? bankCode,
   };
 }

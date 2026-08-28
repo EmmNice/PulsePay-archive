@@ -6146,6 +6146,33 @@ export async function registerRoutes(
       }
 
       const verified = await transfers.verifyBankAccount(accountNumber, bankCode);
+      const resolvedName = String(verified.accountName ?? "").trim();
+
+      /*
+       * `resolved: true` is a promise that there is a name to show. Do not make it
+       * without one.
+       *
+       * Both clients treat `resolved` as the success signal and render their
+       * confirmed-account state off it, so answering `{ resolved: true,
+       * accountName: "" }` produced a green tick beside an empty name and an
+       * enabled Continue button — an account presented as verified that nobody
+       * had verified. The provider layer now throws instead of returning a blank,
+       * so this branch should be unreachable; it stays because the invariant is
+       * worth stating at the boundary the clients actually consume, and any future
+       * provider adapter has to satisfy it too.
+       */
+      if (!resolvedName) {
+        console.error(
+          `[ResolveAccount] Provider confirmed no name for bank ${bankCode} — refusing to report resolved.`,
+        );
+        res.status(400).json({
+          code: "RESOLVE_FAILED",
+          message:
+            "We couldn't confirm this account. Check the number and the bank and try again.",
+        });
+        return;
+      }
+
       const banksList = await transfers.getBanks().catch(() => [] as any[]);
       const bank = (banksList as any[]).find((b: any) => String(b.code) === bankCode);
 
@@ -6155,7 +6182,7 @@ export async function registerRoutes(
         bankCode,
         bankName: bank?.name ?? null,
         accountNumber: verified.accountNumber || accountNumber,
-        accountName: verified.accountName,
+        accountName: resolvedName,
         transferType: "external",
       });
     } catch (e: any) {

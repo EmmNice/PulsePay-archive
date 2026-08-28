@@ -274,7 +274,27 @@ export default function Transfer() {
         return;
       }
       if (data?.resolved) {
-        setVerifiedAccount({ accountName: data.accountName });
+        /*
+         * `resolved` alone is not enough to show a confirmed account.
+         *
+         * The reported bug: the provider answered `resolved: true` with an empty
+         * `accountName`, and this set `verifiedAccount` to `{ accountName: "" }`.
+         * That object is truthy, so the field drew its green tick, the status line
+         * below it rendered a tick followed by nothing at all, and Continue
+         * appeared — for an account whose holder was never identified. The name is
+         * the entire point of the enquiry, so a blank one is a failed enquiry and
+         * is routed to the error banner, which at least offers a retry.
+         */
+        const name = String(data.accountName ?? "").trim();
+        if (!name) {
+          setVerifiedAccount(null);
+          setResolveNotice(null);
+          setResolveError(
+            "We couldn't confirm this account name. Check the number and the bank, then try again.",
+          );
+          return;
+        }
+        setVerifiedAccount({ accountName: name });
         if (data.bankName) setSelectedBankName(data.bankName);
         setResolveNotice(null);
         setResolveError(null);
@@ -1137,6 +1157,14 @@ export default function Transfer() {
                 <div className="relative">
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                    {/*
+                      A chosen bank is shown through this input's placeholder, so the
+                      placeholder has to stop looking like one. Muted grey text reads as
+                      "nothing selected yet", which made a screen with a perfectly good
+                      bank selected indistinguishable from one where the customer had
+                      only typed into the search box — the ambiguity that made this bug
+                      hard to report. Same slot, rendered as an answer once there is one.
+                    */}
                     <input
                       type="text"
                       placeholder={selectedBankName || "Search bank..."}
@@ -1144,7 +1172,9 @@ export default function Transfer() {
                       onChange={(e) => { setBankSearch(e.target.value); setShowBankDropdown(true); }}
                       onFocus={() => setShowBankDropdown(true)}
                       onBlur={() => setTimeout(() => setShowBankDropdown(false), 200)}
-                      className="w-full pl-9 pr-4 py-3 rounded-xl border border-border/60 bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                      className={`w-full pl-9 pr-4 py-3 rounded-xl border border-border/60 bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary ${
+                        selectedBankName && !bankSearch ? "placeholder:text-foreground placeholder:font-medium" : ""
+                      }`}
                     />
                     {selectedBankName && !bankSearch && (
                       <button type="button" onClick={() => { setSelectedBank(""); setSelectedBankName(""); setBankSearch(""); setVerifiedAccount(null); }}
