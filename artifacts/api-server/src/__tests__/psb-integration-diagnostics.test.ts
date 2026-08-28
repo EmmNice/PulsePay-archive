@@ -130,6 +130,98 @@ describe("open_wallet gender probe", () => {
   });
 });
 
+describe("the reconstructed payload cannot drift from the real one", () => {
+  const body = route("/api/admin/diag/psb/open-wallet-payload/:userId");
+  const PSB_WAAS = fs.readFileSync(path.join(SRC, "psb-waas.ts"), "utf8");
+
+  /** The mandatory fields of the real request, read from the provider interface. */
+  const requiredOpenWalletFields = (() => {
+    const at = PSB_WAAS.indexOf("export interface OpenWalletParams {");
+    expect(at, "OpenWalletParams not found").toBeGreaterThan(-1);
+    const decl = PSB_WAAS.slice(at, PSB_WAAS.indexOf("\n}", at));
+    return [...decl.matchAll(/^\s{2}(\w+):\s/gm)].map((m) => m[1]);
+  })();
+
+  it("shows every mandatory field of the real request", () => {
+    /*
+     * This is the whole risk of a reconstruction: it is a SECOND implementation of the
+     * payload, and if it diverges we hand 9PSB a document that does not describe what we
+     * actually send. Debugging then proceeds from a false premise on both sides.
+     *
+     * Derived from `OpenWalletParams` rather than hardcoded, so adding a field to the real
+     * request fails this test until the diagnostic shows it too.
+     */
+    expect(requiredOpenWalletFields.length).toBeGreaterThan(8);
+    const payloadBlock = body.slice(body.indexOf("payload: {"));
+    const shown = payloadBlock.slice(0, payloadBlock.indexOf("\n          },"));
+    for (const field of requiredOpenWalletFields) {
+      /*
+       * `field:` or bare `field,` — shorthand property syntax is a legitimate way to
+       * write it, and an assertion that only accepted the explicit form would fail on
+       * correct code, which is the kind of test that gets deleted rather than fixed.
+       */
+      expect(shown, `payload is missing ${field}`).toMatch(
+        new RegExp(`\\b${field}\\s*[:,]`),
+      );
+    }
+  });
+
+  it("applies the SAME conversions as the real path, not its own", () => {
+    /*
+     * `toPsbDateOfBirth` and `toPsbGender` are the functions the live provisioning path
+     * uses. Re-deriving the format here — even correctly, today — would be a copy that can
+     * fall out of step, and the format is precisely what 9PSB is being asked to confirm.
+     */
+    expect(body).toContain("toPsbDateOfBirth(");
+    expect(body).toContain("toPsbGender(");
+  });
+
+  it("derives the tracking reference identically to provisionPsbWallet", () => {
+    // The ref is what lets 9PSB find the attempt in their own logs. If ours differs from
+    // the one actually sent, we send them looking for something that never existed.
+    const expression = 'replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()';
+    expect(body).toContain(expression);
+    // And the live path must still build it the same way.
+    const provisioning = ROUTES.slice(ROUTES.indexOf("const provisionRef ="));
+    expect(provisioning.slice(0, 200)).toContain(expression);
+  });
+
+  it("makes no provider call", () => {
+    /*
+     * The reason this endpoint is safe on an already-provisioned customer. 9PSB key wallets
+     * on the BVN and answer "a wallet already exists" when one is open, so replaying
+     * open_wallet for a verified customer would return a duplicate error and reveal nothing
+     * about gender validation — while risking a stray wallet if it succeeded.
+     */
+    expect(body).not.toContain("rawWaasCall");
+    expect(body).not.toContain("openWallet(");
+    expect(body).not.toContain("PaymentService");
+  });
+
+  it("reports whether our own code would stop the request before 9PSB sees it", () => {
+    /*
+     * The distinction this whole investigation turned on. "9PSB rejected us" and "we never
+     * called 9PSB" produce the same customer-visible outcome — a verified customer with no
+     * account number — and only one of them is 9PSB's to fix.
+     */
+    expect(body).toContain("wouldSendToProvider");
+    expect(body).toContain("blockedBy");
+  });
+
+  it("masks identity values for anyone other than the administrator themselves", () => {
+    // The payload holds a BVN, a date of birth, an address and a phone number.
+    expect(body).toContain("const isSelf = req.user?.id === userId");
+    expect(body).toContain("if (isSelf) return s;");
+  });
+
+  it("does not mask the tracking reference, which 9PSB needs to look the attempt up", () => {
+    const payloadBlock = body.slice(body.indexOf("payload: {"));
+    const line = payloadBlock.slice(payloadBlock.indexOf("transactionTrackingRef:"));
+    expect(line.slice(0, 60)).toContain("provisionRef");
+    expect(line.slice(0, 60)).not.toContain("mask(");
+  });
+});
+
 describe("webhook credential generator", () => {
   const body = route("/api/admin/diag/psb/webhook-credential");
 

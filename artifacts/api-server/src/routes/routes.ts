@@ -53,7 +53,7 @@ import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
-import { normalizeGenderLabel } from "../psb-format";
+import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
@@ -11449,6 +11449,174 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
             "The request did not reach a verdict — this is a transport or auth failure, " +
             "not 9PSB's answer about gender.",
         });
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/psb/open-wallet-payload/:userId
+   *
+   * The `open_wallet` request we WOULD send for a real, existing customer —
+   * reconstructed from their stored record, and NOT sent anywhere.
+   *
+   * ## Why this and not the probe
+   *
+   * 9PSB asked to see the payload we pass. The probe next door sends a synthetic request
+   * with values an operator typed in, which answers "what does 9PSB accept" but not "what
+   * did you actually send for this customer". This answers the second question, with the
+   * customer's real `transactionTrackingRef` — the value 9PSB can look up in their own
+   * logs, which is what makes the answer checkable on their side rather than a claim on
+   * ours.
+   *
+   * It is also the only safe way to inspect an ALREADY-PROVISIONED customer. 9PSB key
+   * wallets on the BVN and answer "A Wallet Already Exists For This User" when one is
+   * open, so replaying `open_wallet` for a verified customer would return a duplicate
+   * error and tell us nothing about gender validation. This makes no provider call at
+   * all: it reads what is stored, applies the same conversions the real path applies, and
+   * shows the result.
+   *
+   * ## The most useful thing it reports
+   *
+   * Whether `toPsbGender` can resolve this customer's gender at all. That single fact
+   * separates the two failure modes that have been conflated throughout this
+   * investigation:
+   *
+   *   • cannot resolve → OUR code refuses and never calls 9PSB. The customer's stored
+   *                      record has no usable gender. 9PSB have never seen a request.
+   *   • resolves to 0/1 → we DO call, with that value, and any rejection is 9PSB's
+   *                      validation. If 0 is refused and 1 is accepted, their check is
+   *                      treating the integer zero as a missing field.
+   *
+   * ## Privacy
+   *
+   * The payload carries a BVN, a date of birth, an address and a phone number. Values are
+   * MASKED unless an administrator is looking at their own account — which is both the
+   * intended use here and the one case where there is no third party to protect. Formats
+   * are preserved through the mask so 9PSB can still verify the shape.
+   */
+  app.get(
+    "/api/admin/diag/psb/open-wallet-payload/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * Unmasked only for one's own record. An administrator inspecting another
+         * customer gets shapes, which is enough to answer 9PSB's question — they hold the
+         * values already, and what is in dispute is the format and the gender code.
+         */
+        const isSelf = req.user?.id === userId;
+
+        /** Preserve the shape, hide the content. */
+        const mask = (v: string | null | undefined, kind: "digits" | "date" | "text"): string => {
+          const s = String(v ?? "");
+          if (!s) return "";
+          if (isSelf) return s;
+          if (kind === "digits") return s.slice(0, 2) + "X".repeat(Math.max(0, s.length - 2));
+          // Year retained: it is the part that proves the dd/MM/yyyy ordering is right.
+          if (kind === "date") return s.replace(/^\d{2}\/\d{2}\//, "XX/XX/");
+          return `<${s.length} chars>`;
+        };
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+
+        /*
+         * The same conversions the real path applies, called the same way, so this cannot
+         * report a format the live code would not actually produce. Both throw rather than
+         * guess, and the throw is the interesting result — so each is captured rather than
+         * allowed to fail the request.
+         */
+        let dateOfBirth: string | null = null;
+        let dateOfBirthError: string | null = null;
+        try {
+          dateOfBirth = toPsbDateOfBirth(String((user as any).dateOfBirth ?? ""));
+        } catch (e: any) {
+          dateOfBirthError = String(e?.message ?? e);
+        }
+
+        let gender: number | null = null;
+        let genderError: string | null = null;
+        try {
+          gender = toPsbGender((user as any).gender);
+        } catch (e: any) {
+          genderError = String(e?.message ?? e);
+        }
+
+        // Identical to provisionPsbWallet: PP + the user id, stripped and uppercased.
+        const provisionRef = `PP${userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()}`;
+        const surname = (user as any).lastName || "";
+        const first = (user as any).firstName || "";
+        const middle = (user as any).middleName || "";
+
+        const existing = await storage.getVirtualAccount(userId);
+
+        res.json({
+          userId,
+          masked: !isSelf,
+          /*
+           * Would we even reach 9PSB for this customer? The question the whole gender
+           * investigation turns on.
+           */
+          wouldSendToProvider: Boolean(storedBvn) && gender !== null && dateOfBirth !== null,
+          blockedBy: [
+            storedBvn ? null : "no stored BVN",
+            genderError ? `gender: ${genderError}` : null,
+            dateOfBirthError ? `dateOfBirth: ${dateOfBirthError}` : null,
+          ].filter(Boolean),
+          /** What our code resolved the stored gender to, and from what. */
+          genderResolution: {
+            storedValue: (user as any).gender ?? null,
+            sentValue: gender,
+            jsonType: gender === null ? null : typeof gender,
+            onTheWire: gender === null ? null : JSON.stringify(gender),
+            note:
+              gender === null
+                ? "Our code cannot map this customer's stored gender, so open_wallet is " +
+                  "NEVER called for them. 9PSB have not seen a request — the rejection is ours."
+                : gender === 0
+                  ? "Sent as the JSON integer 0 (male), per §3. This is the value we suspect " +
+                    "9PSB's validation treats as a missing field."
+                  : "Sent as the JSON integer 1 (female), per §3.",
+          },
+          /** The request body, in the field order the client builds it. */
+          payload: {
+            bvn: mask(storedBvn, "digits"),
+            dateOfBirth: dateOfBirthError ? `<INVALID: ${dateOfBirthError}>` : mask(dateOfBirth, "date"),
+            gender,
+            lastName: mask(surname, "text"),
+            otherNames: mask([first, middle].filter(Boolean).join(" "), "text"),
+            phoneNo: mask((user as any).phone ?? (user as any).phoneNumber ?? "", "digits"),
+            // Not masked, and deliberately so: it identifies the attempt in 9PSB's logs
+            // and contains no personal data — it is derived from an opaque internal id.
+            transactionTrackingRef: provisionRef,
+            placeOfBirth: mask((user as any).placeOfBirth ?? "", "text"),
+            address: mask((user as any).address ?? "", "text"),
+            email: mask((user as any).email ?? "", "text"),
+          },
+          /** Context 9PSB will ask for. */
+          currentState: {
+            kycTier: (user as any).kycTier ?? 0,
+            hasVirtualAccount: Boolean(existing?.accountNumber),
+            accountNumber: existing?.accountNumber ?? null,
+            lastProvisioningError: (user as any).walletProvisioningError ?? null,
+          },
+          /*
+           * Stated because it is the trap in using a verified account for a gender test.
+           * 9PSB key wallets on the BVN, so replaying open_wallet here returns
+           * "A Wallet Already Exists For This User" and reveals nothing about gender.
+           */
+          note: existing?.accountNumber
+            ? "This customer ALREADY has a wallet. 9PSB key on the BVN, so re-sending " +
+              "open_wallet for them would return a duplicate-wallet error, not a gender " +
+              "verdict. Use the gender probe with an unused sandbox BVN to test values."
+            : "This customer has no wallet yet.",
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to reconstruct the open_wallet payload.");
       }
     },
   );
