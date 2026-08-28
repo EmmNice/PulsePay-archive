@@ -114,11 +114,20 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.exec(`
     DELETE FROM virtual_accounts; DELETE FROM users;
-    INSERT INTO users (id, email, first_name, last_name, kyc_tier, wallet_account_reference) VALUES
-      ('${MIGRATED_USER}',    'migrated@example.com', 'Ada',   'Obi',    1, '${LEGACY_COLLECTION_ACCOUNT}'),
-      ('${LEGACY_ONLY_USER}', 'legacy@example.com',   'Musa',  'Bello',  1, '${LEGACY_COLLECTION_ACCOUNT}'),
-      ('${OTHER_LEGACY_USER}','other@example.com',    'Ngozi', 'Eze',    1, '${LEGACY_COLLECTION_ACCOUNT}'),
-      ('${CLEAN_USER}',       'clean@example.com',    'Tolu',  'Ade',    1, 'PPCLEAN');
+    /*
+     * Date of birth and gender are populated because a tier-1 customer always has both —
+     * identity verification writes them — and buildOnboardingStatus now checks whether a
+     * customer can actually be provisioned before offering them an account.
+     *
+     * Without them these fixtures described someone who cannot be provisioned at all, so
+     * the status correctly answered COMPLETE_ONBOARDING rather than GENERATE_ACCOUNT and
+     * these tests failed. The assertions were right; the fixture was not a real customer.
+     */
+    INSERT INTO users (id, email, first_name, last_name, kyc_tier, wallet_account_reference, date_of_birth, gender) VALUES
+      ('${MIGRATED_USER}',    'migrated@example.com', 'Ada',   'Obi',    1, '${LEGACY_COLLECTION_ACCOUNT}', '1990-05-12', 'female'),
+      ('${LEGACY_ONLY_USER}', 'legacy@example.com',   'Musa',  'Bello',  1, '${LEGACY_COLLECTION_ACCOUNT}', '1988-01-04', 'male'),
+      ('${OTHER_LEGACY_USER}','other@example.com',    'Ngozi', 'Eze',    1, '${LEGACY_COLLECTION_ACCOUNT}', '1993-11-20', 'female'),
+      ('${CLEAN_USER}',       'clean@example.com',    'Tolu',  'Ade',    1, 'PPCLEAN',                      '1995-07-08', 'male');
   `);
 
   // The migrated customer holds BOTH: the leftover Monnify row and a real 9PSB wallet.

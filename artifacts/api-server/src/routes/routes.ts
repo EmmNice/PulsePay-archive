@@ -54,6 +54,10 @@ import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
+import {
+  checkProvisioningReadiness,
+  describeProvisioningGaps,
+} from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
@@ -3600,7 +3604,15 @@ export async function registerRoutes(
      * the case where retrying will not help; the customer needs to be sent to support.
      */
     const customerReadable =
-      err?.code === "GENDER_REQUIRED" || err instanceof VirtualAccountConflictError;
+      err?.code === "GENDER_REQUIRED" ||
+      /*
+       * The whole point of the readiness preflight: the customer is told which field to
+       * fill in. Falling through to the generic line here would have preserved the
+       * original defect — a message saying "try again shortly" when retrying cannot
+       * possibly work, because the data is simply not there.
+       */
+      err?.code === "PROVISIONING_DATA_INCOMPLETE" ||
+      err instanceof VirtualAccountConflictError;
     const detail = customerReadable
       ? String(err.message)
       : "We could not finish opening your account with our banking partner. " +
@@ -3691,14 +3703,68 @@ export async function registerRoutes(
     // the caller would log and discard.
     const genderLabel = normalizeGenderLabel(opts.gender)
       ?? normalizeGenderLabel(opts.user?.gender);
-    if (!genderLabel) {
-      const err: any = new Error(
-        "Gender is required by our banking partner to open your account, and it " +
-        "was not present on your verified BVN record. Please contact support so " +
-        "we can complete your account setup.",
+
+    /*
+     * ── One preflight for EVERY field the provider needs ────────────────────
+     *
+     * Gender used to be the only field checked here, and it was checked because it had
+     * already caused an incident. The others were "handled" by fallbacks that look
+     * defensive and are not: `placeOfBirth ?? ""`, `address ?? ""`, `phone ?? ""`, and an
+     * email synthesised as `<userId>@pulsepay.app`. Each of those sends the bank a KYC
+     * record we know to be wrong, and the bank ACCEPTS it — which is worse than a
+     * rejection, because nothing afterwards tells anyone the record is false.
+     *
+     * `checkProvisioningReadiness` is the shared list, used by the clients and the admin
+     * diagnostic too, so the three cannot disagree about what "ready" means. It inspects
+     * stored VALUES rather than `onboardingStep`, which is what lets it see the customers
+     * backfilled to COMPLETE with no date of birth or address on file — the cohort the
+     * previous step-based preflight structurally could not catch.
+     */
+    const readiness = checkProvisioningReadiness({
+      bvn: opts.bvn,
+      dateOfBirth: opts.dateOfBirth,
+      gender: genderLabel,
+      lastName: opts.user?.lastName,
+      firstName: opts.user?.firstName,
+      middleName: opts.user?.middleName,
+      phone: opts.phone || (opts.user as any)?.phone,
+      email: opts.user?.email,
+      address: (opts.user as any)?.address,
+      placeOfBirth: (opts.user as any)?.placeOfBirth,
+    });
+
+    if (!readiness.ready) {
+      /*
+       * Refuse, and NAME the fields. The old behaviour was a generic "please try again
+       * shortly", which is advice that could not work — the data was missing, so every
+       * retry failed identically. Weeks were spent believing the provider was at fault.
+       */
+      const err: any = new Error(describeProvisioningGaps(readiness));
+      // GENDER_REQUIRED is preserved as the code when gender is the only gap, because
+      // the customer-facing routes and the admin repair tool already branch on it.
+      err.code =
+        readiness.missing.length === 1 && readiness.missing[0].field === "gender"
+          ? "GENDER_REQUIRED"
+          : "PROVISIONING_DATA_INCOMPLETE";
+      err.missingFields = readiness.missing.map((m) => m.field);
+      console.error(
+        `[Provisioning] REFUSED for ${opts.userId} — missing ${err.missingFields.join(", ")}. ` +
+        "No request was sent to the provider. " +
+        readiness.missing.map((m) => `${m.field}: ${m.rationale}`).join(" | "),
       );
-      err.code = "GENDER_REQUIRED";
       throw err;
+    }
+
+    if (readiness.incomplete.length > 0) {
+      /*
+       * Advisory gaps. Provisioning proceeds — the provider accepts these empty today,
+       * proven by sandbox probe — but the gap is recorded so it is visible if that ever
+       * changes, and so the KYC record's incompleteness is not silent.
+       */
+      console.warn(
+        `[Provisioning] ${opts.userId} has incomplete KYC data that the provider currently ` +
+        `tolerates: ${readiness.incomplete.map((m) => m.field).join(", ")}. Proceeding.`,
+      );
     }
 
     let created: { accountNumber: string; bankName: string; bankCode: string; accountName?: string } | null;
@@ -3706,7 +3772,14 @@ export async function registerRoutes(
       const opened = await PaymentService.createVirtualAccount({
         accountReference: provisionRef,
         accountName: acctName,
-        customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
+        /*
+         * No synthetic fallback. This was `opts.user?.email || `${opts.userId}@pulsepay.app``,
+         * which opened a bank account against an address that does not exist and cannot
+         * receive a statement, a dispute notice or a security alert. The readiness check
+         * above now refuses when the email is absent, so reaching here means there is a
+         * real one — and if that check is ever weakened, this must fail rather than invent.
+         */
+        customerEmail: opts.user!.email!,
         customerName: acctName,
         bvn: opts.bvn,
         dateOfBirth: opts.dateOfBirth,

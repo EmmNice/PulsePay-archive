@@ -24,7 +24,7 @@ import type { Express } from "express";
 import { and, eq } from "drizzle-orm";
 import { users, virtualAccounts, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { isNigerianState, isLgaOfState, lgasForState, formatNigerianAddress } from "@workspace/nigeria";
-import { validateStreet } from "@workspace/onboarding-profile";
+import { validateStreet, checkProvisioningReadiness } from "@workspace/onboarding-profile";
 import { db } from "./db.js";
 import { toSafeUser } from "./safeUser.js";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
@@ -245,12 +245,74 @@ export function buildOnboardingStatus(
    * concept of this: with no account number it rendered an empty spacer, and a
    * customer whose provisioning had failed saw neither the failure nor a retry.
    */
+  /*
+   * Can this customer actually be provisioned with the data on file?
+   *
+   * Asked here, not only at the provisioning attempt, because the answer decides what to
+   * OFFER them. Offering "Retry" for a missing date of birth is advice that cannot work:
+   * the retry fails identically, the customer presses it again, and nothing on screen
+   * ever names the field they need to fill in. That is precisely how the gender defect
+   * stayed unexplained for weeks.
+   *
+   * Note this inspects stored VALUES, so it also catches the customers backfilled to step
+   * COMPLETE with no date of birth or address on file — the cohort a step-based check
+   * structurally cannot see, and the one most likely to be missing something.
+   */
+  /*
+   * Only the PROFILE fields, and only those the onboarding form can actually fix.
+   *
+   * Deliberately not the full provisioning check. Two reasons, and the second is the one
+   * that matters:
+   *
+   *  1. Routing a customer to the onboarding form to supply an email or a BVN is a dead
+   *     end — that form does not contain those fields. It belongs to signup and identity
+   *     verification respectively.
+   *  2. This function is handed whatever shape of user object a caller happens to have,
+   *     and some callers select narrowly. Treating an ABSENT PROPERTY as a missing value
+   *     would report every customer as unprovisionable and send all of them to
+   *     onboarding — turning a diagnostic improvement into a total outage of the happy
+   *     path. Four existing tests caught exactly that when this was first written against
+   *     the full field set.
+   *
+   * The complete check still runs at the provisioning boundary, where the full `users` row
+   * has been read and every field is genuinely available.
+   */
+  const readiness = checkProvisioningReadiness(
+    {
+      dateOfBirth: user.dateOfBirth,
+      gender: user.gender,
+      address: user.address,
+      placeOfBirth: user.placeOfBirth,
+    },
+    { only: 'fixableInOnboarding' },
+  );
+
   let nextAction: OnboardingStatus["account"]["nextAction"] = "NOTHING";
   if (!onboardingComplete(step)) nextAction = "COMPLETE_ONBOARDING";
   else if (provisioned) nextAction = "NOTHING";
+  /*
+   * Missing data outranks a retry, and outranks "generate". Both of those present a
+   * button that cannot succeed. Sending them to the onboarding form is correct even when
+   * their step says COMPLETE — that form is where these fields are edited, and for the
+   * backfilled cohort it is the only place they can supply them.
+   */
+  else if (!readiness.ready && kycTier >= 1) nextAction = "COMPLETE_ONBOARDING";
   else if (user.walletProvisioningError && kycTier >= 1) nextAction = "RETRY_PROVISIONING";
   else if (kycTier >= 1) nextAction = "GENERATE_ACCOUNT";
   else nextAction = "VERIFY_IDENTITY";
+
+  /*
+   * Name the gaps for a verified customer who cannot be provisioned.
+   *
+   * The `missing` list above is deliberately empty once the step is COMPLETE, so that a
+   * customer who finished onboarding years ago is not nagged about steps that no longer
+   * apply. But a customer who is verified and STILL cannot be given an account number is
+   * the one case where those facts are actionable — so they are added here rather than by
+   * relaxing the rule above, which would restore the nagging for everybody else.
+   */
+  if (onboardingComplete(step) && !provisioned && kycTier >= 1) {
+    for (const gap of readiness.missing) missing.push(gap.customerMessage);
+  }
 
   return {
     step,
