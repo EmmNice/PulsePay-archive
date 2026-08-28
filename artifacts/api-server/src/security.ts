@@ -727,10 +727,47 @@ interface AdminAttempt {
 
 const adminAttemptMap = new Map<string, AdminAttempt>();
 
+/**
+ * Ceiling on tracked source addresses.
+ *
+ * This map is keyed by IP — the one piece of request state an attacker chooses freely. It
+ * grew without bound and was only ever pruned on a subsequent request from the SAME
+ * address, so a spray of failed admin logins from rotating addresses added an entry each
+ * and never removed any. That turns a brute-force control into a memory-exhaustion
+ * vector: the defence itself becomes the denial of service.
+ *
+ * Sized generously — a real deployment sees a handful of admin addresses, so reaching
+ * this at all means something abnormal is happening.
+ */
+const ADMIN_ATTEMPT_MAX_KEYS = 10_000;
+
+/**
+ * Drop entries whose window has expired, oldest first.
+ *
+ * Called only when the map is at its cap, so the normal path stays O(1). Expired entries
+ * go first because they carry no information — an address outside the block window is
+ * indistinguishable from one never seen. Only if every entry is still live does it evict
+ * the oldest, and losing the oldest live entry is the mildest possible failure: that
+ * address gets a fresh attempt budget, which is what it would have got a few minutes
+ * later anyway.
+ */
+function pruneAdminAttempts(now: number): void {
+  for (const [ip, record] of adminAttemptMap) {
+    if (now - record.firstAttempt > ADMIN_BLOCK_WINDOW_MS) adminAttemptMap.delete(ip);
+  }
+  if (adminAttemptMap.size < ADMIN_ATTEMPT_MAX_KEYS) return;
+  // Map preserves insertion order, so the first key is the oldest.
+  const oldest = adminAttemptMap.keys().next().value;
+  if (oldest !== undefined) adminAttemptMap.delete(oldest);
+}
+
 export function recordAdminFailedAttempt(ip: string): void {
   const now = Date.now();
   const existing = adminAttemptMap.get(ip);
   if (!existing || now - existing.firstAttempt > ADMIN_BLOCK_WINDOW_MS) {
+    // Bound checked only when inserting a NEW key — an address already being tracked
+    // cannot grow the map.
+    if (!existing && adminAttemptMap.size >= ADMIN_ATTEMPT_MAX_KEYS) pruneAdminAttempts(now);
     adminAttemptMap.set(ip, { count: 1, firstAttempt: now, blocked: false });
     return;
   }

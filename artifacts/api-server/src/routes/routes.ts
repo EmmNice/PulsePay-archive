@@ -318,11 +318,52 @@ const getUserId = (req: any): string => {
   return req.user?.claims?.sub;
 };
 
+/**
+ * The customer's row, fetched at most ONCE per request.
+ *
+ * ## Why this exists
+ *
+ * `isAuthenticated` already selects the full user row and puts it on `req.localUser`.
+ * `checkSuspension` then discarded it and issued a byte-identical
+ * `SELECT * FROM users WHERE id = $1`; `checkPermission` issued a third. So a money-out
+ * route paid three to five identical round trips before its handler body ran, on every
+ * single request, and the duplication was invisible because each middleware read
+ * correctly in isolation.
+ *
+ * Caching on `req` rather than in a module-level map is deliberate: the lifetime is
+ * exactly one request, so there is nothing to invalidate, nothing to bound, and no way
+ * for one customer's row to be served to another. A process-wide cache of user rows
+ * behind an auth check is precisely the kind of thing that leaks across customers.
+ *
+ * ## Why staleness is not a concern here
+ *
+ * These middlewares run in sequence, before the handler, and nothing writes to the user
+ * row between them. The row `isAuthenticated` just read IS the current row. A handler that
+ * mutates the user and then needs to re-read it must query directly — this helper is for
+ * the pre-handler gate chain, which is where the duplication was.
+ *
+ * The OIDC path sets `req.localUser = null` deliberately ("resolved per-route"), so the
+ * fetch still happens there — once, and then it is remembered.
+ */
+const loadRequestUser = async (req: any) => {
+  if (req.localUser) return req.localUser;
+  // `undefined` means "not looked up"; `null` means "looked up, and there is none" — so a
+  // missing user is not re-queried by every middleware in the chain.
+  if (req.__requestUser !== undefined) return req.__requestUser;
+  const userId = getUserId(req);
+  if (!userId) {
+    req.__requestUser = null;
+    return null;
+  }
+  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  req.__requestUser = user ?? null;
+  return req.__requestUser;
+};
+
 // Check if user is suspended — blocks protected actions
 const checkSuspension = async (req: any, res: any, next: any) => {
   try {
-    const userId = getUserId(req);
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const user = await loadRequestUser(req);
     if (user?.isSuspended) {
       return res.status(403).json({
         message: "Your account has been suspended. Please contact support.",
@@ -339,8 +380,9 @@ const checkSuspension = async (req: any, res: any, next: any) => {
 const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   return async (req: any, res: any, next: any) => {
     try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      // Same row `isAuthenticated` and `checkSuspension` already have. See
+      // `loadRequestUser` — this was the third identical SELECT in the chain.
+      const user = await loadRequestUser(req);
       if (user && !user[permissionField]) {
         return res.status(403).json({
           message: "Your access to this service has been restricted. Please contact support.",
@@ -9835,6 +9877,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/marketing/active-banners", async (_req, res) => {
     try {
       const banners = await storage.getActiveBanners();
+      /*
+       * Same reasoning as the pricing tiers: identical for every visitor, unauthenticated,
+       * no customer data. This one is fetched on EVERY dashboard load on both clients
+       * purely to drive a promo carousel, so it was competing for bandwidth with the
+       * balance on a 3G connection.
+       *
+       * Two minutes rather than five — a banner is the thing marketing most wants to be
+       * able to pull down quickly.
+       */
+      res.setHeader("Cache-Control", "public, max-age=120, s-maxage=120, stale-while-revalidate=300");
       res.json(banners);
     } catch (e: any) {
       internalError(res, e);
@@ -12339,12 +12391,67 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           break;
       }
 
-      const allTxs = await db.select().from(transactions).where(
-        and(
-          storage.walletStatementScope(wallet.id),
-          gte(transactions.createdAt, start)
-        )
-      ).orderBy(desc(transactions.createdAt));
+      /*
+       * ── Both range scans, in parallel, projecting only what is read ──────────
+       *
+       * Three wastes were stacked here. The arithmetic below is left byte-for-byte
+       * identical, deliberately, because it produces figures a customer reads.
+       *
+       * 1. `select()` fetched ALL FIFTEEN columns of every transaction in the period —
+       *    references, balance snapshots, notes, admin ids — when the loops read exactly
+       *    five. For `period=all` that is the entire ledger, twice.
+       *
+       * 2. `orderBy(desc(createdAt))` sorted the whole result set for a loop that sums
+       *    it. Order cannot affect a total, so the sort was pure cost.
+       *
+       * 3. The two queries ran SEQUENTIALLY and are completely independent — one covers
+       *    the period, the other the period before it. On a 3G client that was a second
+       *    round trip of latency for nothing.
+       *
+       * What is NOT changed: the credit/internal/status classification stays in
+       * JavaScript. Expressing those three predicates as SQL aggregates would be faster
+       * again, and would risk silently altering a customer's spending figures if any of
+       * them were transcribed even slightly differently. Not a trade worth making for a
+       * screen that is already fast once the scan is indexed and the payload is five
+       * columns.
+       */
+      const summaryColumns = {
+        status: transactions.status,
+        direction: transactions.direction,
+        type: transactions.type,
+        amount: transactions.amount,
+        createdAt: transactions.createdAt,
+      };
+      /** The five columns the summary loops read. Named so the empty case can be typed. */
+      type SummaryRow = {
+        status: string;
+        direction: string | null;
+        type: string;
+        amount: string;
+        createdAt: Date | null;
+      };
+
+      const [allTxs, prevTxs] = await Promise.all([
+        db.select(summaryColumns).from(transactions).where(
+          and(
+            storage.walletStatementScope(wallet.id),
+            gte(transactions.createdAt, start)
+          )
+        ),
+        /*
+         * "all" has no meaningful previous period — prevStart and prevEnd are both the
+         * 2020 floor — so the query is skipped rather than run to return nothing.
+         */
+        period !== "all"
+          ? db.select(summaryColumns).from(transactions).where(
+              and(
+                storage.walletStatementScope(wallet.id),
+                gte(transactions.createdAt, prevStart),
+                lte(transactions.createdAt, prevEnd)
+              )
+            )
+          : Promise.resolve<SummaryRow[]>([]),
+      ]);
 
       // Compute totals
       let moneyIn = 0;
@@ -12381,14 +12488,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       // Previous period comparison
       let previousPeriodOut = 0;
-      if (period !== "all") {
-        const prevTxs = await db.select().from(transactions).where(
-          and(
-            storage.walletStatementScope(wallet.id),
-            gte(transactions.createdAt, prevStart),
-            lte(transactions.createdAt, prevEnd)
-          )
-        );
+      {
+        // `prevTxs` is already resolved above (empty for period="all"), so the same guard
+        // is expressed by the array being empty rather than by a second query.
         for (const tx of prevTxs) {
           if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
           const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
@@ -13201,6 +13303,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/pricing/tiers", async (_req, res) => {
     try {
       const tiers = await getPricingTiers();
+      /*
+       * Cacheable, because it is the same answer for everybody and it changes when an
+       * admin edits pricing — not per request and not per customer.
+       *
+       * Unauthenticated and carries no customer data, so `public` is safe here in a way it
+       * would not be on any authenticated route. `s-maxage` lets a CDN absorb it entirely;
+       * `stale-while-revalidate` means the refresh happens behind a served response rather
+       * than in front of one, so a customer never waits for it.
+       *
+       * Five minutes: long enough to remove this from the critical path of a cold load,
+       * short enough that a pricing correction is live before anybody has to ask why it
+       * is not.
+       */
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
       res.json(tiers);
     } catch (e: any) { internalError(res, e); }
   });
