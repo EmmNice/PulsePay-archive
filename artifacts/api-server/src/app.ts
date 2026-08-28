@@ -11,6 +11,7 @@ import { runPushDevicesMigration } from "./migrate_push_devices";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
+import { runFinWatch } from "./fin/watch";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
@@ -832,6 +833,33 @@ app.use("/api/", generalApiLimiter);
    */
   scheduleCronJob("kyc-upgrade-reconcile", 60 * 60_000, async () => {
     await reconcilePendingUpgrades();
+  }, false);
+
+  /*
+   * Fin's proactive alerts.
+   *
+   * Hourly, and NOT on boot. The frequency is not what limits how much a customer hears —
+   * `fin/alertPolicy.ts` does that, with one alert per sweep, three per rolling week, twenty
+   * hours between any two, and nothing between 21:00 and 08:00 Lagos time. Hourly is simply
+   * often enough that quiet hours defer an alert rather than losing it: a budget passed at
+   * 23:00 is delivered soon after 08:00 instead of a day later.
+   *
+   * `runOnBoot` is false because a deploy would otherwise send every eligible alert at once,
+   * and a restart loop would do it repeatedly. The claim row makes that safe rather than
+   * duplicative, but "safe" is not the same as "sensible": nothing here is urgent to the
+   * minute, and a customer should not learn that PulsePay has deployed by being notified.
+   */
+  scheduleCronJob("fin-watch", 60 * 60_000, async () => {
+    const outcome = await runFinWatch();
+    /*
+     * Logged with the suppression reasons, always. A quiet system and a broken system look
+     * identical from the outside, and the first question when somebody reports "Fin never tells
+     * me anything" is whether the rules found nothing or the cap ate it.
+     */
+    console.log(
+      `[Fin watch] considered ${outcome.considered}, sent ${outcome.sent}` +
+        `${Object.keys(outcome.suppressed).length ? `, suppressed ${JSON.stringify(outcome.suppressed)}` : ""}`,
+    );
   }, false);
 
   // ── Deep-link association documents — MUST stay above serveStatic ───────────

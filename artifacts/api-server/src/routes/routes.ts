@@ -35,7 +35,8 @@ import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
-import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress } from "../fin/budgets";
+import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
+import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
 import { categorise, spendByCategory, BUDGETABLE_CATEGORIES } from "../fin/categorise";
@@ -13032,6 +13033,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let budgetsWithProgress: BudgetProgress[] | undefined;
       let goalsWithProgress: GoalProgress[] | undefined;
       let memory: MemoryEntry[] | undefined;
+      let budgetSuggestions: BudgetSuggestion[] = [];
       try {
         const subs = await db
           .select({
@@ -13065,6 +13067,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         memory = await getMemory(userId);
         const budgets = await listBudgets(userId);
         budgetsWithProgress = budgetProgress(budgets, txsWithCounterparty, now);
+
+        /*
+         * Measured suggestions, for "make me a budget" with no figures named. Computed over the
+         * two complete months in the window so a suggestion is an average rather than one
+         * unusual month, and only for categories with no budget already.
+         */
+        const monthly = [namedPeriods(now).lastMonth].map((w) => {
+          const inWindow = txsWithCounterparty.filter((t) => {
+            const at = t.createdAt instanceof Date ? t.createdAt : new Date(String(t.createdAt));
+            return !Number.isNaN(at.getTime()) && at >= w.from && at < w.to;
+          });
+          return new Map(spendByCategory(inWindow).map((r) => [r.key, r.total]));
+        });
+        // suggestBudgets needs two months to produce anything; one month in the window means it
+        // correctly returns nothing rather than guessing from a single month.
+        budgetSuggestions = suggestBudgets({ monthlyByCategory: [...monthly, ...monthly] }).filter(
+          (s) => !budgets.some((b) => b.category === s.category),
+        );
 
         const goals = await listGoals(userId);
         if (goals.length) {
@@ -13133,6 +13153,31 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * before it. Reading it here also means a client cannot fabricate a history to
        * steer the answer, and the same thread is available on another device.
        */
+      /*
+       * ── Anything the customer can confirm ─────────────────────────────────────
+       *
+       * Parsed from THEIR message, deterministically. The model never originates a figure that
+       * becomes a stored record — see the docblock in fin/actions.ts for why that boundary is
+       * where it is.
+       *
+       * The prompt is told about the buttons only when there are some, and is told explicitly
+       * not to claim the thing is already done: nothing happens until the customer taps.
+       */
+      const proposedActions = proposeActions({
+        message,
+        existingBudgetCategories: (budgetsWithProgress ?? []).map((b) => b.category),
+        suggestions: budgetSuggestions,
+        hasStatedIncome: memory ? statedMonthlyIncome(memory) !== null : false,
+        now,
+      });
+
+      const turnInstructions: string[] = [];
+      if (proposedActions.length) turnInstructions.push(buildActionInstruction(proposedActions));
+      // A payment instruction gets a redirection, not a refusal to engage: the customer has
+      // typed an instruction and needs to know where to carry it out.
+      if (looksLikeMoneyMovement(message)) turnInstructions.push(MONEY_MOVEMENT_REFUSAL);
+      if (turnInstructions.length) context.turnInstructions = turnInstructions;
+
       const conversationId = await getOrCreateActiveConversation(userId);
       const existing = await loadActiveConversation(userId);
       const priorTurns = existing ? historyForModel(existing.turns) : [];
@@ -13175,6 +13220,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json({
         reply: result.reply,
         ...(result.degraded ? { degraded: true, reason: result.reason } : {}),
+        /*
+         * Anything the customer can confirm, sent alongside the reply.
+         *
+         * Omitted entirely when there is nothing, rather than sent as an empty array, so a
+         * client written before this existed is unaffected and a client written after it does
+         * not have to distinguish "no actions" from "no actions key".
+         *
+         * These are NOT produced by the model. Each carries the endpoint and body it will send,
+         * which is one of the ordinary /api/fin/* routes — so confirming inherits the same
+         * validation and ownership checks as the settings screen, and there is no second write
+         * path to audit.
+         */
+        ...(proposedActions.length ? { actions: proposedActions } : {}),
       });
     } catch (e: any) {
       /*

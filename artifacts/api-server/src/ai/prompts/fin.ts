@@ -219,6 +219,19 @@ export interface FinancialContext {
   }>;
 
   /**
+   * Extra instruction blocks for THIS turn only.
+   *
+   * Everything else in this object describes the customer's money and is the same whatever
+   * they asked. These depend on the message: a confirmable action to describe, or a refusal
+   * because the message reads as an instruction to move money.
+   *
+   * Appended last, after the data, because they are about the reply rather than about the
+   * figures — and because a rule that only applies to one turn must not sit above the rules
+   * that apply to every turn.
+   */
+  turnInstructions?: string[];
+
+  /**
    * Things the customer told Fin, as opposed to things the records show.
    *
    * Held apart from every other block in this object because it has a different epistemic
@@ -623,7 +636,9 @@ Card spending is not in this data. Money moved from the wallet onto a card appea
 
 You have no income figure other than money that actually arrived in this wallet. If a plan needs to know what the customer earns and nothing here shows it, ask for that one figure rather than assuming one.
 
-You cannot see anything older than the records above. Say so plainly if asked.`;
+You cannot see anything older than the records above. Say so plainly if asked.${
+    ctx.turnInstructions?.length ? `\n\n${ctx.turnInstructions.join("\n\n")}` : ""
+  }`;
 }
 
 /**
