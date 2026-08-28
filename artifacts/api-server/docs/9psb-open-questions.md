@@ -10,6 +10,47 @@ question 1.
 
 ---
 
+## Answers received 2026-08-29
+
+| # | Question | 9PSB's answer | Status |
+|---|---|---|---|
+| 1 | Where is the name in `other_banks_enquiry`? | "This will be looked into" | **STILL OPEN** — but no longer blocking, see below |
+| 2 | `bankCode` or `nibssBankCode`? | "120001 only 9PSB — 9PSB test account is available on sandbox, other Bank is on production" | **Partially answered.** Confirms sandbox scope; does not resolve which field to send for a non-9PSB bank |
+| 3 | Sandbox limited to 9PSB-to-9PSB? | "This is still accurate" | **Answered** |
+| 4 | VAS credentials | Confirm whether we already hold VAS test credentials; if not, send an email address and they will generate them (cc IsmailYusuf) | **Action on us** |
+| 5 | `open_wallet` gender | "Kindly share the payload and response body" | **Action on us** — see §5 |
+| 6 | Inbound credit callbacks | Send webhook URL + Basic auth username + strong password **privately to JanetKalu**. They also gave the exact ack body they expect | **Answered** |
+| 7 | Go-live | Guided after webhook testing. **Maximum 3 production IP addresses** may be whitelisted | **Answered enough to plan** |
+| — | Dedicated NUBAN per customer? | **"Yes 9psb has dedicated Nuban per customer"** | **Answered — see below** |
+
+### Two consequences worth recording
+
+**Dedicated NUBAN per customer is confirmed.** This was the open question at the end of
+`docs/security/2026-08-28-account-number-uniqueness.md`, and it settles it: the unique
+index on `virtual_accounts (account_number) WHERE is_active` is the correct constraint,
+not merely a defensive one. 9PSB does not issue the shared *collection* accounts that
+the retired Monnify integration did, so one active number genuinely does mean one
+customer, and any duplicate is a fault rather than a legitimate provider model.
+
+**Question 1 is no longer blocking sandbox testing.** Their answers to 2 and 3 together
+mean the only institution reachable in sandbox is 9PSB itself — and 9PSB's own NUBANs
+should never have been going through an inter-bank enquiry. `wallet_enquiry` is the
+direct endpoint for them, takes a bare `accountNo` with no bank field, and its success
+response IS documented with the name at `data.name`. `psb-waas.resolveBankAccountName`
+now routes bank code `120001` there and everything else to `other_banks_enquiry`, so
+beneficiary-name confirmation is testable today. Question 1 still has to be answered
+before we can confirm transfers to other banks in production.
+
+The expected webhook ack body, quoted verbatim from their reply:
+
+```json
+{ "success": true, "status": "success", "code": "00", "message": "Acknowledged" }
+```
+
+`PsbInboundWebhook.ack()` already returns exactly this, lowercase `status` included.
+
+---
+
 ## BLOCKING
 
 ### 1. `other_banks_enquiry` — where is the account name in the success response?

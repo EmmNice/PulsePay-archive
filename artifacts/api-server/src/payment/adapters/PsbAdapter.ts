@@ -571,7 +571,10 @@ export class PsbAdapter implements IPaymentProvider {
 
   async verifyBankAccount(accountNumber: string, bankCode: string): Promise<BankAccountDTO> {
     try {
-      const r = await psb.verifyOtherBankAccount(accountNumber, bankCode);
+      // Routes 9PSB's own NUBANs (120001) to wallet_enquiry rather than over NIBSS.
+      // See resolveBankAccountName — the branch is deliberately in the provider module
+      // so this seam and psb-transfers.ts cannot disagree about it.
+      const r = await psb.resolveBankAccountName(accountNumber, bankCode);
       return {
         accountNumber: r.accountNumber,
         accountName:   r.accountName,

@@ -48,10 +48,16 @@ export async function verifyBankAccount(
   accountNumber: string,
   bankCode: string,
 ): Promise<{ accountName: string; accountNumber: string; bankCode: string }> {
-  const result = await waas.verifyOtherBankAccount(accountNumber, bankCode);
+  /*
+   * `resolveBankAccountName`, not `verifyOtherBankAccount`: it sends 9PSB's own account
+   * numbers (bank code 120001) to `wallet_enquiry` rather than out over NIBSS. That is
+   * both correct in production and the only name enquiry that can be exercised in
+   * sandbox, which 9PSB have confirmed simulates 9PSB-to-9PSB only.
+   */
+  const result = await waas.resolveBankAccountName(accountNumber, bankCode);
   const accountName = String(result.accountName ?? "").trim();
   /*
-   * `verifyOtherBankAccount` already throws when the provider gives no name, so
+   * The provider call already throws when there is no name, so
    * this is belt-and-braces — but it used to be the second place that coalesced a
    * missing name to "", and re-adding a `?? ""` here would quietly restore the
    * "green tick, no name, Continue enabled" bug. An empty name is never a result.
