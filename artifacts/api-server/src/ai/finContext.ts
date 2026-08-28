@@ -28,6 +28,53 @@ export interface TransactionLike {
   transferNote?: string | null;
   status?: string | null;
   createdAt?: Date | string | null;
+  /**
+   * Who the money went to, or came from, as a DISPLAY NAME and nothing else.
+   *
+   * Reported as: Fin answered "Who did I sent to?" with "The record shows the transfer
+   * was to a user, but no recipient name is stored against that transaction." That was
+   * not caution and it was not true — the name is in `bank_transfers`, and for an
+   * internal transfer the counterparty is a resolvable user. It simply never reached
+   * here, because this interface had no field for it, so the model was answering
+   * honestly about a context that had been built without one.
+   *
+   * ## What may go in this field, and what may not
+   *
+   * A name, and optionally the institution ("MICHAEL LINUS · OPay"). Nothing else. Both
+   * of those already appear on the customer's own receipt, statement and transaction
+   * history — showing them here reveals nothing the customer cannot already read.
+   *
+   * What must NEVER be placed here, no matter how convenient: the counterparty's
+   * account number, phone number, email, balance, tier, or user id. The customer is not
+   * entitled to another customer's record, and this module is the only thing standing
+   * between the database and a third-party model. `sanitiseCounterparty` strips digit
+   * runs and `@`-shaped text as a mechanical backstop, but the rule is upstream: the
+   * caller assembles a name, not a row.
+   */
+  counterparty?: string | null;
+}
+
+/**
+ * A counterparty label, reduced to something safe to send.
+ *
+ * Defence in depth rather than the primary control — the caller is responsible for
+ * passing a name. This exists because "pass only a name" is a convention, and a
+ * convention is one careless join away from becoming "pass the whole row".
+ *
+ * Digit runs of four or more are removed: that covers account numbers (10), phone
+ * numbers (11), BVNs and NINs (11), and card fragments, none of which belong in a
+ * prompt. Anything containing an `@` is dropped entirely rather than trimmed, because a
+ * partial email is still an identifier and there is no legitimate reason for one here.
+ */
+export function sanitiseCounterparty(raw: string | null | undefined): string {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  if (value.includes("@")) return "";
+  const withoutDigitRuns = value.replace(/\d{4,}/g, "").replace(/\s{2,}/g, " ").trim();
+  // A label that was ONLY digits is now empty, which is the right answer: an account
+  // number is not a counterparty name.
+  if (!withoutDigitRuns || withoutDigitRuns === "·") return "";
+  return withoutDigitRuns.length > 80 ? `${withoutDigitRuns.slice(0, 80)}…` : withoutDigitRuns;
 }
 
 /** Types that move money between the customer's own pockets, not in or out. */
@@ -121,6 +168,9 @@ export function buildFinancialContext(params: {
       note: safeNote(tx),
       status: String(tx.status ?? "unknown"),
       date: formatDate(tx.createdAt),
+      // Empty string rather than omitted, so the model sees a consistent shape and does
+      // not have to reason about a missing key meaning something different from a blank.
+      counterparty: sanitiseCounterparty(tx.counterparty),
     }));
 
   return {
@@ -162,6 +212,13 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
     { window: p.lastWeek, complete: true },
     { window: p.thisMonth, complete: false },
     { window: p.lastMonth, complete: true },
+    /*
+     * Rolling windows are always exactly as long as they claim and always end now, so
+     * they are complete by construction — there is no partial period for Fin to warn
+     * about. See the note in finPeriods.namedPeriods for why they exist at all.
+     */
+    { window: p.last7Days, complete: true },
+    { window: p.last30Days, complete: true },
   ];
 
   return windows.map(({ window, complete }) => {

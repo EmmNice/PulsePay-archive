@@ -12643,11 +12643,100 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * Everything after that — prompt, provider, model, redaction, degradation —
        * belongs to the AI layer, so switching provider never touches this file.
        */
+      /*
+       * ── Who each transfer was with ────────────────────────────────────────────────
+       *
+       * Reported: Fin answered "Who did I sent to?" with "no recipient name is stored
+       * against that transaction". The name WAS stored — in `bank_transfers` — it just
+       * never reached the AI context, because `transactions` has no counterparty column
+       * and nothing joined it in.
+       *
+       * Two sources, resolved in one query each:
+       *
+       *   • EXTERNAL transfers — `bank_transfers.recipientAccountName` plus the bank,
+       *     matched through the deterministic `PP-XFER-<id>` reference the transfer path
+       *     writes into `gateway_transaction_reference`. The same join the statement uses.
+       *   • INTERNAL transfers — the other wallet's owner, by first and last name only.
+       *
+       * WHAT IS DELIBERATELY NOT COLLECTED: the counterparty's account number, phone,
+       * email, balance, tier or id. Only a name, and for external transfers the
+       * institution — both of which the customer already reads on their own receipt and
+       * statement. `sanitiseCounterparty` in the AI layer strips digit runs and
+       * anything email-shaped as a mechanical backstop, but the intent is enforced here,
+       * by selecting names rather than rows.
+       */
+      const counterpartyByRef = new Map<string, string>();
+      const xferIds = [
+        ...new Set(
+          recentTxs
+            .map((t) => t.gatewayTransactionReference?.match(/^PP-XFER-(\d+)$/)?.[1])
+            .filter((v): v is string => Boolean(v)),
+        ),
+      ];
+      if (xferIds.length > 0) {
+        const rows = await db
+          .select({
+            id: bankTransfers.id,
+            name: bankTransfers.recipientAccountName,
+            bank: bankTransfers.recipientBankName,
+          })
+          .from(bankTransfers)
+          // Scoped to THIS customer as well as to the ids. The ids come from the
+          // customer's own ledger so they cannot address anybody else's transfer, but a
+          // query that reads another customer's name is one refactor away from being one
+          // that shows it — so the ownership predicate is explicit rather than implied.
+          .where(and(eq(bankTransfers.userId, userId), inArray(bankTransfers.id, xferIds.map(Number))));
+        for (const r of rows) {
+          const label = [r.name, r.bank].filter(Boolean).join(" · ");
+          if (label) counterpartyByRef.set(`PP-XFER-${r.id}`, label);
+        }
+      }
+
+      /*
+       * Internal transfers: the customer at the other end of the double entry.
+       *
+       * Both legs carry both wallet ids, so "the other party" is whichever of
+       * from/to is not this customer's wallet.
+       */
+      const otherWalletIds = [
+        ...new Set(
+          recentTxs
+            .flatMap((t) => [t.fromWalletId, t.toWalletId])
+            .filter((id): id is number => typeof id === "number" && id !== wallet.id),
+        ),
+      ];
+      const nameByWalletId = new Map<number, string>();
+      if (otherWalletIds.length > 0) {
+        const rows = await db
+          .select({
+            walletId: wallets.id,
+            firstName: users.firstName,
+            lastName: users.lastName,
+          })
+          .from(wallets)
+          .innerJoin(users, eq(users.id, wallets.userId))
+          .where(inArray(wallets.id, otherWalletIds));
+        for (const r of rows) {
+          const label = [r.firstName, r.lastName].filter(Boolean).join(" ");
+          if (label) nameByWalletId.set(r.walletId, label);
+        }
+      }
+
+      const txsWithCounterparty = recentTxs.map((t) => {
+        const ref = t.gatewayTransactionReference ?? "";
+        const external = counterpartyByRef.get(ref);
+        if (external) return { ...t, counterparty: external };
+        const otherWallet = t.fromWalletId === wallet.id ? t.toWalletId : t.fromWalletId;
+        const internal =
+          typeof otherWallet === "number" ? nameByWalletId.get(otherWallet) : undefined;
+        return { ...t, counterparty: internal ?? null };
+      });
+
       const context = buildFinancialContext({
         balance: wallet.balance,
         currency: "NGN",
         periodLabel: `${lagosMonthName(windowStart)} to date`,
-        transactions: recentTxs,
+        transactions: txsWithCounterparty,
         // More rows listed individually now that the window is wider: the model
         // needs enough detail to explain a category, not just total it.
         recentLimit: 40,

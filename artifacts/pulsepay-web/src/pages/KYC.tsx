@@ -742,7 +742,21 @@ export default function KYC() {
             num={3}
             label="Document & Address Verification"
             sub="Proof of address review"
-            status={doc3Status === "action" ? (ninVerified ? "action" : "locked") : doc3Status}
+            /*
+             * Unlocked once identity is verified — by the NIN flag OR by having reached
+             * Tier 2, which is the same test the shared `tier2MilestoneState` uses.
+             *
+             * Gating on the raw `ninVerified` column alone produced a screen that
+             * contradicted itself: NIN showed "Verified" while this step showed "Locked".
+             * `ninVerified` is only written by 9PSB's approval webhook, so a customer at
+             * Tier 2 by any other route — an admin override, or the `correctedTier`
+             * promotion in /api/kyc/status — was told their identity was verified and
+             * simultaneously refused the next step, with nothing on screen to explain it.
+             *
+             * `kycTier >= 2` IS "identity verified" as far as this product is concerned;
+             * that is what the tier means.
+             */
+            status={doc3Status === "action" ? (ninVerified || kycTier >= 2 ? "action" : "locked") : doc3Status}
             onAction={() => setView("address")}
             testId="milestone-address"
           />

@@ -51,6 +51,15 @@ export interface FinancialContext {
     note: string;
     status: string;
     date: string;
+    /**
+     * Who the money went to or came from — a display name, optionally with the
+     * institution. Empty when not applicable or not recorded.
+     *
+     * See the long note on `TransactionLike.counterparty` in finContext.ts for what is
+     * permitted here. In short: a name and a bank, both of which the customer already
+     * sees on their own receipt. Never an account number, phone, email or user id.
+     */
+    counterparty: string;
   }>;
   /**
    * When "now" is.
@@ -109,7 +118,19 @@ function formatRecentTransactions(ctx: FinancialContext): string {
   return ctx.recentTransactions
     .map(
       (t) =>
-        `- ${t.date} | ${t.direction === "in" ? "+" : "-"}${formatMoney(t.amount, ctx.currency)} | ${t.type} | ${t.note || "no note"} | ${t.status}`,
+        /*
+         * The counterparty is rendered as "to NAME" / "from NAME" rather than as a bare
+         * column, so the model does not have to infer which end of the transfer it
+         * describes. Asked "who did I send to", it can now read the answer out instead
+         * of reporting that nothing was recorded.
+         *
+         * Omitted entirely when blank — an empty column invites the model to explain the
+         * absence, which is how "no recipient name is stored against that transaction"
+         * got said to a customer whose recipient name was stored all along.
+         */
+        `- ${t.date} | ${t.direction === "in" ? "+" : "-"}${formatMoney(t.amount, ctx.currency)} | ${t.type}` +
+        `${t.counterparty ? ` | ${t.direction === "in" ? "from" : "to"} ${t.counterparty}` : ""}` +
+        ` | ${t.note || "no note"} | ${t.status}`,
     )
     .join("\n");
 }
