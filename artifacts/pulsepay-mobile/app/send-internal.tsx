@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -57,6 +57,22 @@ export default function SendInternalScreen() {
   const [narration, setNarration] = useState('');
   const [loading, setLoading] = useState(false);
   const [lookupLoading, setLookupLoading] = useState(false);
+
+  /*
+   * Which account number the in-flight lookup is for.
+   *
+   * The debounce cancels the pending TIMER when the field changes; it cannot cancel
+   * a request that has already left. Type ten digits, wait for it to fire, then
+   * correct a digit, and two lookups are in flight with nothing ordering their
+   * replies. If the first lands second it overwrites `recipient` — and on this
+   * screen `recipient` is who the money goes to, not merely a name displayed for
+   * reassurance. A stale reply here is a transfer to the wrong person.
+   *
+   * Same guard as web Transfer and mobile send-external (`resolveRequestToken`),
+   * checked where the result is APPLIED rather than where the request is made,
+   * because applying it sets the destination.
+   */
+  const resolveRequestToken = useRef<string>('');
   const [error, setError] = useState('');
   /** Why the automatic account lookup could not finish — kept on screen with a retry. */
   const [resolveError, setResolveError] = useState('');
@@ -102,6 +118,9 @@ export default function SendInternalScreen() {
    * user search, which takes a free-text query and cannot be resolved this way.
    */
   const resolveAccountNumber = async (acct: string) => {
+    // Claim the lookup, so a slower earlier reply cannot set the recipient.
+    const token = acct;
+    resolveRequestToken.current = token;
     setLookupLoading(true);
     setError('');
     setResolveError('');
@@ -115,6 +134,11 @@ export default function SendInternalScreen() {
         accountName?: string;
         bankName?: string | null;
       }>('/api/transfers/resolve-account', { accountNumber: acct });
+
+      // The number on screen moved on while this was travelling. Applying the
+      // answer would name — and pay — the holder of a number the customer has
+      // already corrected.
+      if (resolveRequestToken.current !== token) return;
 
       if (res.resolved && res.isInternal && res.userId) {
         if (res.isSelf) {
@@ -136,9 +160,13 @@ export default function SendInternalScreen() {
        */
       setResolveError('Not a PulsePay account. Send it as a bank transfer instead.');
     } catch (err: unknown) {
+      // A stale request's failure is not this request's failure.
+      if (resolveRequestToken.current !== token) return;
       setResolveError(toUserMessage(err, 'transfer'));
     } finally {
-      setLookupLoading(false);
+      // Only the newest lookup owns the spinner, or a stale reply clears it while a
+      // newer enquiry is still running and the screen looks settled.
+      if (resolveRequestToken.current === token) setLookupLoading(false);
     }
   };
 
@@ -152,6 +180,9 @@ export default function SendInternalScreen() {
   useEffect(() => {
     const acct = identifier.trim();
     if (!/^\d{10}$/.test(acct)) {
+      // Abandon any in-flight lookup: the number it was asked about is no longer
+      // the number on screen, so its answer must not set the recipient.
+      resolveRequestToken.current = '';
       setResolveError('');
       setBankLabel('');
       return;

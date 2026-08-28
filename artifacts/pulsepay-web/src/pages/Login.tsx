@@ -255,8 +255,41 @@ export default function Login() {
         setOtpExpired(false);
         return;
       }
+      /*
+       * ── A full document load, not a client-side navigate ──────────────────────
+       *
+       * SECURITY. Signing out of one account and into another showed the PREVIOUS
+       * customer's balance, account number and transactions for a moment before the new
+       * customer's data replaced them. Reported by the product owner switching between
+       * their own two accounts; on a shared device it would be one customer reading
+       * another's finances.
+       *
+       * Two things combined to cause it, and neither is fixed by clearing the cache:
+       *
+       *  1. `queryClient` defaults set `staleTime: 5min` and `gcTime: 30min`, so an entry
+       *     from the previous session was served with no refetch at all.
+       *  2. `placeholderData: (previousData) => previousData` is a GLOBAL default. That
+       *     value is held by the query OBSERVER, not the cache entry — so even
+       *     `queryClient.clear()` does not remove it, and a still-mounted component
+       *     re-renders the old values instead of showing a loading state.
+       *
+       * `clear()` alone therefore cannot fix this while any component is mounted, and
+       * `placeholderData` is load-bearing elsewhere (it is what stops metric cards
+       * flashing to zero on every background refetch), so removing it globally would
+       * trade a security bug for a visible regression on every screen.
+       *
+       * Replacing the JS heap removes the whole class of problem: no cache entry, no
+       * observer, no retained module state can survive it. It is also exactly what LOGOUT
+       * already does (`use-auth.ts` uses `window.location.replace`), which is why the leak
+       * was invisible for the deliberate logout-then-login path and appeared on the ones
+       * that stay client-side — a 401 session expiry, or the logout error path.
+       *
+       * The cost is one page load on sign-in, on a bundle that is cached and 690 KB rather
+       * than the 760 KB it was. `replace` rather than `assign` so the login screen does not
+       * sit in history behind an authenticated session.
+       */
       queryClient.setQueryData(["/api/auth/user"], data);
-      navigate("/");
+      window.location.replace("/");
     },
     onError: (err: any) => {
       const message = err.message || "Invalid email or password";
@@ -373,11 +406,30 @@ export default function Login() {
     onSuccess: (user) => {
       try { localStorage.setItem("pulsepay_device_verified", "true"); } catch (_) {}
       queryClient.setQueryData(["/api/auth/user"], user);
-      navigate("/");
-      toast({
-        title: "Device verified",
-        description: "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation).",
-      });
+      /*
+       * Hand the toast to the next document before replacing this one.
+       *
+       * This is an auth boundary, so it must replace the document rather than navigate
+       * within it — see the note on the password path above. But a reload discards a
+       * pending toast, and this particular message is not decoration: it tells the customer
+       * a ₦20,000 daily cap is in force for the next 24 hours, which is a regulatory
+       * restriction they will otherwise discover by having a transfer refused.
+       *
+       * `sessionStorage` rather than a query param so it cannot be re-triggered by sharing
+       * or re-opening the URL, and it is read once and deleted.
+       */
+      try {
+        sessionStorage.setItem(
+          "pulsepay_pending_toast",
+          JSON.stringify({
+            title: "Device verified",
+            description: "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation).",
+          }),
+        );
+      } catch (_) {
+        /* Private mode with storage disabled — the reload still has to happen. */
+      }
+      window.location.replace("/");
     },
     onError: (err: any) => {
       const code = (err as any).code;

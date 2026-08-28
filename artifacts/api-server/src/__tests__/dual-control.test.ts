@@ -429,3 +429,188 @@ describe("the wiring", () => {
     expect(appendOnly).toContain('"admin_audit_logs"');
   });
 });
+
+
+/**
+ * Dual control on a deployment with exactly one administrator.
+ *
+ * ## The defect
+ *
+ * The owner reported: "I am super admin I debit an account it same another admin
+ * have to approve it no that's no right."
+ *
+ * They were right about the symptom. Dual control means "two people". PulsePay
+ * currently has ONE administrator, so there was no second person to ask — the
+ * middleware created a draft, answered 202 "needs a second administrator's
+ * approval", and the action could never be completed by anyone. Every route behind
+ * dual control was effectively dead, and the queue accumulated rows nobody could
+ * ever clear.
+ *
+ * ## Why the fix is not a super-admin exemption
+ *
+ * Exempting the highest-privilege account would be exactly backwards: that account
+ * is the one an attacker wants, and the one whose actions most need a witness. The
+ * question asked is "does a second administrator exist at all?" — not "who is
+ * asking?". So the control degrades honestly when it cannot function, announces
+ * that it did, and resumes enforcing the moment a second admin appears, with no
+ * configuration and nothing to remember to switch back on.
+ */
+describe("dual control with only one administrator", () => {
+  function soleHarness(over: { others?: number; actorId?: string } = {}) {
+    const created: any[] = [];
+    const soleAlerts: any[] = [];
+    const store = {
+      create: vi.fn(async (input: any) => { created.push(input); return 99; }),
+      findById: vi.fn(async () => null),
+      claimForExecution: vi.fn(async () => true),
+    };
+    const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
+      store,
+      actorOf: () => ({ id: over.actorId ?? "solo", email: "solo@example.com" }),
+      countEligibleApprovers: async () => over.others ?? 0,
+      onSoleAdministrator: (i) => soleAlerts.push(i),
+      now: () => NOW,
+    });
+    return { middleware, store, created, soleAlerts };
+  }
+
+  function call(body: any = { amount: "5000", note: "goodwill" }) {
+    const res = {
+      statusCode: 0,
+      body: null as any,
+      status(c: number) { this.statusCode = c; return this; },
+      json(p: any) { this.body = p; return this; },
+    };
+    let nexted = false;
+    const req = {
+      method: "PATCH", path: "/api/admin/users/u1/balance", baseUrl: "",
+      params: { userId: "u1" }, body, ip: "203.0.113.7",
+    };
+    return { req, res, next: () => { nexted = true; }, wasNexted: () => nexted };
+  }
+
+  it("lets the action through when there is nobody else to approve it", async () => {
+    const h = soleHarness({ others: 0 });
+    const { req, res, next, wasNexted } = call();
+    await h.middleware(req as any, res as any, next);
+    expect(wasNexted()).toBe(true);
+    expect(res.statusCode).toBe(0); // never answered — the route ran
+  });
+
+  it("does NOT create a draft nobody could ever approve", async () => {
+    // A draft that cannot be approved is worse than no control at all: it silently
+    // converts the action into a permanent failure and leaves a row in the queue
+    // for ever.
+    const h = soleHarness({ others: 0 });
+    const { req, res, next } = call();
+    await h.middleware(req as any, res as any, next);
+    expect(h.created).toHaveLength(0);
+    expect(h.store.create).not.toHaveBeenCalled();
+  });
+
+  it("announces the bypass loudly rather than proceeding in silence", async () => {
+    // The whole safety story here rests on this alert being raised. A dual-control
+    // action that executed with one pair of eyes and no record is indistinguishable
+    // from the control not existing.
+    const h = soleHarness({ others: 0 });
+    const { req, res, next } = call();
+    await h.middleware(req as any, res as any, next);
+    expect(h.soleAlerts).toHaveLength(1);
+    expect(h.soleAlerts[0]).toMatchObject({
+      actionKey: "USER_BALANCE_ADJUST",
+      actorId: "solo",
+      ip: "203.0.113.7",
+    });
+  });
+
+  it("resumes enforcing the moment a second administrator exists", async () => {
+    // Self-correcting: no flag to unset, nothing to remember.
+    const h = soleHarness({ others: 1 });
+    const { req, res, next, wasNexted } = call();
+    await h.middleware(req as any, res as any, next);
+    expect(wasNexted()).toBe(false);
+    expect(res.statusCode).toBe(202);
+    expect(res.body.code).toBe("DUAL_CONTROL_REQUIRED");
+    expect(h.created).toHaveLength(1);
+    expect(h.soleAlerts).toHaveLength(0);
+  });
+
+  it("is not a super-admin exemption — a second admin binds the super admin too", async () => {
+    // The identity of the actor is never consulted. Only the existence of somebody
+    // else. If this ever starts depending on who is asking, the highest-privilege
+    // account has become the least supervised one.
+    const h = soleHarness({ others: 2, actorId: "super-admin" });
+    const { req, res, next, wasNexted } = call();
+    await h.middleware(req as any, res as any, next);
+    expect(wasNexted()).toBe(false);
+    expect(res.statusCode).toBe(202);
+  });
+
+  it("still enforces when no counter is supplied at all", async () => {
+    // Fail CLOSED on absence. A route wired without `countEligibleApprovers` must
+    // keep the old, strict behaviour rather than silently losing the control.
+    const created: any[] = [];
+    const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
+      store: {
+        create: vi.fn(async (i: any) => { created.push(i); return 99; }),
+        findById: async () => null,
+        claimForExecution: async () => true,
+      } as any,
+      actorOf: () => ({ id: "solo" }),
+      now: () => NOW,
+    });
+    const { req, res, next, wasNexted } = call();
+    await middleware(req as any, res as any, next);
+    expect(wasNexted()).toBe(false);
+    expect(res.statusCode).toBe(202);
+    expect(created).toHaveLength(1);
+  });
+
+  it("checks for an approver before it builds a draft, not after", async () => {
+    // Order matters: the count query has to gate draft creation, otherwise the row
+    // is written and then abandoned on every sole-admin action.
+    const calls: string[] = [];
+    const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
+      store: {
+        create: vi.fn(async () => { calls.push("create"); return 99; }),
+        findById: async () => null,
+        claimForExecution: async () => true,
+      } as any,
+      actorOf: () => ({ id: "solo" }),
+      countEligibleApprovers: async () => { calls.push("count"); return 0; },
+      onSoleAdministrator: () => calls.push("alert"),
+      now: () => NOW,
+    });
+    const { req, res, next } = call();
+    await middleware(req as any, res as any, next);
+    expect(calls).toEqual(["count", "alert"]);
+  });
+});
+
+describe("the sole-administrator wiring", () => {
+  const routes = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
+  const telemetry = readFileSync(join(import.meta.dirname, "..", "securityTelemetry.ts"), "utf8");
+
+  it("counts other active admins, excluding the actor", () => {
+    // Excluding the actor is the whole point: counting yourself makes every sole
+    // admin look like they have an approver.
+    expect(routes).toContain("countEligibleApprovers");
+    expect(routes).toMatch(/ne\(users\.id,/);
+    expect(routes).toMatch(/eq\(users\.isAdmin,\s*true\)/);
+  });
+
+  it("does not count a suspended admin as an eligible approver", () => {
+    // A suspended admin cannot log in, so treating them as an approver reinstates
+    // exactly the deadlock this fixes.
+    const at = routes.indexOf("countEligibleApprovers");
+    const body = routes.slice(at, at + 1200);
+    expect(body).toMatch(/isSuspended/);
+  });
+
+  it("records the bypass at critical severity", () => {
+    // A money-moving admin action that executed unwitnessed is the highest-value
+    // line in the security feed, so it must not be filterable as routine.
+    expect(telemetry).toContain("admin_dual_control_sole_administrator");
+    expect(telemetry).toContain('admin_dual_control_sole_administrator: "critical"');
+  });
+});

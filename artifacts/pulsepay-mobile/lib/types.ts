@@ -51,7 +51,23 @@ export interface User {
 export interface Wallet {
   /** Wallet row id — used to resolve transaction direction on ambiguous rows. */
   id?: number;
-  balance: number;
+  /**
+   * The balance, as the API actually sends it: a STRING.
+   *
+   * It was declared `number`, and it never was one. `wallets.balance` is a PostgreSQL
+   * `numeric` column, and both node-postgres and Drizzle return those as strings rather
+   * than risk float precision loss on money — correct of them, and quietly incompatible
+   * with this declaration.
+   *
+   * The lie was invisible because nothing threw. `"19000.00".toLocaleString('en-NG', …)`
+   * is a real method call that ignores its options and returns the string, so the balance
+   * hero rendered `₦19000.00` with no thousands separator while transaction rows on the
+   * same screen showed `-₦1,000.00` — those coerce with `Number()` first.
+   *
+   * Typed honestly here so a call site that does arithmetic has to coerce deliberately.
+   * `formatNaira` accepts both and coerces, so display is covered everywhere.
+   */
+  balance: string | number;
   /*
    * REMOVED: `accountNumber` and `virtualAccount`.
    *

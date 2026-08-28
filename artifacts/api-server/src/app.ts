@@ -10,6 +10,7 @@ import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
 import { runPushDevicesMigration } from "./migrate_push_devices";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { scheduleCronJob } from "./cron-utils";
+import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
@@ -802,6 +803,29 @@ app.use("/api/", generalApiLimiter);
   scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
     await pollReceipts();
     await pruneSentOutbox();
+  }, false);
+
+  /*
+   * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.
+   *
+   * `users.identityStatus = 'PENDING'` had exactly one exit: an inbound
+   * `account_upgrade` webhook. No poll existed, `upgrade_status` was only ever
+   * called from inside the webhook's own confirm(), and the admin KYC queue filters
+   * on `kycStatus` — which a Tier 2 upgrade never sets. So a lost webhook left the
+   * customer on "Under review" forever: unable to retry (the milestone is
+   * intentionally non-interactive while pending), capped at Tier 1, no virtual card,
+   * and invisible to staff. This is that missing exit.
+   *
+   * 15 minutes, and `runOnBoot: false`.
+   *
+   * The interval is long because the webhook is the fast path and this only cleans
+   * up after it; each candidate costs a billable provider call against the same rate
+   * limit live transfers use. Not on boot because a deploy should not open with a
+   * burst of provider traffic before the process is serving requests — and a KYC
+   * review that has been open for ten minutes is not urgent to the quarter-hour.
+   */
+  scheduleCronJob("kyc-upgrade-reconcile", 15 * 60_000, async () => {
+    await reconcilePendingUpgrades();
   }, false);
 
   // ── Deep-link association documents — MUST stay above serveStatic ───────────

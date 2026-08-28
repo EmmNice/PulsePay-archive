@@ -61,6 +61,19 @@ export function useAuth() {
       window.location.replace("/login");
     },
     onError: () => {
+      /*
+       * Clear the cache on the FAILURE path too.
+       *
+       * This purged the stored session but left every cached query in place. A logout that
+       * failed server-side therefore ended with the customer signed out and their balance,
+       * transactions and account number still in memory — and `/api/logout` is a
+       * server-side redirect that may or may not replace this document. Whether the next
+       * customer saw them came down to whether the browser happened to reload.
+       *
+       * Signing out must dispose of the data whether or not the server agreed to it.
+       */
+      queryClient.setQueryData(["/api/auth/user"], null);
+      queryClient.clear();
       purgeClientSession();
       // Fallback: server-side OIDC logout
       window.location.replace("/api/logout");

@@ -76,6 +76,20 @@ export type SecurityEventType =
    */
   | "admin_dual_control_refused"
   /*
+   * A dual-control action proceeded WITHOUT a second approver, because the deployment has
+   * only one administrator.
+   *
+   * Critical, and not because anything failed. Dual control means "two people"; with one
+   * administrator there is no second person, so requiring it would make manual balance
+   * adjustments permanently impossible rather than merely supervised. The control degrades
+   * to "permitted and recorded" — and this event is the record. It is the only circumstance
+   * in which such an action has no witness, so it must be findable afterwards rather than
+   * inferred from a missing approval row.
+   *
+   * Stops occurring the moment a second administrator account exists.
+   */
+  | "admin_dual_control_sole_administrator"
+  /*
    * An admin session was used from a different address than it was issued to, and allowed.
    *
    * High, and worth keeping distinct from `admin_suspicious`: under the default binding
@@ -123,6 +137,28 @@ export type SecurityEventType =
    * admin security feed and sends an alert on the first occurrence.
    */
   | "kyc_upgrade_status_unrecognised"
+  /*
+   * A Tier 2 upgrade was completed by the scheduled reconciler because no
+   * `account_upgrade` webhook was ever processed for it.
+   *
+   * The customer is fixed by the time this is written, so it is not an incident for
+   * them — it is evidence that inbound webhook delivery dropped a message. One is a
+   * blip. A pattern means the webhook path cannot be relied on for KYC state, and
+   * every other thing it drives (credits included) is worth re-examining. Recorded
+   * so that pattern is visible instead of inferred from the fact that customers
+   * stopped complaining.
+   */
+  | "kyc_upgrade_reconciled"
+  /*
+   * A Tier 2 upgrade has been PENDING for weeks and 9PSB still will not call it.
+   *
+   * This is the state that produced "for tier 2 I have stuck there": the KYC screen
+   * shows "Under review", the milestone is deliberately non-interactive so the
+   * customer cannot resubmit, and the Tier 3 admin queue filters on `kycStatus` and
+   * therefore cannot see them at all. Without this event nobody learns the customer
+   * exists until they give up and say so.
+   */
+  | "kyc_upgrade_stuck_pending"
   /*
    * 9PSB's upgrade webhook and their own upgrade_status API reported different
    * outcomes for the same account.
@@ -389,6 +425,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
+  admin_dual_control_sole_administrator: "critical",
   /*
    * "low" by default, escalated to "high" by the caller when the address moved to a
    * DIFFERENT network.
@@ -428,6 +465,15 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   kyc_simulated_grant: "high",
   // Every approved customer stuck on Tier 1 until someone reads this. Alerts.
   kyc_upgrade_status_unrecognised: "high",
+  /*
+   * The customer is already fixed, so this is not urgent for them — but it means a
+   * webhook was lost, and the same delivery path carries wallet credits. "medium"
+   * puts it in the admin feed where a pattern is visible, without paging anyone for
+   * a single dropped message.
+   */
+  kyc_upgrade_reconciled: "medium",
+  // A customer locked out of their own KYC for weeks, invisible to staff. Alerts.
+  kyc_upgrade_stuck_pending: "high",
   // A possibly-approved customer left on their old tier. Alerts.
   kyc_upgrade_status_disagreement: "high",
   card_credentials_revealed: "low",

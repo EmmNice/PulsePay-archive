@@ -561,6 +561,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const verifyOtp = useCallback(
     async (email: string, code: string): Promise<VerifyEmailResult> => {
+      /*
+       * An auth boundary, so the cache is emptied first — same as `login` and
+       * `biometricLogin`.
+       *
+       * This endpoint CREATES A SESSION, which makes it a way into the app that was not
+       * covered. In practice it is reached from signup, where `login` has usually cleared
+       * already, but "usually" is the wrong standard for a guard against showing one
+       * customer another's balance. Every path that ends with a session gets the same
+       * treatment, so none of them depends on the others having run.
+       */
+      await clearQueryCacheForAuthChange();
       const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
         email,
         code,
@@ -636,6 +647,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
+    // Creates a session, so it is an auth boundary — cleared before the request, like
+    // `login`, `biometricLogin` and `verifyOtp`.
+    await clearQueryCacheForAuthChange();
     const result = await api.post<Record<string, unknown>>('/api/auth/reactivate', {
       userId,
       otp,
@@ -666,12 +680,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
      * Best-effort: a failure here must not prevent signing out. The server-side
      * reassignment on the next registration is the backstop.
      */
+    /*
+     * Both best-effort calls are TIME-BOXED, because everything below them is the part
+     * that actually protects the customer.
+     *
+     * They were awaited with no timeout, so on a dead or slow connection the session
+     * teardown, the cache clear and `setUser(null)` all waited behind them — leaving the
+     * previous customer's name, balance and account number on screen for as long as the
+     * network took to give up. Signing out is not something a customer should be able to
+     * watch fail.
+     *
+     * Three seconds each: enough for these to succeed on a working 3G connection, short
+     * enough that a broken one does not hold the sign-out open. Both already have
+     * server-side backstops — the push row is reassigned on the next registration, and the
+     * session cookie is destroyed locally regardless of whether the server agreed.
+     */
+    const withTimeout = <T,>(p: Promise<T>, ms = 3000) =>
+      Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+
     try {
-      const token = await getCachedPushToken();
-      if (token) await api.delete('/api/push/expo-token', { token });
+      const token = await withTimeout(getCachedPushToken());
+      if (token) await withTimeout(api.delete('/api/push/expo-token', { token }));
     } catch {}
     try {
-      await api.post('/api/auth/logout');
+      await withTimeout(api.post('/api/auth/logout'));
     } catch {}
     await clearSession();
     /*

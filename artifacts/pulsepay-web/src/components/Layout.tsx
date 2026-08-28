@@ -253,6 +253,31 @@ export function Layout({
   });
   const unreadCount = unreadData?.count ?? 0;
 
+  /*
+   * Show a toast handed over from before a full page load.
+   *
+   * Sign-in replaces the document rather than navigating within it, because that is the
+   * only reliable way to guarantee the previous customer's cached data cannot be rendered
+   * to the next one (see the note in `Login.tsx`). The cost is that a toast queued just
+   * before the navigation is discarded with the old JS heap — and one of those messages
+   * carries a regulatory limit the customer needs to know about.
+   *
+   * Read once and removed, so it cannot re-appear on the next navigation.
+   */
+  useEffect(() => {
+    let pending: { title?: string; description?: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem("pulsepay_pending_toast");
+      if (raw) {
+        pending = JSON.parse(raw);
+        sessionStorage.removeItem("pulsepay_pending_toast");
+      }
+    } catch (_) {
+      /* Unparseable or storage unavailable — nothing to show, and nothing to clean up. */
+    }
+    if (pending?.title) toast({ title: pending.title, description: pending.description });
+  }, []);
+
   // ── Real-time in-app toast listener ─────────────────────────────────────────
   // Maps notification type → toast variant
   const notifVariantMap: Record<string, "default" | "success" | "warning" | "destructive"> = {

@@ -935,6 +935,48 @@ export async function registerRoutes(
         const id = getUserId(req);
         return id ? { id, email: req.user?.email ?? undefined } : null;
       },
+      /*
+       * How many OTHER administrators could approve this.
+       *
+       * `isAdmin` is the gate on `POST /api/admin/pending-actions/:id/approve`, so any
+       * other admin is an eligible approver — the approval endpoint separately refuses a
+       * self-approval, which is why the actor is excluded here.
+       *
+       * Suspended accounts do not count: an account that cannot sign in cannot approve
+       * anything, and counting it would leave the control looking enforced while being
+       * unsatisfiable.
+       */
+      countEligibleApprovers: async (actorId: string) => {
+        const [row] = await db
+          .select({ count: sql<number>`cast(count(*) as int)` })
+          .from(users)
+          .where(and(
+            eq(users.isAdmin, true),
+            ne(users.id, actorId),
+            or(eq(users.isSuspended, false), isNull(users.isSuspended)),
+          ));
+        return row?.count ?? 0;
+      },
+      onSoleAdministrator: ({ actionKey, actorId, ip }) => {
+        /*
+         * The action went through without a second pair of eyes, because there is no
+         * second administrator. Recorded at CRITICAL severity — not because something
+         * went wrong, but because this is the one circumstance in which a
+         * balance adjustment has no witness, and that fact belongs in the audit trail
+         * rather than being inferred later from the absence of an approval row.
+         *
+         * It stops as soon as a second administrator is invited.
+         */
+        logSecurityEvent("admin_dual_control_sole_administrator", {
+          severity: "critical",
+          userId: actorId,
+          ipAddress: ip ?? null,
+          details:
+            `${actionKey} was performed without a second approver because no other active ` +
+            `administrator account exists. Invite a second administrator to restore dual ` +
+            `control — it re-applies automatically, including to super-admins.`,
+        }).catch(() => {});
+      },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
         logSecurityEvent("admin_dual_control_refused", {
           userId: actorId,
@@ -2513,7 +2555,19 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: suspend / unsuspend a user
+  /*
+   * Admin: manually set a customer's KYC tier.
+   *
+   * This is the manual escape hatch for a customer the provider flow has stranded,
+   * and it did not actually free them. It wrote `kycTier` and nothing else — so a
+   * customer stuck with `identityStatus = 'PENDING'` was granted Tier 2 by an admin
+   * and STILL saw "Under review" on their KYC screen, with the milestone still
+   * non-interactive, because that banner is driven by `identityStatus`. The one
+   * tool available for un-sticking somebody left the symptom in place.
+   *
+   * `identityStatus` is therefore resolved alongside the tier, in the direction the
+   * new tier implies.
+   */
   app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
@@ -2521,14 +2575,55 @@ export async function registerRoutes(
       if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
         { res.status(400).json({ message: "kycTier must be 0–3" }); return; }
       }
+
+      /*
+       * Read the current identity state before deciding what to do with it, because
+       * only a PENDING one should be touched.
+       *
+       * A VERIFIED or FAILED status is a recorded provider outcome and part of the
+       * compliance trail; overwriting it from a tier change would destroy the
+       * evidence of what 9PSB actually said. PENDING is not an outcome — it is an
+       * unfinished question, and setting the tier by hand is what answers it.
+       */
+      const [existing] = await db
+        .select({ identityStatus: users.identityStatus })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
+
+      const wasPending = existing.identityStatus === "PENDING";
+      /*
+       * Tier 2+ by hand means the admin is standing in for the verification, so the
+       * review is over: VERIFIED, and the banner clears.
+       *
+       * Below Tier 2 it is cleared to NULL rather than FAILED. NULL is "no
+       * application open", which returns the customer to a state where they can
+       * SUBMIT again — and an admin dropping a stuck applicant back down is trying
+       * to let them retry. FAILED would swap a permanent "Under review" for a
+       * permanent rejection and leave them just as stuck, having recorded a
+       * verification failure that no provider ever reported.
+       */
+      const identityPatch = wasPending
+        ? { identityStatus: kycTier >= 2 ? "VERIFIED" : null }
+        : {};
+
       const [updated] = await db
         .update(users)
-        .set({ kycTier, updatedAt: new Date() })
+        .set({ kycTier, ...identityPatch, updatedAt: new Date() })
         .where(eq(users.id, userId))
-        .returning({ id: users.id, kycTier: users.kycTier });
+        .returning({ id: users.id, kycTier: users.kycTier, identityStatus: users.identityStatus });
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
-      res.json({ success: true, kycTier: updated.kycTier });
+      // The identity change is recorded in the audit entry too: clearing a pending
+      // verification by hand is the consequential half of this action, and an audit
+      // trail showing only the tier would not explain why the customer's KYC screen
+      // changed.
+      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, {
+        kycTier,
+        ...(wasPending
+          ? { identityStatusFrom: "PENDING", identityStatusTo: updated.identityStatus ?? null }
+          : {}),
+      });
+      res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -5401,11 +5496,11 @@ export async function registerRoutes(
 
   // ── Admin: KYC Tier 3 Review ──────────────────────────────────────────────
 
-  // GET /api/admin/kyc/pending — List users awaiting Tier 3 address document review
+  // GET /api/admin/kyc/pending — List users awaiting KYC review (Tier 2 and Tier 3)
   app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
       /*
-       * Both halves of the Tier 3 queue.
+       * Every applicant waiting on a KYC decision, across all three buckets.
        *
        * This used to return only kycStatus = 'PENDING_REVIEW'. A Tier 3 applicant
        * who saved their address but never uploaded a document never reached that
@@ -5413,10 +5508,21 @@ export async function registerRoutes(
        * nobody knew was outstanding. Those applicants now carry
        * 'AWAITING_DOCUMENT' and are returned in their own bucket.
        *
-       * The two are kept separate rather than merged because the required action
-       * differs: PENDING_REVIEW needs an admin to make a decision, whereas
-       * AWAITING_DOCUMENT needs the CUSTOMER to be chased. Merging them would put
-       * items in a review queue that cannot be reviewed.
+       * The THIRD bucket is Tier 2, and it was the same class of blindness one
+       * level worse. `POST /api/kyc/nin` records `identityStatus = 'PENDING'` and
+       * deliberately does not touch `kycStatus`, so a customer waiting on a 9PSB
+       * wallet upgrade could not appear in a queue filtered on `kycStatus` at all.
+       * Combined with a KYC screen that shows "Under review" and makes the
+       * milestone non-interactive, a lost `account_upgrade` webhook meant the
+       * customer was stuck, could not retry, and no member of staff could see them
+       * — the defect reported as being stuck on Tier 2. `kyc-upgrade-reconcile`
+       * now polls 9PSB for these, and this bucket is how a human sees the ones the
+       * provider still has not decided.
+       *
+       * The buckets are kept separate rather than merged because the required
+       * action differs: PENDING_REVIEW needs an admin decision, AWAITING_DOCUMENT
+       * needs the CUSTOMER chased, and identityPending needs 9PSB chased. Merging
+       * them would put items in a review queue that cannot be reviewed here.
        */
       const rows = await db.select({
         id: users.id,
@@ -5425,12 +5531,18 @@ export async function registerRoutes(
         lastName: users.lastName,
         kycTier: users.kycTier,
         kycStatus: users.kycStatus,
+        identityStatus: users.identityStatus,
         kycDocPath: users.kycDocPath,
         address: users.address,
         allaweeStatus: users.allaweeStatus,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-      }).from(users).where(inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]));
+      }).from(users).where(
+        or(
+          inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]),
+          eq(users.identityStatus, "PENDING"),
+        ),
+      );
 
       const withWait = rows.map((r) => ({
         ...r,
@@ -5443,6 +5555,17 @@ export async function registerRoutes(
 
       const pendingReview = withWait.filter((r) => r.kycStatus === "PENDING_REVIEW");
       const awaitingDocument = withWait.filter((r) => r.kycStatus === "AWAITING_DOCUMENT");
+      /*
+       * Tier 2, waiting on 9PSB. Excludes anyone already in a Tier 3 bucket so a
+       * customer mid-Tier-3 with a stale identityStatus is not listed twice under
+       * two different required actions.
+       */
+      const identityPending = withWait.filter(
+        (r) =>
+          r.identityStatus === "PENDING" &&
+          r.kycStatus !== "PENDING_REVIEW" &&
+          r.kycStatus !== "AWAITING_DOCUMENT",
+      );
       const bySlowest = (a: any, b: any) => (b.waitingDays ?? 0) - (a.waitingDays ?? 0);
 
       /*
@@ -5450,13 +5573,20 @@ export async function registerRoutes(
        * compatibility: the existing admin client reads `pending.map(...)` directly,
        * and changing that shape would blank the review screen. The extra buckets
        * ride along as properties on the same array.
+       *
+       * `identityPending` deliberately stays OFF the bare array. Those rows are not
+       * reviewable here — there is no document to look at and no decision an admin
+       * can make, only 9PSB to chase — so putting them in the body the existing
+       * review UI iterates would fill that screen with un-actionable items.
        */
       const payload: any = pendingReview.sort(bySlowest);
       payload.pendingReview = pendingReview.sort(bySlowest);
       payload.awaitingDocument = awaitingDocument.sort(bySlowest);
+      payload.identityPending = identityPending.sort(bySlowest);
       payload.counts = {
         pendingReview: pendingReview.length,
         awaitingDocument: awaitingDocument.length,
+        identityPending: identityPending.length,
       };
       res.json(payload);
     } catch (e: any) {

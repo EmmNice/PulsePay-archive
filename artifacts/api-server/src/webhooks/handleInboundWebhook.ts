@@ -891,9 +891,16 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
  * `data.status: "Successful"` while `data.message` still reads "Pending". Counting
  * them as approval granted Tier 2 on unreviewed upgrades.
  */
-type UpgradeOutcome = "approved" | "declined" | "pending" | "unrecognised";
+export type UpgradeOutcome = "approved" | "declined" | "pending" | "unrecognised";
 
-function classifyUpgradeStatus(raw: string | null | undefined): UpgradeOutcome {
+/*
+ * Exported for the scheduled reconciler (../kycUpgradeReconciler), which polls
+ * 9PSB for upgrades whose webhook never arrived. It must reach the SAME verdict
+ * from the same string as the webhook path does — a second copy of this ladder is
+ * how the poller would start granting Tier 2 on a status the webhook treats as
+ * pending, or vice versa.
+ */
+export function classifyUpgradeStatus(raw: string | null | undefined): UpgradeOutcome {
   const status = String(raw ?? "").toUpperCase();
   if (["APPROVED", "COMPLETED", "COMPLETE"].includes(status)) return "approved";
   if (["DECLINED", "REJECTED", "FAILED"].includes(status)) return "declined";
@@ -929,8 +936,16 @@ async function userIdForAccount(accountNumber: string): Promise<string | null> {
   return storage.resolveAccountOwner(accountNumber);
 }
 
-/** §9b — persist the KYC tier change 9PSB reports. */
-async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Promise<void> {
+/**
+ * §9b — persist the KYC tier change 9PSB reports.
+ *
+ * Exported so the scheduled reconciler can promote a customer through this exact
+ * function rather than writing `users` itself. Everything that makes a promotion
+ * correct lives here — the GREATEST() guard against demoting a Tier 3 customer,
+ * `ninVerified`, the compliance re-rating, and the security event for an
+ * unrecognised status — and a poller with its own UPDATE would have none of it.
+ */
+export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   if (!evt.accountNumber) return;
 
   const outcome = classifyUpgradeStatus(evt.upgradeStatus);
