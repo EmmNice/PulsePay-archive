@@ -3807,7 +3807,28 @@ export async function registerRoutes(
       createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
-      accountName: acctName,
+      /*
+       * The name 9PSB ACTUALLY hold, not the one we asked for.
+       *
+       * `open_wallet` takes no account-name field — it takes `lastName` and `otherNames`
+       * and 9PSB compose the account name themselves. A sandbox probe on 2026-08-29 sent
+       * lastName "Linus" / otherNames "Michael" and got back
+       * `fullName: "PULSEPAY/MICHAEL LINUS"`.
+       *
+       * This stored `acctName` — our own `PP / <surname> <first> <middle>` string — which
+       * the provider never received and does not use. So the name in our app and the name
+       * at the bank were different, in both wording and word order. Anyone doing a name
+       * enquiry on the customer's account from another bank sees 9PSB's version, so a
+       * sender confirming the beneficiary would read a name that did not match what the
+       * customer had told them — which is exactly when a person abandons a transfer.
+       *
+       * `created.accountName` is 9PSB's `fullName` where they returned one (including the
+       * adopt-by-BVN path, which reads it from `get_wallet`), falling back to ours only
+       * when they did not. Note the `allAccounts` blob below already recorded the
+       * provider's value — so the right answer was being stored in a JSON string nothing
+       * reads, while the column every screen reads got the wrong one.
+       */
+      accountName: created.accountName ?? acctName,
       accountNumber: created.accountNumber,
       bankName: created.bankName,
       bankCode: created.bankCode,
