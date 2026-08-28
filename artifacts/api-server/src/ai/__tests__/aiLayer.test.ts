@@ -277,7 +277,9 @@ describe("AIService.analyzeFinancialData", () => {
 
     expect(result.degraded).toBe(false);
     expect(stub.lastRequest?.task).toBe("fin");
-    expect(stub.lastRequest?.systemPrompt).toContain("electricity");
+    // "Electricity", not `electricity`: the prompt now carries the sayable label, and the
+    // rule immediately below it forbids Fin from ever printing the underscored key.
+    expect(stub.lastRequest?.systemPrompt).toContain("Electricity");
     expect(stub.lastRequest?.systemPrompt).toContain("2,500.00");
   });
 
@@ -295,7 +297,10 @@ describe("AIService.analyzeFinancialData", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("MODEL_UNAVAILABLE");
     expect(result.reply).toContain("2,500.00");
-    expect(result.reply).toContain("electricity");
+    // The degraded reply is this same block shown verbatim to the customer, which is
+    // exactly why it may not contain a schema name.
+    expect(result.reply).toContain("Electricity");
+    expect(result.reply).not.toContain("utility_convenience_fee");
     expect(result.reply).not.toMatch(/no such model/);
   });
 
@@ -436,7 +441,13 @@ describe("buildFinancialContext", () => {
       ],
     });
     expect(ctx.totalExpenses).toBe(200);
-    expect(ctx.spendingByCategory).toEqual([{ category: "electricity", total: 200 }]);
+    // `label` is the sayable name and `count` is how many transactions made up the total.
+    // Both were added when categorisation moved into fin/categorise.ts: the breakdown used
+    // to print the raw `transactions.type`, which is how `utility_convenience_fee` reached
+    // a customer as though it were a word.
+    expect(ctx.spendingByCategory).toEqual([
+      { category: "electricity", label: "Electricity", total: 200, count: 1 },
+    ]);
   });
 
   it("sorts spending by size", () => {
@@ -504,7 +515,7 @@ describe("buildFinancialContext", () => {
      * with the code.
      */
     expect(Object.keys(ctx.recentTransactions[0]).sort()).toEqual(
-      ["amount", "counterparty", "date", "direction", "note", "status", "type"],
+      ["amount", "counterparty", "date", "direction", "label", "note", "status", "type"],
     );
     // The row above carries recipientAccountNumber and pinHash. Neither may appear
     // anywhere in the serialised context, under any key.

@@ -77,20 +77,33 @@ export function sanitiseCounterparty(raw: string | null | undefined): string {
   return withoutDigitRuns.length > 80 ? `${withoutDigitRuns.slice(0, 80)}…` : withoutDigitRuns;
 }
 
-/** Types that move money between the customer's own pockets, not in or out. */
-const INTERNAL_TRANSFER_TYPES = new Set([
-  "card_funding",
-  "card_withdrawal",
-  "vault_deposit",
-  "vault_withdrawal",
-  "vault_maturity",
-]);
-
-const CREDIT_TYPES = new Set(["topup", "credit", "transfer_in"]);
+/*
+ * Classification now lives in `fin/categorise.ts`.
+ *
+ * It used to be two Sets and an `isCredit` declared here, byte-identical to three more
+ * copies in routes.ts. They agreed; nothing made them keep agreeing. More importantly the
+ * categoriser knows something these Sets did not: what a category is CALLED. Grouping by
+ * the raw `transactions.type` is what put `utility_convenience_fee` in front of a customer
+ * as though it were a word.
+ */
+import {
+  categorise,
+  humaniseType,
+  isCredit as isCreditRow,
+  spendByCategory,
+  spendByMerchant,
+  extractMerchant,
+} from "../fin/categorise.js";
+import { detectRecurring, type Commitment } from "../fin/recurring.js";
+import { buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
+import { buildHealthIndicator } from "../fin/health.js";
 
 function isCredit(tx: TransactionLike): boolean {
-  if (String(tx.direction ?? "").toUpperCase() === "CREDIT") return true;
-  return CREDIT_TYPES.has(String(tx.type ?? ""));
+  return isCreditRow(tx);
+}
+
+function isInternalMovement(tx: TransactionLike): boolean {
+  return categorise(tx).flow === "internal";
 }
 
 /**
@@ -123,6 +136,17 @@ export function buildFinancialContext(params: {
   recentLimit?: number;
   /** "Now", so the named-period totals can be computed. Defaults to the clock. */
   now?: Date;
+  /**
+   * Standing instructions PulsePay will collect, when the caller looked them up.
+   *
+   * OMIT rather than pass an empty array when the lookup did not happen or failed. An empty
+   * array is rendered as "none due in the next 45 days", which is a claim; an absent key
+   * renders nothing at all. Those are different things to tell somebody about their money,
+   * and this is the seam where the difference is decided.
+   */
+  commitments?: Commitment[];
+  /** Total currently held in open vaults. Only used when `commitments` was supplied. */
+  vaultBalance?: number;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -130,7 +154,6 @@ export function buildFinancialContext(params: {
 
   let totalIncome = 0;
   let totalExpenses = 0;
-  const byCategory = new Map<string, number>();
   let largest: FinancialContext["largestTransaction"];
 
   for (const tx of params.transactions) {
@@ -140,29 +163,54 @@ export function buildFinancialContext(params: {
     // Internal movements are excluded from income and expenses: counting a
     // wallet-to-card funding as spending tells the customer they spent money
     // that is still theirs.
-    if (INTERNAL_TRANSFER_TYPES.has(String(tx.type ?? ""))) continue;
+    if (isInternalMovement(tx)) continue;
 
     if (isCredit(tx)) {
       totalIncome += amount;
     } else {
       totalExpenses += amount;
-      const category = tx.type || "other";
-      byCategory.set(category, (byCategory.get(category) ?? 0) + amount);
     }
 
     if (!largest || amount > largest.amount) {
-      largest = { amount, type: tx.type || "unknown", description: safeNote(tx) };
+      largest = {
+        amount,
+        type: tx.type || "unknown",
+        label: humaniseType(tx.type),
+        description: safeNote(tx),
+        counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
+        direction: isCredit(tx) ? "in" : "out",
+      };
     }
   }
 
-  const spendingByCategory = Array.from(byCategory.entries())
-    .map(([category, total]) => ({ category, total }))
-    .sort((a, b) => b.total - a.total);
+  const spendingByCategory = spendByCategory(params.transactions).map((row) => ({
+    category: row.key,
+    label: row.label,
+    total: row.total,
+    count: row.count,
+  }));
+
+  /*
+   * Who the money actually went to.
+   *
+   * The reported complaint was that Fin should know "what customers pay airtime, the person
+   * they transferred money to, whatever they did with their money". The category answers
+   * "airtime"; this answers "MTN", and for a transfer it answers with the person's name.
+   * Nothing here is guessed — see the PARSE, NEVER GUESS rule in fin/categorise.ts — so a
+   * merchant Fin cannot identify is simply absent from the list rather than bucketed as
+   * "Unknown".
+   */
+  const spendingByMerchant = spendByMerchant(params.transactions)
+    .slice(0, 10)
+    .map((row) => ({ name: row.label, total: row.total, count: row.count }));
 
   const recentTransactions = params.transactions
     .slice(0, params.recentLimit ?? 20)
     .map((tx) => ({
       type: tx.type || "unknown",
+      // The sayable name. `type` is kept alongside it because the prompt's rules about
+      // pending statuses and internal movements are written against the raw values.
+      label: humaniseType(tx.type),
       amount: Math.abs(Number(tx.amount) || 0),
       direction: isCredit(tx) ? ("in" as const) : ("out" as const),
       note: safeNote(tx),
@@ -170,8 +218,19 @@ export function buildFinancialContext(params: {
       date: formatDate(tx.createdAt),
       // Empty string rather than omitted, so the model sees a consistent shape and does
       // not have to reason about a missing key meaning something different from a blank.
-      counterparty: sanitiseCounterparty(tx.counterparty),
+      // Falls back to the biller parsed out of the note, so an airtime row can say MTN.
+      counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
     }));
+
+  const periods = buildPeriodTotals(params.transactions, now);
+  const planning = buildPlanning({
+    balance: params.balance,
+    transactions: params.transactions,
+    periods,
+    commitments: params.commitments,
+    vaultBalance: params.vaultBalance,
+    now,
+  });
 
   return {
     currency,
@@ -181,6 +240,7 @@ export function buildFinancialContext(params: {
     totalIncome,
     totalExpenses,
     spendingByCategory,
+    spendingByMerchant,
     largestTransaction: largest,
     recentTransactions,
     asOf: {
@@ -188,7 +248,94 @@ export function buildFinancialContext(params: {
       date: lagosDateString(now),
       human: lagosHumanTimestamp(now),
     },
-    periods: buildPeriodTotals(params.transactions, now),
+    periods,
+    ...planning,
+  };
+}
+
+/**
+ * The planning blocks, or nothing.
+ *
+ * Split out because it is the part with a precondition: everything above can be computed
+ * from a balance and a list of transactions, while these need the caller to have looked up
+ * the customer's standing instructions. Returning `{}` when it did not is what keeps the
+ * absent-versus-empty distinction honest all the way to the prompt.
+ */
+function buildPlanning(params: {
+  balance: unknown;
+  transactions: TransactionLike[];
+  periods: PeriodTotals[];
+  commitments?: Commitment[];
+  vaultBalance?: number;
+  now: Date;
+}): Partial<FinancialContext> {
+  if (!params.commitments) return {};
+  const { commitments, now } = params;
+
+  const cashFlow = buildCashFlow({
+    balance: params.balance,
+    transactions: params.transactions,
+    commitments,
+    now,
+  });
+
+  const recurring = detectRecurring(params.transactions, now).map((r) => ({
+    payee: r.payee,
+    categoryLabel: r.categoryLabel,
+    typicalAmount: r.typicalAmount,
+    occurrences: r.occurrences,
+    cadence: r.cadence,
+    averageIntervalDays: r.averageIntervalDays,
+    expectedNext: r.expectedNext,
+  }));
+
+  /*
+   * The health indicator is measured against COMPLETE months only.
+   *
+   * "Last month" is finished; "this month" is however many days have elapsed. Feeding a
+   * part-month into an income-versus-spending ratio produces a figure that improves every
+   * time somebody checks it early in the month and collapses at the end — the same class of
+   * error the `complete` flag on each period exists to prevent.
+   */
+  const lastMonth = params.periods.find((p) => p.complete && p.label.startsWith("last month"));
+  const completeMonths = params.periods.filter((p) => p.complete && p.label.startsWith("last month"));
+
+  const health = buildHealthIndicator({
+    cashFlow,
+    monthlyIncome: lastMonth?.income ?? 0,
+    monthlySpend: lastMonth?.expenses ?? 0,
+    monthlySpendHistory: completeMonths.map((p) => p.expenses),
+    recurring: [],
+    vaultBalance: params.vaultBalance ?? 0,
+  });
+
+  return {
+    commitments: commitments.map((c) => ({ ...c })),
+    recurring,
+    cashFlow: {
+      committed: cashFlow.committed,
+      daysLeftInMonth: cashFlow.daysLeftInMonth,
+      dailyRunRate: cashFlow.runRate.perDay,
+      everydayRunRate: cashFlow.runRate.everydayPerDay,
+      runRateUnavailableReason:
+        cashFlow.runRate.unavailableReason === "insufficient-history"
+          ? `only ${cashFlow.runRate.daysObserved} days of spending history, ${MIN_RUN_RATE_DAYS} needed`
+          : cashFlow.runRate.unavailableReason === "no-spending"
+            ? "no spending recorded in the period"
+            : undefined,
+      projectedMonthEnd: cashFlow.projectedMonthEnd,
+    },
+    health: {
+      overall: health.overall,
+      band: health.band,
+      dimensions: health.dimensions.map((d) => ({
+        label: d.label,
+        score: d.score,
+        explanation: d.explanation,
+      })),
+      notMeasured: health.notMeasured.map((n) => ({ label: n.label, reason: n.reason })),
+      disclosure: health.disclosure,
+    },
   };
 }
 
@@ -225,7 +372,7 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
     let income = 0;
     let expenses = 0;
     let count = 0;
-    const categories = new Map<string, number>();
+    const inWindow: TransactionLike[] = [];
 
     for (const tx of transactions) {
       const at = tx.createdAt instanceof Date ? tx.createdAt : new Date(String(tx.createdAt ?? ""));
@@ -236,15 +383,14 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
       if (amount === 0) continue;
       // Same exclusion as the headline totals: moving money between the
       // customer's own pockets is not spending.
-      if (INTERNAL_TRANSFER_TYPES.has(String(tx.type ?? ""))) continue;
+      if (isInternalMovement(tx)) continue;
 
       count += 1;
+      inWindow.push(tx);
       if (isCredit(tx)) {
         income += amount;
       } else {
         expenses += amount;
-        const category = tx.type || "other";
-        categories.set(category, (categories.get(category) ?? 0) + amount);
       }
     }
 
@@ -266,11 +412,22 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
        * should never have been asked to do. Given the breakdown, there is nothing to
        * derive.
        */
-      categories: Array.from(categories.entries())
-        .map(([category, total]) => ({ category, total }))
-        .sort((a, b) => b.total - a.total)
+      categories: spendByCategory(inWindow)
+        .map((row) => ({ category: row.key, label: row.label, total: row.total }))
         // Five, matching the list cap in the voice standard: a breakdown is a
         // summary, and handing over twenty categories invites a transcript.
+        .slice(0, 5),
+      /*
+       * Who, inside this period.
+       *
+       * "How much did I send Chidi last month" and "what did I pay MTN this week" are
+       * ordinary questions that were previously unanswerable at all: the merchant totals
+       * existed only for the whole window, so a per-period version had to be derived from
+       * the transaction list — the exact arithmetic that produced a wrong figure and a
+       * visible self-correction the last time Fin was asked to do it.
+       */
+      merchants: spendByMerchant(inWindow)
+        .map((row) => ({ name: row.label, total: row.total }))
         .slice(0, 5),
     };
   });

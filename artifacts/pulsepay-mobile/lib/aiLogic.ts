@@ -64,15 +64,67 @@ export interface MoneySummaryData {
   };
 }
 
+export interface FinOpenerGroup {
+  /** One word, because it is a chip heading and not a paragraph. */
+  title: string;
+  prompts: string[];
+}
+
 /**
- * Openers, each answerable from the transaction data Fin is given.
+ * The openers, grouped by what the customer is trying to DO.
+ *
+ * ## Why grouped rather than a flat list
+ *
+ * The four openers this replaces were all the same kind of question — variations on "what
+ * did I spend". They were accurate and answerable, and they also told the customer that
+ * describing the past was the whole of what Fin does. Somebody who wanted help deciding
+ * whether they could afford something had no reason to think to ask.
+ *
+ * The headings are the affordance. Understand, plan, decide, track are four different jobs,
+ * and seeing them named is what makes it obvious that the last three exist at all.
+ *
+ * ## Every one of these must be answerable
+ *
+ * The list is not aspirational. Two of the original openers asked about "this week" and
+ * "last month" while the prompt had no clock and a rolling 30-day window, so the screen was
+ * advertising questions Fin could not answer — which is worse than offering fewer.
+ *
+ * Each prompt below maps to something the context now carries:
+ *
+ *   understand  spendingByCategory, spendingByMerchant, the named periods
+ *   plan        planSavings, the measured monthly surplus
+ *   decide      assessAffordability, the run rate and committed outgoings
+ *   track       the health indicator, the month-end projection
+ *
+ * `aiLogic.test.ts` asserts the shape. If a prompt is added here for something the backend
+ * cannot answer, that is a promise the screen makes and Fin then breaks.
  */
-export const FIN_OPENERS = [
-  'How much did I spend this week?',
-  'What are my top spending categories?',
-  'Am I spending more than last month?',
-  'Where is my money actually going?',
+export const FIN_OPENER_GROUPS: FinOpenerGroup[] = [
+  {
+    title: 'Understand',
+    prompts: ['Where is my money going?', 'Who did I send money to this month?'],
+  },
+  {
+    title: 'Plan',
+    prompts: ['Help me save ₦500,000', 'What bills do I have coming up?'],
+  },
+  {
+    title: 'Decide',
+    prompts: ['Can I afford ₦100,000 right now?', 'What should I cut back on?'],
+  },
+  {
+    title: 'Track',
+    prompts: ['How am I doing this month?', 'Give me a financial health check'],
+  },
 ];
+
+/**
+ * The same prompts as a flat list.
+ *
+ * Kept because the composer's empty state has room for chips but not for headings, and
+ * because deriving it here means the two renderings cannot drift apart.
+ */
+export const FIN_OPENERS = FIN_OPENER_GROUPS.flatMap((g) => g.prompts);
 
 /** Map the server's saved turns into the client message model. */
 export function turnsToMessages(turns: SavedTurn[] | undefined | null): FinMessageModel[] {

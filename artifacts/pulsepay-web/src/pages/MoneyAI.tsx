@@ -66,18 +66,43 @@ interface SavedConversation {
   turns: SavedTurn[];
 }
 
-/*
- * Openers, chosen so every one is answerable from the data Fin is given. Two of the
- * originals asked about "this week" and "last month" at a time when the prompt had no
- * clock and a rolling 30-day window, so the screen was advertising questions it could
- * not answer.
+/**
+ * The openers, grouped by what the customer is trying to DO.
+ *
+ * The four this replaces were all the same kind of question — variations on "what did I
+ * spend". Accurate, answerable, and collectively an advertisement that describing the past
+ * was the whole of what Fin does. Somebody wanting help deciding whether they could afford
+ * something had no reason to think to ask.
+ *
+ * Every prompt has to be answerable. Two of the originals asked about "this week" and "last
+ * month" while the prompt had no clock and a rolling 30-day window, so the screen was
+ * advertising questions Fin could not answer, which is worse than offering fewer. These map
+ * onto what the context now carries: category and merchant totals, the savings planner, the
+ * affordability assessment, and the health indicator.
+ *
+ * Mirrored in artifacts/pulsepay-mobile/lib/aiLogic.ts as FIN_OPENER_GROUPS; there is no
+ * shared package between the two clients.
  */
-const OPENERS = [
-  "How much did I spend this week?",
-  "What are my top spending categories?",
-  "Am I spending more than last month?",
-  "Where is my money actually going?",
+const OPENER_GROUPS: Array<{ title: string; prompts: string[] }> = [
+  {
+    title: "Understand",
+    prompts: ["Where is my money going?", "Who did I send money to this month?"],
+  },
+  {
+    title: "Plan",
+    prompts: ["Help me save ₦500,000", "What bills do I have coming up?"],
+  },
+  {
+    title: "Decide",
+    prompts: ["Can I afford ₦100,000 right now?", "What should I cut back on?"],
+  },
+  {
+    title: "Track",
+    prompts: ["How am I doing this month?", "Give me a financial health check"],
+  },
 ];
+
+const OPENERS = OPENER_GROUPS.flatMap((g) => g.prompts);
 
 /** Below this distance from the bottom, the customer is considered "at the latest". */
 const AT_BOTTOM_THRESHOLD_PX = 96;
@@ -412,17 +437,29 @@ export default function MoneyAI() {
                     are unsure about.
                   </p>
                 </div>
-                <div className="w-full space-y-2">
-                  {OPENERS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => sendMessage(prompt)}
-                      className="flex min-h-tap w-full items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-all hover:border-primary/40 hover:bg-primary-surface/40 active:scale-[0.99]"
-                    >
-                      <span className="min-w-0">{prompt}</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    </button>
+                {/*
+                  Grouped by what the customer is trying to do. The headings are the whole
+                  point: four variations on "what did I spend" told people that describing
+                  the past was all Fin does, so nobody thought to ask it to plan or decide.
+                */}
+                <div className="w-full space-y-4">
+                  {OPENER_GROUPS.map((group) => (
+                    <div key={group.title} className="space-y-2">
+                      <p className="text-micro font-bold uppercase tracking-wider text-muted-foreground">
+                        {group.title}
+                      </p>
+                      {group.prompts.map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => sendMessage(prompt)}
+                          className="flex min-h-tap w-full items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-all hover:border-primary/40 hover:bg-primary-surface/40 active:scale-[0.99]"
+                        >
+                          <span className="min-w-0">{prompt}</span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        </button>
+                      ))}
+                    </div>
                   ))}
                 </div>
               </div>

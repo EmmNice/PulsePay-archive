@@ -21,7 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, ApiError, formatNaira } from '@/lib/api';
 import {
   conversationGroup,
-  FIN_OPENERS,
+  FIN_OPENER_GROUPS,
   groupConversations,
   parseFinBlocks,
   splitBold,
@@ -234,7 +234,7 @@ export default function MoneyAIScreen() {
             ) : showWelcome ? (
               <View style={styles.welcome}>
                 <View style={[styles.welcomeMark, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="zap" size={26} color={colors.primary} />
+                  <FinMark size={26} color={colors.primary} />
                 </View>
                 <Text style={[styles.welcomeTitle, { color: colors.foreground }]}>Ask about your money</Text>
                 <Text style={[styles.welcomeText, { color: colors.mutedForeground }]}>
@@ -242,15 +242,27 @@ export default function MoneyAIScreen() {
                   unsure about.
                 </Text>
                 <View style={styles.openers}>
-                  {FIN_OPENERS.map((prompt) => (
-                    <TouchableOpacity
-                      key={prompt}
-                      onPress={() => sendMessage(prompt)}
-                      style={[styles.opener, { backgroundColor: colors.card, borderColor: colors.border }]}
-                    >
-                      <Text style={[styles.openerText, { color: colors.foreground }]}>{prompt}</Text>
-                      <Feather name="arrow-up-right" size={14} color={colors.mutedForeground} />
-                    </TouchableOpacity>
+                  {/*
+                    Grouped by what the customer is trying to do. The headings are the whole
+                    point: four variations on "what did I spend" told people that describing
+                    the past was all Fin does, so nobody thought to ask it to plan or decide.
+                  */}
+                  {FIN_OPENER_GROUPS.map((group) => (
+                    <View key={group.title} style={styles.openerGroup}>
+                      <Text style={[styles.openerGroupTitle, { color: colors.mutedForeground }]}>
+                        {group.title.toUpperCase()}
+                      </Text>
+                      {group.prompts.map((prompt) => (
+                        <TouchableOpacity
+                          key={prompt}
+                          onPress={() => sendMessage(prompt)}
+                          style={[styles.opener, { backgroundColor: colors.card, borderColor: colors.border }]}
+                        >
+                          <Text style={[styles.openerText, { color: colors.foreground }]}>{prompt}</Text>
+                          <Feather name="arrow-up-right" size={14} color={colors.mutedForeground} />
+                        </TouchableOpacity>
+                      ))}
+                    </View>
                   ))}
                 </View>
               </View>
@@ -260,7 +272,7 @@ export default function MoneyAIScreen() {
             sending ? (
               <View style={styles.typingRow}>
                 <View style={[styles.finMarkSmall, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="zap" size={12} color={colors.primary} />
+                  <FinMark size={12} color={colors.primary} />
                 </View>
                 <View style={[styles.typingBubble, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
                   <ActivityIndicator size="small" color={colors.primary} />
@@ -348,7 +360,7 @@ function FinBubble({ message, colors }: { message: FinMessageModel; colors: Retu
     <View style={[styles.msgRow, isUser && styles.msgRowUser]}>
       {!isUser && (
         <View style={[styles.finMarkSmall, { backgroundColor: `${colors.primary}18` }]}>
-          <Feather name="zap" size={12} color={colors.primary} />
+          <FinMark size={12} color={colors.primary} />
         </View>
       )}
       <View style={[styles.msgCol, isUser && { alignItems: 'flex-end' }]}>
@@ -587,6 +599,13 @@ const styles = StyleSheet.create({
   welcomeTitle: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
   welcomeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, paddingHorizontal: 12 },
   openers: { width: '100%', gap: 8, marginTop: 6 },
+  // Grouped openers: a small heading, then the prompts belonging to it.
+  openerGroup: { gap: 8 },
+  openerGroupTitle: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 10,
+    letterSpacing: 0.9,
+  },
   opener: {
     flexDirection: 'row',
     alignItems: 'center',
