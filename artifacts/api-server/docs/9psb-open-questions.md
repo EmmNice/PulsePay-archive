@@ -1,125 +1,148 @@
-# Open questions for 9PSB
+# 9PSB — open integration questions
 
-Grouped by consequence. Answered items are struck through and kept, so it stays clear
-what has been settled and what has not.
+Questions we need 9PSB to answer, and where each one bites in this codebase. Record
+the answers here as they come in, so the next person does not have to re-derive them
+from provider behaviour.
 
-## Blocking
+The `docs/9psb-waas.postman.json` collection is the contract we were given. Several of
+its success examples are empty placeholders (`{}`), which is the direct cause of
+question 1.
 
-**1. ~~What exact string does a Tier 2 approval return, and a decline?~~ ANSWERED.**
+---
 
-`"Completed"` and `"Declined"`, with the full §9b bodies supplied. Both already in our
-accepted lists. Their approval message also states the granted tier in prose
-(`"Account upgraded to tierX"`), which we now parse — that fixed a real defect, since the
-grant had been hardcoded to Tier 2 and would have capped an approved Tier 3.
+## BLOCKING
 
-**2. ~~Does the §9b webhook fire when a Tier 2 upgrade is approved or declined?~~
-ANSWERED.**
+### 1. `other_banks_enquiry` — where is the account name in the success response?
 
-Yes, for both. No polling required.
+**Endpoint:** `POST {PSB_BASE_URL}/waas/api/v1/other_banks_enquiry`
 
-**3. ~~If it does not fire for upgrades, how should we detect approval?~~ MOOT** — it
-fires. One residual question, below.
+**What we send** (`psb-waas.ts` → `verifyOtherBankAccount`):
 
-**16. ~~If a §9b notification is lost, is there a supported way to reconcile?~~
-PARTLY ANSWERED.**
+```json
+{ "customer": { "account": { "bank": "<bankCode>", "number": "<10 digits>" } } }
+```
 
-Webhook retry count is **5**. The interval schedule is not specified. This is enough
-to cover transient delivery failures, so the "permanently lost" scenario documented
-below is less likely than originally feared.
+**What we observe:** HTTP 200, envelope `status: "success"` / `responseCode: "00"`, but
+we cannot locate the account name inside `data`.
 
-The webhook is now the only thing that can move a customer off Pending; we have no
-scheduled `upgrade_status` sweep. If all 5 retries are exhausted and the delivery is
-permanently lost, that customer stays Pending indefinitely. Still open:
+**Why we cannot resolve it from the docs:** the Postman collection's only 200 example
+for this endpoint is `{}`.
 
-- Is polling `upgrade_status` acceptable as a **reconciliation** sweep for accounts still
-  Pending after some period, and if so at what frequency and rate limit?
+**Ask:** one real, complete success response body, with the exact JSON path to the
+account name.
 
-**17. ~~Is the 100,000-character base64 limit per image, or for the whole request?~~
-CLARIFIED.**
+Our working assumption is `data.customer.account.name`, because `wallet_other_banks`
+*accepts* the beneficiary name at `customer.account.name` — so the enquiry probably
+mirrors it. `extractAccountName` currently tries that path plus ~10 variants and logs
+the payload's key structure (values stripped) when none match.
 
-9PSB confirmed: **500KB per file OR 100,000 base64 characters, whichever is smaller.**
-We are at 100,000 base64 chars which equates to approximately 75KB of decoded image
-data, well under the 500KB file-size limit. So the effective ceiling remains 100,000
-base64 characters per image as currently implemented.
+**Impact:** the recipient's name never appears on the transfer screen. Customers are
+asked to authorise a transfer to an account nobody has confirmed, which is the one
+thing a name enquiry exists to prevent.
 
-Related: is there a **minimum** resolution or file size you require for a document to be
-reviewable? We would rather not compress below what your reviewers can read.
+**Answer:**
+> _(record here)_
 
-## Contract details we are currently inferring
+---
 
-**4. ~~The exact `idType` value for NIN.~~ ANSWERED — closed.**
+### 2. Which bank code belongs in `customer.account.bank`?
 
-9PSB supplied the §6a table: Mandatory, String, "should be 1, 2, 3 or 4", `1` National
-ID (NIN) … `4` International Passport, NIN recommended. Matches what we send. No
-change needed.
+`get_banks` returns both `bankCode` and `nibssBankCode` per institution
+(`psb-waas.ts` → `getBanks` keeps both; the transfer layer currently forwards
+`bankCode`).
 
-**5. ~~Gender mapping — your collection contradicts itself.~~ ANSWERED/CLOSED.**
+**Ask:** for `other_banks_enquiry` and `wallet_other_banks`, is `customer.account.bank`
+the 9PSB `bankCode`, or the `nibssBankCode`? If it differs by institution, say which
+field is authoritative.
 
-Confirmed: `0 = Male, 1 = Female`. The `open_wallet` example in the Postman
-collection that pairs a male name with `gender: 1` was misleading sample data.
-Our mapping is correct as-is. No change needed.
+Concrete case: **Paycom (OPay)**. Please give the exact value you expect for that one.
 
-**6. ~~`idIssueDate` / `idExpiryDate` wire format.~~ ANSWERED/CLOSED.**
+**Impact:** if the wrong code is being sent, name enquiry fails for some institutions
+and disbursement would fail the same way — silently, since both return a generic
+provider error.
 
-Confirmed: `yyyy-MM-dd` (e.g. `2019-04-15`) is correct. Also confirmed that
-`idExpiryDate` is genuinely optional when `idType` is NIN, as §6a states
-("Mandatory, Optional for NIN"). No change needed.
+**Answer:**
+> _(record here)_
 
-**7. Is `/waas` the correct root for every endpoint?**
+---
 
-In the collection, `wallet_upgrade_file_upload`, the Tier 3 multipart upgrade, and
-`corporates/submit`, `corporates/update`, `corporates/status` are missing the `/waas`
-prefix that every other endpoint has. We add it and the requests work. Please confirm
-that is right, so we are not relying on an accident.
+### 3. Production enablement for transfers to other banks
 
-## Operational
+Confirmed with 9PSB on 2026-08-04: the sandbox can only simulate transfers within
+9PSB (bank code `120001`). Transfers to other Nigerian banks work only in production.
 
-**8. Response code 02 — "Fee debit failed, please try again".**
+**Ask:**
+1. The production base URL (we hold it in `PSB_BASE_URL`; it must stop at the host —
+   our paths already add `/waas/api/v1/...`, and the `{{baseUrl}}` in your Postman
+   collection already includes `/waas`, which would double the segment).
+2. The IP addresses you need whitelisted, and confirmation once done.
+3. Confirmation that `other_banks_enquiry` and `wallet_other_banks` are enabled for
+   our production profile.
 
-Request payload supplied separately. Two things we need: is `02` a fee/funding
-condition or a payload rejection? And how should the sandbox be funded or configured so
-identity verification can be exercised without it? We currently treat `02` as a
-retryable transient — if it is actually a funding condition, retrying will never
-succeed and we need to change that.
+**Impact:** external transfers cannot be verified end to end before go-live.
 
-**9. What is the identity-verification fee per lookup, and which balance is it debited
-from?** We need this for reconciliation and to make sure the account backing it cannot
-run dry silently.
+**Answer:**
+> _(record here)_
 
-**10. ~~Typical Tier 2 review turnaround in production?~~ ANSWERED.**
+---
 
-24-48 hours is the typical approval window on production. We show "usually completes
-within 24-48 hours" in the pending UI.
+## ALSO NEEDED
 
-**11. ~~On a decline — is there a machine-readable reason code, or only free text?~~
-ANSWERED/CLOSED.**
+### 4. VAS credentials — airtime, data, electricity, cable
 
-Free text in `message`. We store it and show it to the customer.
+This is a separate credential set from WAAS: an API key + secret against
+`/identity/api/v1/authenticate`, not the WAAS `clientId`/`clientSecret` flow.
 
-**Resubmission after decline:** YES. The `wallet_upgrade` data can be edited and
-resubmitted even after a DECLINE. There is no cooldown period. Resubmission uses the
-same `wallet_upgrade` endpoint. Our UI now allows tapping the rejected milestone to
-re-enter the Tier2Wizard and resubmit corrected documents.
+**Ask:** `PSB_VAS_API_KEY`, `PSB_VAS_SECRET_KEY`, the designated debit account for
+vending, and whether the VAS base URL differs from `PSB_BASE_URL`.
 
-**12. What happens if `wallet_upgrade` is submitted twice for the same wallet while one
-upgrade is still pending?** Error, replace the previous request, or two queued reviews?
-We prevent it in our own UI, but we would like to know the provider behaviour rather
-than assume.
+Note the failure mode we already guard for: VAS keys can authenticate successfully and
+then every purchase fails at vend time if the debit account is not configured, so we
+check it separately in `/api/diag/readiness`.
 
-**13. ~~Webhook acknowledgement shape.~~ ANSWERED.**
+**Answer:**
+> _(record here)_
 
-`{"success":true,"status":"success","code":"00","message":"Acknowledged"}` — byte for
-byte what we already return, including the lowercase `status`. We acknowledge with HTTP
-200 immediately and process asynchronously.
+---
 
-The **retry count and intervals** part of this is still open and now matters more, so it
-has moved to question 16.
+### 5. Inbound credit callbacks
 
-## Roadmap
+**Ask:** confirm the callback URL is registered against our profile, and confirm the
+Basic-auth credentials (we hold them as `PSB_WEBHOOK_USERNAME` /
+`PSB_WEBHOOK_PASSWORD`). A sample callback payload for a successful inbound credit
+would also help.
 
-**14. Corporate / business account onboarding.** You mentioned you would contact us
-about registration. Could we get the requirements and flow now, so the customer-facing
-screens can be built in parallel rather than after the call?
+**Impact:** without working callbacks, money sent to a customer's account number is
+never credited to their wallet — the callback is rejected and the customer sees
+nothing.
 
-**15. Tier 3.** What does `proofOfAddressVerification` require, and will Tier 3 be
-available to us at go-live?
+**Answer:**
+> _(record here)_
+
+---
+
+### 6. `open_wallet` — gender
+
+`provisionPsbWallet` throws `GENDER_REQUIRED` because `open_wallet` rejects the call
+without one, and the BVN record does not always carry it.
+
+**Ask:** is gender mandatory? What are the accepted values (`M`/`F`, `male`/`female`,
+other)? And what should we send when your BVN record returns none?
+
+**Impact:** a customer passes identity verification and then has no account number,
+because provisioning fails after the fact. This is our single most common
+provisioning failure.
+
+**Answer:**
+> _(record here)_
+
+---
+
+## Answered previously — kept for reference
+
+- **`wallet_other_banks` base URL** — same host as every other WAAS endpoint
+  (`PSB_BASE_URL`). There is no second base URL. _Confirmed 2026-08-04._
+- **Is the `open_wallet` account number NIBSS/NIP-routable?** Yes. _Confirmed
+  2026-08-04._
+- **Sandbox transfer scope** — 9PSB-to-9PSB only, bank code `120001`. _Confirmed
+  2026-08-04._
