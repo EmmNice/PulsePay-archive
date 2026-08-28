@@ -143,8 +143,12 @@ export default function KYC() {
         ? { resume: true }
         : {
             bvn, dateOfBirth: dob, phone,
-            // Omitted entirely when not chosen, so the server keeps preferring
-            // the authoritative value from the BVN record.
+            /*
+             * Always sent now that the field is required. The server still prefers the
+             * gender on the verified BVN record where there is one — this is the
+             * fallback that guarantees a value exists, because 9PSB reject the wallet
+             * outright without one ("Gender can not be null").
+             */
             ...(gender ? { gender } : {}),
           };
       const res = await apiRequest("POST", "/api/kyc/tier1", payload);
@@ -488,13 +492,27 @@ export default function KYC() {
                   <Input placeholder="Phone number linked to your BVN" value={phone} onChange={(e) => setPhone(e.target.value)} className="h-11" data-testid="input-kyc-phone" />
                 </div>
                 {/*
-                  Our banking partner requires a gender to open the account. It is
-                  normally read straight off the verified BVN record, so this is
-                  only a fallback for records that come back without one — hence
-                  optional, and labelled to explain why we're asking.
+                  REQUIRED, and it used to be optional. That optionality is what
+                  stranded customers.
+                  
+                  9PSB will not open a wallet without a gender — their own words,
+                  verbatim from the sandbox: `"message": "Gender can not be null"`.
+                  The reasoning for making it optional was that the value is
+                  "normally" read off the verified BVN record. But "normally" was
+                  doing too much work: when the record came back without one, our
+                  code correctly refused to guess, provisioning failed, and the
+                  customer was left verified with no account number and nothing they
+                  could do about it. That was the single most frequent provisioning
+                  failure.
+                  
+                  Asking for it up front costs one tap from a customer who already
+                  knows the answer, and it removes the failure entirely — we can
+                  always satisfy the provider because we always hold the value. The
+                  BVN record still WINS when it carries a gender; this is what makes
+                  sure there is something to fall back to.
                 */}
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">Gender <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                  <Label className="text-xs font-medium">Gender</Label>
                   <Select value={gender} onValueChange={setGender}>
                     <SelectTrigger className="h-11" data-testid="select-kyc-gender">
                       <SelectValue placeholder="As registered on your BVN" />
@@ -509,7 +527,7 @@ export default function KYC() {
                   <ShieldCheck className="w-4 h-4 shrink-0 text-primary/70" />
                   <span>Your information is encrypted and processed securely.</span>
                 </div>
-                <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate(undefined)} data-testid="button-verify-bvn">
+                <Button className="w-full h-11 font-semibold" disabled={bvn.length !== 11 || !dob || !phone || !gender || tier1Mutation.isPending} onClick={() => tier1Mutation.mutate(undefined)} data-testid="button-verify-bvn">
                   {tier1Mutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Verifying Identity...</> : <><ShieldCheck className="w-4 h-4 mr-2" /> Verify BVN</>}
                 </Button>
               </div>
