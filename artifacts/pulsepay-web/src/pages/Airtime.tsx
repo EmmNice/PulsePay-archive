@@ -8,6 +8,9 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
+import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { PinSetupModal } from "@/components/PinSetupModal";
+import { useAuth } from "@/hooks/use-auth";
 import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedReceipt";
 import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
@@ -28,10 +31,21 @@ const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
 // detectNetwork: see @workspace/nigeria, imported below.
 
-type AirtimeStep = "network" | "details" | "review" | "processing" | "result";
+/*
+ * `"pin"` was missing from this union, and that absence WAS the bug.
+ *
+ * `POST /api/airtime/topup` is guarded by `requirePinForDebit`, so it refuses any
+ * request without a `pin`. This page went straight from `review` to `processing`
+ * to `mutate()`, so the server's "Your transaction PIN is required." came back
+ * every time and was rendered as a FAILED RECEIPT — a receipt for a transaction
+ * that never left the browser. Data, electricity and cable were all identical.
+ * `Transfer.tsx` has always had the step; this now mirrors it.
+ */
+type AirtimeStep = "network" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function Airtime() {
   const { data: wallet } = useWallet();
+  const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
@@ -50,17 +64,28 @@ export default function Airtime() {
   // Validation
   const [validationError, setValidationError] = useState("");
 
+  // PIN step-up. See the note on AirtimeStep for why this was missing.
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
+  const [showPinSetup, setShowPinSetup] = useState(false);
+
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
   const youPay = +(numericAmount * 0.95).toFixed(2);
   const insufficient = youPay > 0 && youPay > balance;
 
   const mutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
       const res = await apiRequest("POST", "/api/airtime/topup", {
         network: selectedNetwork,
         phoneNumber,
         amount: String(numericAmount),
+        // Sent WITH the debit, never verified separately: one attempt spent per
+        // real attempt. `/api/airtime/topup` is behind `requirePinForDebit`, and
+        // this page never sent a PIN at all — so every purchase was refused with
+        // PIN_REQUIRED and the message shown as a failed receipt.
+        ...(auth.pin ? { pin: auth.pin } : {}),
+        ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
       return res.json();
     },
@@ -84,6 +109,31 @@ export default function Airtime() {
       if (e instanceof ApiError && e.code === "DUPLICATE_TRANSACTION") {
         setShowDuplicateModal(true);
         setStep("review");
+        return;
+      }
+      /*
+       * PIN problems keep the customer on the keypad with the reason on it. A
+       * mistyped PIN is not a failed purchase — nothing was debited — so issuing a
+       * failure receipt for it would be wrong as well as alarming.
+       */
+      const code = e instanceof ApiError ? e.code : undefined;
+      if (code === "WRONG_PIN" || code === "PIN_REQUIRED") {
+        setPinError(toUserMessage(e, "bill"));
+        const left = (e as any)?.body?.attemptsLeft ?? (e as any)?.data?.attemptsLeft;
+        setPinAttemptsLeft(typeof left === "number" ? left : null);
+        setStep("pin");
+        return;
+      }
+      if (code === "PIN_SETUP_REQUIRED") {
+        setStep("review");
+        setShowPinSetup(true);
+        return;
+      }
+      if (code === "ACCOUNT_LOCKED") {
+        // The keypad is worse than useless while locked — every entry is refused
+        // before it is compared.
+        setStep("review");
+        toast({ title: "Account locked", description: toUserMessage(e, "bill"), variant: "destructive" });
         return;
       }
       setReceiptData({
@@ -121,9 +171,27 @@ export default function Airtime() {
     setRawAmount(clean ? Number(clean).toLocaleString() : "");
   }
 
+  /**
+   * Review → PIN. Deliberately does NOT submit.
+   *
+   * If the customer has no PIN at all, send them to set one rather than to a
+   * keypad the server will refuse — same branch `Transfer.tsx` takes.
+   */
   function handleSubmit() {
+    setPinError(null);
+    setPinAttemptsLeft(null);
+    if (user && !(user as any).pinReady) {
+      setShowPinSetup(true);
+      return;
+    }
+    setStep("pin");
+  }
+
+  /** Authorise and buy in one request. */
+  function submitPurchase(pin?: string, webauthnAuthorization?: string) {
+    setPinError(null);
     setStep("processing");
-    mutation.mutate();
+    mutation.mutate({ pin, webauthnAuthorization });
   }
 
   // RESULT STEP
@@ -364,6 +432,36 @@ export default function Airtime() {
           </div>
         )}
       </div>
+
+      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {showPinSetup && (
+        <PinSetupModal
+          open={showPinSetup}
+          hasPin={!!(user as any)?.pinReady}
+          onClose={() => setShowPinSetup(false)}
+          onSuccess={async () => {
+            setShowPinSetup(false);
+            setPinError(null);
+            await new Promise((r) => setTimeout(r, 300));
+            setStep("pin");
+          }}
+        />
+      )}
+
+      {/* The step-up itself. Closing it returns to review with the details intact —
+          nothing has been sent, so nothing is half-done. */}
+      {step === "pin" && (
+        <PinVerifyModal
+          open={true}
+          onClose={() => { setStep("review"); setPinError(null); }}
+          pinError={pinError}
+          attemptsLeft={pinAttemptsLeft}
+          onVerified={(pin) => submitPurchase(pin)}
+          webauthnScope="transfer"
+          onWebauthnAuthorized={(nonce) => submitPurchase(undefined, nonce)}
+          loading={mutation.isPending}
+        />
+      )}
 
       <DuplicateTransactionModal
         open={showDuplicateModal}

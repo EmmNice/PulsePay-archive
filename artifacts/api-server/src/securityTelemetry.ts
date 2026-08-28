@@ -39,6 +39,14 @@ export type SecurityEventType =
    * the signal, so a spike is meaningful on its own.
    */
   | "admin_pii_unmask"
+  /**
+   * An admin provisioned a virtual account for a verified customer who had none.
+   *
+   * Recorded because it is an admin acting on a customer's financial identity. It is
+   * a repair, not an override — the tier-1 gate still applies — but "who opened this
+   * customer's account, and when" should be answerable without reading provider logs.
+   */
+  | "admin_virtual_account_repair"
   /*
    * The ADMIN_USER_ID environment identity was used to satisfy a role check.
    *
@@ -139,6 +147,15 @@ export type SecurityEventType =
    */
   | "card_credentials_revealed"
   | "card_pin_set"
+  /**
+   * A card PIN was refused because it matched the customer's transaction PIN.
+   *
+   * Recorded because it is a near miss worth seeing in aggregate, not a failure:
+   * it means a customer was about to hand the code that moves their money to every
+   * ATM and POS terminal they use. A spike suggests the two PINs are not being
+   * distinguished clearly enough in the UI.
+   */
+  | "card_pin_rejected_same_as_transfer_pin"
   | "card_controls_updated"
   | "card_token_revoked"
   // Card termination is irreversible at the issuer, so both the successful action
@@ -331,6 +348,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * reveal is work, two hundred in an afternoon is an incident.
    */
   admin_pii_unmask: "medium",
+  admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
    * every request, so paging on it would be useless; the value is in the record and
@@ -364,6 +382,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   kyc_upgrade_status_disagreement: "high",
   card_credentials_revealed: "low",
   card_pin_set: "low",
+  // The refusal worked, so nothing is wrong — but it is worth more than "low",
+  // because it is the customer trying to widen the blast radius of their own
+  // money-moving PIN.
+  card_pin_rejected_same_as_transfer_pin: "medium",
   card_controls_updated: "low",
   card_token_revoked: "medium",
   card_terminated: "low",

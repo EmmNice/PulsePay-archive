@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   ScrollView,
   StyleSheet,
   Switch,
@@ -16,6 +17,8 @@ import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
+import { describePinWeakness } from '@/lib/pinPolicy';
+import { Banner } from '@/components/StateViews';
 import { CardItem } from '@/components/CardItem';
 import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -120,6 +123,8 @@ export default function CardDetailScreen() {
   const [cardPinStep, setCardPinStep] = useState<CardPinStep>('enter');
   const [newCardPin, setNewCardPin] = useState('');
   const [cardPinError, setCardPinError] = useState('');
+  /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
+  const [cardPinWarning, setCardPinWarning] = useState('');
 
   // Card controls
   const [limitInput, setLimitInput] = useState('');
@@ -538,6 +543,15 @@ export default function CardDetailScreen() {
   };
   const headerTitle = HEADER_TITLES[mode];
 
+  /** Abandon the card-PIN flow outright, discarding the chosen PIN. */
+  const discardCardPin = () => {
+    setNewCardPin('');
+    setCardPinStep('enter');
+    setCardPinError('');
+    setCardPinWarning('');
+    setMode('settings');
+  };
+
   const goBack = () => {
     setActionError('');
     resetPinState();
@@ -550,7 +564,38 @@ export default function CardDetailScreen() {
      */
     if (mode === 'card-pin' && cardPinStep === 'authorise') { setCardPinStep('confirm'); setCardPinError(''); return; }
     if (mode === 'card-pin' && cardPinStep === 'confirm') { setCardPinStep('enter'); setCardPinError(''); return; }
-    if (mode === 'card-pin') { setNewCardPin(''); setCardPinStep('enter'); setMode('settings'); return; }
+    if (mode === 'card-pin') {
+      /*
+       * Leaving the flow from the first step throws the chosen PIN away, and it was
+       * doing so in silence.
+       *
+       * Reported as "I can set a PIN and press the back arrow to cancel it". Nothing
+       * was ever written server-side — the request only goes out after the transaction
+       * PIN authorises it — so no data was corrupted. The problem is that the customer
+       * could not tell: they had typed a PIN twice, tapped back, and were returned to a
+       * settings row that (because of the `cardPinHash` bug fixed alongside this) still
+       * said "Set a PIN to authorise card payments". Indistinguishable from a save that
+       * silently failed.
+       *
+       * So an abandonment with digits entered is now confirmed out loud. With nothing
+       * entered there is nothing to lose, and a confirmation would just be in the way.
+       */
+      if (newCardPin.length > 0) {
+        setDialog({
+          tone: 'warning',
+          title: 'Discard this card PIN?',
+          message:
+            "You have not finished setting it, so your card PIN will not change. You'll need to start again.",
+          actions: [
+            { label: 'Keep editing', quiet: true },
+            { label: 'Discard', destructive: true, onPress: discardCardPin },
+          ],
+        });
+        return;
+      }
+      discardCardPin();
+      return;
+    }
     // The rest are reached from Card Settings, so that is where back goes.
     if (mode === 'card-controls' || mode === 'merchants' || mode === 'terminate-pin') {
       setMode('settings');
@@ -558,6 +603,30 @@ export default function CardDetailScreen() {
     }
     setMode('detail');
   };
+
+  /*
+   * Route the Android hardware back button through `goBack` as well.
+   *
+   * This screen is registered `presentation: 'modal'` with gestures enabled, and
+   * nothing in the app intercepted hardware back — so pressing it from ANY sub-mode
+   * popped the entire route. A customer three steps into setting a card PIN, or on
+   * the funding PIN pad, lost the whole screen in one press and landed back on the
+   * card list with no explanation. The header arrow behaved correctly; the system
+   * button did something completely different.
+   *
+   * Returning true means "handled, do not pop". Only `mode === 'detail'` is allowed
+   * to fall through to the default, because there back genuinely means leave.
+   */
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (mode === 'detail') return false;
+      goBack();
+      return true;
+    });
+    return () => sub.remove();
+    // `goBack` closes over `mode`, `cardPinStep` and `newCardPin`, so the listener
+    // must be re-registered when any of them change or it will act on stale state.
+  }, [mode, cardPinStep, newCardPin]);
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -951,7 +1020,7 @@ export default function CardDetailScreen() {
                     icon="key"
                     label="Card PIN"
                     hint={
-                      card.cardPinHash
+                      card.hasCardPin
                         ? 'Change your card PIN for POS & ATM'
                         : 'Set a PIN to authorise card payments'
                     }
@@ -1097,6 +1166,11 @@ export default function CardDetailScreen() {
                   </View>
                 </View>
 
+                {/* Weak-PIN advisory for the card PIN they just chose. Warns, never blocks. */}
+                {cardPinWarning && cardPinStep !== 'enter' ? (
+                  <Banner tone="warning" message={cardPinWarning} />
+                ) : null}
+
                 {cardPinStep === 'authorise' ? (
                   /*
                    * The last step switches to the TRANSACTION PIN, which is what the
@@ -1118,7 +1192,7 @@ export default function CardDetailScreen() {
                     key={cardPinStep}
                     label={
                       cardPinStep === 'enter'
-                        ? card.cardPinHash
+                        ? card.hasCardPin
                           ? 'Enter your new card PIN'
                           : 'Choose your card PIN'
                         : 'Re-enter your card PIN'
@@ -1128,6 +1202,21 @@ export default function CardDetailScreen() {
                     onComplete={(pin) => {
                       if (cardPinStep === 'enter') {
                         setNewCardPin(pin);
+                        /*
+                         * Advisory only, and shown here rather than after submitting.
+                         *
+                         * The transaction-PIN flow has warned about 0000 / 1234 /
+                         * 1212 / birth years since it was written; the card PIN — the
+                         * one typed into ATMs and shop terminals — had no such check
+                         * at all. Same words, from the shared policy module, so the
+                         * warning the server would give and the warning shown here
+                         * cannot diverge.
+                         *
+                         * It does not block: the server does not refuse a weak PIN
+                         * either, and a client-only rule would mean a PIN that can be
+                         * set on web but not here.
+                         */
+                        setCardPinWarning(describePinWeakness(pin) ?? '');
                         setCardPinError('');
                         setCardPinStep('confirm');
                         return;
@@ -1140,6 +1229,7 @@ export default function CardDetailScreen() {
                          */
                         setCardPinError('Those PINs do not match. Start again.');
                         setNewCardPin('');
+                        setCardPinWarning('');
                         setCardPinStep('enter');
                         return;
                       }
@@ -1306,8 +1396,8 @@ export default function CardDetailScreen() {
                             {token.merchantName}
                           </Text>
                           <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
-                            {token.lastUsedAt
-                              ? `Last charged ${new Date(token.lastUsedAt).toLocaleDateString('en-NG')}`
+                            {token.lastChargeDate
+                              ? `Last charged ${new Date(token.lastChargeDate).toLocaleDateString('en-NG')}`
                               : 'Can charge this card'}
                           </Text>
                         </View>

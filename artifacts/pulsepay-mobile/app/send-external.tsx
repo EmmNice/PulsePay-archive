@@ -165,11 +165,31 @@ export default function SendExternalScreen() {
             ? 'This is your own PulsePay account.'
             : 'This is a PulsePay account — send instantly and free instead?',
         );
-        setAccountName(res.accountName ?? '');
+        // Trimmed, and only when there is something to set: `handleNext` gates on a
+        // non-empty `accountName`, so assigning a blank one produces a screen that
+        // shows a confirmed PulsePay match yet refuses to continue.
+        const internalName = String(res.accountName ?? '').trim();
+        if (internalName) setAccountName(internalName);
         return;
       }
-      if (res.resolved && res.accountName) {
-        setAccountName(res.accountName);
+      if (res.resolved) {
+        /*
+         * `resolved` is not the same as "there is a name".
+         *
+         * The provider could answer `resolved: true` with an empty `accountName`
+         * — a successful call that identified nobody. Falling through to
+         * `verifyFailed` would be safe but mute: it states the account could not
+         * be confirmed and offers nothing to do about it. A blank name is a failed
+         * enquiry, so it gets the error branch and its retry, same as web.
+         */
+        const name = String(res.accountName ?? '').trim();
+        if (!name) {
+          setResolveError(
+            "We couldn't confirm this account name. Check the number and the bank, then try again.",
+          );
+          return;
+        }
+        setAccountName(name);
         // The provider's own name for the institution, when it gives one — it is
         // the name that will appear on the recipient's statement.
         if (res.bankName) setBankName(res.bankName);

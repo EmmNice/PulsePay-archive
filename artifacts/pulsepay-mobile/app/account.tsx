@@ -10,6 +10,7 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { TIER_DISPLAY } from '@/lib/kyc';
 import { fullName, initials } from '@/lib/profileLogic';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 
 /**
  * The account hub — reached from the header avatar, mirroring web's `/account`
@@ -74,6 +75,7 @@ export default function AccountScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user } = useAuth();
+  const { accountNumber } = useAccountNumber();
 
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
   const tierLabel = TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
@@ -100,7 +102,9 @@ export default function AccountScreen() {
               <View style={[styles.tierChip, { backgroundColor: `${colors.primary}18` }]}>
                 <Text style={[styles.tierText, { color: colors.primary }]}>Tier {tier} · {tierLabel}</Text>
               </View>
-              <Text style={[styles.identityAcct, { color: colors.mutedForeground }]}>{user?.accountNumber}</Text>
+              {/* From `virtual_accounts`, not the user record — `users` has no
+                  account_number column, so this was always blank. */}
+              <Text style={[styles.identityAcct, { color: colors.mutedForeground }]}>{accountNumber ?? ''}</Text>
             </View>
           </View>
         </TouchableOpacity>

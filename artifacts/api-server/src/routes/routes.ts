@@ -28,6 +28,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
+import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
@@ -5637,6 +5638,134 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * POST /api/admin/users/:userId/virtual-account/repair
+   *
+   * Provision the account number of a customer who is verified but has none.
+   *
+   * ## Why an admin path is needed at all
+   *
+   * Provisioning runs automatically after identity verification, but deliberately
+   * OUTSIDE the verification transaction, so a 9PSB failure cannot un-verify someone
+   * who genuinely passed their BVN check. Nothing retries it. So "verified, no
+   * account number" is a state a real customer can sit in indefinitely, and until
+   * this change the only repair was the customer noticing and tapping the button —
+   * which on mobile did not exist, because the home screen read a field that is
+   * never sent and therefore always told them to go and verify again.
+   *
+   * Support could see the problem and had no way to fix it. Now they do.
+   *
+   * ## Why it calls provisionPsbWallet rather than doing the work
+   *
+   * The same reason `/api/virtual-account/create` does: that function holds the
+   * advisory lock, the duplicate-adoption path (`get_wallet` by BVN when 9PSB says
+   * the wallet already exists), the CBN name format and the gender resolution. Every
+   * call site that has re-implemented the request has broken, because each omitted a
+   * field the provider requires. Use `scripts/report-missing-virtual-accounts.ts` to
+   * find who needs this.
+   *
+   * Idempotent: returns the existing row untouched if one has appeared since.
+   */
+  app.post(
+    "/api/admin/users/:userId/virtual-account/repair",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      const { userId } = req.params;
+      try {
+        const existing = await storage.getVirtualAccount(userId);
+        if (existing) {
+          res.json({ repaired: false, alreadyProvisioned: true, account: existing });
+          return;
+        }
+
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * The same tier gate the customer-facing route applies. An admin may repair a
+         * failed provisioning; an admin may NOT conjure an account for someone who has
+         * not verified, because the account is opened at 9PSB against a real BVN and
+         * the tier is what asserts that check happened.
+         */
+        if ((user.kycTier ?? 0) < 1) {
+          res.status(400).json({
+            code: "KYC_TIER_REQUIRED",
+            message:
+              "This customer is not verified to tier 1, so no account can be opened for them. " +
+              "Identity verification has to happen first — this is not an admin override.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            code: "PROVIDER_UNAVAILABLE",
+            message: "9PSB is not configured on this deployment. Set the PSB_WAAS_* credentials.",
+          });
+          return;
+        }
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+        if (!storedBvn) {
+          res.status(400).json({
+            code: "BVN_MISSING",
+            message:
+              "No BVN is stored for this customer, so 9PSB cannot open a wallet. " +
+              "They need to complete identity verification again.",
+          });
+          return;
+        }
+
+        try {
+          const provisioned = await provisionPsbWallet({
+            userId,
+            user,
+            bvn: storedBvn,
+            dateOfBirth: (user as any).dateOfBirth ?? "",
+            phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
+            // Allow an operator to supply the gender when the BVN record did not
+            // carry one — the single most common cause of this failure.
+            gender: req.body?.gender ?? (user as any).gender,
+          });
+
+          if (!provisioned?.accountNumber) {
+            res.status(502).json({
+              code: "PROVIDER_NO_ACCOUNT",
+              message: "9PSB did not return a wallet account number. Nothing was created.",
+            });
+            return;
+          }
+
+          const account = (await storage.getVirtualAccount(userId)) ?? provisioned;
+          logSecurityEvent("admin_virtual_account_repair", {
+            userId: req.user?.id,
+            ipAddress: getClientIp(req),
+            details: `Repaired missing virtual account for user ${userId}`,
+          });
+          res.json({ repaired: true, alreadyProvisioned: false, account });
+        } catch (provErr: any) {
+          // Recorded so the reason is visible to the next person who looks, exactly
+          // as the customer-facing route does.
+          await recordProvisioningFailure(userId, provErr);
+          if (provErr?.code === "GENDER_REQUIRED") {
+            res.status(400).json({
+              code: "GENDER_REQUIRED",
+              message:
+                "9PSB requires a gender and the stored BVN record has none. " +
+                "Re-send this request with { \"gender\": \"male\" | \"female\" } once confirmed with the customer.",
+            });
+            return;
+          }
+          throw provErr;
+        }
+      } catch (e: any) {
+        console.error("[AdminVirtualAccountRepair] Error:", e);
+        internalError(res, e, "Failed to repair the virtual account.");
+      }
+    },
+  );
+
   // ══════════════════════════════════════════════════════════════════════════
   // INBOUND FUNDING WEBHOOKS — provider-agnostic
   // ══════════════════════════════════════════════════════════════════════════
@@ -6146,6 +6275,33 @@ export async function registerRoutes(
       }
 
       const verified = await transfers.verifyBankAccount(accountNumber, bankCode);
+      const resolvedName = String(verified.accountName ?? "").trim();
+
+      /*
+       * `resolved: true` is a promise that there is a name to show. Do not make it
+       * without one.
+       *
+       * Both clients treat `resolved` as the success signal and render their
+       * confirmed-account state off it, so answering `{ resolved: true,
+       * accountName: "" }` produced a green tick beside an empty name and an
+       * enabled Continue button — an account presented as verified that nobody
+       * had verified. The provider layer now throws instead of returning a blank,
+       * so this branch should be unreachable; it stays because the invariant is
+       * worth stating at the boundary the clients actually consume, and any future
+       * provider adapter has to satisfy it too.
+       */
+      if (!resolvedName) {
+        console.error(
+          `[ResolveAccount] Provider confirmed no name for bank ${bankCode} — refusing to report resolved.`,
+        );
+        res.status(400).json({
+          code: "RESOLVE_FAILED",
+          message:
+            "We couldn't confirm this account. Check the number and the bank and try again.",
+        });
+        return;
+      }
+
       const banksList = await transfers.getBanks().catch(() => [] as any[]);
       const bank = (banksList as any[]).find((b: any) => String(b.code) === bankCode);
 
@@ -6155,7 +6311,7 @@ export async function registerRoutes(
         bankCode,
         bankName: bank?.name ?? null,
         accountNumber: verified.accountNumber || accountNumber,
-        accountName: verified.accountName,
+        accountName: resolvedName,
         transferType: "external",
       });
     } catch (e: any) {
@@ -8125,13 +8281,60 @@ export async function registerRoutes(
       const cardPinGate = await checkPinForDebit(userId, transferPin);
       if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
 
+      /*
+       * The card PIN must not be the transaction PIN.
+       *
+       * This is a blast-radius rule, not a strength rule. The transaction PIN
+       * authorises money leaving the wallet; the card PIN gets typed into ATM
+       * keypads and handed to POS terminals. Setting them the same means every
+       * terminal the customer taps has been given the code that moves their money,
+       * and a skimmer becomes a wallet compromise rather than a card compromise.
+       *
+       * Compared against the STORED HASH rather than against `req.body.transferPin`.
+       * That matters: `checkPinForDebit` also accepts a biometric or passkey grant
+       * in place of the PIN, so on those paths `transferPin` is absent and a
+       * plaintext comparison would silently skip the check — exactly the shape of
+       * the `if (transferPin)` bug this route already had once.
+       *
+       * Client-side enforcement is impossible here by design: no client has the
+       * transaction-PIN hash, and none should.
+       */
+      const [pinOwner] = await db
+        .select({ transferPinHash: users.transferPinHash })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (pinOwner?.transferPinHash && (await bcrypt.compare(pin, pinOwner.transferPinHash))) {
+        logSecurityEvent("card_pin_rejected_same_as_transfer_pin", {
+          userId,
+          ipAddress: getClientIp(req),
+          details: `Refused card PIN equal to transaction PIN for card ${cardId}`,
+        });
+        res.status(400).json({
+          code: "CARD_PIN_SAME_AS_TRANSACTION_PIN",
+          message: CARD_PIN_MUST_DIFFER_MESSAGE,
+        });
+        return;
+      }
+
       const hash = await bcrypt.hash(pin, 12);
       await db.update(virtualCards)
         .set({ cardPinHash: hash, cardPinAttempts: 0 })
         .where(eq(virtualCards.cardId, cardId));
 
       logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
-      res.json({ success: true, message: "Card PIN set successfully." });
+      /*
+       * Weak PINs are reported, not refused.
+       *
+       * Deliberate, and consistent with the transaction PIN: refusing would mean
+       * rejecting a PIN a customer may already have set through another path, and
+       * the shared policy module records the reasoning. The advisory is returned so
+       * a client that did not run the check locally still has something true to say.
+       */
+      res.json({
+        success: true,
+        message: "Card PIN set successfully.",
+        weakPinWarning: describePinWeakness(pin),
+      });
     } catch (e: any) {
       internalError(res, e, "Failed to set card PIN.");
     }

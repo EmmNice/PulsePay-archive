@@ -17,7 +17,9 @@
     "verify:push-schema": "tsx scripts/verify-push-schema.ts",
     "rehearse:push-migration": "./scripts/rehearse-push-migration.sh",
     "test:push-integration": "./scripts/run-push-integration.sh",
-    "migrate:push": "tsx scripts/run-push-migration.ts"
+    "migrate:push": "tsx scripts/run-push-migration.ts",
+    "cards:retire-unissued": "tsx scripts/retire-unissued-cards.ts",
+    "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",
@@ -38,6 +40,7 @@
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/nigeria": "workspace:*",
     "@workspace/onboarding-profile": "workspace:*",
+    "@workspace/pin-policy": "workspace:*",
     "@workspace/statement-period": "workspace:*",
     "bcryptjs": "^3.0.3",
     "connect-pg-simple": "^10.0.0",

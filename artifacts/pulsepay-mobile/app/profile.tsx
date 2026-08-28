@@ -20,6 +20,7 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { Button } from '@/components/Button';
 import { api, ApiError } from '@/lib/api';
 import { TIER_DISPLAY } from '@/lib/kyc';
@@ -65,6 +66,7 @@ export default function ProfileScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user, refreshUser } = useAuth();
+  const { accountNumber } = useAccountNumber();
 
   const [showAvatar, setShowAvatar] = useState(false);
   const [showNameEdit, setShowNameEdit] = useState(false);
@@ -180,7 +182,9 @@ export default function ProfileScreen() {
           <InfoRow label="Email" value={user?.email ?? '—'} verified colors={colors} />
           <InfoRow label="Phone" value={user?.phone ?? '—'} verified={user?.phoneVerified} colors={colors} />
           <InfoRow label="Date of birth" value={user?.dateOfBirth ?? 'Not provided'} colors={colors} />
-          <InfoRow label="Account no." value={user?.accountNumber ?? '—'} colors={colors} last />
+          {/* From `virtual_accounts` via GET /api/virtual-account. Reading
+              `user.accountNumber` here always produced the em dash. */}
+          <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} last />
         </View>
 
         {/* Name edit (gated) */}

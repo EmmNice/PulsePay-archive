@@ -35,6 +35,7 @@
     "@workspace/kyc-tier2": "workspace:*",
     "@workspace/nigeria": "workspace:*",
     "@workspace/onboarding-profile": "workspace:*",
+    "@workspace/pin-policy": "workspace:*",
     "@workspace/statement-period": "workspace:*",
     "expo": "~54.0.35",
     "expo-blur": "~15.0.8",

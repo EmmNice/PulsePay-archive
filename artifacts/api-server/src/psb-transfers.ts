@@ -49,8 +49,23 @@ export async function verifyBankAccount(
   bankCode: string,
 ): Promise<{ accountName: string; accountNumber: string; bankCode: string }> {
   const result = await waas.verifyOtherBankAccount(accountNumber, bankCode);
+  const accountName = String(result.accountName ?? "").trim();
+  /*
+   * `verifyOtherBankAccount` already throws when the provider gives no name, so
+   * this is belt-and-braces — but it used to be the second place that coalesced a
+   * missing name to "", and re-adding a `?? ""` here would quietly restore the
+   * "green tick, no name, Continue enabled" bug. An empty name is never a result.
+   */
+  if (!accountName) {
+    const err: any = new Error(
+      "The bank did not return an account name for this number. " +
+      "Check the account number and the bank, then try again.",
+    );
+    err.code = "NAME_ENQUIRY_EMPTY";
+    throw err;
+  }
   return {
-    accountName: result.accountName ?? "",
+    accountName,
     accountNumber: result.accountNumber ?? accountNumber,
     bankCode: result.bankCode ?? bankCode,
   };
