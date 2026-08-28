@@ -40,7 +40,7 @@
  */
 
 import PDFDocument from "pdfkit";
-import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "./db";
 import { transactions, platformRevenue, virtualAccounts, users, wallets, VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { DatabaseStorage } from "./storage";
@@ -382,17 +382,63 @@ export async function assembleStatement(params: {
    * path writes into gateway_transaction_reference. Transfers created before that
    * link existed cannot be matched and are left blank rather than guessed at.
    */
-  const feeRows = await db
-    .select({ referenceId: platformRevenue.referenceId, amount: platformRevenue.amount })
-    .from(platformRevenue)
-    .where(and(
-      gte(platformRevenue.createdAt, from),
-      lte(platformRevenue.createdAt, to),
-      eq(platformRevenue.type, "transfer_margin"),
-    ));
+  /*
+   * Scoped to THIS customer's transfers.
+   *
+   * This query had no user predicate at all: it selected every `transfer_margin` row
+   * in the period, for every customer on the platform, then built a map and looked up
+   * the handful of ids belonging to the statement being printed. So the work of
+   * printing one customer's statement grew with total platform volume rather than with
+   * that customer's activity — a month with 200,000 fee rows loaded 200,000 rows to
+   * annotate maybe thirty.
+   *
+   * Not a data leak: `referenceId` is a transfer id, transfer ids are unique, and the
+   * lookup key comes from the customer's own transaction row. But "the join key happens
+   * to prevent cross-attribution" is a thin thing to rely on, and scoping the query
+   * removes the reliance as well as the cost.
+   *
+   * The ids come from the rows already fetched, so this needs no extra round trip.
+   */
+  const transferIdsOnStatement = [
+    ...new Set(
+      page
+        .map((r) => r.gatewayTransactionReference?.match(/^PP-XFER-(\d+)$/)?.[1])
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+
   const feeByTransferId = new Map<string, number>();
-  for (const f of feeRows) {
-    if (f.referenceId) feeByTransferId.set(String(f.referenceId), Number(f.amount ?? 0));
+  /*
+   * No transfers means no transfer margin, so the query is skipped entirely rather than
+   * asked to match an empty set. `inArray(x, [])` is also a correctness trap in some
+   * drivers, generating `IN ()` which is invalid SQL or silently matches nothing.
+   */
+  if (transferIdsOnStatement.length > 0) {
+    /*
+     * Chunked, because `page` is capped at MAX_ROWS (2,000) and every id becomes a bound
+     * parameter. PostgreSQL's protocol limit is 65,535 parameters, so 2,000 is safe
+     * today — the chunking is here so that raising MAX_ROWS cannot turn this into a
+     * runtime failure that only appears for the customers with the most history.
+     */
+    const CHUNK = 500;
+    for (let i = 0; i < transferIdsOnStatement.length; i += CHUNK) {
+      const slice = transferIdsOnStatement.slice(i, i + CHUNK);
+      const feeRows = await db
+        .select({ referenceId: platformRevenue.referenceId, amount: platformRevenue.amount })
+        .from(platformRevenue)
+        .where(and(
+          // Kept alongside the id filter: it lets the createdAt index narrow the scan,
+          // and it preserves the original guarantee that a fee is only ever attributed
+          // to the period it was actually charged in.
+          gte(platformRevenue.createdAt, from),
+          lte(platformRevenue.createdAt, to),
+          eq(platformRevenue.type, "transfer_margin"),
+          inArray(platformRevenue.referenceId, slice),
+        ));
+      for (const f of feeRows) {
+        if (f.referenceId) feeByTransferId.set(String(f.referenceId), Number(f.amount ?? 0));
+      }
+    }
   }
 
   const statementRows: StatementRow[] = [];
