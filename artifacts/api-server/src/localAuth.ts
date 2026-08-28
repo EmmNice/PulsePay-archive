@@ -1228,6 +1228,37 @@ export function registerLocalAuthRoutes(app: Express) {
       const recognitionStepUp =
         recognition.stepUpRequired && !user.isAdmin && !user.isSuperAdmin;
 
+      /*
+       * ── The CBN device binding must not re-verify a device it already verified ────
+       *
+       * `isNewDevice` compares the request's device id against `bound_device_id` — ONE
+       * slot, one device. `knownDeviceHashes` is a LIST and already remembers every
+       * device the customer has verified. The single slot was overriding the list, and
+       * the result was reported as: "it can't logout and come back, it will block me".
+       *
+       * With one slot, a customer who uses more than one device — the app and a browser,
+       * or a phone and a laptop — is re-verified on every switch, and
+       * `bindDeviceAndKillOtherSessions` then destroys the session on the other one. So
+       * they alternate: verify, get evicted from the other, go back, verify again. There
+       * is no state in which both work, and no number of successful verifications ever
+       * settles it.
+       *
+       * No bank behaves that way. They let you trust the app AND internet banking, and
+       * ask again only for a device they have genuinely never seen.
+       *
+       * So a step-up is required only when the bound slot differs AND the device is
+       * unrecognised. `recognition.newDevice` is the already-tested answer to the second
+       * half, so this reuses it rather than re-deriving "have we seen this hash" — a
+       * second implementation of that question is how the two checks came to disagree in
+       * the first place.
+       *
+       * The CBN intent is preserved: a genuinely unknown device still verifies by email
+       * before it is bound, and still gets the 24-hour ₦20,000 limit. What changes is
+       * that verifying a device is now permanent rather than valid until the customer
+       * picks up their other one.
+       */
+      const bindingStepUp = isNewDevice && recognition.newDevice;
+
       if (recognitionStepUp) {
         logSecurityEvent("device_step_up_required", {
           userId: user.id,
@@ -1237,7 +1268,7 @@ export function registerLocalAuthRoutes(app: Express) {
         }).catch(() => {});
       }
 
-      if (accountState === "PENDING_REACTIVATION" || isNewDevice || recognitionStepUp) {
+      if (accountState === "PENDING_REACTIVATION" || bindingStepUp || recognitionStepUp) {
         await initiateReactivation(user.id, user.email!, user.firstName || "there");
 
         /*
@@ -1271,16 +1302,28 @@ export function registerLocalAuthRoutes(app: Express) {
         logSecurityEvent("unauthorized_access", {
           userId: user.id,
           ipAddress: getClientIp(req),
-          details: isNewDevice
+          /*
+           * Reports which of the three checks actually fired, rather than inferring it
+           * from `isNewDevice`.
+           *
+           * `isNewDevice` is now only half of the binding condition, so using it here
+           * would name "new device" as the reason for a step-up that was really caused by
+           * PENDING_REACTIVATION or by recognition — and whoever reads this event has no
+           * other way to tell those apart. That ambiguity is exactly what made the
+           * reported login loop take so long to pin down.
+           */
+          details: bindingStepUp
             ? `New-device takeover requested: bound ${existingDevice!.slice(0, 12)}… vs ${deviceId!.slice(0, 12)}… — email code sent`
-            : "PENDING_REACTIVATION login — email code sent",
+            : accountState === "PENDING_REACTIVATION"
+              ? "PENDING_REACTIVATION login (admin cleared this device binding) — email code sent"
+              : `Unrecognised device (${recognition.reason ?? "no reason recorded"}) — email code sent`,
           endpoint: "/api/auth/login",
         }).catch(() => {});
         { res.status(202).json({
           code: "REQUIRES_REACTIVATION",
           userId: user.id,
           maskedEmail: maskEmail(user.email!),
-          message: isNewDevice
+          message: bindingStepUp || recognitionStepUp
             ? "New device detected. We've sent a 6-digit code to your email to confirm it's you."
             : "Your account requires identity verification. A code has been sent to your email.",
         }); return; }
