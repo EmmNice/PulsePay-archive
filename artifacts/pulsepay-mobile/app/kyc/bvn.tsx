@@ -240,7 +240,9 @@ export default function BvnScreen() {
       number.
     */
     if (!gender) {
-      setFormError('Select your gender — our banking partner needs it to open your account.');
+      // First person. The customer is opening an account with PulsePay; whose API
+      // requires the field is our problem, not theirs. See no-vendor-names-in-ui.test.ts.
+      setFormError('Select your gender — we need it to open your account.');
       return;
     }
     tier1.mutate({
