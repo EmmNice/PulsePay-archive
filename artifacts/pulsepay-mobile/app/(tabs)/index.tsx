@@ -383,12 +383,29 @@ const styles = StyleSheet.create({
   actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 12,
+    /*
+     * 11pt, down from 12, so the longest label fits on ONE line.
+     *
+     * "Subscriptions" is thirteen characters and a single word, so it cannot break at a
+     * sensible point — at 12pt in a 25%-width tile it wrapped to "Subscription" + a lone
+     * "s" on the second line, which reads as a rendering fault rather than a label.
+     *
+     * A single word cannot be hyphenated by React Native and shortening it would change
+     * the product's wording, so the text is made to fit instead. One point is not visible
+     * as an inconsistency across the grid — every tile uses this style — and it buys about
+     * two characters, which is enough.
+     *
+     * The two-line reservation below stays: it is what keeps the rows aligned, and it is
+     * still the fallback if a longer label is ever added.
+     */
+    fontSize: 11,
+    // Slightly tighter tracking, for the same reason and worth roughly another character.
+    letterSpacing: -0.1,
     textAlign: 'center',
-    lineHeight: 15,
+    lineHeight: 14,
     // Room for two lines on every tile, so a long label does not knock its
     // neighbours out of alignment. See the comment at the call site.
-    height: 30,
+    height: 28,
   },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },

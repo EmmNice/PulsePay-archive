@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -16,29 +17,43 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { api } from '@/lib/api';
-import { referralDisplay, type ReferralInfo } from '@/lib/referralsLogic';
+import {
+  howItWorksSteps,
+  paidTotalLabel,
+  payoutExplainer,
+  qualifyingCriteria,
+  referralDisplay,
+  referralShareLink,
+  referralShareMessage,
+  reviewNotice,
+  rewardHeadline,
+  type ReferralInfo,
+} from '@/lib/referralsLogic';
 
 /**
- * Refer & Earn — the code, and a button to copy it.
+ * Refer & Earn — the same screen the web app has.
  *
- * ## Why this is nearly empty now
+ * ## Why this grew back
  *
- * It used to be a marketing page: a gift-icon hero, a "₦500 for you, ₦500 for your
- * friend" headline, a paragraph explaining the qualifying conditions, three stat tiles
- * (paid / awaiting review / not yet qualified), a pill repeating the paid total, a
- * Copy button, a Share button, the full referral link, a review-status notice, a payout
- * explainer, and a numbered "How it works" list. Nine blocks of chrome around one
- * eight-character string.
+ * It had been reduced to a code and a Copy button, on the reasoning that reading or
+ * sending the code is the only thing a customer opens this screen to do. The product
+ * owner has since asked for parity with web, and on looking at the two side by side the
+ * argument for parity is the stronger one: web's version explains the offer, and a
+ * customer who does not know what they get for sharing a code has no reason to share it.
+ * A referral screen that only shows a code assumes the customer already knows the deal.
  *
- * The thing a customer opens this screen to do is read or send their code. Everything
- * else was either information they had not asked for or a second copy of a figure that
- * lives on their transaction list anyway. So the screen is the code and a copy button.
+ * ## Nothing here is duplicated from web
  *
- * The stats and the reward figures still come back on `GET /api/user/referral` — the
- * endpoint is unchanged and the web Rewards page still shows them. Nothing was deleted
- * from the API for this; it simply stopped being rendered here.
+ * Every string and figure comes from `lib/referralsLogic` — `rewardHeadline`,
+ * `qualifyingCriteria`, `paidTotalLabel`, `reviewNotice`, `payoutExplainer`,
+ * `howItWorksSteps`, `referralShareMessage` — which is the same module web's `Rewards.tsx`
+ * and `ReferralCard.tsx` use. So the two screens cannot state different reward amounts or
+ * different qualifying rules, and when an admin changes the reward on the server both
+ * follow it. That is the whole reason the logic lives there rather than in either UI.
+ *
+ * The amounts are read from the API rather than hardcoded for the same reason: the page
+ * must not promise a figure the server will not pay.
  */
-
 export default function ReferralsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -52,6 +67,9 @@ export default function ReferralsScreen() {
   });
 
   const info = referralDisplay(data);
+  const link = referralShareLink(data, info.code);
+  const steps = howItWorksSteps(info.rewardPerSideNgn, info.fundingThresholdNgn);
+  const notice = reviewNotice(info);
 
   const handleCopy = async () => {
     if (!info.code) return;
@@ -60,13 +78,27 @@ export default function ReferralsScreen() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleShare = async () => {
+    if (!info.code) return;
+    try {
+      await Share.share({
+        message: referralShareMessage(info.code, link, info.rewardPerSideNgn),
+      });
+    } catch {
+      /*
+       * A dismissed share sheet throws on some Android builds. It is not an error the
+       * customer needs told about — they closed it deliberately.
+       */
+    }
+  };
+
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.back} accessibilityLabel="Close">
           <Feather name="x" size={22} color={colors.foreground} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Referral code</Text>
+        <Text style={[styles.headerTitle, { color: colors.foreground }]}>Rewards</Text>
         <View style={{ width: 32 }} />
       </View>
 
@@ -85,18 +117,85 @@ export default function ReferralsScreen() {
           <Text style={[styles.noCode, { color: colors.mutedForeground }]}>No referral code found.</Text>
         ) : (
           <>
-            <View style={[styles.codeBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.code, { color: colors.foreground }]} selectable>
-                {info.code}
+            {/* ── Refer & Earn card ─────────────────────────────────────────── */}
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.cardHead}>
+                <View style={[styles.giftIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="gift" size={20} color={colors.primary} />
+                </View>
+                <View style={styles.flexShrink}>
+                  <Text style={[styles.cardTitle, { color: colors.foreground }]}>Refer &amp; Earn</Text>
+                  {/*
+                    The paused state is stated where the offer is made, not buried lower
+                    down. A customer who shares a code during a pause has done the work and
+                    will not be paid for it, so this has to be visible before the Share
+                    button — and `programmeEnabled` treats an older server as ON, so this
+                    never claims a pause that is not real.
+                  */}
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                    {info.programmeEnabled
+                      ? rewardHeadline(info.rewardPerSideNgn)
+                      : 'Referral rewards are paused right now'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={[styles.codeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                <Text style={[styles.code, { color: colors.foreground }]} selectable>
+                  {info.code}
+                </Text>
+                <TouchableOpacity
+                  onPress={handleCopy}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={copied ? 'Code copied' : 'Copy referral code'}
+                >
+                  <Feather name={copied ? 'check' : 'copy'} size={18} color={colors.primary} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.paidRow}>
+                <Feather name="inbox" size={13} color={colors.mutedForeground} />
+                <Text style={[styles.paidText, { color: colors.mutedForeground }]}>
+                  {paidTotalLabel(info.paidNgn)}
+                </Text>
+              </View>
+
+              <Button title="Share My Code" onPress={handleShare} />
+
+              <Text style={[styles.criteria, { color: colors.mutedForeground }]}>
+                Invite friends · {qualifyingCriteria(info.fundingThresholdNgn)}
               </Text>
             </View>
 
-            <Button
-              title={copied ? 'Copied' : 'Copy code'}
-              variant="outline"
-              icon={<Feather name={copied ? 'check' : 'copy'} size={16} color={colors.primary} />}
-              onPress={handleCopy}
-            />
+            {/*
+              Awaiting-review reassurance, shown only when there IS something in review.
+              `reviewNotice` returns null otherwise, so there is no empty row — a customer
+              with no pending rewards should not be told about a queue.
+            */}
+            {notice && (
+              <View style={[styles.noticeBox, { backgroundColor: `${colors.primary}12`, borderColor: `${colors.primary}33` }]}>
+                <Feather name="clock" size={14} color={colors.primary} />
+                <Text style={[styles.noticeText, { color: colors.foreground }]}>{notice}</Text>
+              </View>
+            )}
+
+            <Text style={[styles.explainer, { color: colors.mutedForeground }]}>
+              {payoutExplainer(info.rewardPerSideNgn, info.fundingThresholdNgn)}
+            </Text>
+
+            {/* ── How it works ─────────────────────────────────────────────── */}
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>How it works</Text>
+              {steps.map((step, i) => (
+                <View key={step} style={styles.step}>
+                  <View style={[styles.stepNum, { backgroundColor: colors.primary }]}>
+                    <Text style={styles.stepNumText}>{i + 1}</Text>
+                  </View>
+                  <Text style={[styles.stepText, { color: colors.foreground }]}>{step}</Text>
+                </View>
+              ))}
+            </View>
           </>
         )}
 
@@ -108,6 +207,7 @@ export default function ReferralsScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  flexShrink: { flex: 1 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -119,15 +219,41 @@ const styles = StyleSheet.create({
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 14 },
+
+  card: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 14 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  giftIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  cardTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  cardSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
+
   codeBox: {
     borderWidth: 1.5,
     borderRadius: 14,
-    paddingVertical: 22,
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
   },
   // Letter-spaced because the code is read aloud and typed by hand as often as it is
   // copied, and eight unspaced characters are easy to misread.
-  code: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: 3 },
+  code: { fontFamily: 'Outfit_700Bold', fontSize: 24, letterSpacing: 3 },
+
+  paidRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  paidText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
+  criteria: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', lineHeight: 17 },
+
+  noticeBox: { flexDirection: 'row', gap: 8, borderWidth: 1, borderRadius: 14, padding: 12 },
+  noticeText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
+
+  explainer: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 19, paddingHorizontal: 2 },
+
+  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  step: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  stepNum: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  stepNumText: { fontFamily: 'Outfit_700Bold', fontSize: 12, color: '#FFFFFF' },
+  stepText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
+
   noCode: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', marginTop: 24 },
   errorBlock: { alignItems: 'center', gap: 8, marginTop: 24 },
   errorText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },

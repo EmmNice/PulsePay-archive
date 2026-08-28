@@ -8,7 +8,15 @@ import { formatNaira } from '@/lib/api';
 import type { AccountNextAction } from '@/hooks/useAccountNumber';
 
 interface BalanceCardProps {
-  balance: number;
+  /**
+   * As the API sends it — a string from a `numeric` column, or a number.
+   *
+   * Accepts both because `formatNaira` coerces, and narrowing it to `number` here is what
+   * hid the missing thousands separators: the value arrived as `"19000.00"`, satisfied a
+   * `number` annotation at runtime because TypeScript is not checked there, and rendered
+   * unformatted.
+   */
+  balance: string | number;
   /** The customer's NUBAN, when one has been provisioned. */
   accountNumber?: string;
   /**

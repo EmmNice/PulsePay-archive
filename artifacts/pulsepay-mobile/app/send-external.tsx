@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -17,7 +17,7 @@ import { Feather } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
+import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -58,7 +58,28 @@ export default function SendExternalScreen() {
   const [resolveError, setResolveError] = useState('');
   /** Set when the number turns out to be a PulsePay account: an offer, not an error. */
   const [internalOffer, setInternalOffer] = useState<string | null>(null);
+  /*
+   * The server looked, found no PulsePay account, and cannot go further without
+   * knowing which bank to ask. Distinct from `verifyFailed`: nothing failed, the
+   * customer simply has one field left to fill. Tracked as state rather than
+   * inferred from `!bankCode` so the hint only appears once the lookup has
+   * actually come back and said so.
+   */
+  const [needsBank, setNeedsBank] = useState(false);
   const describeError = useMoneyError('transfer');
+
+  /*
+   * Which (number, bank) pair the in-flight lookup belongs to.
+   *
+   * The debounce stops most overlap but not all of it: type ten digits, let the
+   * request leave, then pick a bank, and the first response is still travelling
+   * when the second one starts. Nothing orders them, so a late reply for the
+   * bankless enquiry can land after the bank-specific one and overwrite a correct
+   * name with a stale one. Showing the wrong account holder is the single thing
+   * this lookup exists to prevent, so every result is checked against this ref
+   * before it is applied — the same guard web uses (`resolveRequestToken`).
+   */
+  const resolveRequestToken = useRef<string>('');
 
   /*
    * One key per transfer intent, generated when the customer commits at the PIN
@@ -112,7 +133,18 @@ export default function SendExternalScreen() {
     queryFn: () => api.get<Wallet>('/api/wallet'),
     staleTime: 30 * 1000,
   });
-  const availableBalance = typeof walletQ.data?.balance === 'number' ? walletQ.data.balance : null;
+  /*
+   * Coerced, not type-checked.
+   *
+   * `/api/wallet` serialises `balance` from a Postgres `numeric`, which arrives as a
+   * STRING ("19000.00") even though the type once claimed `number`. A `typeof === 'number'`
+   * test therefore fell through to `null` every single time — silently disabling both the
+   * "Balance: …" hint below and the client-side "more than you have" check in `handleNext`,
+   * so the customer only learned they were short after entering their PIN. Parse and check
+   * finiteness instead, so a malformed value still yields `null` rather than `NaN`
+   * (which would compare false against everything and quietly pass the check again).
+   */
+  const availableBalance = parseAmount(walletQ.data?.balance);
 
   /** Fill everything from a saved beneficiary in one tap. */
   const pickBeneficiary = (b: Beneficiary) => {
@@ -135,14 +167,28 @@ export default function SendExternalScreen() {
    * another PulsePay customer is recognised as one, and the customer can be
    * offered the instant, free route instead of paying a bank-transfer fee to
    * reach a wallet next door.
+   *
+   * The bank is NOT required to ask.
+   *
+   * This used to return early without one, which meant a customer who typed a
+   * PulsePay account number saw no name at all until they had also picked a bank
+   * — for a destination where the bank is irrelevant, because the account lives
+   * in our own `virtual_accounts` table. The server already handles the bankless
+   * case: it checks internal accounts first and, only when the number is not one
+   * of ours, replies `needsBank: true` instead of guessing. Web has always called
+   * it this way; mobile was the outlier.
    */
   const resolveAccount = async () => {
-    if (accountNumber.length !== 10 || !bankCode) return;
+    if (accountNumber.length !== 10) return;
+    // Claim the lookup, so a slower earlier response cannot overwrite this one's result.
+    const token = `${accountNumber}|${bankCode}`;
+    resolveRequestToken.current = token;
     setVerifyLoading(true);
     setAccountName('');
     setVerifyFailed(false);
     setResolveError('');
     setInternalOffer(null);
+    setNeedsBank(false);
     try {
       const res = await api.post<{
         resolved?: boolean;
@@ -152,7 +198,28 @@ export default function SendExternalScreen() {
         bankName?: string | null;
         needsBank?: boolean;
         message?: string;
-      }>('/api/transfers/resolve-account', { accountNumber, bankCode });
+      }>('/api/transfers/resolve-account', {
+        accountNumber,
+        // Omitted rather than sent empty: the server treats a missing bank as
+        // "internal lookup only, then tell me if you need one", whereas a blank
+        // string is a bank code it would try to use.
+        ...(bankCode ? { bankCode } : {}),
+      });
+
+      // The pair on screen moved on while this was in flight — drop the answer.
+      if (resolveRequestToken.current !== token) return;
+
+      /*
+       * Not a PulsePay account, and the server needs a bank before it can ask
+       * anyone else. Handled explicitly: this field was declared in the response
+       * type above but never read, so the bankless call — had it been made — would
+       * have fallen through to `verifyFailed` and told the customer their account
+       * "could not be confirmed" when in truth nothing had been checked yet.
+       */
+      if (res.needsBank) {
+        setNeedsBank(true);
+        return;
+      }
 
       if (res.resolved && res.isInternal) {
         /*
@@ -204,33 +271,47 @@ export default function SendExternalScreen() {
        */
       setVerifyFailed(true);
     } catch (err: unknown) {
+      // A stale request's failure is not this request's failure: showing it would
+      // put an error under a name that resolved perfectly well.
+      if (resolveRequestToken.current !== token) return;
       // Keep the reason on screen with a retry. Silently clearing the field is
       // how a customer ends up staring at a form that will not let them continue
       // and cannot say why.
       setResolveError(toUserMessage(err, 'transfer'));
     } finally {
-      setVerifyLoading(false);
+      // Only the newest lookup owns the spinner. A stale response clearing it would
+      // hide the fact that a newer enquiry is still running.
+      if (resolveRequestToken.current === token) setVerifyLoading(false);
     }
   };
 
   /**
    * Run the lookup off the customer's typing — no button to press.
    *
-   * Nothing is sent until there are 10 digits AND a bank, because the provider's
-   * name enquiry needs both. The 500ms delay matters: `/resolve-account` is rate
-   * limited, and firing on every keystroke while somebody corrects the last digit
-   * spends the allowance on requests whose answers are already stale.
+   * Nothing is sent under 10 digits — a partial number cannot resolve, and asking
+   * costs a billable provider call and a hit against the endpoint's rate limit. A
+   * bank is NOT required: without one the server still checks our own accounts,
+   * which is exactly the case that was broken (a PulsePay number showed no name
+   * until a bank the transfer would never use had been picked).
+   *
+   * The 500ms delay matters: `/resolve-account` is rate limited, and firing on
+   * every keystroke while somebody corrects the last digit spends the allowance on
+   * requests whose answers are already stale.
    *
    * Re-runs whenever either half of the pair changes — the same number at a
    * different bank is a different account, so a previously resolved name must not
    * survive the change.
    */
   useEffect(() => {
-    if (accountNumber.length !== 10 || !bankCode) {
+    if (accountNumber.length !== 10) {
+      // Abandon any in-flight lookup: the number it was asked about is no longer
+      // the number on screen, so its answer must not be applied.
+      resolveRequestToken.current = '';
       setAccountName('');
       setVerifyFailed(false);
       setResolveError('');
       setInternalOffer(null);
+      setNeedsBank(false);
       return;
     }
     const timer = setTimeout(() => {
@@ -516,10 +597,15 @@ export default function SendExternalScreen() {
                 tone="warning"
                 message="We could not confirm this account. Check the account number and the bank before continuing."
               />
-            ) : accountNumber.length === 10 && !bankCode ? (
+            ) : needsBank ? (
               /* Say what is still needed. Not what the account is not — the
                  customer chose Bank Transfer, so being told this "isn't a PulsePay
-                 account" is noise that reads as a rejection. */
+                 account" is noise that reads as a rejection.
+
+                 Driven by the server's `needsBank` rather than by `!bankCode`, so it
+                 appears only after the internal lookup has come back empty. Before
+                 that it would be actively wrong: a PulsePay number resolves with no
+                 bank at all, and telling that customer to pick one is the bug. */
               <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
                 Select the recipient's bank and we'll confirm the account name.
               </Text>

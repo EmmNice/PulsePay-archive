@@ -233,9 +233,34 @@ export interface DualControlStore {
 export interface DualControlDeps {
   store: DualControlStore;
   actorOf(req: Request): { id: string; email?: string } | null;
+  /**
+   * How many OTHER administrators could approve this. Optional; when absent, dual control
+   * always applies.
+   *
+   * ## Why this exists
+   *
+   * Dual control means "two people". On a deployment with exactly one administrator there
+   * is no second person, so the control does not protect anything — it just makes the
+   * action impossible. The operator drafts a balance adjustment, sees "needs a second
+   * administrator's approval", and there is nobody to ask. The feature is dead, and the
+   * ordinary response to a dead safety feature is to rip it out.
+   *
+   * So the control degrades honestly instead: with no eligible approver it permits the
+   * action and says so, loudly, through `onSoleAdministrator`. The moment a second
+   * administrator exists it resumes enforcing, with no configuration and nothing to
+   * remember to turn back on.
+   *
+   * This is deliberately NOT a super-admin exemption. Exempting the highest-privilege
+   * account would be exactly backwards — that account is the one an attacker wants, and
+   * the one whose actions most need a witness. The question asked here is "is there
+   * anybody else at all?", not "who is asking?".
+   */
+  countEligibleApprovers?(actorId: string): Promise<number>;
   onDrafted?(info: { id: number; actionKey: string; actorId: string; ip?: string }): void;
   onRefused?(info: { actionKey: string; actorId: string; reason: ApprovalRefusal; ip?: string }): void;
   onExecuted?(info: { id: number; actionKey: string; actorId: string; approverId: string }): void;
+  /** Raised when the action proceeded because no second administrator exists. */
+  onSoleAdministrator?(info: { actionKey: string; actorId: string; ip?: string }): void;
   now?(): Date;
 }
 
@@ -266,6 +291,25 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
       // Should be unreachable behind the admin gate; refuse rather than assume.
       res.status(404).json({ message: "Not found" });
       return;
+    }
+
+    /*
+     * Is there a second administrator at all?
+     *
+     * Checked before a draft is created, because creating one that nobody can ever approve
+     * is worse than not having the control: it silently converts the action into a
+     * permanent failure, and leaves a row in the queue for ever.
+     *
+     * The check is "does anybody else exist", not "who is asking" — see
+     * `countEligibleApprovers`. A sole administrator proceeds; two administrators means the
+     * control applies to both of them, super-admin included.
+     */
+    if (deps.countEligibleApprovers) {
+      const others = await deps.countEligibleApprovers(actor.id);
+      if (others === 0) {
+        deps.onSoleAdministrator?.({ actionKey: action.key, actorId: actor.id, ip: req.ip });
+        return next();
+      }
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
