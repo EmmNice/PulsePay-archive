@@ -47,38 +47,57 @@ The `github-actions` check suite reaches `conclusion: startup_failure` with **no
 and no logs** (`/logs` → 404). The run never started, so there is nothing for a
 workflow change to fix.
 
-## What it almost certainly is
+## What it is — CONFIRMED
 
-Account-level Actions entitlement. The repository is **private** and owned by a
-**user** account, so minutes are metered — private repos draw on the monthly free
-allowance, and when that is exhausted, or a payment method is missing or has failed,
-GitHub creates the run and fails it at startup with exactly this signature: no jobs,
-no logs, `startup_failure`.
+**A $0 Actions budget with "stop usage" enabled.**
 
-This cannot be confirmed from the sandbox — the billing endpoint requires a scope the
-available token does not have:
+Settings → Billing and licensing → Budgets and alerts shows five account budgets, one
+per product, each reading:
 
 ```
-$ gh api /users/EmmNice/settings/billing/actions
-HTTP 403
+Product: Actions   Stop usage: Yes   $0 spent / $0 budget   100%
 ```
+
+A budget of $0 with *stop usage when the budget is reached* means the limit is already
+met before anything runs, so GitHub halts every workflow at startup. That produces
+precisely the signature above: a run is created, no job is ever scheduled, no log is
+written, and the conclusion is `startup_failure`.
+
+The billing API could not confirm this from the sandbox — it needs a scope the
+available token does not have (`gh api /users/EmmNice/settings/billing/actions` → 403)
+— so it was found by inspecting the settings page directly.
 
 ## How to fix it
 
-Check, in order:
-
-1. **<https://github.com/settings/billing>** — is there a payment method, has it
-   failed, and are Actions minutes exhausted?
-2. **<https://github.com/settings/billing/spending_limit>** — an Actions spending
-   limit of £0 with the free allowance used up produces exactly this.
-3. After changing either, push any commit. If the fix worked, the new run will carry
-   `path: ".github/workflows/ci.yml"` and a real name instead of `BuildFailed`.
-
-Confirm with:
+1. Go to **Settings → Billing and licensing → Budgets and alerts**.
+2. On the **Actions** row, open the `…` menu and either **delete** the budget or
+   **edit** it to a non-zero amount. Alternatively turn **Stop usage** off, which
+   leaves the budget as an alert rather than a brake.
+3. Push any commit. If it worked, the run will carry a real name and
+   `path: ".github/workflows/ci.yml"` instead of `BuildFailed`.
 
 ```
 gh api "repos/EmmNice/PulsePay/actions/runs?per_page=1" --jq '.workflow_runs[0] | {name, path, conclusion}'
 ```
+
+### On how much to allow
+
+A Free personal account includes 2,000 Actions minutes per month; Pro includes 3,000.
+Beyond that, Linux minutes on a private repository are billed per minute.
+
+This workflow is arranged to stay inside the included allowance:
+
+- **Doc-only changes do not trigger it at all** (`paths-ignore` on `**/*.md` and
+  `.agents/**`). `docs/**` as a whole is deliberately NOT ignored, because
+  `psb-upgrade-contract.test.ts` reads `docs/9psb-waas.postman.json` as a test input.
+- **The Metro + Hermes compile**, by far the most expensive step, runs on `main` and
+  only on pull requests that touch `artifacts/pulsepay-mobile/`, `lib/`,
+  `package.json` or the lockfile.
+- **Gates are ordered cheapest first**, so a failure costs the fewest minutes.
+
+A small budget with alerts on is a better setting than no budget: it keeps a runaway
+loop from becoming a bill. What does not work is $0 with stop-usage, which is not a
+cap but an off switch.
 
 ### The option to weigh carefully
 

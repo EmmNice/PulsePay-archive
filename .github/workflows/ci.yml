@@ -21,10 +21,24 @@
 # the difference between "the types line up" and "this actually builds".
 name: CI
 
+# Actions minutes are metered on this private repository, so a run that cannot fail is
+# a run not worth paying for. Markdown and the agent notebook are inert: no build reads
+# them and no test asserts on them.
+#
+# `docs/**` is deliberately NOT ignored as a whole. `psb-upgrade-contract.test.ts` reads
+# `docs/9psb-waas.postman.json` as a test INPUT — it is 9PSB's collection committed
+# verbatim, and the test compares our request shape against it. Skipping CI on a change
+# to that file would skip the one check that notices the provider contract moving.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.agents/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - '.agents/**'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
