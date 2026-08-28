@@ -1206,6 +1206,10 @@ function PsbIntegrationPanel() {
     lastName: "",
     otherNames: "",
     email: "",
+    /** "" omits the field entirely; otherwise the literal value to send. */
+    gender: "",
+    /** Send `gender` as a JSON number rather than a string. */
+    genderAsNumber: true,
   });
   const [probeResult, setProbeResult] = React.useState<any>(null);
   const [probeBusy, setProbeBusy] = React.useState(false);
@@ -1214,6 +1218,37 @@ function PsbIntegrationPanel() {
   const [credential, setCredential] = React.useState<any>(null);
   const [credBusy, setCredBusy] = React.useState(false);
   const [copied, setCopied] = React.useState<string | null>(null);
+
+  const { user: adminUser } = useAuth();
+  const [payloadUserId, setPayloadUserId] = React.useState("");
+  const [payloadResult, setPayloadResult] = React.useState<any>(null);
+  const [payloadBusy, setPayloadBusy] = React.useState(false);
+  const [payloadError, setPayloadError] = React.useState<string | null>(null);
+
+  const loadPayload = async () => {
+    setPayloadBusy(true);
+    setPayloadError(null);
+    setPayloadResult(null);
+    // Blank means "my own account", which is also the only case shown unmasked.
+    const target = payloadUserId.trim() || adminUser?.id || "";
+    if (!target) {
+      setPayloadError("Could not determine your user id — enter one explicitly.");
+      setPayloadBusy(false);
+      return;
+    }
+    try {
+      const res = await apiRequest(
+        "GET",
+        `/api/admin/diag/psb/open-wallet-payload/${encodeURIComponent(target)}`,
+      );
+      const d = await res.json();
+      if (!res.ok) setPayloadError(d?.message || `Request failed (${res.status})`);
+      else setPayloadResult(d);
+    } catch (e: any) {
+      setPayloadError(e?.message ?? "Request failed");
+    }
+    setPayloadBusy(false);
+  };
 
   const copy = async (label: string, value: string) => {
     try {
@@ -1230,7 +1265,17 @@ function PsbIntegrationPanel() {
     setProbeError(null);
     setProbeResult(null);
     try {
-      const res = await apiRequest("POST", "/api/admin/diag/psb/open-wallet-gender-probe", probeInput);
+      /*
+        * `gender` is converted to a real JSON number when asked for, because that is the
+        * distinction being tested: `{"gender":0}` and `{"gender":"0"}` are different
+        * requests, and sending the string when we meant the number would answer the
+        * wrong question. An empty selection omits the key altogether.
+        */
+      const { genderAsNumber, gender, ...rest } = probeInput;
+      const payload: Record<string, unknown> = { ...rest };
+      if (gender !== "") payload.gender = genderAsNumber ? Number(gender) : gender;
+
+      const res = await apiRequest("POST", "/api/admin/diag/psb/open-wallet-gender-probe", payload);
       const d = await res.json();
       if (!res.ok) {
         setProbeError(d?.message || d?.error || `Request failed (${res.status})`);
@@ -1338,7 +1383,113 @@ function PsbIntegrationPanel() {
         )}
       </div>
 
-      {/* ── 2. Gender probe ───────────────────────────────────────────────── */}
+      {/* ── 2. The real payload for a real account ────────────────────────── */}
+      <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-foreground">
+            Your actual open_wallet payload
+          </h3>
+          <p className="text-xs text-muted-foreground mt-1">
+            Reconstructs the request we would send for a real, existing customer from their
+            stored record — including the real <code className="text-micro">transactionTrackingRef</code>,
+            which 9PSB can look up in their own logs. <strong>Sends nothing to 9PSB.</strong>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="space-y-1 flex-1 min-w-[220px]">
+            <span className="text-xs text-muted-foreground">
+              User ID (leave blank for your own account)
+            </span>
+            <input
+              value={payloadUserId}
+              onChange={(e) => setPayloadUserId(e.target.value)}
+              placeholder="your own account"
+              className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm"
+            />
+          </label>
+          <button
+            onClick={loadPayload}
+            disabled={payloadBusy}
+            className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
+          >
+            {payloadBusy ? "Loading…" : "Show payload"}
+          </button>
+        </div>
+        <p className="text-micro text-muted-foreground">
+          Values are shown in full for your own account and masked for anyone else — 9PSB
+          hold the values already; what is in dispute is the format and the gender code.
+        </p>
+
+        {payloadError && <p className="text-sm text-destructive">{payloadError}</p>}
+
+        {payloadResult && (
+          <div className="space-y-3">
+            <div
+              className={`rounded-xl p-3 border ${
+                payloadResult.wouldSendToProvider
+                  ? "bg-sky-50 border-sky-200"
+                  : "bg-amber-50 border-amber-200"
+              }`}
+            >
+              <p className="text-xs font-semibold text-foreground">
+                {payloadResult.wouldSendToProvider
+                  ? "This customer's request WOULD reach 9PSB — so any rejection is theirs."
+                  : "This request would NOT reach 9PSB — our own code stops it first, so 9PSB " +
+                    "have never seen a request for this customer."}
+              </p>
+              {(payloadResult.blockedBy ?? []).length > 0 && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Blocked by: {payloadResult.blockedBy.join("; ")}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-muted/50 border border-border/60 p-3 space-y-1">
+              <p className="text-xs font-semibold text-foreground">Gender</p>
+              <p className="text-xs text-muted-foreground">
+                Stored as{" "}
+                <code className="text-micro">
+                  {JSON.stringify(payloadResult.genderResolution?.storedValue)}
+                </code>{" "}
+                → sent on the wire as{" "}
+                <code className="text-micro font-bold">
+                  {payloadResult.genderResolution?.onTheWire ?? "not sent"}
+                </code>{" "}
+                {payloadResult.genderResolution?.jsonType && (
+                  <>(JSON {payloadResult.genderResolution.jsonType})</>
+                )}
+              </p>
+              <p className="text-xs text-muted-foreground">{payloadResult.genderResolution?.note}</p>
+            </div>
+
+            {payloadResult.note && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                {payloadResult.note}
+              </p>
+            )}
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs font-semibold text-foreground">
+                  Payload — send this to 9PSB
+                </span>
+                <button
+                  onClick={() => copy("payload", JSON.stringify(payloadResult.payload, null, 2))}
+                  className="px-2 py-1 rounded-lg border border-border text-micro font-semibold text-muted-foreground hover:bg-accent"
+                >
+                  {copied === "payload" ? "Copied" : "Copy JSON"}
+                </button>
+              </div>
+              <pre className="text-micro bg-muted rounded-xl p-3 overflow-auto max-h-72 text-foreground">
+                {JSON.stringify(payloadResult.payload, null, 2)}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── 3. Gender probe ───────────────────────────────────────────────── */}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <div>
           <h3 className="text-base font-bold text-foreground">
@@ -1360,6 +1511,41 @@ function PsbIntegrationPanel() {
             The request is invalid by design, so it should be rejected. But if 9PSB accept it,
             a sandbox wallet will have been opened against whatever BVN you supply. Sandbox
             only: this is disabled unless <code className="text-micro">ALLOW_TEST_MODE=true</code>.
+          </p>
+        </div>
+
+        {/*
+          * The variable under test. 9PSB have now confirmed gender IS mandatory, so the
+          * question changed: it is no longer "is the field required" but "which VALUES do
+          * you actually accept". Their spec says 0 = Male, 1 = Female — and if their
+          * validator uses a falsy check, the integer 0 reads as absent and every male
+          * customer is rejected. Run all three and compare.
+          */}
+        <div className="space-y-2">
+          <span className="text-xs font-semibold text-foreground">Gender value to send</span>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { v: "", label: "Omit the field" },
+              { v: "0", label: "0 — Male (number)", n: true },
+              { v: "1", label: "1 — Female (number)", n: true },
+              { v: "M", label: '"M" (string)' },
+            ].map((g) => (
+              <button
+                key={g.label}
+                onClick={() => setProbeInput({ ...probeInput, gender: g.v, genderAsNumber: !!g.n })}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                  probeInput.gender === g.v
+                    ? "bg-primary-fill text-primary-foreground border-primary"
+                    : "border-border text-muted-foreground hover:bg-accent"
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-micro text-muted-foreground">
+            Run <strong>1</strong> then <strong>0</strong>. If 1 succeeds and 0 fails, 9PSB is
+            treating the integer zero as a missing field — which rejects every male customer.
           </p>
         </div>
 
@@ -1413,8 +1599,17 @@ function PsbIntegrationPanel() {
               </p>
               <p>
                 <span className="font-semibold text-foreground">Fields sent:</span>{" "}
-                {(probeResult.sentFields ?? []).join(", ")}{" "}
-                <span className="text-destructive font-semibold">(gender omitted)</span>
+                {(probeResult.sentFields ?? []).join(", ")}
+              </p>
+              <p>
+                <span className="font-semibold text-foreground">Gender on the wire:</span>{" "}
+                {probeResult.genderSent ? (
+                  <code className="text-micro">
+                    {probeResult.genderSent.onTheWire} (JSON {probeResult.genderSent.jsonType})
+                  </code>
+                ) : (
+                  <span className="text-destructive font-semibold">field omitted</span>
+                )}
               </p>
               <p>
                 <span className="font-semibold text-foreground">HTTP:</span>{" "}
