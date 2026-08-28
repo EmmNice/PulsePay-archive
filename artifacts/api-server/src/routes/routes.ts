@@ -156,9 +156,11 @@ import {
   adminSessionCookieValue,
   clearAdminSessionCookie,
   readAdminSessionForRequest,
+  sameAdminNetwork,
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
+import { shouldRecordAdminIpDrift } from "../admin-session-drift";
 import {
   ISSUER,
   lagosMonthRange,
@@ -1734,20 +1736,60 @@ export async function registerRoutes(
      *
      * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
      * reassigns a mobile administrator's public address every few minutes, and terminating
-     * on that signed the real operator out mid-task in a loop. It is still recorded at high
-     * severity, because the case the strict mode used to block is now visible rather than
-     * prevented, and "which addresses has this session been used from" is the question an
-     * investigation actually asks.
+     * on that signed the real operator out mid-task in a loop.
+     *
+     * It is still recorded, because "which addresses has this session been used from" is
+     * the question an investigation actually asks. What changed is the volume and the
+     * severity: once per address rather than once per request, and at "low" unless the
+     * address moved to another network. Recording it at HIGH on every request emailed the
+     * operator hundreds of times about their own session, which exhausted the alerting
+     * quota and made the channel worthless.
      */
     if (sessionResult.ipDrift) {
-      logSecurityEvent("admin_session_ip_drift", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        details:
-          `Admin session presented from ${getClientIp(req)}, which is not the address it was ` +
-          `issued to. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`,
-      }).catch(() => {});
+      /*
+       * `req.ip` — the same value the binding check compared — not `getClientIp(req)`.
+       *
+       * `getClientIp` returns the LEFT-MOST `X-Forwarded-For` entry, which is whatever
+       * the caller chose to send: the proxy appends, it does not replace. So the address
+       * this event reported was attacker-nameable, while the address the session was
+       * actually judged against was `req.ip`, derived by Express through the trusted proxy
+       * depth. An investigation would have been reading a field the suspect could set.
+       */
+      const observedIp = req.ip ?? "unknown";
+      const issuedIp = sessionResult.claim.ip;
+
+      /*
+       * Record once per (session, address), not once per request.
+       *
+       * An administrator clicking through the console makes dozens of API calls from the
+       * same rotated address, and each one wrote an identical row. That buried the signal
+       * the event exists for — the SET of addresses a session has been used from — under
+       * hundreds of duplicates, and grew the table for no information gain. One row per
+       * new address preserves exactly the useful part.
+       */
+      if (shouldRecordAdminIpDrift(userId, sessionResult.claim.verifiedAt, observedIp)) {
+        /*
+         * Severity depends on whether this looks like carrier rotation or a move to
+         * another network. See `sameAdminNetwork` — rotation inside the operator's own
+         * allocation is routine and recorded quietly; anything else is the case strict
+         * mode used to block, and is alerted.
+         */
+        const routine = sameAdminNetwork(issuedIp, observedIp);
+        logSecurityEvent("admin_session_ip_drift", {
+          userId,
+          severity: routine ? "low" : "high",
+          ipAddress: observedIp,
+          endpoint: req.path,
+          details: routine
+            ? `Admin session presented from ${observedIp}, a different address on the same ` +
+              `network as the one it was issued to (${issuedIp}) — consistent with carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`
+            : `Admin session presented from ${observedIp}, which is on a DIFFERENT network ` +
+              `from the address it was issued to (${issuedIp}). Not explained by carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict — set it ` +
+              `to "strict" to terminate on this instead of recording it.`,
+        }).catch(() => {});
+      }
     }
 
     // Real activity, so the idle window moves. A status poll must not do this — see
