@@ -148,6 +148,17 @@ export type SecurityEventType =
    * so that pattern is visible instead of inferred from the fact that customers
    * stopped complaining.
    */
+  /*
+   * `PSB_UPGRADE_APPROVAL_STATUS` was set in a production environment and ignored.
+   *
+   * That variable is 9PSB's sandbox mechanism for declaring an upgrade outcome without
+   * a review. Live, it would let PulsePay self-certify Tier 2 — raising balance caps
+   * and unlocking virtual cards with no identity check, and producing upgrades
+   * indistinguishable from legitimate ones. The code refuses it, so nothing bad has
+   * happened; its PRESENCE means sandbox configuration has reached a live environment,
+   * and whatever else arrived with it is also live.
+   */
+  | "kyc_upgrade_self_approval_blocked"
   | "kyc_upgrade_reconciled"
   /*
    * A Tier 2 upgrade has been PENDING for weeks and 9PSB still will not call it.
@@ -471,6 +482,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * puts it in the admin feed where a pattern is visible, without paging anyone for
    * a single dropped message.
    */
+  // Sandbox KYC self-approval config found in a live environment. Alerts.
+  kyc_upgrade_self_approval_blocked: "critical",
   kyc_upgrade_reconciled: "medium",
   // A customer locked out of their own KYC for weeks, invisible to staff. Alerts.
   kyc_upgrade_stuck_pending: "high",
