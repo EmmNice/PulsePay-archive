@@ -74,9 +74,16 @@ describe("what the cleanup must never do", () => {
   });
 
   it("never alters a figure, a status or a currency", () => {
+    /*
+     * The asterisks now go — see the markup rules below — but every digit, every currency
+     * symbol and the word "pending" survive untouched. That is the invariant: markup is
+     * cosmetic, and nothing about the money is.
+     */
     const reply =
       "Your available balance is **₦42,500.00** and your USD card holds **$12.40**. The ₦1,500.00 transfer is pending.";
-    expect(polishFinReply(reply).text).toBe(reply);
+    expect(polishFinReply(reply).text).toBe(
+      "Your available balance is ₦42,500.00 and your USD card holds $12.40. The ₦1,500.00 transfer is pending.",
+    );
   });
 });
 
@@ -100,13 +107,122 @@ describe("habits that cannot be safely rewritten are measured, not repaired", ()
   });
 
   it("reports a clean reply as clean", () => {
-    const { report } = polishFinReply("Your available balance is **₦500.00**.");
+    const { report } = polishFinReply("Your available balance is ₦500.00.");
     expect(report).toEqual({
       strippedTrailingOffer: false,
       strippedEmoji: false,
+      strippedMarkup: false,
       selfCorrected: false,
       bulletCount: 0,
     });
+  });
+
+  it("reports bold as markup that had to be removed", () => {
+    // The example that used to be the "clean" case. Bold is no longer clean.
+    const { report } = polishFinReply("Your available balance is **₦500.00**.");
+    expect(report.strippedMarkup).toBe(true);
+  });
+});
+
+/**
+ * Fin writes like a person.
+ *
+ * The instruction was specific: no asterisks, dashes, quotation marks or angle brackets.
+ * The voice standard asks for it and this is the half that holds when the model does not
+ * comply — which, on the evidence of the emoji and the trailing offer, it will not.
+ *
+ * The hard part is that two of those five characters carry meaning, so the tests that
+ * matter most here are the ones asserting what is NOT removed.
+ */
+describe("markup is removed, and nothing that carries meaning is", () => {
+  it("removes bold, italics and backticks", () => {
+    expect(polishFinReply("You spent **₦4,000.00** on `airtime`.").text).toBe(
+      "You spent ₦4,000.00 on airtime.",
+    );
+  });
+
+  it("turns a bulleted list into lines without markers, keeping every figure", () => {
+    const { text } = polishFinReply(
+      "Here is the breakdown:\n- Transfers: ₦52,000.00\n- Airtime: ₦3,500.00\n- Data: ₦1,200.00",
+    );
+    expect(text).toBe(
+      "Here is the breakdown:\nTransfers: ₦52,000.00\nAirtime: ₦3,500.00\nData: ₦1,200.00",
+    );
+    for (const figure of ["₦52,000.00", "₦3,500.00", "₦1,200.00"]) {
+      expect(text).toContain(figure);
+    }
+  });
+
+  it("removes numbered list markers without touching a decimal", () => {
+    // `1. ` is a marker; `1.5GB` is a data plan. The trailing space is the whole
+    // difference, which is why the pattern requires one.
+    const { text } = polishFinReply("1. You bought a 1.5GB plan for ₦1,200.00.");
+    expect(text).toBe("You bought a 1.5GB plan for ₦1,200.00.");
+  });
+
+  it("removes quotation marks rather than leaving Fin quoting the UI at people", () => {
+    expect(polishFinReply('Open the transaction and use "Report a problem".').text).toBe(
+      "Open the transaction and use Report a problem.",
+    );
+  });
+
+  it("KEEPS a hyphen inside a word", () => {
+    /*
+     * `top-up` is the product's own vocabulary. A blanket hyphen strip turns it into
+     * `topup`, and the instruction was about bullets, not about English.
+     */
+    expect(polishFinReply("Your airtime top-up to MTN went through.").text).toBe(
+      "Your airtime top-up to MTN went through.",
+    );
+  });
+
+  it("KEEPS the minus sign on a negative amount", () => {
+    /*
+     * The most dangerous possible edit in this file. Stripping this hyphen turns a debit
+     * into a credit — it states the opposite of the truth about somebody's money.
+     */
+    const { text } = polishFinReply("Your net position for the month is -₦4,500.00.");
+    expect(text).toContain("-₦4,500.00");
+  });
+
+  it("KEEPS an angle bracket that means less than", () => {
+    /*
+     * Removing this `<` produces "anything ₦1,000.00", which reverses the meaning of a
+     * sentence about money. Angle brackets are only removed when they form an HTML tag,
+     * which is unambiguous markup and never a comparison.
+     */
+    const { text } = polishFinReply("Anything <₦1,000.00 is below the fee threshold.");
+    expect(text).toContain("<₦1,000.00");
+  });
+
+  it("removes an HTML tag, which is never a comparison", () => {
+    expect(polishFinReply("Your balance is <b>₦500.00</b>.").text).toBe(
+      "Your balance is ₦500.00.",
+    );
+  });
+
+  it("removes markdown headings, which the client renders as literal hashes", () => {
+    expect(polishFinReply("## Summary\nYou spent ₦900.00.").text).toBe(
+      "Summary\nYou spent ₦900.00.",
+    );
+  });
+
+  it("still counts the bullets it removed, so the habit stays visible", () => {
+    /*
+     * Measured on the original reply. Counting the cleaned text would always return zero
+     * and the habit would look cured the moment it started being suppressed.
+     */
+    const { report } = polishFinReply("- One: ₦1.00\n- Two: ₦2.00\n- Three: ₦3.00");
+    expect(report.bulletCount).toBe(3);
+    expect(report.strippedMarkup).toBe(true);
+  });
+
+  it("leaves a reply that was already plain prose completely alone", () => {
+    const plain =
+      "You spent ₦185,400.00 this month, about 12% more than your recent average. " +
+      "Most of it went on transfers, ₦52,000.00, with ₦3,500.00 on airtime to MTN.";
+    expect(polishFinReply(plain).text).toBe(plain);
+    expect(polishFinReply(plain).report.strippedMarkup).toBe(false);
   });
 });
 
@@ -125,8 +241,12 @@ describe("per-period categories are supplied so nothing has to be derived", () =
     });
     const week = ctx.periods.find((p) => p.label === "this week")!;
     // Sorted largest first, so "what should I cut" has an answer without arithmetic.
-    expect(week.categories[0]).toEqual({ category: "transfer_out", total: 2000 });
-    expect(week.categories.map((c) => c.category)).toEqual(["transfer_out", "electricity", "airtime"]);
+    // `transfer_out` and `bank_transfer` now share the `transfers` category: the
+    // distinction is real to the ledger and meaningless to the customer, who sent money
+    // to someone either way. The label is what Fin is required to say out loud.
+    expect(week.categories[0]).toEqual({ category: "transfers", label: "Transfers", total: 2000 });
+    expect(week.categories.map((c) => c.category)).toEqual(["transfers", "electricity", "airtime"]);
+    expect(week.categories.map((c) => c.label)).toEqual(["Transfers", "Electricity", "Airtime"]);
   });
 
   it("caps a breakdown at five categories", async () => {

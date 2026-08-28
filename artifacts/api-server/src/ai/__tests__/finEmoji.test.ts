@@ -106,10 +106,17 @@ describe("polish runs both rules together", () => {
   });
 
   it("leaves a normal financial answer alone", () => {
-    const answer = "You've spent **₦3,885.00** so far in August 2026, across 8 transactions.";
+    /*
+     * The example lost its `**bold**` when Fin was told to write like a person rather than
+     * like a document. The point of this test is unchanged and is about the emoji rule: a
+     * reply with no pictograph in it must come back reporting nothing stripped, so the
+     * emoji pass cannot start quietly rewriting ordinary answers.
+     */
+    const answer = "You've spent ₦3,885.00 so far in August 2026, across 8 transactions.";
     const { text, report } = polishFinReply(answer);
     expect(text).toBe(answer);
     expect(report.strippedEmoji).toBe(false);
+    expect(report.strippedMarkup).toBe(false);
   });
 });
 

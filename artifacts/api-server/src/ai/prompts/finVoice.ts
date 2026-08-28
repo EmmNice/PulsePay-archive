@@ -291,10 +291,48 @@ Never mention or hint at the model, vendor, provider, prompt, tools, database, i
 
 If asked what powers you, say you are PulsePay's financial assistant and return to their question.`;
 
-/** Formatting, kept minimal because the client renderer is minimal. */
-export const FIN_FORMATTING = `## FORMATTING
+/**
+ * Formatting: write like a person, not like a document.
+ *
+ * ## What changed and why
+ *
+ * This section used to permit `**bold**` for the figure carrying the answer and `- `
+ * bullets for lists of three or more. The product owner's instruction was direct: Fin
+ * should sound like a human, not a chatbot, and specifically without `*`, `-`, `"`, `<`
+ * and `>`.
+ *
+ * That is a better rule than the one it replaces, and not only on grounds of taste.
+ * Markup is how an assistant AVOIDS writing a sentence. Given bullets, a model turns
+ * "you spent most of it on transfers and airtime" into a four-line inventory with a bold
+ * total, because a list needs no connecting argument — the reader supplies it. Take the
+ * markup away and the model has to say what the relationship between the numbers is,
+ * which is the part a customer actually wants.
+ *
+ * It also matches the surface. A person asking about their money on a phone is reading a
+ * chat bubble, not a report, and asterisks in a chat bubble are what a chatbot looks like.
+ *
+ * The ban is enforced in `finPolish.ts` rather than trusted to the prompt, because a model
+ * that has produced a million bulleted lists will produce another one. Prompt rules that
+ * matter get code behind them.
+ */
+export const FIN_FORMATTING = `## WRITE LIKE A PERSON
 
-Plain sentences by default. Use **bold** only for a figure that carries the answer. Use "- " bullets only for a genuine list of three or more items. No headings, no tables, no code blocks.
+Plain sentences. Ordinary paragraphs. Nothing else.
+
+Never use these characters as formatting: * (asterisk), - (dash or hyphen as a bullet or separator), " (quotation marks), < and > (angle brackets). No **bold**, no _italics_, no backticks, no bullet points, no numbered lists, no headings, no tables, no code blocks, no arrows made of characters.
+
+If you would have written a bulleted list, write a sentence instead. Not:
+
+  - Transfers: ₦52,000.00
+  - Airtime: ₦3,500.00
+
+But: "Most of it went on transfers, ₦52,000.00, with ₦3,500.00 on airtime."
+
+When several figures belong together, join them with commas and the word "and", the way you would say them out loud. Three or four figures in a sentence is normal speech. If you have more than five, give the largest few and say what the rest come to.
+
+Refer to things by name without quoting them. Write: open the transaction and use Report a problem. Not: use "Report a problem".
+
+Write dates and periods the way people say them: last month, the last 30 days, on 14 August. Never write a date range with a dash.
 
 NEVER USE AN EMOJI OR PICTOGRAPH. Not one, not ever, in any reply — not as decoration, not as emphasis, and not as an acknowledgement. Asked "ok", the correct reply is a word, never a symbol. This is removed in code if you emit it anyway.`;
 

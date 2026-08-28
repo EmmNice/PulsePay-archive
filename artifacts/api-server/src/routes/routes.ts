@@ -34,6 +34,7 @@ import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
+import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import {
@@ -12732,6 +12733,51 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return { ...t, counterparty: internal ?? null };
       });
 
+      /*
+       * ── The planning layer ────────────────────────────────────────────────────
+       *
+       * Two more scoped reads, which turn Fin from something that describes the past into
+       * something that can be asked about the month ahead.
+       *
+       *   subscriptions — standing instructions PulsePay WILL collect. Facts, and the only
+       *     thing here that may be stated as an amount due. Scoped by wallet id, which is
+       *     how the subscriptions engine itself scopes them.
+       *   vault_savings — money the customer has set aside. Needed because the health
+       *     indicator's buffer and savings dimensions are meaningless without it: somebody
+       *     with ₦2,000 in the wallet and ₦400,000 in a vault is not short of money.
+       *
+       * Both are read-only, both carry an explicit owner predicate, and neither is fetched
+       * for any other purpose. If either query fails the planning blocks are omitted rather
+       * than sent empty — an empty array reads to the model as "you have no scheduled
+       * payments", which is a different statement from "this was not looked up".
+       */
+      let commitments: Commitment[] | undefined;
+      let vaultBalance = 0;
+      try {
+        const subs = await db
+          .select({
+            name: subscriptions.name,
+            amount: subscriptions.amount,
+            frequency: subscriptions.frequency,
+            nextPaymentDate: subscriptions.nextPaymentDate,
+            isActive: subscriptions.isActive,
+            status: subscriptions.status,
+          })
+          .from(subscriptions)
+          .where(eq(subscriptions.walletId, wallet.id));
+        commitments = upcomingCommitments(subs, now);
+
+        const vaults = await db
+          .select({ saved: vaultSavings.savedAmount })
+          .from(vaultSavings)
+          .where(and(eq(vaultSavings.userId, userId), eq(vaultSavings.isCompleted, false)));
+        vaultBalance = vaults.reduce((sum, v) => sum + (Number(v.saved) || 0), 0);
+      } catch (e: any) {
+        // Fin still answers everything it answered before this existed.
+        console.error(`[Fin] planning data unavailable (${e?.message}) — answering without it.`);
+        commitments = undefined;
+      }
+
       const context = buildFinancialContext({
         balance: wallet.balance,
         currency: "NGN",
@@ -12741,6 +12787,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // needs enough detail to explain a category, not just total it.
         recentLimit: 40,
         now,
+        commitments,
+        vaultBalance,
       });
 
       /*

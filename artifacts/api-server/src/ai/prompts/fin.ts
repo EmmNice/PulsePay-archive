@@ -29,8 +29,17 @@ export interface PeriodTotals {
    * reports that spending is down on the 3rd of the month.
    */
   complete: boolean;
-  /** Largest spend categories inside this period, already totalled. */
-  categories: Array<{ category: string; total: number }>;
+  /**
+   * Largest spend categories inside this period, already totalled.
+   *
+   * `category` is the stable key; `label` is what a customer calls it. Both are carried
+   * because the prompt's rules are written against keys while its prose must use labels —
+   * printing the key is how `utility_convenience_fee` reached a customer as though it were
+   * a word.
+   */
+  categories: Array<{ category: string; label: string; total: number }>;
+  /** Who the money went to inside this period, already totalled. */
+  merchants: Array<{ name: string; total: number }>;
 }
 
 /** The prepared financial picture handed to Fin. All figures come from our DB. */
@@ -41,11 +50,39 @@ export interface FinancialContext {
   transactionCount: number;
   totalIncome: number;
   totalExpenses: number;
-  spendingByCategory: Array<{ category: string; total: number }>;
-  largestTransaction?: { amount: number; type: string; description: string };
+  spendingByCategory: Array<{ category: string; label: string; total: number; count: number }>;
+  /**
+   * Who the money went to, largest first.
+   *
+   * The category says "airtime"; this says "MTN". Reported by the product owner: Fin should
+   * know what the customer pays for airtime, who they transferred money to, and what they
+   * did with their money. A category breakdown alone cannot answer any of the second kind
+   * of question.
+   *
+   * Only counterparties that are actually recorded or unambiguously parseable appear here.
+   * There is no "Unknown" bucket: a large total attributed to nobody looks like an answer
+   * and is not one.
+   */
+  spendingByMerchant: Array<{ name: string; total: number; count: number }>;
+  largestTransaction?: {
+    amount: number;
+    type: string;
+    label: string;
+    description: string;
+    counterparty: string;
+    /**
+     * Which way it went.
+     *
+     * The largest transaction is very often the customer's salary, and without this the line
+     * sits under the spending breakdown looking like their biggest expense.
+     */
+    direction: "in" | "out";
+  };
   /** Most recent transactions, already reduced to non-sensitive fields. */
   recentTransactions: Array<{
     type: string;
+    /** The sayable name for `type`, e.g. "Cable TV" rather than `cable`. */
+    label: string;
     amount: number;
     direction: "in" | "out";
     note: string;
@@ -73,11 +110,95 @@ export interface FinancialContext {
   asOf: { iso: string; date: string; human: string };
   /** Pre-computed named periods, so the model never does date arithmetic. */
   periods: PeriodTotals[];
+
+  /* ── The planning layer ──────────────────────────────────────────────────── */
+  /*
+   * Everything below is OPTIONAL, and that is deliberate rather than incidental.
+   *
+   * `buildFinancialContext` can produce a complete, honest context from a wallet balance
+   * and a list of transactions alone, which is what every existing test and the degraded
+   * fallback path rely on. The planning blocks need extra queries — subscriptions, vaults —
+   * and a caller that cannot make them should get a context without these keys rather than
+   * a context with empty ones. An empty array reads as "you have no scheduled payments";
+   * an absent key reads as "this was not looked up", and those are different statements to
+   * make to somebody about their money.
+   */
+
+  /**
+   * Standing instructions PulsePay will actually collect. Facts, not predictions.
+   *
+   * Kept strictly separate from `recurring` below. Adding an inferred pattern into a
+   * commitment total is how an assistant tells somebody they owe ₦65,000 next month when
+   * ₦40,000 of it was a guess.
+   */
+  commitments?: Array<{
+    name: string;
+    amount: number;
+    frequency: string;
+    dueOn: string;
+    daysAway: number;
+    status: string;
+  }>;
+
+  /** Patterns INFERRED from the ledger. Must be described as patterns, never as bills. */
+  recurring?: Array<{
+    payee: string;
+    categoryLabel: string;
+    typicalAmount: number;
+    occurrences: number;
+    cadence: string;
+    /** Measured average gap, so an irregular rhythm can still be described usefully. */
+    averageIntervalDays: number;
+    expectedNext: string | null;
+  }>;
+
+  /** Measured run rate and the month-end projection built from it. */
+  cashFlow?: {
+    committed: number;
+    daysLeftInMonth: number;
+    /**
+     * Average daily spending across everything that left the wallet. `null` when there is
+     * too little history to measure one.
+     *
+     * The all-in figure, deliberately. A trimmed rate excluded rent and the electricity bill
+     * and produced a month-end projection ₦57,000 too high — and an over-optimistic
+     * projection is the direction that costs a customer money.
+     */
+    dailyRunRate: number | null;
+    /** What an ordinary day costs, excluding one-offs. Never used to project a balance. */
+    everydayRunRate: number | null;
+    runRateUnavailableReason?: string;
+    /** `null` whenever the run rate is null — a projection needs a rate. */
+    projectedMonthEnd: number | null;
+  };
+
+  /** PulsePay's own health indicator. Never a credit score; the disclosure travels with it. */
+  health?: {
+    overall: number | null;
+    band: string;
+    dimensions: Array<{ label: string; score: number; explanation: string }>;
+    notMeasured: Array<{ label: string; reason: string }>;
+    disclosure: string;
+  };
 }
 
 function formatMoney(amount: number, currency: string): string {
   const symbol = currency === "NGN" ? "₦" : `${currency} `;
-  return `${symbol}${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  /*
+   * The sign goes before the symbol.
+   *
+   * `toLocaleString` puts it after — a net flow of minus thirty-eight thousand five hundred
+   * rendered as `₦-38,500.00`, which nobody writes and which reads for a moment as though
+   * the currency itself were negative. Found by rendering an actual prompt and reading it;
+   * the figure appears both in the prompt and, on the degraded path, verbatim to the
+   * customer.
+   */
+  const sign = amount < 0 ? "-" : "";
+  const magnitude = Math.abs(amount).toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${sign}${symbol}${magnitude}`;
 }
 
 /**
@@ -88,9 +209,20 @@ function formatMoney(amount: number, currency: string): string {
  * the first about the customer's money.
  */
 export function formatFinancialContext(ctx: FinancialContext): string {
+  /*
+   * Labels, not keys.
+   *
+   * This block is rendered into the prompt AND, when no model is reachable, shown to the
+   * customer verbatim as the fallback reply. So `utility_convenience_fee: ₦150.00` was not
+   * merely untidy input for a model — on a bad day it was literally what the customer read.
+   */
   const categories = ctx.spendingByCategory.length
     ? ctx.spendingByCategory
-        .map((c) => `  ${c.category}: ${formatMoney(c.total, ctx.currency)}`)
+        .map(
+          (c) =>
+            `  ${c.label}: ${formatMoney(c.total, ctx.currency)}` +
+            ` (${c.count} transaction${c.count === 1 ? "" : "s"})`,
+        )
         .join("\n")
     : "  No expenses recorded";
 
@@ -103,10 +235,43 @@ export function formatFinancialContext(ctx: FinancialContext): string {
     `Spending by Category:\n${categories}`,
   ];
 
+  if (ctx.spendingByMerchant.length) {
+    lines.push(
+      `Spending by who it went to:\n${ctx.spendingByMerchant
+        .map(
+          (m) =>
+            `  ${m.name}: ${formatMoney(m.total, ctx.currency)}` +
+            ` across ${m.count} transaction${m.count === 1 ? "" : "s"}`,
+        )
+        .join("\n")}`,
+    );
+  }
+
   if (ctx.largestTransaction) {
     const t = ctx.largestTransaction;
+    const who = t.counterparty
+      ? `, ${t.direction === "in" ? "from" : "to"} ${t.counterparty}`
+      : "";
+    /*
+     * The direction is stated, because the largest transaction is frequently a SALARY.
+     *
+     * Rendering a realistic prompt showed `Largest Transaction: ₦620,000.00 (Money in)` sitting
+     * directly under the spending breakdown, which invites exactly one misreading: that it was
+     * the customer's biggest expense. Saying "money in" or "money out" in words costs four
+     * characters and removes the ambiguity.
+     *
+     * No dash before the note: this block is shown verbatim to the customer on the degraded
+     * path, and the voice standard bans dashes from anything Fin says.
+     */
+    const verb = t.direction === "in" ? "received" : "spent";
+    /*
+     * The label is omitted when it merely repeats the direction. Income's label IS "Money in",
+     * so the first attempt at this line rendered `₦620,000.00, money in (Money in)`.
+     */
+    const kind = t.label.toLowerCase() === `money ${t.direction}` ? "" : ` (${t.label})`;
     lines.push(
-      `Largest Transaction: ${formatMoney(t.amount, ctx.currency)} (${t.type})${t.description ? ` - ${t.description}` : ""}`,
+      `Largest Transaction: ${formatMoney(t.amount, ctx.currency)} ${verb}${kind}${who}` +
+        `${t.description ? `, noted as ${t.description}` : ""}`,
     );
   }
 
@@ -128,7 +293,7 @@ function formatRecentTransactions(ctx: FinancialContext): string {
          * absence, which is how "no recipient name is stored against that transaction"
          * got said to a customer whose recipient name was stored all along.
          */
-        `- ${t.date} | ${t.direction === "in" ? "+" : "-"}${formatMoney(t.amount, ctx.currency)} | ${t.type}` +
+        `- ${t.date} | ${t.direction === "in" ? "+" : "-"}${formatMoney(t.amount, ctx.currency)} | ${t.label}` +
         `${t.counterparty ? ` | ${t.direction === "in" ? "from" : "to"} ${t.counterparty}` : ""}` +
         ` | ${t.note || "no note"} | ${t.status}`,
     )
@@ -150,17 +315,123 @@ function formatPeriods(ctx: FinancialContext): string {
       const net = p.income - p.expenses;
       const partial = p.complete ? "" : " [STILL IN PROGRESS — not a full period]";
       const breakdown = p.categories.length
-        ? `\n    by category: ${p.categories.map((c) => `${c.category} ${formatMoney(c.total, ctx.currency)}`).join(", ")}`
+        ? `\n    by category: ${p.categories.map((c) => `${c.label} ${formatMoney(c.total, ctx.currency)}`).join(", ")}`
+        : "";
+      const who = p.merchants.length
+        ? `\n    by who: ${p.merchants.map((m) => `${m.name} ${formatMoney(m.total, ctx.currency)}`).join(", ")}`
         : "";
       return (
         `- ${p.label} (${p.from} to ${p.to}): ` +
         `spent ${formatMoney(p.expenses, ctx.currency)}, ` +
         `received ${formatMoney(p.income, ctx.currency)}, ` +
+        // formatMoney supplies the minus; only the plus has to be added here.
         `net ${net >= 0 ? "+" : ""}${formatMoney(net, ctx.currency)}, ` +
-        `${p.transactionCount} transaction${p.transactionCount === 1 ? "" : "s"}${partial}${breakdown}`
+        `${p.transactionCount} transaction${p.transactionCount === 1 ? "" : "s"}${partial}${breakdown}${who}`
       );
     })
     .join("\n");
+}
+
+/**
+ * The planning blocks, rendered only when the caller supplied them.
+ *
+ * Each section states what KIND of claim its figures support, next to the figures
+ * themselves. That is the whole design: a model given "₦65,000 upcoming" will say the
+ * customer owes ₦65,000, and it has no way to know that ₦40,000 of it was inferred from a
+ * pattern unless the distinction is in front of it at the point of use. Putting the
+ * caveat in a general rule three sections earlier does not work — that is the mistake the
+ * voice standard's own docblock describes.
+ */
+function formatPlanning(ctx: FinancialContext): string {
+  const blocks: string[] = [];
+
+  if (ctx.commitments) {
+    blocks.push(
+      ctx.commitments.length
+        ? `## SCHEDULED PAYMENTS — these are real standing instructions PulsePay will collect\n` +
+          ctx.commitments
+            .map(
+              (c) =>
+                `- ${c.name}: ${formatMoney(c.amount, ctx.currency)} ${c.frequency}, due ${c.dueOn}` +
+                ` (${c.daysAway < 0 ? `${Math.abs(c.daysAway)} days overdue` : `in ${c.daysAway} days`})` +
+                `${c.status !== "ACTIVE" ? ` [${c.status}]` : ""}`,
+            )
+            .join("\n") +
+          `\nYou may state these as amounts due. They are commitments, not estimates.`
+        : `## SCHEDULED PAYMENTS\nNone due in the next 45 days. If asked what is coming up, say there is nothing scheduled.`,
+    );
+  }
+
+  if (ctx.recurring) {
+    blocks.push(
+      ctx.recurring.length
+        ? `## PATTERNS IN THE LEDGER — these are OBSERVATIONS, not bills\n` +
+          ctx.recurring
+            .map(
+              (r) =>
+                `- ${r.payee} (${r.categoryLabel}): about ${formatMoney(r.typicalAmount, ctx.currency)},` +
+                // "irregular" on its own is a shrug. "irregular, roughly every 4 days" is the
+                // observation the customer would actually recognise, and it is measured.
+                ` ${r.cadence}${r.cadence === "irregular" ? `, roughly every ${r.averageIntervalDays} days` : ""},` +
+                ` seen ${r.occurrences} times` +
+                `${r.expectedNext ? `, would next fall around ${r.expectedNext}` : ""}`,
+            )
+            .join("\n") +
+          `\nDescribe these as something the customer appears to pay regularly. NEVER call them` +
+          ` bills, never say they are due, and never add them into a total of what is owed.` +
+          ` Nothing in the records says these will happen again.`
+        : `## PATTERNS IN THE LEDGER\nNo repeating payments detected. Do not speculate that any exist.`,
+    );
+  }
+
+  if (ctx.cashFlow) {
+    const cf = ctx.cashFlow;
+    const rate =
+      cf.dailyRunRate === null
+        ? `Average daily spending: NOT MEASURABLE (${cf.runRateUnavailableReason ?? "not enough history"}).` +
+          ` If asked what is left at month end, say there is not enough spending history yet to project it. Do not estimate one.`
+        : `Average daily spending: ${formatMoney(cf.dailyRunRate, ctx.currency)} a day, across everything that left the wallet.` +
+          (cf.everydayRunRate === null
+            ? ""
+            : `\nOn an ordinary day, excluding unusually large single payments: ${formatMoney(cf.everydayRunRate, ctx.currency)} a day.` +
+              ` Use this only to describe what a normal day costs. Never project a balance from it.`);
+    const projection =
+      cf.projectedMonthEnd === null
+        ? ""
+        : `\nProjected balance at month end: ${formatMoney(cf.projectedMonthEnd, ctx.currency)}.` +
+          ` This is a projection from the rate above, not a certainty. Say so when you use it.`;
+    blocks.push(
+      `## CASH FLOW\n${rate}\n` +
+        `Days left in this month: ${cf.daysLeftInMonth}.\n` +
+        `Total scheduled payments ahead: ${formatMoney(cf.committed, ctx.currency)}.${projection}`,
+    );
+  }
+
+  if (ctx.health) {
+    const h = ctx.health;
+    blocks.push(
+      `## FINANCIAL HEALTH INDICATOR\n` +
+        (h.overall === null
+          ? `Not enough measurable activity to produce an indicator. Say that, and say what is missing.`
+          : `Overall ${h.overall} out of 100 (${h.band}), the average of ${h.dimensions.length} measured dimensions:\n` +
+            h.dimensions.map((d) => `- ${d.label}: ${d.score}/100. ${d.explanation}`).join("\n")) +
+        (h.notMeasured.length
+          ? `\nCould not be measured: ${h.notMeasured.map((n) => `${n.label} (${n.reason})`).join("; ")}`
+          : "") +
+        `\n${h.disclosure}\n` +
+        `When you report this, name the weakest dimension and what would move it. Do not give the` +
+        ` overall number on its own — a score with no explanation cannot be acted on. NEVER call it` +
+        ` a credit score, a credit rating or a credit check, and never imply it affects borrowing.`,
+    );
+  }
+
+  return blocks.join("\n\n");
+}
+
+/** The planning blocks with their surrounding blank lines, or nothing at all. */
+function planningSection(ctx: FinancialContext): string {
+  const body = formatPlanning(ctx);
+  return body ? `\n${body}\n` : "";
 }
 
 /**
@@ -194,7 +465,7 @@ ${formatPeriods(ctx)}
 
 ## RECENT TRANSACTIONS — most recent first
 ${formatRecentTransactions(ctx)}
-
+${planningSection(ctx)}
 ## READING THIS DATA
 Every figure you state must come from the records above. No estimates, no extrapolation, no invented transaction, balance, account number or historical figure.
 
@@ -206,7 +477,18 @@ Transaction statuses in the list are the real statuses. A row marked pending is 
 
 If the customer asks about something outside ${ctx.periodLabel.toLowerCase()}, say so in one clause and give what you can see.
 
-Offer advice only when it follows from these figures, and make it specific — name the category and the amount.`;
+Use the category and counterparty names exactly as written above. Say Cable TV, not cable. Say Fees and charges, not utility_convenience_fee. Those underscored names are internal and must never appear in a reply.
+
+When the customer asks who they paid, or what they paid a particular company, read it from the "by who" lines and the counterparty on each transaction. If a transaction has no counterparty recorded, say the recipient is not recorded on that transaction. Never guess a name from an amount or a date.
+
+Offer advice only when it follows from these figures, and make it specific: name the category, the amount, and where it went.
+
+## WHAT YOU CANNOT SEE, EVEN NOW
+Card spending is not in this data. Money moved from the wallet onto a card appears as Card funding, but what was then spent on the card is held separately and is not shown to you. If asked what they spent on their card, say that card transactions are listed on the card itself in the Cards tab, and give the funding figure if it helps. Never present a funding amount as card spending.
+
+You have no income figure other than money that actually arrived in this wallet. If a plan needs to know what the customer earns and nothing here shows it, ask for that one figure rather than assuming one.
+
+You cannot see anything older than the records above. Say so plainly if asked.`;
 }
 
 /**

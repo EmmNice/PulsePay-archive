@@ -23,7 +23,8 @@
     "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts",
     "accounts:audit": "tsx scripts/audit-virtual-accounts.ts",
     "accounts:verify-uniqueness": "tsx scripts/verify-account-uniqueness.ts",
-    "preview:statement": "tsx ./render-statement-preview.mjs"
+    "preview:statement": "tsx ./render-statement-preview.mjs",
+    "preview:fin-prompt": "tsx ./render-fin-prompt.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

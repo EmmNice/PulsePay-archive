@@ -107,10 +107,73 @@ export function stripEmoji(reply: string): { text: string; stripped: boolean } {
   return { text: cleaned || BARE_ACKNOWLEDGEMENT, stripped: true };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Markup                                                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Remove the markup that makes Fin read like a chatbot instead of a person.
+ *
+ * The product owner's instruction was specific: no `*`, `-`, `"`, `<` or `>`. The voice
+ * standard now asks for plain sentences, and this is the half that holds when the model
+ * ignores it — which, on the evidence of the emoji and the trailing offer, it will.
+ *
+ * ## Two of those five characters cannot simply be deleted
+ *
+ * A HYPHEN is load-bearing in ordinary English and in this product's own vocabulary:
+ * `top-up`, `pre-paid`, `Ikeja-based`, and — the one that matters — a negative amount
+ * such as `-₦500.00`. Deleting every hyphen turns "top-up" into "topup" and, far worse,
+ * turns a debit into a credit. So only a hyphen used as a LIST BULLET at the start of a
+ * line is removed. That is the use the instruction was about.
+ *
+ * An ANGLE BRACKET can mean "less than". Stripping it from `<₦1,000.00` produces
+ * `₦1,000.00`, which states the opposite of the truth about somebody's money — the single
+ * worst thing this function could do. So `<` and `>` are removed only when they form an
+ * HTML-ish tag, which is unambiguous markup and never a comparison.
+ *
+ * `*`, backticks and `"` have no such role in a sentence about money and are removed
+ * outright.
+ *
+ * ## What is never touched
+ *
+ * No digit, no currency symbol, and no word. Bullet lines lose their marker and keep
+ * their content and their line break: converting a list into flowing prose is the
+ * model's job, and a regex attempting it would eventually join two figures into one
+ * number. The reply gets less chatbot-like without any risk to what it says.
+ */
+export function stripMarkup(reply: string): { text: string; stripped: boolean } {
+  const before = reply;
+
+  let text = reply
+    // Bold, italic and bullet asterisks alike. Nothing in a sentence about money needs one.
+    .replace(/\*/g, "")
+    .replace(/`/g, "")
+    // Straight and curly quotation marks. Fin refers to things by name, unquoted.
+    .replace(/["\u201C\u201D]/g, "")
+    // Markdown headings, which the client renders as literal hashes.
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    /*
+     * Line-leading list markers only: `- `, `+ `, `• `, `1. `, `2) `. The trailing space is
+     * required in the pattern, which is what keeps `1.5GB` and `-₦500.00` intact — neither
+     * has a space after the marker character.
+     */
+    .replace(/^[ \t]*[-+•·][ \t]+/gm, "")
+    .replace(/^[ \t]*\d{1,2}[.)][ \t]+/gm, "")
+    // HTML-ish tags. Any other angle bracket may be a comparison and is left alone.
+    .replace(/<\/?[A-Za-z][^>]{0,40}>/g, "")
+    // Tidy up what the removals left behind, without touching line structure.
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/gm, "");
+
+  text = text.trim();
+  return { text, stripped: text !== before.trim() };
+}
+
 /** Habits worth recording when they survive the prompt. */
 export interface PolishReport {
   strippedTrailingOffer: boolean;
   strippedEmoji: boolean;
+  strippedMarkup: boolean;
   selfCorrected: boolean;
   bulletCount: number;
 }
@@ -131,15 +194,25 @@ export function polishFinReply(reply: string): { text: string; report: PolishRep
    * recognise the offer in front of it.
    */
   const withoutEmoji = stripEmoji(reply);
-  const { text, stripped } = stripTrailingOffer(withoutEmoji.text);
+  /*
+   * Markup before the trailing offer, for the same reason emoji comes before both: a reply
+   * ending `**Anything else?**` would otherwise present the asterisks as the final
+   * characters, and the offer matcher — which looks for a sentence ending — would not
+   * recognise the sentence inside them.
+   */
+  const withoutMarkup = stripMarkup(withoutEmoji.text);
+  const { text, stripped } = stripTrailingOffer(withoutMarkup.text);
 
   return {
     text: text.trimEnd() || BARE_ACKNOWLEDGEMENT,
     report: {
       strippedTrailingOffer: stripped,
       strippedEmoji: withoutEmoji.stripped,
+      strippedMarkup: withoutMarkup.stripped,
       selfCorrected: BANNED_SELF_CORRECTION.some((p) => lower.includes(p)),
-      bulletCount: (reply.match(/^\s*-\s/gm) ?? []).length,
+      // Measured on the ORIGINAL reply: by this point the markers have been removed, so
+      // counting the cleaned text would always report zero and the habit would look cured.
+      bulletCount: (reply.match(/^[ \t]*[-+•*]\s/gm) ?? []).length,
     },
   };
 }

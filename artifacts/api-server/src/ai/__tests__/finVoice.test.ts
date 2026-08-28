@@ -74,7 +74,7 @@ describe("the prompt is governed by the standard", () => {
   it("orders the harm-preventing rules above the cosmetic ones", () => {
     const money = prompt.indexOf("## MONEY IS ALWAYS EXACT");
     const outcomes = prompt.indexOf("## NEVER STATE A FINANCIAL OUTCOME YOU CANNOT SEE");
-    const formatting = prompt.indexOf("## FORMATTING");
+    const formatting = prompt.indexOf("## WRITE LIKE A PERSON");
     // A model that runs out of attention should lose the formatting note, not the
     // rule about not inventing refunds.
     expect(money).toBeLessThan(formatting);
@@ -146,7 +146,7 @@ describe("the prompt is governed by the standard", () => {
      */
     const answerOnly = prompt.indexOf("## ANSWER ONLY WHAT WAS ASKED");
     const scope = prompt.indexOf("## WHAT YOU HANDLE");
-    const formatting = prompt.indexOf("## FORMATTING");
+    const formatting = prompt.indexOf("## WRITE LIKE A PERSON");
     expect(answerOnly).toBeGreaterThan(0);
     expect(answerOnly).toBeLessThan(scope);
     expect(scope).toBeLessThan(formatting);

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   conversationGroup,
   groupConversations,
@@ -6,6 +8,8 @@ import {
   splitBold,
   trendPresentation,
   turnsToMessages,
+  FIN_OPENERS,
+  FIN_OPENER_GROUPS,
   type FinConversationSummary,
 } from '../aiLogic';
 
@@ -120,5 +124,89 @@ describe('trendPresentation', () => {
   it('treats a missing hasPrevious (older API) as "New" rather than alarming', () => {
     // Backward compatibility: a zero change with no hasPrevious field falls back safely.
     expect(trendPresentation({ changePercent: 0, direction: 'same' })).toEqual({ label: 'New', tone: 'muted' });
+  });
+});
+
+
+/**
+ * The suggested prompts are a promise the screen makes on Fin's behalf.
+ *
+ * Two of the original four asked about "this week" and "last month" while the backend had no
+ * clock and a rolling 30-day window, so the screen was advertising questions Fin then had to
+ * decline. That is worse than offering fewer prompts: the customer's first experience of the
+ * assistant is it failing at something the app suggested.
+ *
+ * So these assertions are about the promise, not the copy. Each group has to correspond to
+ * something the context actually carries, and the two clients have to offer the same list.
+ */
+describe('the suggested prompts', () => {
+  it('covers all four jobs, not four ways of asking one question', () => {
+    /*
+     * The four they replace were variations on "what did I spend" — accurate, and
+     * collectively an advertisement that describing the past was the whole of what Fin does.
+     * Somebody wanting help deciding whether they could afford something had no reason to
+     * think to ask.
+     */
+    expect(FIN_OPENER_GROUPS.map((g) => g.title)).toEqual([
+      'Understand',
+      'Plan',
+      'Decide',
+      'Track',
+    ]);
+  });
+
+  it('gives every group at least two prompts, so a heading is never orphaned', () => {
+    for (const group of FIN_OPENER_GROUPS) {
+      expect(group.prompts.length, group.title).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('keeps the flat list derived, so the two renderings cannot drift', () => {
+    // The composer's empty state has room for chips but not for headings.
+    expect(FIN_OPENERS).toEqual(FIN_OPENER_GROUPS.flatMap((g) => g.prompts));
+  });
+
+  it('asks every prompt as a question or an instruction, never a bare noun', () => {
+    for (const prompt of FIN_OPENERS) {
+      expect(prompt.length, prompt).toBeGreaterThan(12);
+      expect(/[?]$|^(Help|Give|What|Can|Who|Where|How)/.test(prompt), prompt).toBe(true);
+    }
+  });
+
+  it('lists no duplicates', () => {
+    expect(new Set(FIN_OPENERS).size).toBe(FIN_OPENERS.length);
+  });
+
+  it('writes naira amounts in full, the way the voice standard requires', () => {
+    /*
+     * "Help me save ₦500k" would be the app itself breaking the rule Fin is held to —
+     * amounts in full, with separators. The prompt is also what gets sent verbatim.
+     */
+    for (const prompt of FIN_OPENERS) {
+      expect(/₦\d+k/i.test(prompt), prompt).toBe(false);
+      if (prompt.includes('₦')) {
+        expect(/₦\d{1,3}(,\d{3})+/.test(prompt), prompt).toBe(true);
+      }
+    }
+  });
+
+  it('offers the same prompts as the web client', () => {
+    /*
+     * There is no shared package between the clients, so the list exists twice. A customer
+     * who uses both should not find that one of them offers to help plan a savings goal and
+     * the other does not.
+     */
+    const webFile = join(
+      import.meta.dirname,
+      '..', '..', '..',
+      'pulsepay-web', 'src', 'pages', 'MoneyAI.tsx',
+    );
+    const web = readFileSync(webFile, 'utf8');
+    for (const group of FIN_OPENER_GROUPS) {
+      expect(web, `web is missing the ${group.title} group`).toContain(`title: "${group.title}"`);
+      for (const prompt of group.prompts) {
+        expect(web, `web is missing the prompt: ${prompt}`).toContain(prompt);
+      }
+    }
   });
 });
