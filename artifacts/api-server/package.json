@@ -10,7 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "verify:bundle": "node ./build.mjs && node ./verify-bundle.mjs",
- "verify:statement-worker": "node ./build.mjs && tsx ./verify-worker.mjs",
+    "verify:statement-worker": "node ./build.mjs && tsx ./verify-worker.mjs",
     "verify:migrations": "node ./build.mjs && node ./verify-migrations.mjs",
     "db:doctor": "node ./db-doctor.mjs",
     "db:transfer": "node ./db-transfer.mjs",
@@ -22,7 +22,8 @@
     "cards:retire-unissued": "tsx scripts/retire-unissued-cards.ts",
     "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts",
     "accounts:audit": "tsx scripts/audit-virtual-accounts.ts",
-    "accounts:verify-uniqueness": "tsx scripts/verify-account-uniqueness.ts"
+    "accounts:verify-uniqueness": "tsx scripts/verify-account-uniqueness.ts",
+    "preview:statement": "tsx ./render-statement-preview.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1109.0",

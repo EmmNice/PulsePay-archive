@@ -95,3 +95,11 @@ service-account*.json
 gcp-credentials*.json
 aws-credentials*
 .db-transfer/
+
+
+# Local statement previews. `preview:statement` renders a PDF purely so it can be
+# converted to an image and looked at; the rendered artefact is disposable output, and
+# the only reason to commit one would be to review a layout change, which is what
+# regenerating it is for.
+artifacts/api-server/statement-preview.pdf
+.preview/

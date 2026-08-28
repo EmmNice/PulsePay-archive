@@ -94,12 +94,23 @@ beforeAll(async () => {
       wholesale_cost numeric(12,2), net_margin numeric(12,2),
       reference_id text, description text, created_at timestamp DEFAULT now()
     );
+    -- Read only to name the other party on a transfer line, which is why just the
+    -- recipient's name and bank appear here. The counterparty's account number is
+    -- deliberately absent: nothing in the statement path may select it.
+    CREATE TABLE bank_transfers (
+      id serial PRIMARY KEY, user_id text NOT NULL, wallet_id integer NOT NULL,
+      amount numeric(10,2) NOT NULL,
+      recipient_bank_name text NOT NULL, recipient_account_name text NOT NULL,
+      recipient_bank_code text NOT NULL DEFAULT '000',
+      recipient_account_number text NOT NULL DEFAULT '0000000000',
+      status text NOT NULL DEFAULT 'completed', created_at timestamp DEFAULT now()
+    );
   `);
 });
 
 beforeEach(async () => {
   await client.exec(`
-    DELETE FROM transactions; DELETE FROM platform_revenue;
+    DELETE FROM transactions; DELETE FROM platform_revenue; DELETE FROM bank_transfers;
     DELETE FROM virtual_accounts; DELETE FROM wallets; DELETE FROM users;
     INSERT INTO users (id, email, first_name, last_name, phone, address)
       VALUES ('${USER}', 'ada@example.com', 'Ada', 'Obi', '08010000000', '12 Marina Road, Lagos Island, Lagos, Nigeria');
@@ -253,6 +264,133 @@ describe("the movement columns", () => {
     `);
     const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
     expect(s.rows[0]!.status).toBe("Pending");
+  });
+});
+
+/**
+ * Naming the other party — against the database, not against the source text.
+ *
+ * The owner's real statement described every transfer as "Transfer to user", the literal
+ * placeholder the internal-transfer route stores when the sender leaves the note blank.
+ * A statement customers hand to landlords, embassies and lenders cannot decline to say
+ * who they paid.
+ *
+ * The risk in fixing it is the opposite one, so it is pinned here too: resolving a
+ * counterparty means reading a row that belongs to somebody else, and only their name
+ * and institution may cross into this document.
+ */
+describe("a transfer names the other party", () => {
+  const OTHER_USER = "cust-2";
+  const OTHER_WALLET = 9;
+
+  async function seedSecondCustomer() {
+    await client.exec(`
+      INSERT INTO users (id, email, first_name, last_name, phone, address)
+        VALUES ('${OTHER_USER}', 'bola@example.com', 'Bola', 'Adeyemi', '08020000000', '3 Awolowo Road, Ikoyi');
+      INSERT INTO wallets (id, user_id, balance) VALUES (${OTHER_WALLET}, '${OTHER_USER}', 100.00);
+    `);
+  }
+
+  it("names an external recipient from the customer's own bank transfer record", async () => {
+    await client.exec(`
+      INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
+        recipient_account_name, recipient_account_number)
+      VALUES (77, '${USER}', ${WALLET}, 5000.00, 'GTBank', 'CHIDI NWANKWO', '0123456789');
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at, gateway_transaction_reference)
+      VALUES (${WALLET}, NULL, 5000.00, 10000.00, 5000.00, 'bank_transfer', 'DEBIT', 'completed',
+              NULL, '2026-07-09T10:00:00Z', 'PP-XFER-77');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows[0]!.description).toBe("Transfer to CHIDI NWANKWO · GTBank");
+  });
+
+  it("replaces the 'Transfer to user' placeholder with the internal recipient's name", async () => {
+    // The exact defect photographed: the note carries no information, so the name is the
+    // most useful thing the row can say.
+    await seedSecondCustomer();
+    await client.exec(`
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at)
+      VALUES (${WALLET}, ${OTHER_WALLET}, 1000.00, 10000.00, 9000.00, 'transfer_out', 'DEBIT',
+              'completed', 'Transfer to user', '2026-07-11T10:00:00Z');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows[0]!.description).toBe("Transfer to Bola Adeyemi");
+  });
+
+  it("says 'Transfer from' when the money arrived", async () => {
+    await seedSecondCustomer();
+    await client.exec(`
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at)
+      VALUES (${OTHER_WALLET}, ${WALLET}, 1000.00, 0.00, 1000.00, 'transfer_in', 'CREDIT',
+              'completed', 'Transfer to user', '2026-07-12T10:00:00Z');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows[0]!.description).toBe("Transfer from Bola Adeyemi");
+  });
+
+  it("keeps a real note and appends the name, rather than overwriting it", async () => {
+    // "rent for August" is the entire reason the note field exists.
+    await seedSecondCustomer();
+    await client.exec(`
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at)
+      VALUES (${WALLET}, ${OTHER_WALLET}, 1000.00, 10000.00, 9000.00, 'transfer_out', 'DEBIT',
+              'completed', 'rent for August', '2026-07-13T10:00:00Z');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows[0]!.description).toBe("rent for August — Bola Adeyemi");
+  });
+
+  it("never prints another customer's account number, phone or email", async () => {
+    /*
+     * The whole surface of the disclosure. If a future change widens either lookup, this
+     * fails — which is the only reason it is asserted against the assembled statement
+     * rather than the description alone.
+     */
+    await seedSecondCustomer();
+    await client.exec(`
+      INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
+        recipient_account_name, recipient_account_number)
+      VALUES (78, '${USER}', ${WALLET}, 5000.00, 'GTBank', 'CHIDI NWANKWO', '0123456789');
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at, gateway_transaction_reference)
+      VALUES (${WALLET}, NULL, 5000.00, 10000.00, 5000.00, 'bank_transfer', 'DEBIT', 'completed',
+              NULL, '2026-07-14T10:00:00Z', 'PP-XFER-78'),
+             (${WALLET}, ${OTHER_WALLET}, 1000.00, 5000.00, 4000.00, 'transfer_out', 'DEBIT',
+              'completed', NULL, '2026-07-15T10:00:00Z', NULL);
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    const printed = JSON.stringify(s.rows);
+    expect(printed).toContain("CHIDI NWANKWO");
+    expect(printed).toContain("Bola Adeyemi");
+    expect(printed).not.toContain("0123456789");   // recipient's account number
+    expect(printed).not.toContain("08020000000");  // other customer's phone
+    expect(printed).not.toContain("bola@example.com");
+    expect(printed).not.toContain("Awolowo");      // their address
+  });
+
+  it("does not resolve a bank transfer belonging to a different customer", async () => {
+    /*
+     * `PP-XFER-<id>` is a global sequence, so a reference alone is not proof of
+     * ownership. Without the userId predicate a crafted or mis-stamped reference would
+     * pull another customer's recipient onto this statement.
+     */
+    await seedSecondCustomer();
+    await client.exec(`
+      INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
+        recipient_account_name, recipient_account_number)
+      VALUES (79, '${OTHER_USER}', ${OTHER_WALLET}, 5000.00, 'Zenith', 'SOMEBODY ELSE', '0999999999');
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
+        available_balance_after, type, direction, status, note, created_at, gateway_transaction_reference)
+      VALUES (${WALLET}, NULL, 5000.00, 10000.00, 5000.00, 'bank_transfer', 'DEBIT', 'completed',
+              NULL, '2026-07-16T10:00:00Z', 'PP-XFER-79');
+    `);
+    const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
+    expect(s.rows[0]!.description).toBe("Bank transfer");
+    expect(JSON.stringify(s.rows)).not.toContain("SOMEBODY ELSE");
   });
 });
 
