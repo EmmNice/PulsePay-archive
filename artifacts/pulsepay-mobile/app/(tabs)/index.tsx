@@ -125,16 +125,24 @@ export default function HomeScreen() {
     retry: 1,
   });
 
-  // Drives the unread badge on the bell. The backend has no count endpoint, so the
-  // list is fetched and counted; a short stale window keeps the dashboard from
-  // refetching it on every focus.
+  /*
+   * Drives the unread badge on the bell — and nothing else on this screen.
+   *
+   * This used to fetch the full notification list (fifty rows, every body) purely to count
+   * the unread ones, because the backend had no count endpoint. It does now. That is fifty
+   * rows of JSON off the cold-launch path, on a screen that renders the result as a single
+   * digit.
+   *
+   * The count is also more CORRECT than counting the page was: with more than fifty unread
+   * items the old badge silently capped at the page size.
+   */
   const notifQ = useQuery({
-    queryKey: ['notifications'],
-    queryFn: () => api.get<InboxNotification[]>('/api/notifications'),
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => api.get<{ count: number }>('/api/notifications/unread-count'),
     retry: 1,
     staleTime: 30_000,
   });
-  const unread = unreadCount(notifQ.data ?? []);
+  const unread = notifQ.data?.count ?? 0;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
