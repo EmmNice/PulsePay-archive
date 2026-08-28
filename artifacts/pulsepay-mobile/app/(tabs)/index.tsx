@@ -250,7 +250,32 @@ export default function HomeScreen() {
               keeps the two rows aligned — letting only the long one grow would
               push its neighbours' labels out of line.
             */}
-            <Text style={[styles.actionLabel, { color: colors.foreground }]} numberOfLines={2}>{a.label}</Text>
+            {/*
+              `maxFontSizeMultiplier` is what stops the system font setting undoing
+              the fix above.
+
+              `allowFontScaling` defaults to TRUE, and Android offers font scales well
+              past 1.3x. At 1.3x an 11pt label renders at 14.3pt — WIDER than the 12pt
+              that produced the original orphaned "s" — so a customer who had enlarged
+              their system font silently got the bug back, and they are precisely the
+              customers most likely to be affected by it.
+
+              1.15 is measured, not chosen by eye: it is the largest cap at which every
+              label still fits one line in a 25%-width tile on a 360dp screen. See
+              lib/__tests__/quickActionLabels.test.ts, which computes the advance widths
+              from the shipped TTF.
+
+              Capping is a real accessibility cost and the lesser one: the label stops
+              growing, but it stays a word. Each tile also carries an icon, and body
+              text elsewhere in the app is untouched.
+            */}
+            <Text
+              style={[styles.actionLabel, { color: colors.foreground }]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.15}
+            >
+              {a.label}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -379,26 +404,47 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: 'PlusJakartaSans_600SemiBold',
   },
-  actionItem: { alignItems: 'center', gap: 8, width: '25%', paddingHorizontal: 2 },
+  /*
+   * No horizontal padding, which buys 4px of label width per tile.
+   *
+   * The padding was not creating the visual gap between neighbouring labels — the text
+   * is centre-aligned, so that gap is `tileWidth - textWidth` either way. All the
+   * padding did was shrink the box the label had to wrap inside, which is the thing in
+   * short supply. Removing it takes the usable width at 360dp from 76px to 80px and
+   * changes nothing about the appearance of the grid.
+   */
+  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
   actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
     /*
-     * 11pt, down from 12, so the longest label fits on ONE line.
+     * 10pt, down from 12, so the longest label fits on ONE line — including when the
+     * customer has enlarged their system font.
      *
      * "Subscriptions" is thirteen characters and a single word, so it cannot break at a
-     * sensible point — at 12pt in a 25%-width tile it wrapped to "Subscription" + a lone
-     * "s" on the second line, which reads as a rendering fault rather than a label.
+     * sensible point: at 12pt in a 25%-width tile it wrapped to "Subscription" + a lone
+     * "s" on the second line, which reads as a rendering fault rather than a label. A
+     * single word cannot be hyphenated by React Native, and shortening it would change
+     * the product's wording, so the text is made to fit instead.
      *
-     * A single word cannot be hyphenated by React Native and shortening it would change
-     * the product's wording, so the text is made to fit instead. One point is not visible
-     * as an inconsistency across the grid — every tile uses this style — and it buys about
-     * two characters, which is enough.
+     * These numbers are MEASURED, not judged by eye. The first attempt at this fix used
+     * 11pt with a comment claiming it "buys about two characters, which is enough" —
+     * which was true at the default font scale and false as soon as the system font
+     * multiplier was taken into account. `lib/__tests__/quickActionLabels.test.ts`
+     * computes every label's advance width from the shipped TTF, and at 360dp:
      *
-     * The two-line reservation below stays: it is what keeps the rows aligned, and it is
-     * still the fallback if a longer label is ever added.
+     *   11pt uncapped   → 71.7px in 80px. Fits, but any scaling breaks it.
+     *   11pt at 1.15x   → 82.6px in 80px. WRAPS.
+     *   10pt at 1.15x   → 75.0px in 80px. Fits, with 5px of margin.
+     *
+     * So 10pt is what allows the label to survive accessibility scaling at all. Two
+     * points smaller than the original is a real cost, paid to keep a word intact and
+     * still scalable; the icon above each label carries the meaning too.
+     *
+     * The two-line reservation stays: it keeps the rows aligned and is the fallback if a
+     * longer label is ever added. It is no longer the expected rendering.
      */
-    fontSize: 11,
+    fontSize: 10,
     // Slightly tighter tracking, for the same reason and worth roughly another character.
     letterSpacing: -0.1,
     textAlign: 'center',
