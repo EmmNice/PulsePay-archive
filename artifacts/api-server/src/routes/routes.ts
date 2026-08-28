@@ -63,6 +63,17 @@ import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
+
+/**
+ * When this process started, fixed at module load.
+ *
+ * Reported by `/api/health` so a deploy can be confirmed to have actually taken effect. A
+ * timestamp that has not moved after a release is the clearest evidence that the platform
+ * is still serving the previous one — which `app.ts` documents as a real failure mode, and
+ * which we spent a round of debugging on while unable to tell "the fix does not work" from
+ * "the fix is not running".
+ */
+const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -438,7 +449,40 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  /**
+   * GET /api/health — Railway's healthcheck target, and the answer to "what is deployed?"
+   *
+   * ## Why it reports a commit
+   *
+   * It returned `{ status: "ok" }` and nothing else, which meant there was no way to tell
+   * a running deployment apart from the one before it. That is not a theoretical gap:
+   * `app.ts` documents that a failed boot leaves Railway serving the PREVIOUS release, so
+   * merged work can sit undeployed behind a container that starts, listens and looks
+   * healthy. We hit exactly that — a security-alert fix was merged, verified on `main`, and
+   * the old behaviour carried on in production, with no way to distinguish "the fix does
+   * not work" from "the fix is not running". Those need completely different responses and
+   * we could not tell which we had.
+   *
+   * `RAILWAY_GIT_COMMIT_SHA` is injected by the platform, so this needs no build step. When
+   * it is absent (local, or another host) the field says so rather than inventing a value.
+   *
+   * Unauthenticated on purpose — it is the healthcheck, and a commit SHA of a private
+   * repository is not a secret worth protecting at the cost of being unable to diagnose a
+   * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
+   */
+  app.get("/api/health", (_req, res) =>
+    res.json({
+      status: "ok",
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+      /*
+       * When this process started. A timestamp that has not moved after a deploy is the
+       * clearest possible evidence that the deploy did not take effect.
+       */
+      startedAt: PROCESS_STARTED_AT,
+      uptimeSeconds: Math.round(process.uptime()),
+    }),
+  );
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is

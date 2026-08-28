@@ -608,12 +608,48 @@ export function __resetAlertCoalescingForTests(): void {
   recentAlerts.clear();
 }
 
+/**
+ * Event types that are RECORDED but must never generate an email, whatever their severity.
+ *
+ * ## Why a hard list, on top of the severity and the coalescing
+ *
+ * `admin_session_ip_drift` was reclassified to "low" and the alert channel was given a
+ * 30-minute coalescing window — and the administrator kept receiving batches of HIGH
+ * alerts about their own legitimate session. Whatever the cause in any given deployment
+ * (a stale release still serving, a caller passing an explicit severity, more than one
+ * process each holding its own coalescing map), the shape of the problem is that this
+ * event's noise depends on several things all being right at once.
+ *
+ * So it is stated once, unconditionally: this type does not email. A caller can raise it
+ * at any severity, from any number of processes, and no mail is sent. The event is still
+ * written to `security_events` in full, which is where "which addresses has this session
+ * been used from" is answered — the alert was never what made that question answerable.
+ *
+ * Only put a type here when the answer to "could a human act on this email?" is no.
+ */
+const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
+  /*
+   * The session was HONOURED. Under the default binding mode a changed address is not a
+   * refusal — carrier NAT reassigns a mobile administrator's public address every few
+   * minutes — so this email reports a decision already taken, on every request, and asks
+   * for an action that does not exist. It is the definition of an alert nobody can act on,
+   * and its volume was crowding out the alerts that matter.
+   *
+   * To actually BLOCK on this, set ADMIN_SESSION_IP_BINDING=strict — that is the control.
+   * An email is not one.
+   */
+  "admin_session_ip_drift",
+]);
+
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
   userId?: string | null;
   ipAddress?: string | null;
   details?: string;
   endpoint?: string;
 }) {
+  // First, and unconditionally — see NEVER_EMAIL above.
+  if (NEVER_EMAIL.has(type)) return;
+
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
 
