@@ -1206,6 +1206,10 @@ function PsbIntegrationPanel() {
     lastName: "",
     otherNames: "",
     email: "",
+    /** "" omits the field entirely; otherwise the literal value to send. */
+    gender: "",
+    /** Send `gender` as a JSON number rather than a string. */
+    genderAsNumber: true,
   });
   const [probeResult, setProbeResult] = React.useState<any>(null);
   const [probeBusy, setProbeBusy] = React.useState(false);
@@ -1230,7 +1234,17 @@ function PsbIntegrationPanel() {
     setProbeError(null);
     setProbeResult(null);
     try {
-      const res = await apiRequest("POST", "/api/admin/diag/psb/open-wallet-gender-probe", probeInput);
+      /*
+        * `gender` is converted to a real JSON number when asked for, because that is the
+        * distinction being tested: `{"gender":0}` and `{"gender":"0"}` are different
+        * requests, and sending the string when we meant the number would answer the
+        * wrong question. An empty selection omits the key altogether.
+        */
+      const { genderAsNumber, gender, ...rest } = probeInput;
+      const payload: Record<string, unknown> = { ...rest };
+      if (gender !== "") payload.gender = genderAsNumber ? Number(gender) : gender;
+
+      const res = await apiRequest("POST", "/api/admin/diag/psb/open-wallet-gender-probe", payload);
       const d = await res.json();
       if (!res.ok) {
         setProbeError(d?.message || d?.error || `Request failed (${res.status})`);
@@ -1363,6 +1377,41 @@ function PsbIntegrationPanel() {
           </p>
         </div>
 
+        {/*
+          * The variable under test. 9PSB have now confirmed gender IS mandatory, so the
+          * question changed: it is no longer "is the field required" but "which VALUES do
+          * you actually accept". Their spec says 0 = Male, 1 = Female — and if their
+          * validator uses a falsy check, the integer 0 reads as absent and every male
+          * customer is rejected. Run all three and compare.
+          */}
+        <div className="space-y-2">
+          <span className="text-xs font-semibold text-foreground">Gender value to send</span>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { v: "", label: "Omit the field" },
+              { v: "0", label: "0 — Male (number)", n: true },
+              { v: "1", label: "1 — Female (number)", n: true },
+              { v: "M", label: '"M" (string)' },
+            ].map((g) => (
+              <button
+                key={g.label}
+                onClick={() => setProbeInput({ ...probeInput, gender: g.v, genderAsNumber: !!g.n })}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                  probeInput.gender === g.v
+                    ? "bg-primary-fill text-primary-foreground border-primary"
+                    : "border-border text-muted-foreground hover:bg-accent"
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-micro text-muted-foreground">
+            Run <strong>1</strong> then <strong>0</strong>. If 1 succeeds and 0 fails, 9PSB is
+            treating the integer zero as a missing field — which rejects every male customer.
+          </p>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {[
             { k: "bvn", label: "Test BVN (11 digits)", ph: "22222222222" },
@@ -1413,8 +1462,17 @@ function PsbIntegrationPanel() {
               </p>
               <p>
                 <span className="font-semibold text-foreground">Fields sent:</span>{" "}
-                {(probeResult.sentFields ?? []).join(", ")}{" "}
-                <span className="text-destructive font-semibold">(gender omitted)</span>
+                {(probeResult.sentFields ?? []).join(", ")}
+              </p>
+              <p>
+                <span className="font-semibold text-foreground">Gender on the wire:</span>{" "}
+                {probeResult.genderSent ? (
+                  <code className="text-micro">
+                    {probeResult.genderSent.onTheWire} (JSON {probeResult.genderSent.jsonType})
+                  </code>
+                ) : (
+                  <span className="text-destructive font-semibold">field omitted</span>
+                )}
               </p>
               <p>
                 <span className="font-semibold text-foreground">HTTP:</span>{" "}

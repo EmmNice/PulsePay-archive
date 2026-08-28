@@ -11325,6 +11325,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const { bvn, dateOfBirth, lastName, otherNames, phoneNo, email, placeOfBirth, address } =
         req.body ?? {};
 
+      /*
+       * `gender` is the variable under test, so the caller chooses it explicitly:
+       *
+       *   omitted     — the original question: is the field truly mandatory?
+       *   0           — Male, per §3. The value we suspect is being REJECTED.
+       *   1           — Female, per §3. The value we believe works.
+       *   "M" / "0"   — string forms, in case their validator wants a string.
+       *
+       * Sent verbatim, with no normalisation through `toPsbGender`, because the whole
+       * point is to learn what 9PSB accepts on the wire. Normalising would fold the
+       * variants back into one another and make the experiment impossible.
+       */
+      const rawGender = req.body?.gender;
+      const genderSupplied = rawGender !== undefined && rawGender !== null && rawGender !== "";
+
       if (!bvn || !/^\d{11}$/.test(String(bvn))) {
         res.status(400).json({
           code: "BVN_REQUIRED",
@@ -11353,7 +11368,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const body: Record<string, unknown> = {
         bvn: String(bvn),
         dateOfBirth: String(dateOfBirth),
-        // gender is DELIBERATELY ABSENT. That is the entire point of this endpoint.
+        /*
+         * Present only when the caller asked for it, and then exactly as given — a
+         * JSON number stays a number, a string stays a string.
+         *
+         * The suspected defect is that 9PSB's validator treats the integer `0` as
+         * "absent" (a falsy check), which would reject every MALE customer while
+         * females succeed. `JSON.stringify({gender: 0})` emits `{"gender":0}`, so the
+         * field is genuinely on the wire — which is what makes this a fair test of
+         * their validation rather than of our serialisation.
+         */
+        ...(genderSupplied ? { gender: rawGender } : {}),
         lastName: String(lastName ?? "PROBE"),
         otherNames: String(otherNames ?? "DIAGNOSTIC"),
         phoneNo: String(phoneNo ?? ""),
@@ -11386,16 +11411,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
            * operator will copy into an email.
            */
           sentFields: Object.keys(body),
-          genderOmitted: true,
+          /*
+           * Echoed back with its JSON type, because "we sent 0" and "we sent \"0\"" are
+           * different claims and the distinction is the point of the whole exercise.
+           */
+          genderSent: genderSupplied
+            ? { value: rawGender, jsonType: typeof rawGender, onTheWire: JSON.stringify(rawGender) }
+            : null,
           httpStatus: raw.httpStatus,
-          providerAcceptedWithoutGender: accepted,
+          providerAccepted: accepted,
           verdict: accepted
-            ? "9PSB ACCEPTED an open_wallet request with no gender. The field is not " +
-              "mandatory on this path — we can stop blocking customers whose BVN record " +
-              "carries no gender. Confirm with 9PSB in writing before relying on it, and " +
-              "note a SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
-            : "9PSB REJECTED the request. The envelope below is what they asked us for — " +
-              "send it to them together with the field list above.",
+            ? genderSupplied
+              ? `9PSB ACCEPTED gender=${JSON.stringify(rawGender)}. This value works. ` +
+                "A SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
+              : "9PSB ACCEPTED an open_wallet request with NO gender at all, which " +
+                "contradicts their statement that the field is mandatory. Get it confirmed " +
+                "in writing. A SANDBOX WALLET WAS PROBABLY CREATED."
+            : genderSupplied
+              ? `9PSB REJECTED gender=${JSON.stringify(rawGender)} (JSON ${typeof rawGender}). ` +
+                "If 0 is rejected but 1 is accepted, their validator is treating the integer " +
+                "zero as a missing field — which would reject every MALE customer. Send them " +
+                "the envelope below and both results."
+              : "9PSB REJECTED the request with no gender, consistent with the field being " +
+                "mandatory. Now re-run with gender=1 and gender=0 to find out whether BOTH " +
+                "documented values are actually accepted.",
           providerResponse: JSON.parse(
             scrubProviderMessage(JSON.stringify(raw.body ?? null)),
           ),

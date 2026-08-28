@@ -41,16 +41,42 @@ describe("open_wallet gender probe", () => {
     expect(body).toContain("psbIdentityDiagGuard");
   });
 
-  it("never sends a gender field — that is the whole experiment", () => {
+  it("sends gender EXACTLY as given, or omits the key entirely", () => {
     /*
-     * If a `gender` key ever appears in this payload the endpoint silently becomes a
-     * wallet-creation tool that reports "9PSB accepted it", and we would tell 9PSB the
-     * field is optional on the strength of a request that supplied it.
+     * The probe originally always omitted `gender`, because the open question was whether
+     * the field was mandatory at all. 9PSB have now confirmed it is, so the question
+     * changed: which VALUES do they accept? Their spec says 0 = Male, 1 = Female, and we
+     * suspect their validator treats the integer 0 as a missing field — which would
+     * reject every male customer while females succeed.
+     *
+     * Two properties matter for that experiment to be valid:
+     *
+     *  1. The value must NOT be normalised through `toPsbGender`, which would map "M",
+     *     "0" and 0 all onto the same integer and make the variants indistinguishable.
+     *  2. An unsupplied gender must omit the KEY, not send null or "" — otherwise
+     *     "omitted" and "empty" get conflated and a rejection proves nothing.
      */
     const payload = body.slice(body.indexOf("const body: Record<string, unknown> = {"));
     const decl = payload.slice(0, payload.indexOf("};"));
     expect(decl).toContain("transactionTrackingRef: trackingRef");
-    expect(decl).not.toMatch(/\bgender\b\s*:/);
+    // Conditional spread: present only when asked for, and passed through untouched.
+    expect(decl).toContain("...(genderSupplied ? { gender: rawGender } : {})");
+    expect(decl).not.toContain("toPsbGender");
+
+    // "Supplied" must exclude undefined, null AND empty string.
+    expect(body).toContain("rawGender !== undefined");
+    expect(body).toContain("rawGender !== null");
+    expect(body).toContain('rawGender !== ""');
+  });
+
+  it("reports the JSON type of the gender it sent", () => {
+    /*
+     * `{"gender":0}` and `{"gender":"0"}` are different claims, and the distinction is
+     * the entire point. A result that said only "we sent 0" would leave 9PSB unable to
+     * tell which of the two we mean — and it is the one question we are asking them.
+     */
+    expect(body).toContain("jsonType: typeof rawGender");
+    expect(body).toContain("onTheWire: JSON.stringify(rawGender)");
   });
 
   it("marks its tracking reference as a probe so a created wallet is identifiable", () => {
@@ -100,7 +126,7 @@ describe("open_wallet gender probe", () => {
      */
     expect(body).toContain('status === "SUCCESS"');
     expect(body).toContain('responseCode === "00"');
-    expect(body).toContain("providerAcceptedWithoutGender");
+    expect(body).toContain("providerAccepted");
   });
 });
 
