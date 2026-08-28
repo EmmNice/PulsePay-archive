@@ -60,11 +60,16 @@ const TAG = "[KycUpgradeReconcile]";
 /**
  * How long an upgrade must have been pending before it is polled.
  *
- * 9PSB's own webhook is the fast path and normally wins. Polling an upgrade that
- * was submitted ninety seconds ago mostly buys a provider call whose answer is
- * "Pending", so the poll waits for the webhook to have had a fair chance first.
+ * 9PSB's own webhook is the fast path and normally wins, so the poll waits for it to
+ * have had a fair chance first — including its retries. 9PSB have confirmed in writing
+ * that they retry a webhook **5 times**, so "a fair chance" is not one delivery
+ * attempt; 30 minutes covers the sequence rather than racing it.
+ *
+ * This was 10 minutes, chosen before their retry count was known. Polling an upgrade
+ * while the provider is still trying to tell us about it spends a billable call to
+ * learn something already in flight.
  */
-const MIN_PENDING_AGE_MS = 10 * 60_000;
+const MIN_PENDING_AGE_MS = 30 * 60_000;
 
 /**
  * Most upgrades reconciled per pass.
@@ -80,11 +85,19 @@ const MAX_PER_PASS = 25;
  * How long a pending upgrade may sit before it is treated as a stuck case worth
  * alerting on rather than a slow review.
  *
- * 9PSB's manual reviews are not instant, so a few days is normal. Two weeks is
- * not: at that point either the provider has lost the submission or nobody is
- * looking at it, and the customer has been unable to act the whole time.
+ * 72 hours, and that number now comes from 9PSB rather than from a guess.
+ *
+ * They have stated their production approval window is **24 to 48 hours**. This was
+ * originally 14 days, written when the turnaround was unknown and picked as "surely
+ * something is wrong by now" — which made the alert almost useless: a customer whose
+ * webhook was lost would have waited SEVEN TIMES the provider's own SLA, unable to
+ * retry and invisible to staff, before anyone was told.
+ *
+ * 48h SLA + 24h of slack. The slack matters: it absorbs a weekend or a public holiday
+ * without crying wolf, and an alert that fires on normal latency is an alert people
+ * learn to close without reading.
  */
-const STALE_PENDING_MS = 14 * 24 * 60 * 60_000;
+const STALE_PENDING_MS = 72 * 60 * 60_000;
 
 export interface ReconcileResult {
   /** Candidates examined this pass. */

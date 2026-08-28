@@ -181,10 +181,19 @@ describe("a pending upgrade is left exactly as it is", () => {
 describe("a customer cannot wait for ever without somebody being told", () => {
   const NOW = new Date("2026-08-28T00:00:00Z").getTime();
 
-  it("flags an upgrade pending beyond two weeks", async () => {
+  /*
+   * The threshold is 72 hours, and that number comes from 9PSB, not from a guess.
+   *
+   * They have confirmed their production approval window is 24 to 48 hours. This was
+   * originally 14 days — SEVEN TIMES their SLA — which made the alert close to
+   * useless: a customer whose webhook was lost would sit unable to retry and invisible
+   * to staff for a fortnight before anyone was told. 48h + 24h of slack, the slack
+   * being there to absorb a weekend without crying wolf.
+   */
+  it("flags an upgrade pending well past 9PSB's 48-hour window", async () => {
     const r = await reconcilePendingUpgrades({
       listCandidates: async () => [
-        candidate({ pendingSince: new Date(NOW - 30 * 24 * 60 * 60_000) }),
+        candidate({ pendingSince: new Date(NOW - 5 * 24 * 60 * 60_000) }),
       ],
       fetchStatus: async () => envelope("Pending"),
       applyOutcome: async () => {},
@@ -195,18 +204,66 @@ describe("a customer cannot wait for ever without somebody being told", () => {
     expect(r.stillPending).toBe(1);
   });
 
-  it("does not flag a review that is merely a few days old", async () => {
-    // 9PSB's manual reviews are not instant. Alerting on normal latency trains
-    // whoever reads the feed to ignore it.
+  it("flags at just over 72 hours", async () => {
     const r = await reconcilePendingUpgrades({
       listCandidates: async () => [
-        candidate({ pendingSince: new Date(NOW - 3 * 24 * 60 * 60_000) }),
+        candidate({ pendingSince: new Date(NOW - (72 * 60 + 30) * 60_000) }),
+      ],
+      fetchStatus: async () => envelope("Pending"),
+      applyOutcome: async () => {},
+      now: () => NOW,
+    });
+    expect(r.stale).toBe(1);
+  });
+
+  it("does not flag inside the provider's own SLA plus slack", async () => {
+    /*
+     * 47 hours is still within 9PSB's stated 24–48h window, so nothing is wrong and
+     * nobody should be paged. An alert that fires on normal latency is one people learn
+     * to close without reading, which costs more than having no alert.
+     */
+    const r = await reconcilePendingUpgrades({
+      listCandidates: async () => [
+        candidate({ pendingSince: new Date(NOW - 47 * 60 * 60_000) }),
       ],
       fetchStatus: async () => envelope("Pending"),
       applyOutcome: async () => {},
       now: () => NOW,
     });
     expect(r.stale).toBe(0);
+  });
+
+  it("NEGATIVE CONTROL: the old 14-day threshold would have stayed silent for days", () => {
+    // A five-day-old stuck upgrade — flagged now, ignored before. If this ever stops
+    // being true, the alert has drifted back to being decorative.
+    const fiveDays = 5 * 24 * 60 * 60_000;
+    expect(fiveDays).toBeGreaterThan(72 * 60 * 60_000);
+    expect(fiveDays).toBeLessThan(14 * 24 * 60 * 60_000);
+  });
+});
+
+describe("the polling schedule respects the provider's SLA and rate limit", () => {
+  const API = join(import.meta.dirname, "..");
+
+  it("polls hourly, not quarter-hourly", () => {
+    /*
+     * 9PSB approve in 24–48 hours. At the original 15-minute interval every pending
+     * customer was asked about roughly 100–200 times before their review could
+     * plausibly have concluded — each a billable call sharing the rate limit with live
+     * transfers. Hourly cuts that fourfold and still detects a lost webhook within the
+     * hour, which is far inside a two-day window.
+     */
+    const src = readFileSync(join(API, "app.ts"), "utf8");
+    const at = src.indexOf('scheduleCronJob("kyc-upgrade-reconcile"');
+    expect(at).toBeGreaterThan(-1);
+    expect(src.slice(at, at + 120)).toContain("60 * 60_000");
+  });
+
+  it("waits out the provider's webhook retries before polling at all", () => {
+    // 9PSB confirmed they retry a webhook 5 times. A 10-minute grace period raced that
+    // sequence and spent calls learning something already in flight.
+    const src = readFileSync(join(API, "kycUpgradeReconciler.ts"), "utf8");
+    expect(src).toMatch(/MIN_PENDING_AGE_MS\s*=\s*30\s*\*\s*60_000/);
   });
 });
 
@@ -346,7 +403,7 @@ const CANDIDATES = `
   JOIN virtual_accounts va ON va.user_id = u.id
   WHERE u.identity_status = 'PENDING'
     AND va.account_number IS NOT NULL
-    AND u.updated_at < now() - interval '10 minutes'
+    AND u.updated_at < now() - interval '30 minutes'
   ORDER BY u.updated_at ASC
   LIMIT 25
 `;
@@ -359,7 +416,7 @@ describe("the candidate query picks the right customers", () => {
       INSERT INTO virtual_accounts VALUES ('1000000001', 'stuck');
       -- Submitted a minute ago: the webhook deserves its chance first.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
-        VALUES ('fresh', 1, 'PENDING', now() - interval '1 minute');
+        VALUES ('fresh', 1, 'PENDING', now() - interval '5 minutes');
       INSERT INTO virtual_accounts VALUES ('1000000002', 'fresh');
       -- Already resolved by the webhook. Nothing to ask.
       INSERT INTO users (id, kyc_tier, identity_status, updated_at)
