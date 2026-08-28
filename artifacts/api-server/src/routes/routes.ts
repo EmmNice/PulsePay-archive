@@ -163,6 +163,7 @@ import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TT
 import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
 import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
+import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
@@ -12269,6 +12270,86 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       upgradeApprovalStatusActive: upgradeApprovalStatusConfigured(),
     });
   });
+
+  /*
+   * POST /api/admin/diag/psb/simulate-upgrade-webhook
+   *
+   * Replay one of 9PSB's documented upgrade webhooks against our own endpoint.
+   * Non-production only. See ../psbWebhookSimulator.ts for the reasoning.
+   *
+   * 9PSB's instruction was literal — "Please simulate this on your end" — because their
+   * sandbox never approves an upgrade. Without this, the Completed and Declined branches
+   * of the Tier 2 flow have never run against a real delivery, and those branches grant
+   * a tier, raise a balance cap, unlock a virtual card and re-rate compliance risk.
+   * Their first execution should not be against a live customer at go-live.
+   *
+   * Body: { event: "upgrade_completed" | "upgrade_declined", accountNumber, tier?, reason? }
+   *
+   * No money events. A tool that fabricates an inbound credit creates naira from
+   * nothing, and the only thing between a non-production build of that and a production
+   * one is an environment variable.
+   */
+  app.post(
+    "/api/admin/diag/psb/simulate-upgrade-webhook",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const event = String(req.body?.event ?? "");
+        if (event !== "upgrade_completed" && event !== "upgrade_declined") {
+          res.status(400).json({
+            code: "UNSUPPORTED_EVENT",
+            message:
+              'event must be "upgrade_completed" or "upgrade_declined". Credit and reversal ' +
+              "events are deliberately not simulatable — fabricating an inbound credit " +
+              "would create money from nothing.",
+          });
+          return;
+        }
+
+        const tier = req.body?.tier === 3 ? 3 : 2;
+
+        /*
+         * Audited BEFORE the delivery, not after.
+         *
+         * This writes a row into the webhook receipt log that looks like a genuine 9PSB
+         * delivery. The audit entry is the only thing that distinguishes "we replayed
+         * this" from "the provider sent this", so it must exist even if the simulated
+         * delivery then fails or times out.
+         */
+        await auditLog(req, "ADMIN_PSB_WEBHOOK_SIMULATED", "user", req.body?.accountNumber ?? null, {
+          event,
+          tier: event === "upgrade_completed" ? tier : undefined,
+          accountNumber: req.body?.accountNumber,
+        });
+
+        const result = await simulatePsbUpgradeWebhook({
+          event,
+          accountNumber: String(req.body?.accountNumber ?? ""),
+          tier,
+          reason: req.body?.reason,
+        });
+
+        res.json({
+          ...result,
+          note:
+            "Delivered to this server's own /api/webhooks/psb over the loopback with real " +
+            "Basic Auth, so authentication, the receipt log, the idempotency mutex and the " +
+            "confirm() step all ran. Only the caller differs from a genuine 9PSB delivery. " +
+            "Check the customer's tier, and GET /api/admin/diag/psb/upgrade-status/:userId " +
+            "to see what 9PSB themselves now report.",
+        });
+      } catch (e: any) {
+        if (e instanceof SimulationRefused) {
+          // A refusal is not a failure of the simulation — it is the guard working, and
+          // it must not be reported as a 500 that invites a retry.
+          res.status(403).json({ code: "SIMULATION_REFUSED", message: e.message });
+          return;
+        }
+        internalError(res, e, "Failed to simulate the upgrade webhook");
+      }
+    },
+  );
 
   /*
    * GET /api/admin/diag/psb/upgrade-status/:userId
