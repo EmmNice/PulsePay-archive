@@ -214,6 +214,21 @@ export default function BvnScreen() {
       setFormError('Enter the phone number registered to your BVN.');
       return;
     }
+    /*
+      Blocking, in the same style as the three checks above, rather than only
+      disabling the button — the button is reachable by keyboard submit and this
+      screen has a separate selfie path into the same mutation.
+
+      Without a gender 9PSB refuse the wallet outright ("Gender can not be null"),
+      and our own provisioning correctly declines to guess one. Catching it here
+      means the customer fixes it in a form they are already looking at, instead of
+      completing verification and discovering days later that they have no account
+      number.
+    */
+    if (!gender) {
+      setFormError('Select your gender — our banking partner needs it to open your account.');
+      return;
+    }
     tier1.mutate({
       bvn: cleanBvn,
       dateOfBirth: dob,
@@ -285,9 +300,22 @@ export default function BvnScreen() {
               keyboardType="phone-pad"
             />
 
+            {/*
+              REQUIRED, and it used to be optional with a "Prefer not to say"
+              placeholder. That is what stranded customers.
+
+              9PSB refuse to open a wallet without a gender — verbatim from their
+              sandbox: `"message": "Gender can not be null"`. It was optional on the
+              reasoning that the value is normally present on the verified BVN
+              record, but when it was not, our code correctly refused to guess and
+              the customer ended up verified with no account number.
+
+              The BVN record still wins where it carries a gender. This guarantees
+              there is always something to fall back to.
+            */}
             <SelectField
-              label="Gender (optional)"
-              placeholder="Prefer not to say"
+              label="Gender"
+              placeholder="Select your gender"
               value={gender}
               onChange={setGender}
               options={[

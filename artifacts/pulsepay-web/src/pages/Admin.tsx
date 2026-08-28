@@ -1575,7 +1575,20 @@ function PsbIntegrationPanel() {
           disabled={probeBusy}
           className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
         >
-          {probeBusy ? "Sending to 9PSB…" : "Send gender-less open_wallet"}
+          {/*
+            * The label names what will actually be sent. It read "Send gender-less
+            * open_wallet" after the value selector was added, which was left over from
+            * when the probe could only omit the field — so the button contradicted the
+            * selector directly above it and an operator could not tell what they were
+            * about to do.
+            */}
+          {probeBusy
+            ? "Sending to 9PSB…"
+            : probeInput.gender === ""
+              ? "Send open_wallet with NO gender"
+              : `Send open_wallet with gender=${
+                  probeInput.genderAsNumber ? probeInput.gender : `"${probeInput.gender}"`
+                }`}
         </button>
 
         {probeError && <p className="text-sm text-destructive">{probeError}</p>}
