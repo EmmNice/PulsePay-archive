@@ -35,6 +35,11 @@ import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
+import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress } from "../fin/budgets";
+import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
+import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
+import { categorise, spendByCategory, BUDGETABLE_CATEGORIES } from "../fin/categorise";
+import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import {
@@ -12607,6 +12612,277 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
+  /* ────────────────────────────────────────────────────────────────────────────
+   * Fin planning: budgets, goals and remembered details.
+   *
+   * Separate from /api/ai/* because none of these routes touch a model. They are plain
+   * CRUD over the customer's own records, and Fin reads them on every turn; putting them
+   * under the AI namespace would imply the data is something the assistant produced.
+   *
+   * Every handler scopes by the session's user id. The id in a path is never trusted on its
+   * own — see the WHERE clauses in fin/goals.ts — and a row belonging to somebody else
+   * answers 404 rather than 403, matching the Fin conversation routes: 403 confirms the row
+   * exists, which is itself a disclosure.
+   * ──────────────────────────────────────────────────────────────────────────── */
+
+  /**
+   * The transactions needed to measure budgets and surpluses.
+   *
+   * A narrower select than the one money-chat uses: budget progress needs only the type, the
+   * amount and the date, and neither the note nor a resolved counterparty. Reading fewer
+   * columns for a screen that renders a progress bar is the difference between a cheap
+   * request and the full Fin context assembly.
+   */
+  async function loadBudgetingTransactions(walletId: number, since: Date) {
+    return db
+      .select({
+        type: transactions.type,
+        direction: transactions.direction,
+        amount: transactions.amount,
+        createdAt: transactions.createdAt,
+        note: transactions.note,
+      })
+      .from(transactions)
+      .where(and(storage.walletStatementScope(walletId), gte(transactions.createdAt, since)))
+      .orderBy(desc(transactions.createdAt))
+      .limit(600);
+  }
+
+  /** Input errors from the fin modules are the customer's to fix; everything else is ours. */
+  function finInputError(res: any, e: any): boolean {
+    if (
+      e instanceof BudgetInputError ||
+      e instanceof GoalInputError ||
+      e instanceof MemoryInputError
+    ) {
+      res.status(400).json({ message: e.message });
+      return true;
+    }
+    return false;
+  }
+
+  app.get("/api/fin/budgets", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const now = new Date();
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) { res.status(404).json({ message: "No wallet found" }); return; }
+
+      const budgets = await listBudgets(userId);
+      /*
+       * Two completed months back, so suggestions have an average rather than one month. The
+       * window starts at the beginning of the month before last for the same reason the Fin
+       * context window does: a rolling 60 days cuts across month boundaries and makes
+       * "what I spent last month" unanswerable.
+       */
+      const twoMonthsBack = startOfPreviousLagosMonth(startOfPreviousLagosMonth(now));
+      const txs = await loadBudgetingTransactions(wallet.id, twoMonthsBack);
+
+      const periods = namedPeriods(now);
+      const monthly = [periods.lastMonth, periods.thisMonth].map((w) => {
+        const inWindow = txs.filter((t) => {
+          const at = t.createdAt instanceof Date ? t.createdAt : new Date(String(t.createdAt));
+          return !Number.isNaN(at.getTime()) && at >= w.from && at < w.to;
+        });
+        return new Map(spendByCategory(inWindow).map((r) => [r.key, r.total]));
+      });
+
+      res.json({
+        budgets: budgetProgress(budgets, txs, now),
+        /** The categories a budget may be set on, so the client never invents one. */
+        categories: BUDGETABLE_CATEGORIES,
+        /*
+         * Suggestions are labelled as such and are NOT budgets. Nothing here writes one; the
+         * customer confirms a suggestion and that confirmation is the PUT below.
+         */
+        suggestions: suggestBudgets({ monthlyByCategory: monthly }).filter(
+          (s) => !budgets.some((b) => b.category === s.category),
+        ),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load your budgets");
+    }
+  });
+
+  app.put("/api/fin/budgets/:category", isAuthenticated, async (req: any, res) => {
+    try {
+      const limit = Number(req.body?.limit);
+      const budget = await setBudget(getUserId(req), String(req.params.category), limit);
+      res.json({ budget });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      internalError(res, e, "Could not save that budget");
+    }
+  });
+
+  app.delete("/api/fin/budgets/:category", isAuthenticated, async (req: any, res) => {
+    try {
+      const removed = await deleteBudget(getUserId(req), String(req.params.category));
+      if (!removed) { res.status(404).json({ message: "No budget set for that category" }); return; }
+      res.json({ success: true });
+    } catch (e: any) {
+      internalError(res, e, "Could not remove that budget");
+    }
+  });
+
+  app.get("/api/fin/goals", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const now = new Date();
+      const goals = await listGoals(userId);
+
+      /*
+       * The surplus is measured over LAST month, a completed one. Measuring it over the month
+       * in progress would make every goal look more achievable on the 2nd than on the 28th.
+       */
+      let monthlySurplus: number | null = null;
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      if (wallet) {
+        const lastMonth = namedPeriods(now).lastMonth;
+        const txs = await loadBudgetingTransactions(wallet.id, lastMonth.from);
+        let income = 0;
+        let spend = 0;
+        for (const t of txs) {
+          const at = t.createdAt instanceof Date ? t.createdAt : new Date(String(t.createdAt));
+          if (Number.isNaN(at.getTime()) || at < lastMonth.from || at >= lastMonth.to) continue;
+          const cat = categorise(t);
+          const amount = Math.abs(Number(t.amount) || 0);
+          if (cat.flow === "in") income += amount;
+          else if (cat.flow === "out") spend += amount;
+        }
+        const stated = statedMonthlyIncome(await getMemory(userId));
+        // No income recorded and none stated means no surplus can be measured. Reporting 0
+        // would read as "you have no spare money", which is a claim, not an absence of data.
+        if (stated !== null || income > 0) monthlySurplus = (stated ?? income) - spend;
+      }
+
+      res.json({
+        goals: goalProgress({
+          goals,
+          vaultBalances: await vaultBalancesFor(userId),
+          monthlySurplus,
+          now,
+        }),
+        /** Open vaults a goal can be linked to, so progress comes from real money. */
+        vaults: await db
+          .select({ id: vaultSavings.id, name: vaultSavings.name, saved: vaultSavings.savedAmount })
+          .from(vaultSavings)
+          .where(and(eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false))),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load your goals");
+    }
+  });
+
+  app.post("/api/fin/goals", isAuthenticated, async (req: any, res) => {
+    try {
+      const goal = await createGoal(getUserId(req), {
+        name: String(req.body?.name ?? ""),
+        target: Number(req.body?.target),
+        targetDate: req.body?.targetDate ?? null,
+        vaultId: req.body?.vaultId === undefined || req.body?.vaultId === null
+          ? null
+          : Number(req.body.vaultId),
+      });
+      res.status(201).json({ goal });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      internalError(res, e, "Could not create that goal");
+    }
+  });
+
+  app.patch("/api/fin/goals/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid goal" }); return; }
+      const goal = await updateGoal(getUserId(req), id, {
+        name: req.body?.name,
+        target: req.body?.target === undefined ? undefined : Number(req.body.target),
+        targetDate: req.body?.targetDate,
+        vaultId: req.body?.vaultId === undefined
+          ? undefined
+          : req.body.vaultId === null ? null : Number(req.body.vaultId),
+      });
+      // 404 rather than 403 for somebody else's goal: 403 confirms it exists.
+      if (!goal) { res.status(404).json({ message: "Goal not found" }); return; }
+      res.json({ goal });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      internalError(res, e, "Could not update that goal");
+    }
+  });
+
+  app.delete("/api/fin/goals/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid goal" }); return; }
+      const removed = await deleteGoal(getUserId(req), id);
+      if (!removed) { res.status(404).json({ message: "Goal not found" }); return; }
+      res.json({ success: true });
+    } catch (e: any) {
+      internalError(res, e, "Could not remove that goal");
+    }
+  });
+
+  /**
+   * What Fin remembers.
+   *
+   * `kinds` is returned alongside the values because a customer is entitled to know the
+   * complete set of things that can be kept about them, not just what happens to be stored
+   * today. It is also what lets the client render the form without hard-coding the list.
+   */
+  app.get("/api/fin/memory", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json({
+        memory: await getMemory(getUserId(req)),
+        kinds: Object.entries(MEMORY_KINDS).map(([kind, spec]) => ({
+          kind,
+          label: spec.label,
+          type: spec.kind,
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load what Fin remembers");
+    }
+  });
+
+  app.put("/api/fin/memory/:kind", isAuthenticated, async (req: any, res) => {
+    try {
+      const entry = await setMemory(getUserId(req), String(req.params.kind), req.body?.value);
+      res.json({ entry });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      internalError(res, e, "Could not save that");
+    }
+  });
+
+  app.delete("/api/fin/memory/:kind", isAuthenticated, async (req: any, res) => {
+    try {
+      const removed = await forgetMemory(getUserId(req), String(req.params.kind));
+      if (!removed) { res.status(404).json({ message: "Fin was not keeping that" }); return; }
+      res.json({ success: true });
+    } catch (e: any) {
+      if (finInputError(res, e)) return;
+      internalError(res, e, "Could not remove that");
+    }
+  });
+
+  /**
+   * Forget everything.
+   *
+   * Answers success even when there was nothing stored. "Forget me" is a request about a
+   * desired end state, and a customer who asks twice should not be told the second attempt
+   * failed.
+   */
+  app.delete("/api/fin/memory", isAuthenticated, async (req: any, res) => {
+    try {
+      const removed = await forgetMemory(getUserId(req));
+      res.json({ success: true, removed });
+    } catch (e: any) {
+      internalError(res, e, "Could not clear what Fin remembers");
+    }
+  });
+
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     try {
       const { message, history } = req.body;
@@ -12753,6 +13029,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       let commitments: Commitment[] | undefined;
       let vaultBalance = 0;
+      let budgetsWithProgress: BudgetProgress[] | undefined;
+      let goalsWithProgress: GoalProgress[] | undefined;
+      let memory: MemoryEntry[] | undefined;
       try {
         const subs = await db
           .select({
@@ -12772,10 +13051,62 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           .from(vaultSavings)
           .where(and(eq(vaultSavings.userId, userId), eq(vaultSavings.isCompleted, false)));
         vaultBalance = vaults.reduce((sum, v) => sum + (Number(v.saved) || 0), 0);
+
+        /*
+         * Budgets, goals and what the customer has told Fin.
+         *
+         * Read together because they are read on every turn, and computed here rather than in
+         * `buildFinancialContext` so that function stays pure and testable without a database.
+         *
+         * The surplus handed to `goalProgress` prefers the income the customer STATED over
+         * what arrived in this wallet, for the reason set out in finContext.buildPlanning: we
+         * see one wallet, they see their whole income. It is unverified and the prompt says so.
+         */
+        memory = await getMemory(userId);
+        const budgets = await listBudgets(userId);
+        budgetsWithProgress = budgetProgress(budgets, txsWithCounterparty, now);
+
+        const goals = await listGoals(userId);
+        if (goals.length) {
+          const lastMonth = namedPeriods(now).lastMonth;
+          let monthIncome = 0;
+          let monthSpend = 0;
+          for (const t of txsWithCounterparty) {
+            const at = t.createdAt instanceof Date ? t.createdAt : new Date(String(t.createdAt));
+            if (Number.isNaN(at.getTime()) || at < lastMonth.from || at >= lastMonth.to) continue;
+            const cat = categorise(t);
+            const amount = Math.abs(Number(t.amount) || 0);
+            if (cat.flow === "in") monthIncome += amount;
+            else if (cat.flow === "out") monthSpend += amount;
+          }
+          const statedIncome = statedMonthlyIncome(memory);
+          const surplus = (statedIncome ?? monthIncome) - monthSpend;
+
+          goalsWithProgress = goalProgress({
+            goals,
+            vaultBalances: await vaultBalancesFor(userId),
+            // Only offered as a surplus when there actually is one. A negative surplus is not
+            // "you can save minus ₦4,000 a month"; it is an absence of headroom, and
+            // planSavings reports achievability as false rather than inventing a figure.
+            monthlySurplus: Number.isFinite(surplus) ? surplus : null,
+            now,
+          });
+        } else {
+          goalsWithProgress = [];
+        }
       } catch (e: any) {
-        // Fin still answers everything it answered before this existed.
+        /*
+         * Fin still answers everything it answered before any of this existed.
+         *
+         * All four are cleared together, not just the one that threw. A context carrying
+         * budgets but no goals would be indistinguishable, to the prompt, from a customer who
+         * has budgets and no goals — and it would then tell them so.
+         */
         console.error(`[Fin] planning data unavailable (${e?.message}) — answering without it.`);
         commitments = undefined;
+        budgetsWithProgress = undefined;
+        goalsWithProgress = undefined;
+        memory = undefined;
       }
 
       const context = buildFinancialContext({
@@ -12789,6 +13120,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         now,
         commitments,
         vaultBalance,
+        budgets: budgetsWithProgress,
+        goals: goalsWithProgress,
+        memory,
       });
 
       /*

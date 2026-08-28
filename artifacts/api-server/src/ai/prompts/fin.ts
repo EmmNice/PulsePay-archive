@@ -180,6 +180,53 @@ export interface FinancialContext {
     notMeasured: Array<{ label: string; reason: string }>;
     disclosure: string;
   };
+
+  /**
+   * Budgets the customer set, with this month's spending against them.
+   *
+   * Facts in both directions: the limit is one the customer chose, and the spend is measured
+   * by the same categoriser as every other figure here, so Fin may state plainly that a
+   * budget has been exceeded.
+   */
+  budgets?: Array<{
+    label: string;
+    limit: number;
+    spent: number;
+    remaining: number;
+    share: number;
+    state: string;
+    daysLeftInMonth: number;
+  }>;
+
+  /**
+   * Savings goals.
+   *
+   * `saved` is `null` when nothing is tracking the goal — which is NOT the same as having
+   * saved nothing, and the prompt is required to say so. See the docblock in fin/goals.ts.
+   */
+  goals?: Array<{
+    name: string;
+    target: number;
+    targetDate: string | null;
+    saved: number | null;
+    monthsRemaining: number | null;
+    perMonth: number | null;
+    /** Whether the measured surplus covers the monthly amount. `null` when unmeasured. */
+    achievable: boolean | null;
+    shortfallPerMonth: number | null;
+    linkBroken: boolean;
+    achieved: boolean;
+  }>;
+
+  /**
+   * Things the customer told Fin, as opposed to things the records show.
+   *
+   * Held apart from every other block in this object because it has a different epistemic
+   * status: nothing here is verified. The prompt says so at the point of use, because a model
+   * handed "monthly income ₦800,000" alongside a wallet that received ₦200,000 will otherwise
+   * present the first as fact.
+   */
+  memory?: Array<{ label: string; value: string }>;
 }
 
 function formatMoney(amount: number, currency: string): string {
@@ -404,6 +451,94 @@ function formatPlanning(ctx: FinancialContext): string {
       `## CASH FLOW\n${rate}\n` +
         `Days left in this month: ${cf.daysLeftInMonth}.\n` +
         `Total scheduled payments ahead: ${formatMoney(cf.committed, ctx.currency)}.${projection}`,
+    );
+  }
+
+  if (ctx.budgets) {
+    blocks.push(
+      ctx.budgets.length
+        ? `## BUDGETS — limits the customer set, measured against this month's spending\n` +
+          ctx.budgets
+            .map((b) => {
+              const pct = Math.round(b.share * 100);
+              const status =
+                b.state === "over"
+                  ? `OVER by ${formatMoney(-b.remaining, ctx.currency)}`
+                  : b.state === "approaching"
+                    ? `${formatMoney(b.remaining, ctx.currency)} left, and ${pct}% is already spent`
+                    : `${formatMoney(b.remaining, ctx.currency)} left`;
+              return (
+                `- ${b.label}: ${formatMoney(b.spent, ctx.currency)} spent of ` +
+                `${formatMoney(b.limit, ctx.currency)} (${pct}%). ${status}.`
+              );
+            })
+            .join("\n") +
+          `\nThere are ${ctx.budgets[0]!.daysLeftInMonth} days left in the month. These limits are` +
+          ` the customer's own and the spending is measured, so you may state plainly that a` +
+          ` budget has been exceeded. Do not soften it and do not scold. If one is over, say by` +
+          ` how much and name the largest thing in that category.`
+        : `## BUDGETS\nThe customer has not set any budgets. If they ask about budgeting, you can` +
+          ` offer to suggest limits from what they already spend, but do not claim a budget exists.`,
+    );
+  }
+
+  if (ctx.goals) {
+    blocks.push(
+      ctx.goals.length
+        ? `## SAVINGS GOALS\n` +
+          ctx.goals
+            .map((g) => {
+              const when = g.targetDate ? ` by ${g.targetDate}` : " with no date set";
+              if (g.achieved) {
+                return `- ${g.name}: ${formatMoney(g.target, ctx.currency)}${when}. REACHED.`;
+              }
+              const progress =
+                g.saved === null
+                  ? g.linkBroken
+                    ? ` The savings pot that was tracking this no longer exists, so there is no` +
+                      ` progress figure. Say that, and suggest linking it to a Vault.`
+                    : ` NOTHING IS TRACKING THIS GOAL, so there is no progress figure. This means` +
+                      ` no Vault is linked to it. It does NOT mean the customer has saved nothing —` +
+                      ` never say they have saved nothing or have made no progress.`
+                  : ` ${formatMoney(g.saved, ctx.currency)} set aside so far.`;
+              const cost =
+                g.perMonth === null
+                  ? ""
+                  : ` Reaching it needs ${formatMoney(g.perMonth, ctx.currency)} a month for` +
+                    ` ${g.monthsRemaining} months.` +
+                    /*
+                     * The gap sentence is driven by the SHORTFALL, not by the boolean.
+                     *
+                     * Keying it off `achievable === false` produced "That is ₦0.00 a month more
+                     * than their recent surplus" whenever the two disagreed, which is a sentence
+                     * that means nothing. A shortfall of zero is not a shortfall, however the
+                     * flag was set.
+                     */
+                    (g.achievable === null
+                      ? ` Whether that is affordable has not been measured.`
+                      : (g.shortfallPerMonth ?? 0) > 0
+                        ? ` That is ${formatMoney(g.shortfallPerMonth!, ctx.currency)} a month` +
+                          ` more than their recent surplus.`
+                        : ` Their recent surplus covers that.`);
+              return `- ${g.name}: ${formatMoney(g.target, ctx.currency)}${when}.${progress}${cost}`;
+            })
+            .join("\n") +
+          `\nThe target and the date are the customer's own. The monthly amount is arithmetic. Whether` +
+          ` it is achievable is an ESTIMATE from recent activity — say so when you use it, and never` +
+          ` promise a goal will be met.`
+        : `## SAVINGS GOALS\nThe customer has no goals set. If they describe one, you can cost it out` +
+          ` and offer to set it up, but do not claim a goal exists.`,
+    );
+  }
+
+  if (ctx.memory && ctx.memory.length) {
+    blocks.push(
+      `## WHAT THE CUSTOMER HAS TOLD YOU — their words, not our records\n` +
+        ctx.memory.map((m) => `- ${m.label}: ${m.value}`).join("\n") +
+        `\nThese are UNVERIFIED. The customer stated them; nothing in PulsePay's records confirms` +
+        ` them. Use them for planning, because they are usually the only source for this, and say` +
+        ` where the figure came from when it matters: "based on the ₦X income you told me". If one` +
+        ` contradicts what the records show, say both figures rather than choosing one.`,
     );
   }
 
