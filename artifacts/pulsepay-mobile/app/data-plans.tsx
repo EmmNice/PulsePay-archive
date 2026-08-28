@@ -16,8 +16,10 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { PinStepUp } from '@/components/PinStepUp';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 
 /*
@@ -105,6 +107,15 @@ export default function DataPlansScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  /*
+   * The PIN step. This screen had none, so every purchase was refused: the route
+   * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
+   * required." was rendered as if it were a form validation error. See
+   * lib/pinOutcome.ts for the full account.
+   */
+  const [step, setStep] = useState<'form' | 'pin'>('form');
+  const [pinError, setPinError] = useState('');
+  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
   // Only ask once the number is plausibly complete — see web's identical
   // `phoneReady` gate. Querying on every keystroke would hammer the provider
@@ -164,11 +175,23 @@ export default function DataPlansScreen() {
     if (detected) setNetwork(detected);
   };
 
-  const handleBuy = async () => {
+  /** Validate, then hand over to the PIN step. Nothing is sent from here. */
+  const handleBuy = () => {
     if (!phoneNumber || digits.length < 11) { setError('Enter a valid phone number'); return; }
     if (!network) { setError('Choose the network for this number'); return; }
     if (!planId) { setError('Select a data plan'); return; }
     setError('');
+    setPinError('');
+    setAttemptsLeft(null);
+    setStep('pin');
+  };
+
+  /**
+   * Authorise and buy in one request — `/api/data/topup` is behind
+   * `requirePinForDebit`, so without a PIN it always refused. See lib/pinOutcome.ts.
+   */
+  const submitPurchase = async (pin?: string, biometricAuthorization?: string) => {
+    setPinError('');
     setLoading(true);
     try {
       // No `amount`: the server prices this from the provider's own catalogue
@@ -178,11 +201,24 @@ export default function DataPlansScreen() {
         network,
         phoneNumber: phoneNumber.trim(),
         planId,
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
-    } catch (err: any) {
-      setError(err?.message || 'Data purchase failed');
+    } catch (err: unknown) {
+      const outcome = describePinOutcome(err);
+      if (outcome.keepPinOpen) {
+        setPinError(outcome.message);
+        setAttemptsLeft(outcome.attemptsLeft);
+        if (outcome.sendToPinSetup) {
+          setStep('form');
+          router.push('/(auth)/pin-setup');
+        }
+        return;
+      }
+      setStep('form');
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
@@ -199,6 +235,35 @@ export default function DataPlansScreen() {
           {chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data'} sent to {phoneNumber}
         </Text>
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
+      </View>
+    );
+  }
+
+  if (step === 'pin') {
+    return (
+      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
+        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
+          {/*
+            Back returns to the form with everything still filled in. Nothing has
+            been sent at this point, so abandoning the PIN step cannot leave a
+            half-finished payment behind.
+          */}
+          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
+            <Feather name="arrow-left" size={22} color={colors.foreground} />
+          </TouchableOpacity>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
+          <View style={{ width: 32 }} />
+        </View>
+        <PinStepUp
+          summary={`Buy ${chosenPlan ? `${chosenPlan.size} (${chosenPlan.validity})` : 'a data plan'} for ${phoneNumber}.`}
+          note="The money leaves your PulsePay wallet as soon as this is authorised."
+          onComplete={(pin) => void submitPurchase(pin)}
+          biometricScope="transfer"
+          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
+          error={pinError}
+          loading={loading}
+          attemptsLeft={attemptsLeft}
+        />
       </View>
     );
   }

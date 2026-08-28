@@ -18,9 +18,50 @@ import type { Config } from "tailwindcss";
  *  COLOUR — every colour resolves to a CSS variable declared in index.css,
  *    so light/dark and any future theme are handled in one place.
  */
+/**
+ * The admin console's source, which the CUSTOMER build has no use for.
+ *
+ * `Admin.tsx` alone is 328 KB of source and `components/admin/` another 60 KB. Tailwind
+ * scanned all of it for every build, so every utility class that exists only in the
+ * back-office — its tables, its dense forms, its `admin-*` colour tokens — was emitted
+ * into the stylesheet a customer downloads. That stylesheet is render-blocking and was
+ * 168 KB.
+ *
+ * Verified admin-only before excluding: `CustomerApp.tsx` references none of these (its
+ * single "Admin" match is a comment explaining that the console is a separate entry
+ * point), and `components/admin/` is imported by `Admin.tsx` and nothing else.
+ *
+ * Tailwind's scan is purely static, so a class cannot be "used at runtime" from a file
+ * that was not scanned — if a shared component needs a class, that class appears in the
+ * shared component's own source and is still found.
+ */
+const ADMIN_ONLY_SOURCES = [
+  "./src/pages/Admin.tsx",
+  "./src/pages/AdminLogin.tsx",
+  "./src/pages/AcceptAdminInvite.tsx",
+  "./src/components/admin/**/*.{js,jsx,ts,tsx}",
+];
+
+/**
+ * Which sources this build scans.
+ *
+ * Read from `APP_TARGET`, the same variable `vite.config.ts` requires for a production
+ * build, so the stylesheet is scoped by the same switch that scopes the JavaScript. When
+ * it is unset — `tailwind` invoked directly, an editor's language server, a test — the
+ * default is to scan EVERYTHING. Fewer classes is the risk-bearing direction, so the
+ * fallback is the conservative one: a missing variable produces a larger stylesheet, never
+ * a broken one.
+ */
+function contentForTarget(): string[] {
+  const all = ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"];
+  return process.env.APP_TARGET === "customer"
+    ? [...all, ...ADMIN_ONLY_SOURCES.map((p) => `!${p}`)]
+    : all;
+}
+
 export default {
   darkMode: ["class"],
-  content: ["./index.html", "./src/**/*.{js,jsx,ts,tsx}"],
+  content: contentForTarget(),
   theme: {
     extend: {
       borderRadius: {

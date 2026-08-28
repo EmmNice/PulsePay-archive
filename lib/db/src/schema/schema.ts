@@ -2,7 +2,7 @@ import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varc
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 export * from "./models/auth";
 export * from "./models/chat";
@@ -16,6 +16,17 @@ export const wallets = pgTable("wallets", {
 });
 
 // ── Transactions ─────────────────────────────────────────────────────────────
+// ── PERFORMANCE NOTE for the indexes at the bottom of this table ──────────────
+//
+// `transactions` is the largest table in the system and sits on the two hottest
+// customer read paths (history, and the money summary). It declared NO index of any
+// kind beyond the primary key and a unique on `wallet_transaction_reference`.
+//
+// Every read of a customer's ledger is `WHERE from_wallet_id = $1 OR to_wallet_id = $1`
+// followed by `ORDER BY created_at DESC` (see `walletStatementScope` in storage.ts), so
+// without an index that is a sequential scan of the whole table plus an in-memory sort —
+// on every request, for every customer, and the web client was polling it every 8
+// seconds.
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   // Immutable public reference for every ledger row (audit + reconciliation).
@@ -40,7 +51,32 @@ export const transactions = pgTable("transactions", {
   createdAt: timestamp("created_at").defaultNow(),
   assignedAdminId: text("assigned_admin_id"),
   transferNote: text("transfer_note"),
-});
+}, (t) => ({
+  /**
+   * The customer's ledger, in the order it is always read.
+   *
+   * TWO indexes rather than one composite, because the predicate is an OR over two
+   * different columns (`from_wallet_id = $1 OR to_wallet_id = $1`). No single index can
+   * serve both sides of an OR; PostgreSQL combines two with a BitmapOr instead. One
+   * index on `(from, to, created_at)` would serve only the leading column.
+   *
+   * `created_at DESC` is part of each index so the sort is satisfied by the scan. Without
+   * it the planner still has to sort the matched rows, which for an account with a long
+   * history is most of the cost.
+   */
+  walletHistoryOutgoing: index("transactions_from_wallet_created_idx")
+    .on(t.fromWalletId, t.createdAt.desc()),
+  walletHistoryIncoming: index("transactions_to_wallet_created_idx")
+    .on(t.toWalletId, t.createdAt.desc()),
+  /**
+   * The reconciliation sweeps: "pending rows older than X".
+   *
+   * `psb-bills.ts` and the pending-transfer cron both scan for stale rows by status and
+   * age. They run on a timer over the whole table, so without this they were the most
+   * expensive queries in the system despite touching almost no rows.
+   */
+  statusAge: index("transactions_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
 /*
@@ -163,6 +199,21 @@ export const identityVerificationSessions = pgTable("identity_verification_sessi
 });
 
 // ── Virtual Accounts (dedicated NUBAN per user — provisioned via 9PSB) ──────
+//
+// WHICH PROVIDER OPENED THIS ACCOUNT IS AN EXPLICIT COLUMN. It used not to be, and
+// that omission was the root cause of a financial-data isolation defect: customers
+// who had migrated to 9PSB were still shown a Wema Bank NUBAN left behind by the
+// retired Monnify integration, and two different customers were shown the SAME
+// number. Monnify issued *collection* accounts — shared across customers by design,
+// with the payer identified by a transaction reference rather than by the account
+// number — so a leftover row is not merely stale, it is not addressable to one
+// person at all.
+//
+// With no provider column the only way to tell a 9PSB row from a Monnify row was to
+// regex the `bank_name` string. That is a display field: it is provider-supplied,
+// environment-decorated ("Wema Bank (Dev)"), and several code paths defaulted it to
+// `?? "9PSB"` when the provider omitted it — which would stamp the approved
+// provider's name onto a record the approved provider never opened.
 export const virtualAccounts = pgTable("virtual_accounts", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
@@ -172,13 +223,85 @@ export const virtualAccounts = pgTable("virtual_accounts", {
   accountNumber: text("account_number").notNull(),
   bankName: text("bank_name").notNull(),
   bankCode: text("bank_code"),
+  /**
+   * The integration that opened this account. Authoritative.
+   *
+   * Values: "psb" (the only provisioner today) or "legacy" (a retired integration —
+   * Monnify/Wema). Compare against `VIRTUAL_ACCOUNT_PROVIDER_PSB` below rather than
+   * writing the literal, and never infer the provider from `bank_name`.
+   *
+   * The default is deliberately `"legacy"`, not `"psb"`. An insert that forgets to
+   * state its provider produces a row that will NOT be served to a customer, which
+   * is the safe direction: a missing account is recoverable (they are offered one),
+   * a wrongly-attributed account number is money sent somewhere it cannot arrive.
+   * `migrate_virtual_account_provider.ts` backfills existing rows.
+   */
+  provider: text("provider").notNull().default("legacy"),
   // All accounts JSON (for showing all bank options)
+  //
+  // Monnify-era semantics: it held the several collection banks that one reference
+  // could be funded through. 9PSB returns exactly one wallet, so provisioning now
+  // writes a single-element array. Treat any multi-element value as legacy data.
   allAccounts: text("all_accounts"), // JSON string
+  // Monnify-only concept; 9PSB has no contract code and provisioning writes null.
+  // A non-null value is therefore evidence of a legacy row.
   contractCode: text("contract_code"),
   currencyCode: text("currency_code").default("NGN"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * No two ACTIVE accounts may share a NUBAN.
+   *
+   * `account_number` had no constraint of any kind — only `account_reference` was
+   * unique — so nothing at the database level objected to two live customers holding
+   * one number, which is exactly what the Monnify collection accounts produced.
+   *
+   * Partial (active rows only) on purpose: retired rows are kept as financial
+   * evidence and must be allowed to duplicate a number that has since been reissued.
+   */
+  uniqueActiveAccountNumber: uniqueIndex("virtual_accounts_active_account_number_idx")
+    .on(t.accountNumber)
+    .where(sql`${t.isActive}`),
+
+  /**
+   * One person, one active funding account.
+   *
+   * The sibling index above stops two customers sharing a NUBAN. This one stops the
+   * mirror-image defect: one customer accumulating several live account numbers.
+   *
+   * That is not hypothetical here. Provisioning retries, an adopted 9PSB wallet found
+   * by BVN after a duplicate error, and the admin repair tool all insert into this
+   * table, and none of them could be stopped by the account-number index because each
+   * attempt legitimately carries a DIFFERENT number. Without this index a customer can
+   * end up with two live rows, `getVirtualAccount` returns whichever the planner emits
+   * first, and the number on their screen can change between two page loads while money
+   * sent to yesterday's number lands against a row nothing reads.
+   *
+   * Partial on `is_active` for the same reason as above: a customer whose account is
+   * legitimately replaced keeps the old row as evidence.
+   */
+  uniqueActiveUser: uniqueIndex("virtual_accounts_active_user_idx")
+    .on(t.userId)
+    .where(sql`${t.isActive}`),
+}));
+
+/**
+ * The provider identifier for accounts opened by 9PSB — the only approved
+ * virtual-account provisioner.
+ *
+ * Exported so the schema is the single place this string is written. Every read path
+ * that decides "is this the customer's real funding account?" compares against this.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_PSB = "psb" as const;
+
+/**
+ * Marks an account opened by an integration that has been retired (Monnify/Wema).
+ *
+ * Rows carrying this are kept for reconciliation, audit and regulatory history, and
+ * must never be presented to a customer or used to attribute money.
+ */
+export const VIRTUAL_ACCOUNT_PROVIDER_LEGACY = "legacy" as const;
 
 // ── Bank Transfers (external disbursements via 9PSB) ───────────────────────
 export const bankTransfers = pgTable("bank_transfers", {
@@ -204,7 +327,12 @@ export const bankTransfers = pgTable("bank_transfers", {
   refundActionedBy: varchar("refund_actioned_by"),
   refundActionedAt: timestamp("refund_actioned_at"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** The customer's transfer history — unindexed and unbounded before this. */
+  byUser: index("bank_transfers_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /** The stale-pending reconciliation sweep, which runs on a timer over the whole table. */
+  statusAge: index("bank_transfers_status_created_idx").on(t.status, t.createdAt),
+}));
 
 // ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
 export const virtualCards = pgTable("virtual_cards", {
@@ -299,7 +427,10 @@ export const virtualCards = pgTable("virtual_cards", {
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (t) => ({
+  /** GET /api/cards — one query per card screen, previously a full scan. */
+  byUser: index("virtual_cards_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
@@ -335,7 +466,10 @@ export const platformRevenue = pgTable("platform_revenue", {
   referenceId: text("reference_id"),
   description: text("description"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** Revenue reporting, and the per-day loop in the admin analytics view. */
+  typeAge: index("platform_revenue_type_created_idx").on(t.type, t.createdAt),
+}));
 
 // ── Live Chat ────────────────────────────────────────────────────────────────
 export const chatRooms = pgTable("chat_rooms", {
@@ -595,6 +729,120 @@ export const webhookLogs = pgTable("webhook_logs", {
 }));
 export type WebhookLog = typeof webhookLogs.$inferSelect;
 
+// ── Inbound Credit Quarantine (suspense account) ───────────────────────────────
+//
+// Real money that arrived and CANNOT be attributed to exactly one customer.
+//
+// WHY THIS EXISTS
+// ─────────────────────────────────────────────────────────────────────────────
+// Attribution deliberately refuses to guess. `resolveAccountOwner` returns null when
+// a NUBAN maps to zero active current-provider accounts, or to more than one — the
+// latter being exactly what the retired provider's shared collection accounts
+// produced. Refusing is right: crediting an arbitrary customer with someone else's
+// deposit has to be clawed back from somebody who did nothing wrong.
+//
+// But refusing was where it stopped. The handler marked the webhook row `failed`
+// with the reason "unattributable", trimmed the queue payload, and returned. The
+// money was real, it had left the sender's account, and the only trace on our side
+// was a log line and a renamed `released:<ts>:<ref>` row. Nobody was told, and
+// nothing listed what was outstanding — so a customer's deposit could sit lost with
+// no one able to answer "where is my money?".
+//
+// This table is the suspense account: an explicit, queryable, alertable record of
+// every credit being held, with enough detail to reconcile it against the provider's
+// statement and hand it to the right person.
+//
+// WHAT IT IS NOT
+// ─────────────────────────────────────────────────────────────────────────────
+// It is not a ledger and it is NOT a balance. Nothing here has been credited to any
+// wallet. Resolving a row is a human decision recorded here; the money movement
+// still happens through the normal credit path so that it is a real transaction with
+// real idempotency.
+export const inboundCreditQuarantine = pgTable("inbound_credit_quarantine", {
+  id: serial("id").primaryKey(),
+  provider: text("provider").notNull(),
+  /** The provider's stable reference for the credit. The key to reconcile against. */
+  providerRef: text("provider_ref").notNull(),
+  eventKind: text("event_kind"),
+  /**
+   * The PROVIDER-CONFIRMED amount, never the webhook-stated one.
+   *
+   * The handler only reaches quarantine after a server-to-server confirmation, so
+   * this figure is the provider's. A webhook-stated amount is attacker-nameable and
+   * must not be recorded here as though it were fact.
+   */
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  /** The destination NUBAN the sender paid into — the thing that could not be resolved. */
+  accountNumber: text("account_number"),
+  /**
+   * Why it could not be attributed. Drives the operator's next step:
+   *   "no_active_account"  — the NUBAN matches no active current-provider row
+   *   "ambiguous_account"  — more than one active row holds it; a human must decide
+   *   "no_beneficiary"     — a card credit with no provider-verified beneficiary
+   */
+  reason: text("reason").notNull(),
+  /**
+   * Sender details, kept ONLY on this table and ONLY while a credit is outstanding.
+   *
+   * This is third-party PII, which is why the durable webhook queue stopped storing
+   * the raw body. It is retained here because it is the single most useful thing for
+   * identifying who a stranded payment belongs to, and because a sender who has lost
+   * money is entitled to have it traced.
+   */
+  senderName: text("sender_name"),
+  senderAccountNumber: text("sender_account_number"),
+  senderBank: text("sender_bank"),
+  /** open → resolved (credited to a customer) | returned (sent back) | rejected (not ours) */
+  status: text("status").notNull().default("open"),
+  /**
+   * How many times the provider has redelivered this credit while it stayed stuck.
+   *
+   * A failed event releases its mutex ref on purpose so provider retries remain a
+   * working recovery path — which means an unattributable credit arrives again and
+   * again. Counting the redeliveries on ONE row, rather than inserting a new row each
+   * time, is what keeps the queue readable.
+   */
+  attempts: integer("attempts").notNull().default(1),
+  lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+  /** Set when an operator closes the row. Free text: what was done and why. */
+  resolutionNote: text("resolution_note"),
+  /**
+   * The admin who closed it, and the customer it was ultimately credited to.
+   *
+   * Deliberately NOT foreign keys, which is a departure from the rest of this schema and
+   * is the point. This row records that a decision was taken about somebody else's money,
+   * and it has to survive both parties' accounts being deleted — a resolved quarantine
+   * entry is reconciliation evidence, and the value of "who authorised this" does not
+   * expire when that person leaves.
+   *
+   * A foreign key would force one of two bad outcomes when an account is hard-deleted
+   * (`POST /api/admin/users/bulk-delete` does exactly that, walking an explicit table
+   * list): either the delete fails on a table it has never heard of, or the reference is
+   * cascaded away and the audit trail quietly loses its author. Storing the id plainly
+   * keeps the record intact and leaves it to the reader to notice the account is gone.
+   */
+  resolvedBy: varchar("resolved_by"),
+  creditedUserId: varchar("credited_user_id"),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * One row per stuck credit, for ever.
+   *
+   * Total, not partial on `status`: once a credit has been quarantined and resolved, a
+   * later redelivery of the same reference must NOT open a second quarantine row —
+   * that would invite an operator to credit the same money twice. The redelivery
+   * increments `attempts` on the closed row instead, where the resolution note is
+   * visible.
+   */
+  uniqueProviderRef: uniqueIndex("inbound_credit_quarantine_provider_ref_idx")
+    .on(t.provider, t.providerRef),
+}));
+export type InboundCreditQuarantine = typeof inboundCreditQuarantine.$inferSelect;
+
+/** An unattributable credit still waiting on a human. */
+export const QUARANTINE_STATUS_OPEN = "open" as const;
+
 // ── Outbound Request Idempotency ──────────────────────────────────────────────
 //
 // webhook_logs above makes INBOUND provider events idempotent. This table does
@@ -681,7 +929,19 @@ export const securityEvents = pgTable("security_events", {
   endpoint: text("endpoint"),
   details: text("details"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /**
+   * The fastest-growing table in the system — `logSecurityEvent` writes to it from the
+   * authentication paths — and it had the worst index coverage: none.
+   *
+   * The admin security view orders by recency and optionally filters by severity or type,
+   * so all three shapes are covered. Writes stay cheap because these are narrow b-trees
+   * on an append-only table.
+   */
+  recent: index("security_events_created_idx").on(t.createdAt.desc()),
+  bySeverity: index("security_events_severity_created_idx").on(t.severity, t.createdAt.desc()),
+  byType: index("security_events_type_created_idx").on(t.type, t.createdAt.desc()),
+}));
 export type SecurityEvent = typeof securityEvents.$inferSelect;
 
 // ── Active Sessions (user device tracker) ────────────────────────────────────
@@ -693,7 +953,10 @@ export const activeSessions = pgTable("active_sessions", {
   ipAddress: text("ip_address"),
   lastActive: timestamp("last_active").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (t) => ({
+  /** "My devices", and the revoke-all-others path. Only session_token was indexed. */
+  byUser: index("active_sessions_user_idx").on(t.userId),
+}));
 export type ActiveSession = typeof activeSessions.$inferSelect;
 
 // ── User Notifications ────────────────────────────────────────────────────────
@@ -705,7 +968,17 @@ export const notifications = pgTable("notifications", {
   type: text("type").notNull().default("info"),
   isRead: boolean("is_read").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (t) => ({
+  /**
+   * A customer's notification list, in the order it is read.
+   *
+   * `user_id` had no index — the `.references()` foreign key does NOT create one in
+   * PostgreSQL, which is the trap here. There are seven distinct query sites filtering on
+   * it, including the unread-count fetch both clients make on every app open, so this was
+   * a sequential scan of the global notifications table on a screen that renders on launch.
+   */
+  byUser: index("notifications_user_created_idx").on(t.userId, t.createdAt.desc()),
+}));
 export type Notification = typeof notifications.$inferSelect;
 export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });
 export type InsertNotification = typeof notifications.$inferInsert;

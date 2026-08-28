@@ -350,13 +350,19 @@ export const api = {
   },
 };
 
-/** Format kobo or naira amount as ₦ string */
-export function formatNaira(amount: number): string {
-  return `₦${amount.toLocaleString('en-NG', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
+/*
+ * Money formatting lives in `./formatMoney`, which imports nothing.
+ *
+ * Re-exported here so that every existing `import { formatNaira } from '@/lib/api'`
+ * keeps working — there are dozens, and rewriting them all would be a large diff
+ * across every screen for no behavioural gain.
+ *
+ * It was MOVED because this module imports `react-native`, whose `index.js` uses
+ * Flow's `import typeof` syntax and cannot be parsed by vitest. Nothing in this file
+ * is reachable from a test, which is exactly how a formatter that silently ignored
+ * its own options shipped and stayed shipped. See the note in `formatMoney.ts`.
+ */
+export { formatNaira, parseAmount } from './formatMoney';
 
 /** Format date string as human-readable */
 export function formatDate(dateStr: string): string {

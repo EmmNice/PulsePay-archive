@@ -39,6 +39,14 @@ export type SecurityEventType =
    * the signal, so a spike is meaningful on its own.
    */
   | "admin_pii_unmask"
+  /**
+   * An admin provisioned a virtual account for a verified customer who had none.
+   *
+   * Recorded because it is an admin acting on a customer's financial identity. It is
+   * a repair, not an override — the tier-1 gate still applies — but "who opened this
+   * customer's account, and when" should be answerable without reading provider logs.
+   */
+  | "admin_virtual_account_repair"
   /*
    * The ADMIN_USER_ID environment identity was used to satisfy a role check.
    *
@@ -67,6 +75,20 @@ export type SecurityEventType =
    * are somebody testing whether the two-person rule is real.
    */
   | "admin_dual_control_refused"
+  /*
+   * A dual-control action proceeded WITHOUT a second approver, because the deployment has
+   * only one administrator.
+   *
+   * Critical, and not because anything failed. Dual control means "two people"; with one
+   * administrator there is no second person, so requiring it would make manual balance
+   * adjustments permanently impossible rather than merely supervised. The control degrades
+   * to "permitted and recorded" — and this event is the record. It is the only circumstance
+   * in which such an action has no witness, so it must be findable afterwards rather than
+   * inferred from a missing approval row.
+   *
+   * Stops occurring the moment a second administrator account exists.
+   */
+  | "admin_dual_control_sole_administrator"
   /*
    * An admin session was used from a different address than it was issued to, and allowed.
    *
@@ -116,6 +138,39 @@ export type SecurityEventType =
    */
   | "kyc_upgrade_status_unrecognised"
   /*
+   * A Tier 2 upgrade was completed by the scheduled reconciler because no
+   * `account_upgrade` webhook was ever processed for it.
+   *
+   * The customer is fixed by the time this is written, so it is not an incident for
+   * them — it is evidence that inbound webhook delivery dropped a message. One is a
+   * blip. A pattern means the webhook path cannot be relied on for KYC state, and
+   * every other thing it drives (credits included) is worth re-examining. Recorded
+   * so that pattern is visible instead of inferred from the fact that customers
+   * stopped complaining.
+   */
+  /*
+   * `PSB_UPGRADE_APPROVAL_STATUS` was set in a production environment and ignored.
+   *
+   * That variable is 9PSB's sandbox mechanism for declaring an upgrade outcome without
+   * a review. Live, it would let PulsePay self-certify Tier 2 — raising balance caps
+   * and unlocking virtual cards with no identity check, and producing upgrades
+   * indistinguishable from legitimate ones. The code refuses it, so nothing bad has
+   * happened; its PRESENCE means sandbox configuration has reached a live environment,
+   * and whatever else arrived with it is also live.
+   */
+  | "kyc_upgrade_self_approval_blocked"
+  | "kyc_upgrade_reconciled"
+  /*
+   * A Tier 2 upgrade has been PENDING for weeks and 9PSB still will not call it.
+   *
+   * This is the state that produced "for tier 2 I have stuck there": the KYC screen
+   * shows "Under review", the milestone is deliberately non-interactive so the
+   * customer cannot resubmit, and the Tier 3 admin queue filters on `kycStatus` and
+   * therefore cannot see them at all. Without this event nobody learns the customer
+   * exists until they give up and say so.
+   */
+  | "kyc_upgrade_stuck_pending"
+  /*
    * 9PSB's upgrade webhook and their own upgrade_status API reported different
    * outcomes for the same account.
    *
@@ -139,6 +194,15 @@ export type SecurityEventType =
    */
   | "card_credentials_revealed"
   | "card_pin_set"
+  /**
+   * A card PIN was refused because it matched the customer's transaction PIN.
+   *
+   * Recorded because it is a near miss worth seeing in aggregate, not a failure:
+   * it means a customer was about to hand the code that moves their money to every
+   * ATM and POS terminal they use. A spike suggests the two PINs are not being
+   * distinguished clearly enough in the UI.
+   */
+  | "card_pin_rejected_same_as_transfer_pin"
   | "card_controls_updated"
   | "card_token_revoked"
   // Card termination is irreversible at the issuer, so both the successful action
@@ -165,6 +229,37 @@ export type SecurityEventType =
   // The fraud engine itself failed. It fails OPEN, so this event is the only
   // signal that payments are currently going through unscored.
   | "fraud_engine_error"
+  /*
+   * Provisioning was handed an account number that ANOTHER active account already
+   * holds, and refused to attach it.
+   *
+   * Critical, and the most serious event in this file after a break-glass reset. It
+   * means the provider has issued a NUBAN that is already live on this platform, so
+   * until it is investigated there is a number in existence that two parties could
+   * believe is theirs. No account was created — the customer is left without one,
+   * which is recoverable — but somebody must find out why the provider reissued it.
+   */
+  | "virtual_account_number_collision"
+  /*
+   * The database is NOT enforcing account-number uniqueness — the unique index is
+   * absent, because conflicting rows are blocking its creation.
+   *
+   * Critical because it is the enforcement layer itself being down. The application
+   * guards still hold money rather than misdirecting it, so this is not an emergency
+   * in the "money is moving wrongly" sense; it is an emergency in the "the last line
+   * of defence is not there" sense, and it will not fix itself.
+   */
+  | "account_uniqueness_unenforced"
+  /*
+   * Real money arrived that cannot be attributed to exactly one customer, and has
+   * been placed in the suspense account instead of being credited.
+   *
+   * Critical because it is a customer's deposit sitting in limbo. Every hour it stays
+   * there is an hour somebody is asking where their money is. It is raised on the
+   * FIRST quarantine only, not on the provider's redeliveries, so it pages once per
+   * stuck payment rather than once per retry.
+   */
+  | "inbound_credit_quarantined"
   // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
   // card is left in a protected pending state, but somebody must know that the
   // card may still be live at Allawee.
@@ -331,6 +426,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * reveal is work, two hundred in an afternoon is an incident.
    */
   admin_pii_unmask: "medium",
+  admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
    * every request, so paging on it would be useless; the value is in the record and
@@ -340,7 +436,27 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
-  admin_session_ip_drift: "high",
+  admin_dual_control_sole_administrator: "critical",
+  /*
+   * "low" by default, escalated to "high" by the caller when the address moved to a
+   * DIFFERENT network.
+   *
+   * It was "high" unconditionally, and fired on every admin API request. Carrier NAT
+   * reassigns a mobile operator's public address every few minutes, so a legitimate
+   * administrator using the console produced a continuous stream of HIGH alerts about
+   * their own session — hundreds of emails, each describing something the system had
+   * already decided to honour by design.
+   *
+   * That is not a stricter posture, it is a weaker one. It exhausts the alerting quota
+   * that a real incident needs, and it teaches the only person who reads these emails
+   * that they are noise. An alert nobody can act on, about a decision already taken,
+   * should not be an alert.
+   *
+   * Every drift is still recorded in `security_events`, which is what "which addresses
+   * has this session been used from" actually needs. See `sameAdminNetwork` for where
+   * the escalation is decided.
+   */
+  admin_session_ip_drift: "low",
   admin_webauthn_register_fail: "medium",
   // A failed assertion is either a wrong key or a forgery attempt; the caller is told
   // nothing either way, so the log is the only place the difference is visible.
@@ -360,10 +476,25 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   kyc_simulated_grant: "high",
   // Every approved customer stuck on Tier 1 until someone reads this. Alerts.
   kyc_upgrade_status_unrecognised: "high",
+  /*
+   * The customer is already fixed, so this is not urgent for them — but it means a
+   * webhook was lost, and the same delivery path carries wallet credits. "medium"
+   * puts it in the admin feed where a pattern is visible, without paging anyone for
+   * a single dropped message.
+   */
+  // Sandbox KYC self-approval config found in a live environment. Alerts.
+  kyc_upgrade_self_approval_blocked: "critical",
+  kyc_upgrade_reconciled: "medium",
+  // A customer locked out of their own KYC for weeks, invisible to staff. Alerts.
+  kyc_upgrade_stuck_pending: "high",
   // A possibly-approved customer left on their old tier. Alerts.
   kyc_upgrade_status_disagreement: "high",
   card_credentials_revealed: "low",
   card_pin_set: "low",
+  // The refusal worked, so nothing is wrong — but it is worth more than "low",
+  // because it is the customer trying to widen the blast radius of their own
+  // money-moving PIN.
+  card_pin_rejected_same_as_transfer_pin: "medium",
   card_controls_updated: "low",
   card_token_revoked: "medium",
   card_terminated: "low",
@@ -380,6 +511,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   str_export: "medium",
   fraud_block: "critical",
   fraud_engine_error: "high",
+  // All three of these mean the one-number-one-owner invariant is in question.
+  // Nothing about them is routine, and each needs a human the same day.
+  virtual_account_number_collision: "critical",
+  account_uniqueness_unenforced: "critical",
+  inbound_credit_quarantined: "critical",
   card_provider_sync_failed: "critical",
   card_state_diverged: "high",
   card_auto_frozen: "high",
@@ -446,14 +582,143 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_force_reset_blocked: "high",
 };
 
+/**
+ * How long one alert subject stays coalesced.
+ *
+ * Long enough that a condition repeating on every request produces one email rather
+ * than hundreds; short enough that a genuinely new incident is not sat on. Thirty
+ * minutes is also comfortably inside the window in which somebody would act on a real
+ * alert, so nothing urgent is meaningfully delayed.
+ */
+const ALERT_COALESCE_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Highest number of distinct alert subjects tracked at once.
+ *
+ * A bound is required because the key includes the user id: without one, an attacker
+ * who could provoke a high-severity event while varying the account would grow this map
+ * until the process ran out of memory — turning an alerting improvement into a denial of
+ * service. When the cap is reached the oldest entries are dropped, which at worst means
+ * an extra email.
+ */
+const ALERT_COALESCE_MAX_KEYS = 500;
+
+interface CoalescedAlert {
+  /** When the email that represents this window was sent. */
+  sentAt: number;
+  /** Occurrences since then that did NOT send an email. */
+  suppressed: number;
+}
+
+const recentAlerts = new Map<string, CoalescedAlert>();
+
+/**
+ * Should this occurrence send an email, and what was suppressed since the last one?
+ *
+ * ## Why the alert channel needs this at all
+ *
+ * Every high or critical event sent an email, with no coalescing of any kind. That is
+ * fine for events that happen once — a break-glass reset, a card issuer disagreement —
+ * and it is actively harmful for anything that can repeat, because the alert channel is
+ * a shared, rate-limited resource. One recurring condition exhausts the sending quota
+ * and then NOTHING gets through, including the events that would have mattered.
+ *
+ * `admin_session_ip_drift` is what proved it: fired per request, on every admin API call
+ * from a mobile network whose carrier reassigns the public address every few minutes. The
+ * operator received hundreds of identical HIGH alerts about their own legitimate session,
+ * which is worse than no alert — it trains the reader to ignore the channel, and it burns
+ * the quota that a real incident needs.
+ *
+ * ## Why the key is (type, user) and not the whole event
+ *
+ * The IP and endpoint are deliberately NOT in the key. Including them would defeat the
+ * point in exactly the cases that flood: carrier NAT changes the address every few
+ * minutes and an admin browsing the console hits a different endpoint every click, so
+ * each occurrence would look unique and email anyway. "This kind of problem, with this
+ * account" is the granularity a human acts on.
+ */
+export function alertCoalescing(
+  type: SecurityEventType,
+  userId: string | null | undefined,
+  now: number = Date.now(),
+): { send: boolean; suppressedSincePrevious: number } {
+  const key = `${type}:${userId ?? "-"}`;
+  const existing = recentAlerts.get(key);
+
+  if (existing && now - existing.sentAt < ALERT_COALESCE_WINDOW_MS) {
+    existing.suppressed += 1;
+    return { send: false, suppressedSincePrevious: existing.suppressed };
+  }
+
+  // Window expired (or first ever). This occurrence emails, and reports what was
+  // swallowed while the previous window was open so the volume is never invisible.
+  const suppressed = existing?.suppressed ?? 0;
+  if (recentAlerts.size >= ALERT_COALESCE_MAX_KEYS && !existing) {
+    // Map preserves insertion order, so the first key is the oldest.
+    const oldest = recentAlerts.keys().next().value;
+    if (oldest !== undefined) recentAlerts.delete(oldest);
+  }
+  recentAlerts.set(key, { sentAt: now, suppressed: 0 });
+  return { send: true, suppressedSincePrevious: suppressed };
+}
+
+/** Test seam — the coalescing cache is process-global and would leak between tests. */
+export function __resetAlertCoalescingForTests(): void {
+  recentAlerts.clear();
+}
+
+/**
+ * Event types that are RECORDED but must never generate an email, whatever their severity.
+ *
+ * ## Why a hard list, on top of the severity and the coalescing
+ *
+ * `admin_session_ip_drift` was reclassified to "low" and the alert channel was given a
+ * 30-minute coalescing window — and the administrator kept receiving batches of HIGH
+ * alerts about their own legitimate session. Whatever the cause in any given deployment
+ * (a stale release still serving, a caller passing an explicit severity, more than one
+ * process each holding its own coalescing map), the shape of the problem is that this
+ * event's noise depends on several things all being right at once.
+ *
+ * So it is stated once, unconditionally: this type does not email. A caller can raise it
+ * at any severity, from any number of processes, and no mail is sent. The event is still
+ * written to `security_events` in full, which is where "which addresses has this session
+ * been used from" is answered — the alert was never what made that question answerable.
+ *
+ * Only put a type here when the answer to "could a human act on this email?" is no.
+ */
+const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
+  /*
+   * The session was HONOURED. Under the default binding mode a changed address is not a
+   * refusal — carrier NAT reassigns a mobile administrator's public address every few
+   * minutes — so this email reports a decision already taken, on every request, and asks
+   * for an action that does not exist. It is the definition of an alert nobody can act on,
+   * and its volume was crowding out the alerts that matter.
+   *
+   * To actually BLOCK on this, set ADMIN_SESSION_IP_BINDING=strict — that is the control.
+   * An email is not one.
+   */
+  "admin_session_ip_drift",
+]);
+
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
   userId?: string | null;
   ipAddress?: string | null;
   details?: string;
   endpoint?: string;
 }) {
+  // First, and unconditionally — see NEVER_EMAIL above.
+  if (NEVER_EMAIL.has(type)) return;
+
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
+
+  /*
+   * Coalesce BEFORE any provider work. Checked here rather than in `logSecurityEvent` so
+   * that the database record is always written in full — the event log must be complete
+   * for an investigation to be worth anything. It is only the email that is rationed.
+   */
+  const { send, suppressedSincePrevious } = alertCoalescing(type, options.userId);
+  if (!send) return;
   // Asks the active provider rather than reading one vendor's key, so security
   // alerts keep flowing after an EMAIL_PROVIDER change instead of going quiet at
   // exactly the moment they matter most.
@@ -478,8 +743,24 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
             <tr><td style="padding:6px 0;color:#6b7280">Details</td><td style="padding:6px 0">${options.details ?? "No details"}</td></tr>
             <tr><td style="padding:6px 0;color:#6b7280">Time</td><td style="padding:6px 0">${new Date().toISOString()}</td></tr>
           </table>
+          ${
+            /*
+             * Only rendered when something was actually held back. An operator must never
+             * have to wonder whether an alert represents one occurrence or four hundred —
+             * that ambiguity is the thing that makes a coalesced channel untrustworthy.
+             */
+            suppressedSincePrevious > 0
+              ? `<p style="font-size:13px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:10px;border-radius:8px;margin-top:16px">
+                   <strong>${suppressedSincePrevious}</strong> further occurrence(s) of this event
+                   were recorded in the last ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes
+                   and not emailed separately. The full list is in the Security tab.
+                 </p>`
+              : ""
+          }
           <p style="font-size:12px;color:#9ca3af;margin-top:24px">
             Log in to the PulsePay Admin Console → Security tab to view the full event log.
+            Repeat occurrences of the same event for the same account are grouped for
+            ${Math.round(ALERT_COALESCE_WINDOW_MS / 60000)} minutes; every one is still recorded.
           </p>
         </div>
       `,

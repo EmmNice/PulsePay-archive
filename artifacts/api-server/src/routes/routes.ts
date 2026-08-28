@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
-import { storage } from "../storage";
+import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray, notInArray } from "drizzle-orm";
@@ -28,6 +28,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
+import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
 import { AIService } from "../ai";
@@ -52,11 +53,28 @@ import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
-import { normalizeGenderLabel } from "../psb-format";
+import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
+import {
+  checkProvisioningReadiness,
+  describeProvisioningGaps,
+} from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
+import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
+import { timingReport, timingTotals } from "../requestTiming";
+
+/**
+ * When this process started, fixed at module load.
+ *
+ * Reported by `/api/health` so a deploy can be confirmed to have actually taken effect. A
+ * timestamp that has not moved after a release is the clearest evidence that the platform
+ * is still serving the previous one — which `app.ts` documents as a real failure mode, and
+ * which we spent a round of debugging on while unable to tell "the fix does not work" from
+ * "the fix is not running".
+ */
+const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
@@ -143,20 +161,27 @@ import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
 import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TTL_MS } from "../adminWebauthn";
 import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
+import { countOtherActiveAdmins } from "../adminApprovers";
+import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
+import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
+import { extractUpgradeStatus } from "../kycUpgradeReconciler";
+import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
-import { issueStatement, renderStatementPdf } from "../statements";
+import { issueStatement, renderStatementPdf, presentableBankName } from "../statements";
 import { verifyStatement } from "../statement-verification";
 import {
   adminSessionCookieValue,
   clearAdminSessionCookie,
   readAdminSessionForRequest,
+  sameAdminNetwork,
   setAdminSessionCookie,
   touchAdminSessionCookie,
 } from "../admin-session";
+import { shouldRecordAdminIpDrift } from "../admin-session-drift";
 import {
   ISSUER,
   lagosMonthRange,
@@ -239,7 +264,8 @@ import * as cardFees from "../cards/fees";
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
-import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus } from "../onboarding";
+import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
+import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
 import * as fraudEngine from "../fraud/engine";
 
@@ -297,11 +323,52 @@ const getUserId = (req: any): string => {
   return req.user?.claims?.sub;
 };
 
+/**
+ * The customer's row, fetched at most ONCE per request.
+ *
+ * ## Why this exists
+ *
+ * `isAuthenticated` already selects the full user row and puts it on `req.localUser`.
+ * `checkSuspension` then discarded it and issued a byte-identical
+ * `SELECT * FROM users WHERE id = $1`; `checkPermission` issued a third. So a money-out
+ * route paid three to five identical round trips before its handler body ran, on every
+ * single request, and the duplication was invisible because each middleware read
+ * correctly in isolation.
+ *
+ * Caching on `req` rather than in a module-level map is deliberate: the lifetime is
+ * exactly one request, so there is nothing to invalidate, nothing to bound, and no way
+ * for one customer's row to be served to another. A process-wide cache of user rows
+ * behind an auth check is precisely the kind of thing that leaks across customers.
+ *
+ * ## Why staleness is not a concern here
+ *
+ * These middlewares run in sequence, before the handler, and nothing writes to the user
+ * row between them. The row `isAuthenticated` just read IS the current row. A handler that
+ * mutates the user and then needs to re-read it must query directly — this helper is for
+ * the pre-handler gate chain, which is where the duplication was.
+ *
+ * The OIDC path sets `req.localUser = null` deliberately ("resolved per-route"), so the
+ * fetch still happens there — once, and then it is remembered.
+ */
+const loadRequestUser = async (req: any) => {
+  if (req.localUser) return req.localUser;
+  // `undefined` means "not looked up"; `null` means "looked up, and there is none" — so a
+  // missing user is not re-queried by every middleware in the chain.
+  if (req.__requestUser !== undefined) return req.__requestUser;
+  const userId = getUserId(req);
+  if (!userId) {
+    req.__requestUser = null;
+    return null;
+  }
+  const [user] = await db.select().from(users).where(eq(users.id, userId));
+  req.__requestUser = user ?? null;
+  return req.__requestUser;
+};
+
 // Check if user is suspended — blocks protected actions
 const checkSuspension = async (req: any, res: any, next: any) => {
   try {
-    const userId = getUserId(req);
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const user = await loadRequestUser(req);
     if (user?.isSuspended) {
       return res.status(403).json({
         message: "Your account has been suspended. Please contact support.",
@@ -318,8 +385,9 @@ const checkSuspension = async (req: any, res: any, next: any) => {
 const checkPermission = (permissionField: keyof typeof users.$inferSelect) => {
   return async (req: any, res: any, next: any) => {
     try {
-      const userId = getUserId(req);
-      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      // Same row `isAuthenticated` and `checkSuspension` already have. See
+      // `loadRequestUser` — this was the third identical SELECT in the chain.
+      const user = await loadRequestUser(req);
       if (user && !user[permissionField]) {
         return res.status(403).json({
           message: "Your access to this service has been restricted. Please contact support.",
@@ -429,7 +497,40 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  /**
+   * GET /api/health — Railway's healthcheck target, and the answer to "what is deployed?"
+   *
+   * ## Why it reports a commit
+   *
+   * It returned `{ status: "ok" }` and nothing else, which meant there was no way to tell
+   * a running deployment apart from the one before it. That is not a theoretical gap:
+   * `app.ts` documents that a failed boot leaves Railway serving the PREVIOUS release, so
+   * merged work can sit undeployed behind a container that starts, listens and looks
+   * healthy. We hit exactly that — a security-alert fix was merged, verified on `main`, and
+   * the old behaviour carried on in production, with no way to distinguish "the fix does
+   * not work" from "the fix is not running". Those need completely different responses and
+   * we could not tell which we had.
+   *
+   * `RAILWAY_GIT_COMMIT_SHA` is injected by the platform, so this needs no build step. When
+   * it is absent (local, or another host) the field says so rather than inventing a value.
+   *
+   * Unauthenticated on purpose — it is the healthcheck, and a commit SHA of a private
+   * repository is not a secret worth protecting at the cost of being unable to diagnose a
+   * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
+   */
+  app.get("/api/health", (_req, res) =>
+    res.json({
+      status: "ok",
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+      /*
+       * When this process started. A timestamp that has not moved after a deploy is the
+       * clearest possible evidence that the deploy did not take effect.
+       */
+      startedAt: PROCESS_STARTED_AT,
+      uptimeSeconds: Math.round(process.uptime()),
+    }),
+  );
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
@@ -839,6 +940,44 @@ export async function registerRoutes(
         const id = getUserId(req);
         return id ? { id, email: req.user?.email ?? undefined } : null;
       },
+      /*
+       * How many OTHER administrators could approve this.
+       *
+       * `isAdmin` is the gate on `POST /api/admin/pending-actions/:id/approve`, so any
+       * other admin is an eligible approver — the approval endpoint separately refuses a
+       * self-approval, which is why the actor is excluded here.
+       *
+       * Suspended accounts do not count: an account that cannot sign in cannot approve
+       * anything, and counting it would leave the control looking enforced while being
+       * unsatisfiable.
+       */
+      /*
+       * Moved to ../adminApprovers so the query can actually be executed by a test.
+       * Inline here it was unreachable, and this predicate decides whether a
+       * money-moving admin action proceeds with no second pair of eyes — the one
+       * place where "it looks right" is not good enough.
+       */
+      countEligibleApprovers: (actorId: string) => countOtherActiveAdmins(actorId),
+      onSoleAdministrator: ({ actionKey, actorId, ip }) => {
+        /*
+         * The action went through without a second pair of eyes, because there is no
+         * second administrator. Recorded at CRITICAL severity — not because something
+         * went wrong, but because this is the one circumstance in which a
+         * balance adjustment has no witness, and that fact belongs in the audit trail
+         * rather than being inferred later from the absence of an approval row.
+         *
+         * It stops as soon as a second administrator is invited.
+         */
+        logSecurityEvent("admin_dual_control_sole_administrator", {
+          severity: "critical",
+          userId: actorId,
+          ipAddress: ip ?? null,
+          details:
+            `${actionKey} was performed without a second approver because no other active ` +
+            `administrator account exists. Invite a second administrator to restore dual ` +
+            `control — it re-applies automatically, including to super-admins.`,
+        }).catch(() => {});
+      },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
         logSecurityEvent("admin_dual_control_refused", {
           userId: actorId,
@@ -994,11 +1133,83 @@ export async function registerRoutes(
 
   // --- Transaction Routes ---
 
+  /**
+   * GET /api/transactions?limit=&beforeId=&beforeAt=
+   *
+   * The most recent page of the customer's ledger, newest first.
+   *
+   * ## What changed, and why the response shape did not
+   *
+   * This returned the ENTIRE lifetime ledger — no LIMIT of any kind — and the web client
+   * polled it every 8 seconds against a table with no index to serve it. It was the most
+   * expensive thing in the product.
+   *
+   * It still responds with a plain ARRAY. Wrapping the page in
+   * `{ items, nextCursor }` would have been tidier and would have broken both clients and
+   * the zod contract they parse against, so the cursor travels in headers instead:
+   *
+   *   X-Next-Cursor-Id / X-Next-Cursor-At   the keyset for the following page
+   *   X-Page-Limit                          what the server actually applied
+   *
+   * A client that knows nothing about paging gets the 50 most recent rows, which is more
+   * than any screen displays. A client that wants more reads the headers. Nothing had to
+   * change on either client for this to be correct — they just got faster.
+   *
+   * ## Keyset, not OFFSET
+   *
+   * OFFSET counts and discards every skipped row, so deep pages get progressively slower,
+   * and a row inserted mid-paging shifts the window so the customer sees a duplicate or
+   * misses an entry. For a ledger the second is the real objection.
+   */
   app.get(api.transactions.list.path, isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
-      const txs = await storage.getTransactions(wallet.id);
+
+      const requestedLimit = Number(req.query?.limit);
+      /*
+       * A cursor is only honoured when BOTH halves are present and valid. Half a cursor
+       * would silently page from an arbitrary point, which is worse than ignoring it —
+       * the customer would see a gap in their ledger and have no way to tell.
+       */
+      const beforeId = Number(req.query?.beforeId);
+      const beforeAtRaw = String(req.query?.beforeAt ?? "");
+      const beforeAt = beforeAtRaw ? new Date(beforeAtRaw) : null;
+      const before =
+        Number.isInteger(beforeId) &&
+        beforeId > 0 &&
+        beforeAt !== null &&
+        !Number.isNaN(beforeAt.getTime())
+          ? { createdAt: beforeAt, id: beforeId }
+          : undefined;
+
+      const txs = await storage.getTransactions(wallet.id, {
+        limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+        before,
+      });
+
+      /*
+       * A next cursor is offered only when the page came back FULL. A short page is the
+       * end of the ledger, and handing out a cursor there would invite a client to make
+       * one more round trip to learn nothing.
+       */
+      const appliedLimit = Math.min(
+        Math.max(Number.isFinite(requestedLimit) ? requestedLimit : TRANSACTION_PAGE_DEFAULT, 1),
+        TRANSACTION_PAGE_MAX,
+      );
+      const last = txs.length === appliedLimit ? txs[txs.length - 1] : undefined;
+      res.setHeader("X-Page-Limit", String(appliedLimit));
+      if (last?.createdAt) {
+        res.setHeader("X-Next-Cursor-Id", String(last.id));
+        res.setHeader("X-Next-Cursor-At", new Date(last.createdAt).toISOString());
+        // Cross-origin in production (Vercel → Railway), so the browser cannot read a
+        // response header unless it is explicitly exposed.
+        res.setHeader(
+          "Access-Control-Expose-Headers",
+          "X-Next-Cursor-Id, X-Next-Cursor-At, X-Page-Limit",
+        );
+      }
+
       res.json(txs);
     } catch (err: any) {
       console.error("[GET /api/transactions] Error:", err.message);
@@ -1731,20 +1942,60 @@ export async function registerRoutes(
      *
      * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
      * reassigns a mobile administrator's public address every few minutes, and terminating
-     * on that signed the real operator out mid-task in a loop. It is still recorded at high
-     * severity, because the case the strict mode used to block is now visible rather than
-     * prevented, and "which addresses has this session been used from" is the question an
-     * investigation actually asks.
+     * on that signed the real operator out mid-task in a loop.
+     *
+     * It is still recorded, because "which addresses has this session been used from" is
+     * the question an investigation actually asks. What changed is the volume and the
+     * severity: once per address rather than once per request, and at "low" unless the
+     * address moved to another network. Recording it at HIGH on every request emailed the
+     * operator hundreds of times about their own session, which exhausted the alerting
+     * quota and made the channel worthless.
      */
     if (sessionResult.ipDrift) {
-      logSecurityEvent("admin_session_ip_drift", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        details:
-          `Admin session presented from ${getClientIp(req)}, which is not the address it was ` +
-          `issued to. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`,
-      }).catch(() => {});
+      /*
+       * `req.ip` — the same value the binding check compared — not `getClientIp(req)`.
+       *
+       * `getClientIp` returns the LEFT-MOST `X-Forwarded-For` entry, which is whatever
+       * the caller chose to send: the proxy appends, it does not replace. So the address
+       * this event reported was attacker-nameable, while the address the session was
+       * actually judged against was `req.ip`, derived by Express through the trusted proxy
+       * depth. An investigation would have been reading a field the suspect could set.
+       */
+      const observedIp = req.ip ?? "unknown";
+      const issuedIp = sessionResult.claim.ip;
+
+      /*
+       * Record once per (session, address), not once per request.
+       *
+       * An administrator clicking through the console makes dozens of API calls from the
+       * same rotated address, and each one wrote an identical row. That buried the signal
+       * the event exists for — the SET of addresses a session has been used from — under
+       * hundreds of duplicates, and grew the table for no information gain. One row per
+       * new address preserves exactly the useful part.
+       */
+      if (shouldRecordAdminIpDrift(userId, sessionResult.claim.verifiedAt, observedIp)) {
+        /*
+         * Severity depends on whether this looks like carrier rotation or a move to
+         * another network. See `sameAdminNetwork` — rotation inside the operator's own
+         * allocation is routine and recorded quietly; anything else is the case strict
+         * mode used to block, and is alerted.
+         */
+        const routine = sameAdminNetwork(issuedIp, observedIp);
+        logSecurityEvent("admin_session_ip_drift", {
+          userId,
+          severity: routine ? "low" : "high",
+          ipAddress: observedIp,
+          endpoint: req.path,
+          details: routine
+            ? `Admin session presented from ${observedIp}, a different address on the same ` +
+              `network as the one it was issued to (${issuedIp}) — consistent with carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`
+            : `Admin session presented from ${observedIp}, which is on a DIFFERENT network ` +
+              `from the address it was issued to (${issuedIp}). Not explained by carrier ` +
+              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict — set it ` +
+              `to "strict" to terminate on this instead of recording it.`,
+        }).catch(() => {});
+      }
     }
 
     // Real activity, so the idle window moves. A status poll must not do this — see
@@ -2305,7 +2556,19 @@ export async function registerRoutes(
     }
   });
 
-  // Admin: suspend / unsuspend a user
+  /*
+   * Admin: manually set a customer's KYC tier.
+   *
+   * This is the manual escape hatch for a customer the provider flow has stranded,
+   * and it did not actually free them. It wrote `kycTier` and nothing else — so a
+   * customer stuck with `identityStatus = 'PENDING'` was granted Tier 2 by an admin
+   * and STILL saw "Under review" on their KYC screen, with the milestone still
+   * non-interactive, because that banner is driven by `identityStatus`. The one
+   * tool available for un-sticking somebody left the symptom in place.
+   *
+   * `identityStatus` is therefore resolved alongside the tier, in the direction the
+   * new tier implies.
+   */
   app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
@@ -2313,14 +2576,79 @@ export async function registerRoutes(
       if (typeof kycTier !== "number" || kycTier < 0 || kycTier > 3) {
         { res.status(400).json({ message: "kycTier must be 0–3" }); return; }
       }
+
+      /*
+       * Read the current identity state before deciding what to do with it, because
+       * only a PENDING one should be touched.
+       *
+       * A VERIFIED or FAILED status is a recorded provider outcome and part of the
+       * compliance trail; overwriting it from a tier change would destroy the
+       * evidence of what 9PSB actually said. PENDING is not an outcome — it is an
+       * unfinished question, and setting the tier by hand is what answers it.
+       */
+      const [existing] = await db
+        .select({ identityStatus: users.identityStatus })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!existing) { res.status(404).json({ message: "User not found" }); return; }
+
+      const wasPending = existing.identityStatus === "PENDING";
+      /*
+       * Tier 2+ by hand means the admin is standing in for the verification, so the
+       * review is over: VERIFIED, and the banner clears.
+       *
+       * Below Tier 2 it is cleared to NULL rather than FAILED. NULL is "no
+       * application open", which returns the customer to a state where they can
+       * SUBMIT again — and an admin dropping a stuck applicant back down is trying
+       * to let them retry. FAILED would swap a permanent "Under review" for a
+       * permanent rejection and leave them just as stuck, having recorded a
+       * verification failure that no provider ever reported.
+       */
+      const identityPatch = wasPending
+        ? { identityStatus: kycTier >= 2 ? "VERIFIED" : null }
+        : {};
+
       const [updated] = await db
         .update(users)
-        .set({ kycTier, updatedAt: new Date() })
+        .set({ kycTier, ...identityPatch, updatedAt: new Date() })
         .where(eq(users.id, userId))
-        .returning({ id: users.id, kycTier: users.kycTier });
+        .returning({ id: users.id, kycTier: users.kycTier, identityStatus: users.identityStatus });
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, { kycTier });
-      res.json({ success: true, kycTier: updated.kycTier });
+      // The identity change is recorded in the audit entry too: clearing a pending
+      // verification by hand is the consequential half of this action, and an audit
+      // trail showing only the tier would not explain why the customer's KYC screen
+      // changed.
+      await auditLog(req, "ADMIN_KYC_OVERRIDE", "user", userId, {
+        kycTier,
+        ...(wasPending
+          ? { identityStatusFrom: "PENDING", identityStatusTo: updated.identityStatus ?? null }
+          : {}),
+      });
+
+      /*
+       * Re-derive the compliance risk rating, exactly as the 9PSB webhook does after it
+       * grants a tier.
+       *
+       * Without this the manual override is a HALF promotion: `kycTier` says 2 while the
+       * stored risk rating still says what "no NIN and below Tier 2" gave them, which is
+       * MEDIUM — and that rating feeds the fraud engine's RISK_RATING signal. So the
+       * customer an administrator just rescued would keep meeting extra friction on their
+       * transfers for a reason no longer true of them, and nothing in the UI would explain
+       * it.
+       *
+       * Best-effort and never fatal: the tier change is already committed and is the part
+       * the customer is waiting on. A failure here is logged rather than rolled back,
+       * because refusing the whole override on a risk-rating hiccup would put them back
+       * where they started.
+       */
+      try {
+        const { applyComplianceRisk } = await import("../compliance");
+        await applyComplianceRisk(userId);
+      } catch (e: any) {
+        console.error(`[AdminKycOverride] applyComplianceRisk failed for ${userId}:`, e?.message);
+      }
+
+      res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -2736,7 +3064,17 @@ export async function registerRoutes(
       const safeUser = maskAdminUser(toSafeUser(userRow as any));
 
       const wallet = await storage.getWallet(userId);
-      const txs = wallet ? await storage.getTransactions(wallet.id) : [];
+      /*
+       * The admin customer view now takes the largest single page rather than the whole
+       * ledger. It previously read every row a customer had ever had, which on a busy
+       * account was a slow admin screen AND a large amount of a customer's financial
+       * history rendered into one response for a support query that only ever looks at the
+       * recent entries. `TRANSACTION_PAGE_MAX` is the widest view the storage layer will
+       * serve; a genuine full history is what statement generation is for.
+       */
+      const txs = wallet
+        ? await storage.getTransactions(wallet.id, { limit: TRANSACTION_PAGE_MAX })
+        : [];
       const [chatRoom] = await db.select().from(chatRooms).where(eq(chatRooms.userId, userId)).limit(1);
 
       res.json({ user: safeUser, wallet: wallet || null, transactions: txs, chatRoom: chatRoom || null });
@@ -3547,7 +3885,24 @@ export async function registerRoutes(
    * inside a background task and take the process down.
    */
   async function recordProvisioningFailure(userId: string, err: any): Promise<void> {
-    const detail = err?.code === "GENDER_REQUIRED"
+    /*
+     * `VirtualAccountConflictError` messages are written for a customer to read — they
+     * name no account numbers and blame nobody — so they are passed through like
+     * GENDER_REQUIRED rather than replaced by the generic line. That matters because
+     * the generic line says "please try again shortly", and a collision is precisely
+     * the case where retrying will not help; the customer needs to be sent to support.
+     */
+    const customerReadable =
+      err?.code === "GENDER_REQUIRED" ||
+      /*
+       * The whole point of the readiness preflight: the customer is told which field to
+       * fill in. Falling through to the generic line here would have preserved the
+       * original defect — a message saying "try again shortly" when retrying cannot
+       * possibly work, because the data is simply not there.
+       */
+      err?.code === "PROVISIONING_DATA_INCOMPLETE" ||
+      err instanceof VirtualAccountConflictError;
+    const detail = customerReadable
       ? String(err.message)
       : "We could not finish opening your account with our banking partner. " +
         "Our team has been notified — please try again shortly.";
@@ -3590,13 +3945,35 @@ export async function registerRoutes(
     try {
       await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
       walletLockAcquired = true;
+    /*
+     * Idempotency, but ONLY against an account this provider actually opened.
+     *
+     * This was `if (existing?.accountNumber)` with `bankName: existing.bankName ?? "9PSB"`,
+     * and the combination was the single most misleading thing in the provisioning path.
+     * A leftover Monnify/Wema row satisfied the guard, so provisioning short-circuited
+     * and returned it — and if that legacy row happened to have a null bank name, the
+     * `?? "9PSB"` relabelled it as the approved provider on the way out. A record the
+     * approved provider had never opened would then be indistinguishable from one it had,
+     * for the rest of its life, including to the bank-name check that used to gate
+     * display.
+     *
+     * Now: only a `provider === "psb"` row counts as already-provisioned, and its own
+     * stored bank name is returned rather than a default. A legacy row falls through to a
+     * real `open_wallet` call.
+     */
     const existing = await storage.getVirtualAccount(opts.userId);
-    if (existing?.accountNumber) {
+    if (existing?.accountNumber && isCurrentProviderAccount(existing)) {
       return {
         accountNumber: existing.accountNumber,
-        bankName: existing.bankName ?? "9PSB",
+        bankName: existing.bankName,
         bankCode: existing.bankCode ?? "120001",
       };
+    }
+    if (existing?.accountNumber) {
+      console.warn(
+        `[ProvisionPsbWallet] User ${opts.userId} holds an account from a retired provider ` +
+        `(provider="${existing.provider}") — not treating it as provisioned. Opening a 9PSB wallet.`,
+      );
     }
 
     // Stable provider idempotency key: every retry for this user uses the same
@@ -3615,14 +3992,68 @@ export async function registerRoutes(
     // the caller would log and discard.
     const genderLabel = normalizeGenderLabel(opts.gender)
       ?? normalizeGenderLabel(opts.user?.gender);
-    if (!genderLabel) {
-      const err: any = new Error(
-        "Gender is required by our banking partner to open your account, and it " +
-        "was not present on your verified BVN record. Please contact support so " +
-        "we can complete your account setup.",
+
+    /*
+     * ── One preflight for EVERY field the provider needs ────────────────────
+     *
+     * Gender used to be the only field checked here, and it was checked because it had
+     * already caused an incident. The others were "handled" by fallbacks that look
+     * defensive and are not: `placeOfBirth ?? ""`, `address ?? ""`, `phone ?? ""`, and an
+     * email synthesised as `<userId>@pulsepay.app`. Each of those sends the bank a KYC
+     * record we know to be wrong, and the bank ACCEPTS it — which is worse than a
+     * rejection, because nothing afterwards tells anyone the record is false.
+     *
+     * `checkProvisioningReadiness` is the shared list, used by the clients and the admin
+     * diagnostic too, so the three cannot disagree about what "ready" means. It inspects
+     * stored VALUES rather than `onboardingStep`, which is what lets it see the customers
+     * backfilled to COMPLETE with no date of birth or address on file — the cohort the
+     * previous step-based preflight structurally could not catch.
+     */
+    const readiness = checkProvisioningReadiness({
+      bvn: opts.bvn,
+      dateOfBirth: opts.dateOfBirth,
+      gender: genderLabel,
+      lastName: opts.user?.lastName,
+      firstName: opts.user?.firstName,
+      middleName: opts.user?.middleName,
+      phone: opts.phone || (opts.user as any)?.phone,
+      email: opts.user?.email,
+      address: (opts.user as any)?.address,
+      placeOfBirth: (opts.user as any)?.placeOfBirth,
+    });
+
+    if (!readiness.ready) {
+      /*
+       * Refuse, and NAME the fields. The old behaviour was a generic "please try again
+       * shortly", which is advice that could not work — the data was missing, so every
+       * retry failed identically. Weeks were spent believing the provider was at fault.
+       */
+      const err: any = new Error(describeProvisioningGaps(readiness));
+      // GENDER_REQUIRED is preserved as the code when gender is the only gap, because
+      // the customer-facing routes and the admin repair tool already branch on it.
+      err.code =
+        readiness.missing.length === 1 && readiness.missing[0].field === "gender"
+          ? "GENDER_REQUIRED"
+          : "PROVISIONING_DATA_INCOMPLETE";
+      err.missingFields = readiness.missing.map((m) => m.field);
+      console.error(
+        `[Provisioning] REFUSED for ${opts.userId} — missing ${err.missingFields.join(", ")}. ` +
+        "No request was sent to the provider. " +
+        readiness.missing.map((m) => `${m.field}: ${m.rationale}`).join(" | "),
       );
-      err.code = "GENDER_REQUIRED";
       throw err;
+    }
+
+    if (readiness.incomplete.length > 0) {
+      /*
+       * Advisory gaps. Provisioning proceeds — the provider accepts these empty today,
+       * proven by sandbox probe — but the gap is recorded so it is visible if that ever
+       * changes, and so the KYC record's incompleteness is not silent.
+       */
+      console.warn(
+        `[Provisioning] ${opts.userId} has incomplete KYC data that the provider currently ` +
+        `tolerates: ${readiness.incomplete.map((m) => m.field).join(", ")}. Proceeding.`,
+      );
     }
 
     let created: { accountNumber: string; bankName: string; bankCode: string; accountName?: string } | null;
@@ -3630,7 +4061,14 @@ export async function registerRoutes(
       const opened = await PaymentService.createVirtualAccount({
         accountReference: provisionRef,
         accountName: acctName,
-        customerEmail: opts.user?.email || `${opts.userId}@pulsepay.app`,
+        /*
+         * No synthetic fallback. This was `opts.user?.email || `${opts.userId}@pulsepay.app``,
+         * which opened a bank account against an address that does not exist and cannot
+         * receive a statement, a dispute notice or a security alert. The readiness check
+         * above now refuses when the email is absent, so reaching here means there is a
+         * real one — and if that check is ever weakened, this must fail rather than invent.
+         */
+        customerEmail: opts.user!.email!,
         customerName: acctName,
         bvn: opts.bvn,
         dateOfBirth: opts.dateOfBirth,
@@ -3708,10 +4146,51 @@ export async function registerRoutes(
 
     if (!created?.accountNumber) return null;
 
-    await storage.createVirtualAccount({
+    /*
+     * The database has the last word on whether this account number may be attached.
+     *
+     * The advisory lock taken at the top of this function is keyed
+     * `psb-wallet:<userId>`, so it serialises attempts for ONE customer and offers no
+     * protection at all against two DIFFERENT customers being handed the same NUBAN —
+     * which is the case that matters, because that is the one where money reaches the
+     * wrong person. Only a constraint spanning all rows can catch that, so
+     * `createVirtualAccount` inserts under the unique indexes and this block interprets
+     * the refusal.
+     *
+     * What must not happen on a collision, and used to be possible: attaching the
+     * existing number to this customer, overwriting the other row, deactivating the
+     * other row to make room, or picking a "next free" number. All four would give one
+     * customer a claim on money intended for another. The only correct action is to
+     * create nothing and escalate — the customer is left without an account number,
+     * which support can fix, rather than with somebody else's.
+     */
+    let createdAccount: Awaited<ReturnType<typeof storage.createVirtualAccount>>;
+    try {
+      createdAccount = await storage.createVirtualAccount({
       userId: opts.userId,
       accountReference: provisionRef,
-      accountName: acctName,
+      /*
+       * The name 9PSB ACTUALLY hold, not the one we asked for.
+       *
+       * `open_wallet` takes no account-name field — it takes `lastName` and `otherNames`
+       * and 9PSB compose the account name themselves. A sandbox probe on 2026-08-29 sent
+       * lastName "Linus" / otherNames "Michael" and got back
+       * `fullName: "PULSEPAY/MICHAEL LINUS"`.
+       *
+       * This stored `acctName` — our own `PP / <surname> <first> <middle>` string — which
+       * the provider never received and does not use. So the name in our app and the name
+       * at the bank were different, in both wording and word order. Anyone doing a name
+       * enquiry on the customer's account from another bank sees 9PSB's version, so a
+       * sender confirming the beneficiary would read a name that did not match what the
+       * customer had told them — which is exactly when a person abandons a transfer.
+       *
+       * `created.accountName` is 9PSB's `fullName` where they returned one (including the
+       * adopt-by-BVN path, which reads it from `get_wallet`), falling back to ours only
+       * when they did not. Note the `allAccounts` blob below already recorded the
+       * provider's value — so the right answer was being stored in a JSON string nothing
+       * reads, while the column every screen reads got the wrong one.
+       */
+      accountName: created.accountName ?? acctName,
       accountNumber: created.accountNumber,
       bankName: created.bankName,
       bankCode: created.bankCode,
@@ -3722,7 +4201,70 @@ export async function registerRoutes(
         accountName: created.accountName,
       }]),
       contractCode: undefined,
-    });
+      /*
+       * Stated explicitly, and this is the ONLY place in the codebase that writes it.
+       *
+       * `provisionPsbWallet` opens the wallet through `PaymentService`'s 9PSB provider,
+       * so this row is 9PSB's by construction. Recording it here — rather than leaving
+       * later readers to infer it from `bank_name` — is the fix for the isolation
+       * defect: the bank name is a provider-supplied display string that has been
+       * defaulted to "9PSB" elsewhere, whereas this value is set only when we actually
+       * called 9PSB and it actually returned an account.
+       */
+      provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
+      });
+    } catch (err: any) {
+      if (!(err instanceof VirtualAccountConflictError)) throw err;
+
+      if (err.kind === "account_number_taken" || err.kind === "unknown_constraint") {
+        /*
+         * A NUBAN the provider just issued is already live on this platform under
+         * another account. Nothing here tries to recover: it is a provider-side fault
+         * and a human has to establish how it happened before anyone touches either row.
+         */
+        const clashingOwner = await storage
+          .getVirtualAccountByNumber(created.accountNumber)
+          .catch(() => undefined);
+        await logSecurityEvent("virtual_account_number_collision", {
+          severity: "critical",
+          userId: opts.userId,
+          endpoint: "provisionPsbWallet",
+          details:
+            `9PSB issued account ${created.accountNumber} for user ${opts.userId}, but it is ` +
+            `already held by ${clashingOwner ? `user ${clashingOwner.user.id} ` : "another row "}` +
+            `(provider="${clashingOwner?.provider ?? "unknown"}", ` +
+            `active=${clashingOwner?.isActive ?? "unknown"}). ` +
+            "NO account was created and the existing number was NOT reassigned. " +
+            "Investigate with the provider before altering either row.",
+        }).catch(() => {});
+        /*
+         * `recordProviderFailure` too, so it shows up on the provider-health surface
+         * alongside other 9PSB faults. Its scrubber strips digit runs of 11 or more, so
+         * the NUBAN is not readable there — the security event above is where the number
+         * is recorded, and that is the right split: the health board says "9PSB is
+         * misbehaving", the security event says which number.
+         */
+        recordProviderFailure("9psb", "POST /api/v1/open_wallet", {
+          message: "provider issued an account number that is already active on another account",
+          detail: `user=${opts.userId}`,
+        });
+        await recordProvisioningFailure(opts.userId, err);
+        throw err;
+      }
+
+      /*
+       * Otherwise this customer already has an account and a concurrent attempt won.
+       * `createVirtualAccount` only raises for these kinds when it could not read that
+       * winning row back, which means it is not servable — treat it as unprovisioned
+       * rather than returning a number we cannot stand behind.
+       */
+      console.warn(
+        `[ProvisionPsbWallet] Concurrent provisioning for ${opts.userId} (${err.kind}), and the ` +
+        "winning row is not servable. Reporting as not provisioned.",
+      );
+      return null;
+    }
+
     await db.update(users)
       .set({
         walletAccountReference: provisionRef,
@@ -3732,10 +4274,19 @@ export async function registerRoutes(
       })
       .where(eq(users.id, opts.userId));
 
+    /*
+     * Report the STORED row, not the provider's response.
+     *
+     * These are the same values on a clean first provisioning, and deliberately are not
+     * when a concurrent attempt for this customer won the race: `createVirtualAccount`
+     * then returns the account that actually exists, and returning `created.*` here
+     * would tell the caller — and the customer's screen — about an account number that
+     * was discarded and was never written anywhere.
+     */
     return {
-      accountNumber: created.accountNumber,
-      bankName: created.bankName,
-      bankCode: created.bankCode,
+      accountNumber: createdAccount.accountNumber,
+      bankName: createdAccount.bankName,
+      bankCode: createdAccount.bankCode ?? created.bankCode,
     };
     } finally {
       try {
@@ -4970,11 +5521,11 @@ export async function registerRoutes(
 
   // ── Admin: KYC Tier 3 Review ──────────────────────────────────────────────
 
-  // GET /api/admin/kyc/pending — List users awaiting Tier 3 address document review
+  // GET /api/admin/kyc/pending — List users awaiting KYC review (Tier 2 and Tier 3)
   app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     try {
       /*
-       * Both halves of the Tier 3 queue.
+       * Every applicant waiting on a KYC decision, across all three buckets.
        *
        * This used to return only kycStatus = 'PENDING_REVIEW'. A Tier 3 applicant
        * who saved their address but never uploaded a document never reached that
@@ -4982,10 +5533,21 @@ export async function registerRoutes(
        * nobody knew was outstanding. Those applicants now carry
        * 'AWAITING_DOCUMENT' and are returned in their own bucket.
        *
-       * The two are kept separate rather than merged because the required action
-       * differs: PENDING_REVIEW needs an admin to make a decision, whereas
-       * AWAITING_DOCUMENT needs the CUSTOMER to be chased. Merging them would put
-       * items in a review queue that cannot be reviewed.
+       * The THIRD bucket is Tier 2, and it was the same class of blindness one
+       * level worse. `POST /api/kyc/nin` records `identityStatus = 'PENDING'` and
+       * deliberately does not touch `kycStatus`, so a customer waiting on a 9PSB
+       * wallet upgrade could not appear in a queue filtered on `kycStatus` at all.
+       * Combined with a KYC screen that shows "Under review" and makes the
+       * milestone non-interactive, a lost `account_upgrade` webhook meant the
+       * customer was stuck, could not retry, and no member of staff could see them
+       * — the defect reported as being stuck on Tier 2. `kyc-upgrade-reconcile`
+       * now polls 9PSB for these, and this bucket is how a human sees the ones the
+       * provider still has not decided.
+       *
+       * The buckets are kept separate rather than merged because the required
+       * action differs: PENDING_REVIEW needs an admin decision, AWAITING_DOCUMENT
+       * needs the CUSTOMER chased, and identityPending needs 9PSB chased. Merging
+       * them would put items in a review queue that cannot be reviewed here.
        */
       const rows = await db.select({
         id: users.id,
@@ -4994,12 +5556,18 @@ export async function registerRoutes(
         lastName: users.lastName,
         kycTier: users.kycTier,
         kycStatus: users.kycStatus,
+        identityStatus: users.identityStatus,
         kycDocPath: users.kycDocPath,
         address: users.address,
         allaweeStatus: users.allaweeStatus,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-      }).from(users).where(inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]));
+      }).from(users).where(
+        or(
+          inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]),
+          eq(users.identityStatus, "PENDING"),
+        ),
+      );
 
       const withWait = rows.map((r) => ({
         ...r,
@@ -5012,6 +5580,17 @@ export async function registerRoutes(
 
       const pendingReview = withWait.filter((r) => r.kycStatus === "PENDING_REVIEW");
       const awaitingDocument = withWait.filter((r) => r.kycStatus === "AWAITING_DOCUMENT");
+      /*
+       * Tier 2, waiting on 9PSB. Excludes anyone already in a Tier 3 bucket so a
+       * customer mid-Tier-3 with a stale identityStatus is not listed twice under
+       * two different required actions.
+       */
+      const identityPending = withWait.filter(
+        (r) =>
+          r.identityStatus === "PENDING" &&
+          r.kycStatus !== "PENDING_REVIEW" &&
+          r.kycStatus !== "AWAITING_DOCUMENT",
+      );
       const bySlowest = (a: any, b: any) => (b.waitingDays ?? 0) - (a.waitingDays ?? 0);
 
       /*
@@ -5019,13 +5598,20 @@ export async function registerRoutes(
        * compatibility: the existing admin client reads `pending.map(...)` directly,
        * and changing that shape would blank the review screen. The extra buckets
        * ride along as properties on the same array.
+       *
+       * `identityPending` deliberately stays OFF the bare array. Those rows are not
+       * reviewable here — there is no document to look at and no decision an admin
+       * can make, only 9PSB to chase — so putting them in the body the existing
+       * review UI iterates would fill that screen with un-actionable items.
        */
       const payload: any = pendingReview.sort(bySlowest);
       payload.pendingReview = pendingReview.sort(bySlowest);
       payload.awaitingDocument = awaitingDocument.sort(bySlowest);
+      payload.identityPending = identityPending.sort(bySlowest);
       payload.counts = {
         pendingReview: pendingReview.length,
         awaitingDocument: awaitingDocument.length,
+        identityPending: identityPending.length,
       };
       res.json(payload);
     } catch (e: any) {
@@ -5508,7 +6094,37 @@ export async function registerRoutes(
   app.get("/api/virtual-account", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const va = await storage.getVirtualAccount(userId);
+      const stored = await storage.getVirtualAccount(userId);
+
+      /*
+       * An account not issued by the CURRENT provider is not a funding account.
+       *
+       * The previous provider (removed 2026-08-12) issued accounts through Wema, and
+       * used *collection* accounts — shared across customers by design, with the payer
+       * identified by a transaction reference. Those rows survived the provider's
+       * removal, so customers were still being shown a Wema number as "your account
+       * number", and two different customers were observed holding the SAME one.
+       *
+       * Money sent to it now would reach an account this platform no longer collects
+       * from, and could not be attributed. So it is not shown at all: the customer is
+       * treated as un-provisioned and offered the button that opens a real 9PSB wallet,
+       * which is a recoverable state. A stale number on screen is not — it is an
+       * instruction to send money somewhere it cannot arrive.
+       *
+       * `isCurrentProviderAccount` is shared with `buildOnboardingStatus`, so this
+       * route and the `nextAction` the dashboard reads cannot disagree about whether
+       * the customer has an account.
+       */
+      const issuedByCurrentProvider = !stored || isCurrentProviderAccount(stored);
+      if (stored && !issuedByCurrentProvider) {
+        console.error(
+          `[VirtualAccount] User ${userId} holds a legacy account (${stored.bankName}) from a ` +
+          "retired provider. Not presenting it as a funding account — see " +
+          "scripts/audit-virtual-accounts.ts.",
+        );
+      }
+
+      const va = issuedByCurrentProvider ? stored : undefined;
       if (!va) {
         // A 404 alone can't distinguish "not provisioned yet" from "provisioning
         // failed and will never succeed on its own", which is why this looked
@@ -5523,7 +6139,54 @@ export async function registerRoutes(
         });
         return;
       }
-      res.json(va);
+
+      /*
+       * The bank name is decided HERE, once, for every client.
+       *
+       * Two things were wrong before, and together they put different bank names on
+       * the same account in the web app and the mobile app:
+       *
+       * 1. The raw row went out untouched, including the environment markers the
+       *    provisioning provider adds off production — "Wema Bank (Dev)" and the
+       *    like. `presentableBankName` already existed to strip those, but it was
+       *    only applied to the statement PDF (`statements.ts`), so a customer's
+       *    statement said one thing and both apps said another.
+       *
+       * 2. `allAccounts` is a JSON array on the row AND `bankName` is a column, so
+       *    each client picked its own: web parsed the array and displayed entries
+       *    from it, mobile read the column. Whenever those disagree — which they do
+       *    on any account provisioned by an earlier provider that returned several
+       *    partner banks — the two apps confidently show different institutions for
+       *    the same account number. This is a bank name a customer reads out to
+       *    somebody who is about to send them money, so "the clients disagree" means
+       *    "money goes to the wrong bank".
+       *
+       * Both are now normalised at the boundary: the column and every entry in
+       * `allAccounts` are cleaned the same way. The stored values are untouched,
+       * because they are what the provider actually said and support needs to see
+       * them — this is presentation only, applied at the edge, exactly as the
+       * statement does it.
+       */
+      let allAccounts = va.allAccounts;
+      if (typeof allAccounts === "string" && allAccounts.length > 0) {
+        try {
+          const parsed = JSON.parse(allAccounts);
+          if (Array.isArray(parsed)) {
+            allAccounts = JSON.stringify(
+              parsed.map((a: any) => ({ ...a, bankName: presentableBankName(a?.bankName ?? null) })),
+            );
+          }
+        } catch {
+          // Unparseable JSON: pass it through rather than dropping the field, so a
+          // malformed row degrades to "no extra accounts" instead of a 500.
+        }
+      }
+
+      res.json({
+        ...va,
+        bankName: presentableBankName(va.bankName ?? null),
+        allAccounts,
+      });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -5532,8 +6195,31 @@ export async function registerRoutes(
   app.post("/api/virtual-account/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
+      /*
+       * Only an account from the CURRENT provider short-circuits provisioning.
+       *
+       * This read `if (existing) { res.json(existing); return; }`, and that single line
+       * reproduced the reported incident on its own: a customer holding a leftover
+       * Monnify/Wema row was handed it verbatim — unlabelled, unfiltered, with its
+       * "Wema Bank (Dev)" name — and was permanently prevented from ever opening a real
+       * 9PSB wallet, because the endpoint that exists to open one returned early every
+       * time. The account they were shown could not receive money, and the only route
+       * out of that state was the route that refused to run.
+       *
+       * A legacy row now falls through to provisioning. It is not deleted (it is a
+       * financial record) and it is not deactivated here either — that is a reviewable
+       * operator step, `scripts/audit-virtual-accounts.ts --deactivate`. The partial
+       * unique index on active account numbers is what keeps the two from colliding.
+       */
       const existing = await storage.getVirtualAccount(userId);
-      if (existing) { res.json(existing); return; }
+      if (existing && isCurrentProviderAccount(existing)) { res.json(existing); return; }
+      if (existing) {
+        console.warn(
+          `[VirtualAccount] User ${userId} holds an account from a retired provider ` +
+          `(provider="${existing.provider}"). Provisioning a real 9PSB wallet instead of ` +
+          "returning it.",
+        );
+      }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
@@ -5636,6 +6322,305 @@ export async function registerRoutes(
       internalError(res, e, "Failed to create virtual account");
     }
   });
+
+  /**
+   * POST /api/admin/users/:userId/virtual-account/repair
+   *
+   * Provision the account number of a customer who is verified but has none.
+   *
+   * ## Why an admin path is needed at all
+   *
+   * Provisioning runs automatically after identity verification, but deliberately
+   * OUTSIDE the verification transaction, so a 9PSB failure cannot un-verify someone
+   * who genuinely passed their BVN check. Nothing retries it. So "verified, no
+   * account number" is a state a real customer can sit in indefinitely, and until
+   * this change the only repair was the customer noticing and tapping the button —
+   * which on mobile did not exist, because the home screen read a field that is
+   * never sent and therefore always told them to go and verify again.
+   *
+   * Support could see the problem and had no way to fix it. Now they do.
+   *
+   * ## Why it calls provisionPsbWallet rather than doing the work
+   *
+   * The same reason `/api/virtual-account/create` does: that function holds the
+   * advisory lock, the duplicate-adoption path (`get_wallet` by BVN when 9PSB says
+   * the wallet already exists), the CBN name format and the gender resolution. Every
+   * call site that has re-implemented the request has broken, because each omitted a
+   * field the provider requires. Use `scripts/report-missing-virtual-accounts.ts` to
+   * find who needs this.
+   *
+   * Idempotent: returns the existing row untouched if one has appeared since.
+   */
+  app.post(
+    "/api/admin/users/:userId/virtual-account/repair",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      const { userId } = req.params;
+      try {
+        /*
+         * A legacy row is exactly what this endpoint exists to repair, so it must not
+         * be treated as "already provisioned".
+         *
+         * The unguarded `if (existing)` made the repair tool refuse precisely the cases
+         * it was built for: support would look at a customer stuck on a Wema account,
+         * call the repair endpoint, and be told `alreadyProvisioned: true` — with the
+         * legacy account echoed back as proof. The one deliberate remedy in the system
+         * was unreachable for the one condition it addressed.
+         */
+        const existing = await storage.getVirtualAccount(userId);
+        if (existing && isCurrentProviderAccount(existing)) {
+          res.json({ repaired: false, alreadyProvisioned: true, account: existing });
+          return;
+        }
+        if (existing) {
+          console.warn(
+            `[AdminVirtualAccountRepair] User ${userId} holds a retired-provider account ` +
+            `(provider="${existing.provider}") — repairing rather than reporting it as provisioned.`,
+          );
+        }
+
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * The same tier gate the customer-facing route applies. An admin may repair a
+         * failed provisioning; an admin may NOT conjure an account for someone who has
+         * not verified, because the account is opened at 9PSB against a real BVN and
+         * the tier is what asserts that check happened.
+         */
+        if ((user.kycTier ?? 0) < 1) {
+          res.status(400).json({
+            code: "KYC_TIER_REQUIRED",
+            message:
+              "This customer is not verified to tier 1, so no account can be opened for them. " +
+              "Identity verification has to happen first — this is not an admin override.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            code: "PROVIDER_UNAVAILABLE",
+            message: "9PSB is not configured on this deployment. Set the PSB_WAAS_* credentials.",
+          });
+          return;
+        }
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+        if (!storedBvn) {
+          res.status(400).json({
+            code: "BVN_MISSING",
+            message:
+              "No BVN is stored for this customer, so 9PSB cannot open a wallet. " +
+              "They need to complete identity verification again.",
+          });
+          return;
+        }
+
+        try {
+          const provisioned = await provisionPsbWallet({
+            userId,
+            user,
+            bvn: storedBvn,
+            dateOfBirth: (user as any).dateOfBirth ?? "",
+            phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
+            // Allow an operator to supply the gender when the BVN record did not
+            // carry one — the single most common cause of this failure.
+            gender: req.body?.gender ?? (user as any).gender,
+          });
+
+          if (!provisioned?.accountNumber) {
+            res.status(502).json({
+              code: "PROVIDER_NO_ACCOUNT",
+              message: "9PSB did not return a wallet account number. Nothing was created.",
+            });
+            return;
+          }
+
+          const account = (await storage.getVirtualAccount(userId)) ?? provisioned;
+          logSecurityEvent("admin_virtual_account_repair", {
+            userId: req.user?.id,
+            ipAddress: getClientIp(req),
+            details: `Repaired missing virtual account for user ${userId}`,
+          });
+          res.json({ repaired: true, alreadyProvisioned: false, account });
+        } catch (provErr: any) {
+          // Recorded so the reason is visible to the next person who looks, exactly
+          // as the customer-facing route does.
+          await recordProvisioningFailure(userId, provErr);
+          if (provErr?.code === "GENDER_REQUIRED") {
+            res.status(400).json({
+              code: "GENDER_REQUIRED",
+              message:
+                "9PSB requires a gender and the stored BVN record has none. " +
+                "Re-send this request with { \"gender\": \"male\" | \"female\" } once confirmed with the customer.",
+            });
+            return;
+          }
+          throw provErr;
+        }
+      } catch (e: any) {
+        console.error("[AdminVirtualAccountRepair] Error:", e);
+        internalError(res, e, "Failed to repair the virtual account.");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/credit-quarantine
+   *
+   * Money that has arrived and is being HELD because it cannot be attributed to
+   * exactly one customer.
+   *
+   * ## Why this endpoint exists
+   *
+   * Attribution refuses to guess — an inbound credit whose destination NUBAN matches no
+   * active account, or matches several, is never paid to "whoever came first". That was
+   * already true; what was missing was anywhere for the refused credit to GO. The
+   * webhook marked itself failed and returned, so the deposit left the sender's account
+   * and then existed nowhere on this platform. Support could not answer "where is my
+   * money?" because there was nothing to look at.
+   *
+   * This is that list. Oldest first, because age is the thing that matters: the top row
+   * is the customer who has been waiting longest.
+   *
+   * Read-only. Nothing here moves money.
+   */
+  app.get(
+    "/api/admin/credit-quarantine",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const status = typeof req.query?.status === "string" ? req.query.status : undefined;
+        const held = await storage.listQuarantinedCredits({
+          status,
+          limit: Number(req.query?.limit) || 100,
+        });
+        res.json({
+          count: held.length,
+          /*
+           * The outstanding total, computed over the rows returned.
+           *
+           * Summed in integer kobo. A held credit is a liability figure an operator will
+           * reconcile against a bank statement, and float addition over a page of
+           * decimals lands a kobo out often enough to make the two disagree for no
+           * reason.
+           */
+          totalHeld: koboToNumber(
+            held.reduce((sum, row) => sum + toKobo(row.amount ?? "0"), 0),
+          ),
+          items: held,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to list quarantined credits.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/credit-quarantine/:id/resolve
+   *
+   * Close a held credit, recording who decided and what they decided.
+   *
+   * ## What this deliberately does NOT do
+   *
+   * It does not credit anybody. There is exactly one path that puts money into a wallet
+   * — `creditWallet`, under the wallet row lock, behind the unique credit-marker index —
+   * and adding a second one here would be adding a second way to pay the same deposit
+   * twice, which is the failure mode this entire change exists to remove. An operator
+   * attributes the money through the normal funding path and then records that decision
+   * here, with `creditedUserId` pointing at who received it.
+   *
+   * Super-admin, not admin: releasing a claim on real money is a higher bar than reading
+   * the list. The `open`-only guard lives in the UPDATE's WHERE clause, so two
+   * administrators acting at the same moment cannot both close the same row.
+   */
+  app.post(
+    "/api/admin/credit-quarantine/:id/resolve",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ message: "A numeric quarantine id is required." });
+          return;
+        }
+        const status = String(req.body?.status ?? "");
+        if (status !== "resolved" && status !== "returned" && status !== "rejected") {
+          res.status(400).json({
+            code: "INVALID_STATUS",
+            message: 'status must be one of "resolved", "returned" or "rejected".',
+          });
+          return;
+        }
+        /*
+         * A note is mandatory, and long enough to be a sentence.
+         *
+         * This row is the only record of why somebody else's money was released. "ok" or
+         * "done" is not an audit trail, and the person who has to reconstruct this in six
+         * months will be a different person.
+         */
+        const resolutionNote = String(req.body?.resolutionNote ?? "").trim();
+        if (resolutionNote.length < 10) {
+          res.status(400).json({
+            code: "RESOLUTION_NOTE_REQUIRED",
+            message:
+              "Explain how this credit was reconciled — what evidence identified the owner, " +
+              "or why the money was returned. At least 10 characters.",
+          });
+          return;
+        }
+        /*
+         * `resolved` means "this money was credited to a customer", so it must name them.
+         * Accepting it without one would produce a closed row asserting money was paid
+         * out with no record of to whom — worse than leaving it open.
+         */
+        const creditedUserId = req.body?.creditedUserId ? String(req.body.creditedUserId) : null;
+        if (status === "resolved" && !creditedUserId) {
+          res.status(400).json({
+            code: "CREDITED_USER_REQUIRED",
+            message:
+              'Marking a credit "resolved" means it reached a customer, so creditedUserId is ' +
+              'required. Use "returned" if the money went back to the sender, or "rejected" if ' +
+              "it was never ours.",
+          });
+          return;
+        }
+
+        const row = await storage.resolveQuarantinedCredit({
+          id,
+          status,
+          resolvedBy: req.user.id,
+          resolutionNote,
+          creditedUserId,
+        });
+        if (!row) {
+          res.status(409).json({
+            code: "NOT_OPEN",
+            message:
+              "That quarantined credit is not open — it may already have been resolved by " +
+              "someone else. Re-read the list before acting.",
+          });
+          return;
+        }
+
+        logSecurityEvent("admin_virtual_account_repair", {
+          userId: req.user?.id,
+          ipAddress: getClientIp(req),
+          details:
+            `Resolved quarantined credit #${id} as "${status}" ` +
+            `(₦${row.amount}, ref ${row.providerRef}` +
+            `${creditedUserId ? `, credited to ${creditedUserId}` : ""}).`,
+        });
+        res.json({ resolved: true, item: row });
+      } catch (e: any) {
+        internalError(res, e, "Failed to resolve the quarantined credit.");
+      }
+    },
+  );
 
   // ══════════════════════════════════════════════════════════════════════════
   // INBOUND FUNDING WEBHOOKS — provider-agnostic
@@ -6146,6 +7131,33 @@ export async function registerRoutes(
       }
 
       const verified = await transfers.verifyBankAccount(accountNumber, bankCode);
+      const resolvedName = String(verified.accountName ?? "").trim();
+
+      /*
+       * `resolved: true` is a promise that there is a name to show. Do not make it
+       * without one.
+       *
+       * Both clients treat `resolved` as the success signal and render their
+       * confirmed-account state off it, so answering `{ resolved: true,
+       * accountName: "" }` produced a green tick beside an empty name and an
+       * enabled Continue button — an account presented as verified that nobody
+       * had verified. The provider layer now throws instead of returning a blank,
+       * so this branch should be unreachable; it stays because the invariant is
+       * worth stating at the boundary the clients actually consume, and any future
+       * provider adapter has to satisfy it too.
+       */
+      if (!resolvedName) {
+        console.error(
+          `[ResolveAccount] Provider confirmed no name for bank ${bankCode} — refusing to report resolved.`,
+        );
+        res.status(400).json({
+          code: "RESOLVE_FAILED",
+          message:
+            "We couldn't confirm this account. Check the number and the bank and try again.",
+        });
+        return;
+      }
+
       const banksList = await transfers.getBanks().catch(() => [] as any[]);
       const bank = (banksList as any[]).find((b: any) => String(b.code) === bankCode);
 
@@ -6155,7 +7167,7 @@ export async function registerRoutes(
         bankCode,
         bankName: bank?.name ?? null,
         accountNumber: verified.accountNumber || accountNumber,
-        accountName: verified.accountName,
+        accountName: resolvedName,
         transferType: "external",
       });
     } catch (e: any) {
@@ -8125,13 +9137,60 @@ export async function registerRoutes(
       const cardPinGate = await checkPinForDebit(userId, transferPin);
       if (!cardPinGate.ok) { res.status(cardPinGate.status).json(cardPinGate.body); return; }
 
+      /*
+       * The card PIN must not be the transaction PIN.
+       *
+       * This is a blast-radius rule, not a strength rule. The transaction PIN
+       * authorises money leaving the wallet; the card PIN gets typed into ATM
+       * keypads and handed to POS terminals. Setting them the same means every
+       * terminal the customer taps has been given the code that moves their money,
+       * and a skimmer becomes a wallet compromise rather than a card compromise.
+       *
+       * Compared against the STORED HASH rather than against `req.body.transferPin`.
+       * That matters: `checkPinForDebit` also accepts a biometric or passkey grant
+       * in place of the PIN, so on those paths `transferPin` is absent and a
+       * plaintext comparison would silently skip the check — exactly the shape of
+       * the `if (transferPin)` bug this route already had once.
+       *
+       * Client-side enforcement is impossible here by design: no client has the
+       * transaction-PIN hash, and none should.
+       */
+      const [pinOwner] = await db
+        .select({ transferPinHash: users.transferPinHash })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (pinOwner?.transferPinHash && (await bcrypt.compare(pin, pinOwner.transferPinHash))) {
+        logSecurityEvent("card_pin_rejected_same_as_transfer_pin", {
+          userId,
+          ipAddress: getClientIp(req),
+          details: `Refused card PIN equal to transaction PIN for card ${cardId}`,
+        });
+        res.status(400).json({
+          code: "CARD_PIN_SAME_AS_TRANSACTION_PIN",
+          message: CARD_PIN_MUST_DIFFER_MESSAGE,
+        });
+        return;
+      }
+
       const hash = await bcrypt.hash(pin, 12);
       await db.update(virtualCards)
         .set({ cardPinHash: hash, cardPinAttempts: 0 })
         .where(eq(virtualCards.cardId, cardId));
 
       logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
-      res.json({ success: true, message: "Card PIN set successfully." });
+      /*
+       * Weak PINs are reported, not refused.
+       *
+       * Deliberate, and consistent with the transaction PIN: refusing would mean
+       * rejecting a PIN a customer may already have set through another path, and
+       * the shared policy module records the reasoning. The advisory is returned so
+       * a client that did not run the check locally still has something true to say.
+       */
+      res.json({
+        success: true,
+        message: "Card PIN set successfully.",
+        weakPinWarning: describePinWeakness(pin),
+      });
     } catch (e: any) {
       internalError(res, e, "Failed to set card PIN.");
     }
@@ -8973,6 +10032,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/marketing/active-banners", async (_req, res) => {
     try {
       const banners = await storage.getActiveBanners();
+      /*
+       * Same reasoning as the pricing tiers: identical for every visitor, unauthenticated,
+       * no customer data. This one is fetched on EVERY dashboard load on both clients
+       * purely to drive a promo carousel, so it was competing for bandwidth with the
+       * balance on a 3G connection.
+       *
+       * Two minutes rather than five — a banner is the thing marketing most wants to be
+       * able to pull down quickly.
+       */
+      res.setHeader("Cache-Control", "public, max-age=120, s-maxage=120, stale-while-revalidate=300");
       res.json(banners);
     } catch (e: any) {
       internalError(res, e);
@@ -9208,7 +10277,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!accountNumber || String(accountNumber).length < 10) {
         { res.status(400).json({ message: "Account number must be at least 10 digits" }); return; }
       }
-      const result = await storage.getVirtualAccountByNumber(String(accountNumber));
+      /*
+       * Attribution, so it must refuse when ambiguous rather than name a customer.
+       * `resolveAccountOwner` returns null both when nothing matches and when several
+       * active rows do, and the 404 below is the right answer to either: we cannot
+       * tell the caller whose account this is, so we do not.
+       */
+      const ownerId = await storage.resolveAccountOwner(String(accountNumber));
+      const result = ownerId ? await storage.getVirtualAccountByNumber(String(accountNumber)) : undefined;
       if (!result) { res.status(404).json({ message: "No PulsePay user found with that account number" }); return; }
       // Don't expose caller's own account
       const callerId = getUserId(req);
@@ -10624,6 +11700,492 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
+  /**
+   * POST /api/admin/diag/psb/open-wallet-gender-probe
+   *
+   * Send 9PSB an `open_wallet` request with **no gender** and return their unedited
+   * answer.
+   *
+   * ## Why this has to exist
+   *
+   * 9PSB asked us (2026-08-29) to "share the payload and response body" for the gender
+   * rejection, and we could not — because there is no response body. Our own code
+   * refuses first: `provisionPsbWallet` throws `GENDER_REQUIRED` when the verified BVN
+   * record carries no gender, since §3 lists the field as mandatory and guessing a
+   * customer's gender is not acceptable. So the request is never sent, 9PSB never sees
+   * it, and neither of us has the artefact the other is asking for.
+   *
+   * The only way to produce one is to deliberately send a gender-less request. That is
+   * this endpoint, and it answers the question either way:
+   *
+   *   • 9PSB rejects it  → we have the exact response body to forward to them
+   *   • 9PSB ACCEPTS it  → the field is not actually mandatory with a BVN, and we can
+   *                        stop blocking these customers today
+   *
+   * The second outcome is the reason this is worth building rather than waiting. It is
+   * currently our most frequent provisioning failure: a customer completes identity
+   * verification and is left with no account number, over a field they cannot influence.
+   *
+   * ## Why it is safe
+   *
+   * `open_wallet` is a state change at the provider — it opens a real wallet — so this
+   * is constrained hard:
+   *
+   *   - Super-admin session AND `ALLOW_TEST_MODE=true`, so it cannot be reached on a
+   *     live deployment at all.
+   *   - The BVN is supplied by the operator in the request body. It is never read from a
+   *     customer row, so this cannot be pointed at a real customer by accident, and the
+   *     intended input is one of 9PSB's own sandbox test BVNs.
+   *   - The tracking reference is prefixed `GENDERPROBE`, so if a wallet IS created it is
+   *     immediately identifiable to both sides as a diagnostic.
+   *   - Writes nothing to our database. No user row, no virtual_accounts row. A wallet
+   *     created here is a sandbox wallet 9PSB holds and we do not — which is exactly
+   *     what we want, since adopting it would be a real provisioning.
+   *   - The BVN, date of birth, name and address are never logged, and the response is
+   *     scrubbed before it is returned.
+   */
+  app.post(
+    "/api/admin/diag/psb/open-wallet-gender-probe",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    psbIdentityDiagGuard,
+    async (req: any, res) => {
+      const { bvn, dateOfBirth, lastName, otherNames, phoneNo, email, placeOfBirth, address } =
+        req.body ?? {};
+
+      /*
+       * `gender` is the variable under test, so the caller chooses it explicitly:
+       *
+       *   omitted     — the original question: is the field truly mandatory?
+       *   0           — Male, per §3. The value we suspect is being REJECTED.
+       *   1           — Female, per §3. The value we believe works.
+       *   "M" / "0"   — string forms, in case their validator wants a string.
+       *
+       * Sent verbatim, with no normalisation through `toPsbGender`, because the whole
+       * point is to learn what 9PSB accepts on the wire. Normalising would fold the
+       * variants back into one another and make the experiment impossible.
+       */
+      const rawGender = req.body?.gender;
+      const genderSupplied = rawGender !== undefined && rawGender !== null && rawGender !== "";
+
+      if (!bvn || !/^\d{11}$/.test(String(bvn))) {
+        res.status(400).json({
+          code: "BVN_REQUIRED",
+          message:
+            "Supply an 11-digit BVN — use one of 9PSB's sandbox test BVNs, never a real " +
+            "customer's. This probe deliberately sends an invalid request and may open a " +
+            "sandbox wallet against whatever BVN it is given.",
+        });
+        return;
+      }
+      if (!dateOfBirth || !/^\d{2}\/\d{2}\/\d{4}$/.test(String(dateOfBirth))) {
+        res.status(400).json({
+          code: "DOB_REQUIRED",
+          message: "dateOfBirth is required in dd/MM/yyyy form, which is what §3 specifies.",
+        });
+        return;
+      }
+
+      /*
+       * Built here rather than through `psbWaas.openWallet`, because that function's whole
+       * job is to refuse an invalid request — it would reject a gender-less body before it
+       * reached the wire, which is the correct behaviour and the opposite of what this
+       * probe needs. `rawWaasCall` sends exactly what it is given and interprets nothing.
+       */
+      const trackingRef = `GENDERPROBE${Date.now().toString(36).toUpperCase()}`;
+      const body: Record<string, unknown> = {
+        bvn: String(bvn),
+        dateOfBirth: String(dateOfBirth),
+        /*
+         * Present only when the caller asked for it, and then exactly as given — a
+         * JSON number stays a number, a string stays a string.
+         *
+         * The suspected defect is that 9PSB's validator treats the integer `0` as
+         * "absent" (a falsy check), which would reject every MALE customer while
+         * females succeed. `JSON.stringify({gender: 0})` emits `{"gender":0}`, so the
+         * field is genuinely on the wire — which is what makes this a fair test of
+         * their validation rather than of our serialisation.
+         */
+        ...(genderSupplied ? { gender: rawGender } : {}),
+        lastName: String(lastName ?? "PROBE"),
+        otherNames: String(otherNames ?? "DIAGNOSTIC"),
+        phoneNo: String(phoneNo ?? ""),
+        transactionTrackingRef: trackingRef,
+        placeOfBirth: String(placeOfBirth ?? ""),
+        address: String(address ?? ""),
+        email: String(email ?? ""),
+      };
+
+      try {
+        const raw = await psbWaas.rawWaasCall("POST", "/api/v1/open_wallet", body);
+
+        /*
+         * Did 9PSB accept a request with no gender? Read from their envelope the same way
+         * `waasRequest` does, so this verdict cannot disagree with how the rest of the
+         * system reads a 9PSB success.
+         */
+        const envelope: any = raw.body ?? {};
+        const status = String(envelope?.status ?? "").toUpperCase();
+        const responseCode = envelope?.responseCode ?? envelope?.data?.responseCode ?? "";
+        const accepted =
+          raw.ok &&
+          (status === "SUCCESS" || responseCode === "00" || responseCode === "0");
+
+        res.json({
+          trackingRef,
+          /*
+           * Field NAMES only, plus the fact that gender was omitted. The values are a
+           * BVN, a date of birth and a name — none of which belongs in a response body an
+           * operator will copy into an email.
+           */
+          sentFields: Object.keys(body),
+          /*
+           * Echoed back with its JSON type, because "we sent 0" and "we sent \"0\"" are
+           * different claims and the distinction is the point of the whole exercise.
+           */
+          genderSent: genderSupplied
+            ? { value: rawGender, jsonType: typeof rawGender, onTheWire: JSON.stringify(rawGender) }
+            : null,
+          httpStatus: raw.httpStatus,
+          providerAccepted: accepted,
+          verdict: accepted
+            ? genderSupplied
+              ? `9PSB ACCEPTED gender=${JSON.stringify(rawGender)}. This value works. ` +
+                "A SANDBOX WALLET WAS PROBABLY CREATED against the BVN you supplied."
+              : "9PSB ACCEPTED an open_wallet request with NO gender at all, which " +
+                "contradicts their statement that the field is mandatory. Get it confirmed " +
+                "in writing. A SANDBOX WALLET WAS PROBABLY CREATED."
+            : genderSupplied
+              ? `9PSB REJECTED gender=${JSON.stringify(rawGender)} (JSON ${typeof rawGender}). ` +
+                "If 0 is rejected but 1 is accepted, their validator is treating the integer " +
+                "zero as a missing field — which would reject every MALE customer. Send them " +
+                "the envelope below and both results."
+              : "9PSB REJECTED the request with no gender, consistent with the field being " +
+                "mandatory. Now re-run with gender=1 and gender=0 to find out whether BOTH " +
+                "documented values are actually accepted.",
+          providerResponse: JSON.parse(
+            scrubProviderMessage(JSON.stringify(raw.body ?? null)),
+          ),
+        });
+      } catch (e: any) {
+        // A transport failure, not a provider verdict — say so rather than implying 9PSB
+        // rejected anything.
+        res.status(502).json({
+          trackingRef,
+          error: scrubProviderMessage(String(e?.message ?? e)),
+          verdict:
+            "The request did not reach a verdict — this is a transport or auth failure, " +
+            "not 9PSB's answer about gender.",
+        });
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/performance — the slowest endpoints since this process started.
+   *
+   * ## Why this exists
+   *
+   * Nothing measured HTTP latency, so there was no way to answer "which endpoint is slow?"
+   * except by guessing. That makes a performance effort unfalsifiable: you cannot tell an
+   * optimisation that worked from one that did nothing.
+   *
+   * Ranked by AVERAGE, not total. Total ranks by popularity — the wallet endpoint would
+   * always come first simply because it is called most. Average identifies what is slow
+   * per call, which is what a customer actually experiences. `maxMs` sits alongside it
+   * because an endpoint that is usually fast and occasionally terrible is a different
+   * problem from one that is uniformly slow, and an average hides that entirely.
+   *
+   * In-process and reset by every deploy, deliberately. This is a "what is slow right
+   * now" tool, not a metrics store; persisting it would mean a table, a write on every
+   * request, and a retention policy — all to answer a question this answers for free.
+   *
+   * Admin-only. It exposes no customer data: route PATTERNS only, never a populated URL,
+   * which in this product can contain an account number or a user id.
+   */
+  app.get(
+    "/api/admin/diag/performance",
+    isAuthenticated,
+    isAdminMiddleware,
+    (_req, res) => {
+      const totals = timingTotals();
+      res.json({
+        ...totals,
+        slowThresholdMs: Number(process.env.SLOW_REQUEST_LOG_MS ?? 1000),
+        note:
+          "Averages since this process started; a deploy resets them. Ranked by average " +
+          "duration, so the top entries are slow PER CALL rather than merely popular.",
+        slowest: timingReport(30),
+      });
+    },
+  );
+
+  /**
+   * GET /api/admin/diag/psb/open-wallet-payload/:userId
+   *
+   * The `open_wallet` request we WOULD send for a real, existing customer —
+   * reconstructed from their stored record, and NOT sent anywhere.
+   *
+   * ## Why this and not the probe
+   *
+   * 9PSB asked to see the payload we pass. The probe next door sends a synthetic request
+   * with values an operator typed in, which answers "what does 9PSB accept" but not "what
+   * did you actually send for this customer". This answers the second question, with the
+   * customer's real `transactionTrackingRef` — the value 9PSB can look up in their own
+   * logs, which is what makes the answer checkable on their side rather than a claim on
+   * ours.
+   *
+   * It is also the only safe way to inspect an ALREADY-PROVISIONED customer. 9PSB key
+   * wallets on the BVN and answer "A Wallet Already Exists For This User" when one is
+   * open, so replaying `open_wallet` for a verified customer would return a duplicate
+   * error and tell us nothing about gender validation. This makes no provider call at
+   * all: it reads what is stored, applies the same conversions the real path applies, and
+   * shows the result.
+   *
+   * ## The most useful thing it reports
+   *
+   * Whether `toPsbGender` can resolve this customer's gender at all. That single fact
+   * separates the two failure modes that have been conflated throughout this
+   * investigation:
+   *
+   *   • cannot resolve → OUR code refuses and never calls 9PSB. The customer's stored
+   *                      record has no usable gender. 9PSB have never seen a request.
+   *   • resolves to 0/1 → we DO call, with that value, and any rejection is 9PSB's
+   *                      validation. If 0 is refused and 1 is accepted, their check is
+   *                      treating the integer zero as a missing field.
+   *
+   * ## Privacy
+   *
+   * The payload carries a BVN, a date of birth, an address and a phone number. Values are
+   * MASKED unless an administrator is looking at their own account — which is both the
+   * intended use here and the one case where there is no third party to protect. Formats
+   * are preserved through the mask so 9PSB can still verify the shape.
+   */
+  app.get(
+    "/api/admin/diag/psb/open-wallet-payload/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) { res.status(404).json({ message: "User not found." }); return; }
+
+        /*
+         * Unmasked only for one's own record. An administrator inspecting another
+         * customer gets shapes, which is enough to answer 9PSB's question — they hold the
+         * values already, and what is in dispute is the format and the gender code.
+         */
+        const isSelf = req.user?.id === userId;
+
+        /** Preserve the shape, hide the content. */
+        const mask = (v: string | null | undefined, kind: "digits" | "date" | "text"): string => {
+          const s = String(v ?? "");
+          if (!s) return "";
+          if (isSelf) return s;
+          if (kind === "digits") return s.slice(0, 2) + "X".repeat(Math.max(0, s.length - 2));
+          // Year retained: it is the part that proves the dd/MM/yyyy ordering is right.
+          if (kind === "date") return s.replace(/^\d{2}\/\d{2}\//, "XX/XX/");
+          return `<${s.length} chars>`;
+        };
+
+        const storedBvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : null;
+
+        /*
+         * The same conversions the real path applies, called the same way, so this cannot
+         * report a format the live code would not actually produce. Both throw rather than
+         * guess, and the throw is the interesting result — so each is captured rather than
+         * allowed to fail the request.
+         */
+        let dateOfBirth: string | null = null;
+        let dateOfBirthError: string | null = null;
+        try {
+          dateOfBirth = toPsbDateOfBirth(String((user as any).dateOfBirth ?? ""));
+        } catch (e: any) {
+          dateOfBirthError = String(e?.message ?? e);
+        }
+
+        let gender: number | null = null;
+        let genderError: string | null = null;
+        try {
+          gender = toPsbGender((user as any).gender);
+        } catch (e: any) {
+          genderError = String(e?.message ?? e);
+        }
+
+        // Identical to provisionPsbWallet: PP + the user id, stripped and uppercased.
+        const provisionRef = `PP${userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toUpperCase()}`;
+        const surname = (user as any).lastName || "";
+        const first = (user as any).firstName || "";
+        const middle = (user as any).middleName || "";
+
+        const existing = await storage.getVirtualAccount(userId);
+
+        res.json({
+          userId,
+          masked: !isSelf,
+          /*
+           * Would we even reach 9PSB for this customer? The question the whole gender
+           * investigation turns on.
+           */
+          wouldSendToProvider: Boolean(storedBvn) && gender !== null && dateOfBirth !== null,
+          blockedBy: [
+            storedBvn ? null : "no stored BVN",
+            genderError ? `gender: ${genderError}` : null,
+            dateOfBirthError ? `dateOfBirth: ${dateOfBirthError}` : null,
+          ].filter(Boolean),
+          /** What our code resolved the stored gender to, and from what. */
+          genderResolution: {
+            storedValue: (user as any).gender ?? null,
+            sentValue: gender,
+            jsonType: gender === null ? null : typeof gender,
+            onTheWire: gender === null ? null : JSON.stringify(gender),
+            note:
+              gender === null
+                ? "Our code cannot map this customer's stored gender, so open_wallet is " +
+                  "NEVER called for them. 9PSB have not seen a request — the rejection is ours."
+                : gender === 0
+                  ? "Sent as the JSON integer 0 (male), per §3. This is the value we suspect " +
+                    "9PSB's validation treats as a missing field."
+                  : "Sent as the JSON integer 1 (female), per §3.",
+          },
+          /** The request body, in the field order the client builds it. */
+          payload: {
+            bvn: mask(storedBvn, "digits"),
+            dateOfBirth: dateOfBirthError ? `<INVALID: ${dateOfBirthError}>` : mask(dateOfBirth, "date"),
+            gender,
+            lastName: mask(surname, "text"),
+            otherNames: mask([first, middle].filter(Boolean).join(" "), "text"),
+            phoneNo: mask((user as any).phone ?? (user as any).phoneNumber ?? "", "digits"),
+            // Not masked, and deliberately so: it identifies the attempt in 9PSB's logs
+            // and contains no personal data — it is derived from an opaque internal id.
+            transactionTrackingRef: provisionRef,
+            placeOfBirth: mask((user as any).placeOfBirth ?? "", "text"),
+            address: mask((user as any).address ?? "", "text"),
+            email: mask((user as any).email ?? "", "text"),
+          },
+          /** Context 9PSB will ask for. */
+          currentState: {
+            kycTier: (user as any).kycTier ?? 0,
+            hasVirtualAccount: Boolean(existing?.accountNumber),
+            accountNumber: existing?.accountNumber ?? null,
+            lastProvisioningError: (user as any).walletProvisioningError ?? null,
+          },
+          /*
+           * Stated because it is the trap in using a verified account for a gender test.
+           * 9PSB key wallets on the BVN, so replaying open_wallet here returns
+           * "A Wallet Already Exists For This User" and reveals nothing about gender.
+           */
+          note: existing?.accountNumber
+            ? "This customer ALREADY has a wallet. 9PSB key on the BVN, so re-sending " +
+              "open_wallet for them would return a duplicate-wallet error, not a gender " +
+              "verdict. Use the gender probe with an unused sandbox BVN to test values."
+            : "This customer has no wallet yet.",
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to reconstruct the open_wallet payload.");
+      }
+    },
+  );
+
+  /**
+   * POST /api/admin/diag/psb/webhook-credential
+   *
+   * Generate the Basic auth credential 9PSB asked for, and report the exact URL to give
+   * them.
+   *
+   * ## Why the app generates this rather than a person
+   *
+   * 9PSB require a webhook URL, a Basic auth username and a "strong, not in plain text"
+   * password, sent privately. The password has to be created somewhere, and every
+   * convenient option is a bad one: typing one by hand produces something guessable,
+   * pasting it through a chat or an AI session puts it in a transcript that outlives it,
+   * and a random website generator means trusting an unknown third party with a
+   * credential that authenticates money notifications.
+   *
+   * So it is generated here, with `crypto.randomBytes`, shown once, and never stored or
+   * logged. This endpoint reads no secret — it only produces one — which is why it is
+   * safe in a way that an endpoint revealing the CURRENT credential would not be.
+   *
+   * ## What it deliberately does not do
+   *
+   * It does not save the value anywhere. The operator copies it into
+   * `PSB_WEBHOOK_PASSWORD` on the api-server service and sends the same value to 9PSB;
+   * until both of those happen the credential does not exist as far as the system is
+   * concerned. Persisting it here would mean holding a secret in the database that also
+   * has to be in the environment — two copies, one of which nobody would remember to
+   * rotate.
+   */
+  app.post(
+    "/api/admin/diag/psb/webhook-credential",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        /*
+         * Base64url over 24 random bytes: 32 characters, ~192 bits, and alphanumeric plus
+         * `-_` only.
+         *
+         * Punctuation is avoided on purpose. The credential travels as
+         * `Authorization: Basic base64(user:pass)`, and a colon in the password would
+         * corrupt the split on any server that parses it naively — including, possibly,
+         * theirs. There is no security cost: 192 bits of entropy is far beyond what any
+         * character-class requirement is trying to buy.
+         */
+        const password = randomBytes(24).toString("base64url");
+
+        /*
+         * The URL is derived from the request this admin is currently making, not from a
+         * configured value, because the thing we want to hand 9PSB is the host that
+         * demonstrably works — the one the operator just reached the admin panel on.
+         * A hardcoded or env-derived host is exactly how a webhook gets registered
+         * against a domain that no longer serves traffic.
+         */
+        const host = String(req.get("x-forwarded-host") || req.get("host") || "").trim();
+        const proto = String(req.get("x-forwarded-proto") || req.protocol || "https")
+          .split(",")[0]
+          .trim();
+        const base = host ? `${proto}://${host}` : "https://<your-api-host>";
+
+        res.json({
+          username: "pulsepay-psb-webhook",
+          password,
+          webhookUrl: `${base}/api/webhooks/psb`,
+          eventUrls: {
+            inboundCredit: `${base}/api/webhooks/psb?event=transfer`,
+            accountUpgrade: `${base}/api/webhooks/psb?event=account-upgrade`,
+            reversal: `${base}/api/webhooks/psb?event=reversal`,
+          },
+          reachabilityProbe: `${base}/api/webhooks/psb/ping`,
+          /*
+           * Whether the endpoint is live RIGHT NOW. Reports only presence, never the
+           * configured values — an endpoint that echoed the current credential back to a
+           * browser would be a far worse idea than one that generates a new one.
+           */
+          currentlyConfigured: {
+            username: Boolean(process.env.PSB_WEBHOOK_USERNAME),
+            password: Boolean(process.env.PSB_WEBHOOK_PASSWORD),
+          },
+          nextSteps: [
+            "Copy the password now — it is not stored anywhere and will not be shown again.",
+            "Set PSB_WEBHOOK_USERNAME and PSB_WEBHOOK_PASSWORD on the api-server service, " +
+              "then redeploy. They are read at startup, so a running container will not pick " +
+              "them up.",
+            "Send the URL and username to 9PSB (JanetKalu), and the password by a separate " +
+              "channel — not the shared integration thread.",
+            "Ask 9PSB for the source IP addresses their callbacks come from. Our endpoint is " +
+              "IP-restricted ahead of Basic auth, so without them the callbacks would be " +
+              "rejected before the credential is checked.",
+            "Until the endpoint is configured it rejects every webhook, which is the safe " +
+              "direction — no callback is ever accepted unauthenticated.",
+          ],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to generate a webhook credential.");
+      }
+    },
+  );
+
   /*
    * 9PSB VAS read-only diagnostics (admin only).
    *
@@ -10699,8 +12261,232 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // gate refuses it, which is the opposite of what a diagnostic is for.
       allowTestMode: testModeAllowed,
       allowTestModeRequestedButRefused: testModeRequestedButRefused,
+      /*
+       * Whether the sandbox self-approval field is active. Reported as the EFFECTIVE
+       * value, not the raw variable: in production the code refuses it, and a
+       * diagnostic that said "on" while the sender omits the field is worse than no
+       * diagnostic. Same reasoning as allowTestMode directly above.
+       */
+      upgradeApprovalStatusActive: upgradeApprovalStatusConfigured(),
     });
   });
+
+  /*
+   * POST /api/admin/diag/psb/simulate-upgrade-webhook
+   *
+   * Replay one of 9PSB's documented upgrade webhooks against our own endpoint.
+   * Non-production only. See ../psbWebhookSimulator.ts for the reasoning.
+   *
+   * 9PSB's instruction was literal — "Please simulate this on your end" — because their
+   * sandbox never approves an upgrade. Without this, the Completed and Declined branches
+   * of the Tier 2 flow have never run against a real delivery, and those branches grant
+   * a tier, raise a balance cap, unlock a virtual card and re-rate compliance risk.
+   * Their first execution should not be against a live customer at go-live.
+   *
+   * Body: { event: "upgrade_completed" | "upgrade_declined", accountNumber, tier?, reason? }
+   *
+   * No money events. A tool that fabricates an inbound credit creates naira from
+   * nothing, and the only thing between a non-production build of that and a production
+   * one is an environment variable.
+   */
+  app.post(
+    "/api/admin/diag/psb/simulate-upgrade-webhook",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const event = String(req.body?.event ?? "");
+        if (event !== "upgrade_completed" && event !== "upgrade_declined") {
+          res.status(400).json({
+            code: "UNSUPPORTED_EVENT",
+            message:
+              'event must be "upgrade_completed" or "upgrade_declined". Credit and reversal ' +
+              "events are deliberately not simulatable — fabricating an inbound credit " +
+              "would create money from nothing.",
+          });
+          return;
+        }
+
+        const tier = req.body?.tier === 3 ? 3 : 2;
+
+        /*
+         * Audited BEFORE the delivery, not after.
+         *
+         * This writes a row into the webhook receipt log that looks like a genuine 9PSB
+         * delivery. The audit entry is the only thing that distinguishes "we replayed
+         * this" from "the provider sent this", so it must exist even if the simulated
+         * delivery then fails or times out.
+         */
+        await auditLog(req, "ADMIN_PSB_WEBHOOK_SIMULATED", "user", req.body?.accountNumber ?? null, {
+          event,
+          tier: event === "upgrade_completed" ? tier : undefined,
+          accountNumber: req.body?.accountNumber,
+        });
+
+        const result = await simulatePsbUpgradeWebhook({
+          event,
+          accountNumber: String(req.body?.accountNumber ?? ""),
+          tier,
+          reason: req.body?.reason,
+        });
+
+        res.json({
+          ...result,
+          note:
+            "Delivered to this server's own /api/webhooks/psb over the loopback with real " +
+            "Basic Auth, so authentication, the receipt log, the idempotency mutex and the " +
+            "confirm() step all ran. Only the caller differs from a genuine 9PSB delivery. " +
+            "Check the customer's tier, and GET /api/admin/diag/psb/upgrade-status/:userId " +
+            "to see what 9PSB themselves now report.",
+        });
+      } catch (e: any) {
+        if (e instanceof SimulationRefused) {
+          // A refusal is not a failure of the simulation — it is the guard working, and
+          // it must not be reported as a 500 that invites a retry.
+          res.status(403).json({ code: "SIMULATION_REFUSED", message: e.message });
+          return;
+        }
+        internalError(res, e, "Failed to simulate the upgrade webhook");
+      }
+    },
+  );
+
+  /*
+   * GET /api/admin/diag/psb/upgrade-status/:userId
+   *
+   * Ask 9PSB, right now, what became of a customer's Tier 2 upgrade — and show the
+   * raw answer.
+   *
+   * ## Why this exists
+   *
+   * "I am stuck on Tier 2" and "9PSB has not approved my upgrade" look identical from
+   * every screen PulsePay has. Before this, establishing which one you were looking at
+   * meant reading server logs, and the scheduled reconciler only speaks up when the
+   * answer is terminal or the review is a fortnight old.
+   *
+   * This returns the provider's own envelope verbatim alongside our classification of
+   * it, so three questions are answerable in one request: does 9PSB have this upgrade
+   * at all, what do they say its status is, and does OUR classifier agree. A
+   * disagreement between the last two is the bug that once granted Tier 2 on an
+   * unreviewed upgrade, so both are shown rather than just the verdict.
+   *
+   * READ-ONLY on purpose. It changes no KYC state even when 9PSB reports an approval:
+   * the reconciler applies terminal outcomes within fifteen minutes through the same
+   * code path the webhook uses, and a diagnostic that also promotes customers is a
+   * second promotion path to keep correct. Use the KYC Tier Override to act.
+   *
+   * Super-admin, because the response contains a raw provider envelope.
+   */
+  app.get(
+    "/api/admin/diag/psb/upgrade-status/:userId",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { userId } = req.params;
+
+        const [user] = await db
+          .select({
+            id: users.id,
+            kycTier: users.kycTier,
+            identityStatus: users.identityStatus,
+            ninVerified: users.ninVerified,
+            kycRejectionReason: users.kycRejectionReason,
+            updatedAt: users.updatedAt,
+          })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!user) {
+          res.status(404).json({ message: "User not found" });
+          return;
+        }
+
+        const [va] = await db
+          .select({ accountNumber: virtualAccounts.accountNumber })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, userId));
+
+        const ours = {
+          kycTier: user.kycTier,
+          identityStatus: user.identityStatus,
+          ninVerified: user.ninVerified,
+          kycRejectionReason: user.kycRejectionReason,
+          pendingSince: user.identityStatus === "PENDING" ? user.updatedAt : null,
+          accountNumber: va?.accountNumber ?? null,
+        };
+
+        if (!va?.accountNumber) {
+          // `upgrade_status` is keyed on the account number, so there is nothing to ask.
+          res.json({
+            ours,
+            provider: null,
+            verdict: "NO_VIRTUAL_ACCOUNT",
+            explanation:
+              "This customer has no virtual account, so 9PSB cannot be asked about an " +
+              "upgrade. The scheduled reconciler skips them for the same reason.",
+          });
+          return;
+        }
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            ours,
+            provider: null,
+            verdict: "PROVIDER_NOT_CONFIGURED",
+            explanation:
+              "9PSB WaaS credentials are not configured in this environment, so no " +
+              "status enquiry can be made.",
+          });
+          return;
+        }
+
+        const raw = await psbWaas.upgradeStatus(va.accountNumber);
+
+        /*
+         * Read through the SAME extractor the reconciler uses, so this diagnostic
+         * cannot quietly disagree with the job it exists to explain — including on the
+         * `data.message` over `data.status` precedence that once caused a false
+         * approval.
+         */
+        const reported = extractUpgradeStatus(raw);
+        const outcome = classifyUpgradeStatus(reported);
+
+        res.json({
+          ours,
+          provider: {
+            // Verbatim, because this is the artefact to forward to 9PSB when their
+            // answer and their documentation disagree.
+            raw,
+            statusFieldRead: reported ?? null,
+            // Shown so the trap is visible rather than folded away: data.status reads
+            // "Successful" while an upgrade is still pending, and is deliberately
+            // never consulted.
+            dataStatusIgnored: (raw as any)?.data?.status ?? null,
+          },
+          verdict: outcome,
+          explanation: {
+            approved:
+              "9PSB reports this upgrade as APPROVED. The reconciler will apply it " +
+              "within 15 minutes, granting the tier through the same path the webhook " +
+              "uses. No action needed.",
+            declined:
+              "9PSB reports this upgrade as DECLINED. The reconciler will record that " +
+              "and clear the review, after which the customer can correct and resubmit.",
+            pending:
+              "9PSB still has this upgrade under review. Nothing on our side is stuck — " +
+              "we are waiting on them. In the sandbox this can remain Pending " +
+              "indefinitely; to unblock a customer now, use the KYC Tier Override.",
+            unrecognised:
+              "9PSB returned a status we do not recognise. If this is how they now " +
+              "spell an approval, every upgraded customer is stuck on Tier 1 — add it " +
+              "to classifyUpgradeStatus in webhooks/handleInboundWebhook.ts.",
+          }[outcome],
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to query the upgrade status");
+      }
+    },
+  );
 
   app.post("/api/ai/chat/public", async (req, res) => {
     try {
@@ -10984,12 +12770,67 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           break;
       }
 
-      const allTxs = await db.select().from(transactions).where(
-        and(
-          storage.walletStatementScope(wallet.id),
-          gte(transactions.createdAt, start)
-        )
-      ).orderBy(desc(transactions.createdAt));
+      /*
+       * ── Both range scans, in parallel, projecting only what is read ──────────
+       *
+       * Three wastes were stacked here. The arithmetic below is left byte-for-byte
+       * identical, deliberately, because it produces figures a customer reads.
+       *
+       * 1. `select()` fetched ALL FIFTEEN columns of every transaction in the period —
+       *    references, balance snapshots, notes, admin ids — when the loops read exactly
+       *    five. For `period=all` that is the entire ledger, twice.
+       *
+       * 2. `orderBy(desc(createdAt))` sorted the whole result set for a loop that sums
+       *    it. Order cannot affect a total, so the sort was pure cost.
+       *
+       * 3. The two queries ran SEQUENTIALLY and are completely independent — one covers
+       *    the period, the other the period before it. On a 3G client that was a second
+       *    round trip of latency for nothing.
+       *
+       * What is NOT changed: the credit/internal/status classification stays in
+       * JavaScript. Expressing those three predicates as SQL aggregates would be faster
+       * again, and would risk silently altering a customer's spending figures if any of
+       * them were transcribed even slightly differently. Not a trade worth making for a
+       * screen that is already fast once the scan is indexed and the payload is five
+       * columns.
+       */
+      const summaryColumns = {
+        status: transactions.status,
+        direction: transactions.direction,
+        type: transactions.type,
+        amount: transactions.amount,
+        createdAt: transactions.createdAt,
+      };
+      /** The five columns the summary loops read. Named so the empty case can be typed. */
+      type SummaryRow = {
+        status: string;
+        direction: string | null;
+        type: string;
+        amount: string;
+        createdAt: Date | null;
+      };
+
+      const [allTxs, prevTxs] = await Promise.all([
+        db.select(summaryColumns).from(transactions).where(
+          and(
+            storage.walletStatementScope(wallet.id),
+            gte(transactions.createdAt, start)
+          )
+        ),
+        /*
+         * "all" has no meaningful previous period — prevStart and prevEnd are both the
+         * 2020 floor — so the query is skipped rather than run to return nothing.
+         */
+        period !== "all"
+          ? db.select(summaryColumns).from(transactions).where(
+              and(
+                storage.walletStatementScope(wallet.id),
+                gte(transactions.createdAt, prevStart),
+                lte(transactions.createdAt, prevEnd)
+              )
+            )
+          : Promise.resolve<SummaryRow[]>([]),
+      ]);
 
       // Compute totals
       let moneyIn = 0;
@@ -11026,14 +12867,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       // Previous period comparison
       let previousPeriodOut = 0;
-      if (period !== "all") {
-        const prevTxs = await db.select().from(transactions).where(
-          and(
-            storage.walletStatementScope(wallet.id),
-            gte(transactions.createdAt, prevStart),
-            lte(transactions.createdAt, prevEnd)
-          )
-        );
+      {
+        // `prevTxs` is already resolved above (empty for period="all"), so the same guard
+        // is expressed by the array being empty rather than by a second query.
         for (const tx of prevTxs) {
           if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
           const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
@@ -11846,6 +13682,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   app.get("/api/pricing/tiers", async (_req, res) => {
     try {
       const tiers = await getPricingTiers();
+      /*
+       * Cacheable, because it is the same answer for everybody and it changes when an
+       * admin edits pricing — not per request and not per customer.
+       *
+       * Unauthenticated and carries no customer data, so `public` is safe here in a way it
+       * would not be on any authenticated route. `s-maxage` lets a CDN absorb it entirely;
+       * `stale-while-revalidate` means the refresh happens behind a served response rather
+       * than in front of one, so a customer never waits for it.
+       *
+       * Five minutes: long enough to remove this from the critical path of a cold load,
+       * short enough that a pricing correction is live before anybody has to ask why it
+       * is not.
+       */
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=300, stale-while-revalidate=600");
       res.json(tiers);
     } catch (e: any) { internalError(res, e); }
   });
@@ -12198,8 +14048,42 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     try {
       const userId = getUserId(req);
       if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
-      const items = await storage.getNotifications(userId);
+      /*
+       * `?limit=` so a caller that only needs the recent few does not pay for fifty.
+       * The web header dropdown shows a handful and drives the new-notification toasts;
+       * it has no use for the fiftieth row. Capped in the storage layer.
+       */
+      const requested = Number(req.query?.limit);
+      const items = await storage.getNotifications(
+        userId,
+        Number.isFinite(requested) ? requested : undefined,
+      );
       res.json(items);
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/notifications/unread-count — one integer, instead of fifty rows.
+   *
+   * Both clients rendered a badge by fetching the full notification list and counting the
+   * unread ones in JavaScript. Mobile said so in a comment ("the backend has no count
+   * endpoint, so the list is fetched and counted"), and web did the same in `Layout.tsx` —
+   * which wraps EVERY authenticated page and re-fetched on a 30-second interval for the
+   * whole session.
+   *
+   * So the steadiest background drain in the product was downloading fifty rows of
+   * notification bodies, every thirty seconds, to display a number. This returns the
+   * number.
+   *
+   * `COUNT(*)` against the new `notifications (user_id, created_at DESC)` index, so it is
+   * an index scan rather than a read of the rows themselves.
+   */
+  app.get("/api/notifications/unread-count", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      const count = await storage.getUnreadNotificationCount(userId);
+      res.json({ count });
     } catch (e: any) { internalError(res, e); }
   });
 

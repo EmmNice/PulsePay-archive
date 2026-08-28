@@ -1,4 +1,6 @@
 import express, { type Express } from "express";
+import compression from "compression";
+import { requestTiming } from "./requestTiming";
 import { isDevelopment, RAW_NODE_ENV, NODE_ENV as NORMALISED_NODE_ENV, nodeEnvHasWhitespace, productionInferredFromPlatform, testModeRequestedButRefused } from "./env";
 import { createServer } from "http";
 import fs from "fs";
@@ -8,6 +10,7 @@ import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
 import { runPushDevicesMigration } from "./migrate_push_devices";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { scheduleCronJob } from "./cron-utils";
+import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import {
@@ -17,6 +20,10 @@ import {
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
+import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
+import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
+import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -301,6 +308,57 @@ app.use((req, res, next) => {
   next();
 });
 
+/*
+ * ── Response compression ──────────────────────────────────────────────────────
+ *
+ * There was none. Every JSON response — including the transaction history, which is
+ * the largest payload the product sends — went over the wire uncompressed. For a
+ * customer on a Nigerian 3G connection that is the single largest avoidable cost in
+ * the whole request path: transaction JSON is highly repetitive (the same field names
+ * on every row) and typically compresses by 80-90%.
+ *
+ * Placed BEFORE the body parsers and all routes so it wraps every response, and after
+ * CORS so a preflight is still answered without doing compression work.
+ *
+ * `threshold: 1024` — below about a kilobyte the gzip header plus the CPU cost is not
+ * repaid, and most of our responses under that size are on latency-sensitive paths
+ * (session checks, balance polls) where adding work would be a net loss.
+ *
+ * The `filter` is the part worth reading. `compression`'s default would happily
+ * re-compress a PDF, and the statement route streams pdfkit output directly into the
+ * socket — buffering that through gzip would both waste CPU on already-compact data
+ * and interfere with the streaming behaviour that keeps memory flat. So anything that
+ * is not text/JSON is passed through untouched, and a handler can opt out explicitly
+ * with `X-No-Compression` if it ever needs to.
+ */
+/*
+ * Request timing, first in the chain so it measures everything that follows —
+ * compression, body parsing, the middleware stack and the handler.
+ *
+ * There was no HTTP timing of any kind before this: provider calls and cron jobs were
+ * timed, but the thing customers actually wait for was not. "The app feels slow" could
+ * not be turned into "this endpoint takes 3 seconds", which makes every optimisation
+ * unverifiable. Records the route PATTERN only — never a populated URL, which in this
+ * product can contain an account number or a user id.
+ */
+app.use(requestTiming);
+
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.headers["x-no-compression"]) return false;
+      const type = String(res.getHeader("Content-Type") ?? "");
+      // Only the things that actually benefit. PDFs, images and octet-streams are
+      // either already compressed or streamed.
+      if (type && !/^(application\/json|application\/.*\+json|text\/)/i.test(type)) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
+
 // rawBody capture for webhook signature verification
 declare module "http" {
   interface IncomingMessage {
@@ -362,6 +420,77 @@ app.use("/api/", generalApiLimiter);
     await runProviderRenameMigrations();
   } catch (e) {
     logger.error({ err: e }, "Provider rename migration FAILED — ledger columns may be inconsistent");
+  }
+  /*
+   * Immediately after the renames, and before anything reads an account: label every
+   * virtual account with the integration that opened it.
+   *
+   * Ordering matters twice over. It must run before `drizzle-kit push` would add the
+   * column itself (push would fill every row with the 'legacy' default, including real
+   * 9PSB accounts, and every customer's account number would appear to vanish). And it
+   * must run before the first request, because the read paths now refuse to serve a row
+   * that is not labelled 'psb' — an unlabelled database would look like nobody has an
+   * account.
+   */
+  try {
+    await runVirtualAccountProviderMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Virtual-account provider migration FAILED — accounts may be unlabelled and will NOT be served",
+    );
+  }
+  /*
+   * Then make uniqueness a DATABASE guarantee: audit the duplicates, retire the ones
+   * that are provably safe to retire, create the indexes, and verify they exist.
+   *
+   * Strictly after the provider migration, because every safe-resolution rule it
+   * applies is expressed in terms of `provider` — "retire the retired provider's row,
+   * keep the current one". Run before that column is populated and it would have no
+   * basis on which to choose, and could retire the wrong row.
+   *
+   * Failure here is logged rather than fatal: an unenforced constraint also raises a
+   * CRITICAL security event from inside the migration, which pages a human, and the
+   * application-level guards hold money rather than misdirecting it in the meantime.
+   */
+  try {
+    await runAccountUniquenessMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Account-uniqueness migration FAILED — the database may not be enforcing one account number per customer",
+    );
+  }
+  /*
+   * The suspense account for inbound credits that cannot be attributed to exactly one
+   * customer. Must exist before the first webhook: the quarantine write happens inside
+   * the handler's async block, after the provider has already been acked, so a missing
+   * table there would lose the deposit — the precise failure this replaces.
+   */
+  try {
+    await ensureCreditQuarantineTable();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
+    );
+  }
+  /*
+   * The indexes the hot read paths need. Uses CREATE INDEX CONCURRENTLY, so it does not
+   * lock the tables it builds on — important because `transactions` is on every customer
+   * read path and a plain CREATE INDEX would block the whole product for the duration.
+   *
+   * Deliberately NOT fatal: a missing index is a slow product, not a broken one, and
+   * refusing to boot over one would turn a performance problem into an outage. Failures
+   * are logged per index and `verify:performance-indexes` exits non-zero.
+   */
+  try {
+    await runPerformanceIndexMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Performance-index migration FAILED — hot queries may fall back to sequential scans",
+    );
   }
   // Revenue margin columns + fee-engine tables. Deploys do not run
   // `drizzle-kit push`, so these must be ensured here or the transfer path
@@ -674,6 +803,35 @@ app.use("/api/", generalApiLimiter);
   scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
     await pollReceipts();
     await pruneSentOutbox();
+  }, false);
+
+  /*
+   * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.
+   *
+   * `users.identityStatus = 'PENDING'` had exactly one exit: an inbound
+   * `account_upgrade` webhook. No poll existed, `upgrade_status` was only ever
+   * called from inside the webhook's own confirm(), and the admin KYC queue filters
+   * on `kycStatus` — which a Tier 2 upgrade never sets. So a lost webhook left the
+   * customer on "Under review" forever: unable to retry (the milestone is
+   * intentionally non-interactive while pending), capped at Tier 1, no virtual card,
+   * and invisible to staff. This is that missing exit.
+   *
+   * HOURLY, and `runOnBoot: false`.
+   *
+   * The interval is set from 9PSB's stated production approval window of 24 to 48
+   * hours. It was 15 minutes, chosen before that was known, which meant every pending
+   * customer was asked about roughly 100 to 200 times before their review could
+   * plausibly have concluded — each one a billable provider call sharing the rate limit
+   * with live transfers and name enquiries. Hourly cuts that fourfold and loses
+   * nothing: this job exists to catch a LOST webhook, and detecting one within the hour
+   * is far inside a two-day SLA.
+   *
+   * Not on boot, because a deploy should not open with a burst of provider traffic
+   * before the process is serving requests — and a review measured in days is not
+   * urgent to the hour.
+   */
+  scheduleCronJob("kyc-upgrade-reconcile", 60 * 60_000, async () => {
+    await reconcilePendingUpgrades();
   }, false);
 
   // ── Deep-link association documents — MUST stay above serveStatic ───────────

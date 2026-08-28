@@ -207,12 +207,18 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
       bcryptjs:
         specifier: ^3.0.3
         version: 3.0.3
+      compression:
+        specifier: ^1.8.1
+        version: 1.8.1
       connect-pg-simple:
         specifier: ^10.0.0
         version: 10.0.0
@@ -286,6 +292,9 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.5.4
         version: 0.5.4
+      '@types/compression':
+        specifier: ^1.8.1
+        version: 1.8.1
       '@types/cookie-parser':
         specifier: ^1.4.10
         version: 1.4.10(@types/express@5.0.6)
@@ -535,6 +544,9 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
@@ -665,6 +677,9 @@ importers:
       babel-preset-expo:
         specifier: ^54.0.11
         version: 54.0.11(@babel/core@7.29.7)(@babel/runtime@7.29.7)(expo@54.0.35)(react-refresh@0.18.0)
+      fontkit:
+        specifier: 2.0.4
+        version: 2.0.4
       typescript:
         specifier: ~5.9.2
         version: 5.9.3
@@ -692,6 +707,9 @@ importers:
       '@workspace/onboarding-profile':
         specifier: workspace:*
         version: link:../../lib/onboarding-profile
+      '@workspace/pin-policy':
+        specifier: workspace:*
+        version: link:../../lib/pin-policy
       '@workspace/statement-period':
         specifier: workspace:*
         version: link:../../lib/statement-period
@@ -941,6 +959,8 @@ importers:
   lib/nigeria: {}
 
   lib/onboarding-profile: {}
+
+  lib/pin-policy: {}
 
   lib/statement-period: {}
 
@@ -2926,6 +2946,9 @@ packages:
 
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
+
+  '@types/compression@1.8.1':
+    resolution: {integrity: sha512-kCFuWS0ebDbmxs0AXYn6e2r2nrGAb5KwQhknjSPSPgJcGd8+HVSILlUyFhGqML2gk39HcG7D1ydW9/qpYkN00Q==}
 
   '@types/connect-pg-simple@7.0.3':
     resolution: {integrity: sha512-NGCy9WBlW2bw+J/QlLnFZ9WjoGs6tMo3LAut6mY4kK+XHzue//lpNVpAvYRpIwM969vBRAM2Re0izUvV6kt+NA==}
@@ -9762,6 +9785,11 @@ snapshots:
     dependencies:
       '@types/deep-eql': 4.0.2
       assertion-error: 2.0.1
+
+  '@types/compression@1.8.1':
+    dependencies:
+      '@types/express': 5.0.6
+      '@types/node': 25.9.4
 
   '@types/connect-pg-simple@7.0.3':
     dependencies:

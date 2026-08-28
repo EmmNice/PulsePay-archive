@@ -20,6 +20,7 @@ import {
   transientFailureMessage,
 } from '@/lib/authFailure';
 import { storeSigningSecret } from '@/lib/requestSigning';
+import { clearQueryCacheForAuthChange } from '@/lib/queryClient';
 import type { User } from '@/lib/types';
 
 /** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
@@ -298,6 +299,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();
 
+    /*
+     * Clear the cache on the way IN as well as on the way out.
+     *
+     * Signing out is not the only way a session ends. A crash, the OS killing the app,
+     * or a session expiring server-side all leave cached responses behind that were
+     * fetched as somebody else — and on a shared handset the next customer's first
+     * screen would be rendered from them. Clearing here means the first thing a
+     * customer sees can only have been fetched as that customer.
+     *
+     * Before the network call, so a slow login cannot show stale data in the meantime.
+     */
+    await clearQueryCacheForAuthChange();
+
     // Use apiFetch so we can inspect the raw HTTP status code.
     // The backend returns 202 for REQUIRES_REACTIVATION (not a throw),
     // so we cannot use api.post which would treat 202 as success silently.
@@ -404,6 +418,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // This is the line that raises the OS prompt.
     const token = await readBiometricToken();
     if (!token) return { type: 'unavailable' };
+
+    // Same reason as the password path: an auth boundary must not inherit a cache.
+    // Quick sign-in is the most likely route back in on a shared handset.
+    await clearQueryCacheForAuthChange();
 
     const response = await apiFetch('/api/auth/biometric/login', {
       method: 'POST',
@@ -543,6 +561,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const verifyOtp = useCallback(
     async (email: string, code: string): Promise<VerifyEmailResult> => {
+      /*
+       * An auth boundary, so the cache is emptied first — same as `login` and
+       * `biometricLogin`.
+       *
+       * This endpoint CREATES A SESSION, which makes it a way into the app that was not
+       * covered. In practice it is reached from signup, where `login` has usually cleared
+       * already, but "usually" is the wrong standard for a guard against showing one
+       * customer another's balance. Every path that ends with a session gets the same
+       * treatment, so none of them depends on the others having run.
+       */
+      await clearQueryCacheForAuthChange();
       const result = await api.post<Record<string, unknown>>('/api/auth/verify-otp', {
         email,
         code,
@@ -618,6 +647,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    */
   const reactivate = useCallback(async (userId: string, otp: string) => {
     const deviceId = await getOrCreateDeviceId();
+    // Creates a session, so it is an auth boundary — cleared before the request, like
+    // `login`, `biometricLogin` and `verifyOtp`.
+    await clearQueryCacheForAuthChange();
     const result = await api.post<Record<string, unknown>>('/api/auth/reactivate', {
       userId,
       otp,
@@ -648,14 +680,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
      * Best-effort: a failure here must not prevent signing out. The server-side
      * reassignment on the next registration is the backstop.
      */
+    /*
+     * Both best-effort calls are TIME-BOXED, because everything below them is the part
+     * that actually protects the customer.
+     *
+     * They were awaited with no timeout, so on a dead or slow connection the session
+     * teardown, the cache clear and `setUser(null)` all waited behind them — leaving the
+     * previous customer's name, balance and account number on screen for as long as the
+     * network took to give up. Signing out is not something a customer should be able to
+     * watch fail.
+     *
+     * Three seconds each: enough for these to succeed on a working 3G connection, short
+     * enough that a broken one does not hold the sign-out open. Both already have
+     * server-side backstops — the push row is reassigned on the next registration, and the
+     * session cookie is destroyed locally regardless of whether the server agreed.
+     */
+    const withTimeout = <T,>(p: Promise<T>, ms = 3000) =>
+      Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+
     try {
-      const token = await getCachedPushToken();
-      if (token) await api.delete('/api/push/expo-token', { token });
+      const token = await withTimeout(getCachedPushToken());
+      if (token) await withTimeout(api.delete('/api/push/expo-token', { token }));
     } catch {}
     try {
-      await api.post('/api/auth/logout');
+      await withTimeout(api.post('/api/auth/logout'));
     } catch {}
     await clearSession();
+    /*
+     * Drop every cached response. This was missing entirely, and its absence was a
+     * cross-customer data leak.
+     *
+     * The QueryClient is a module-level singleton that outlives every navigation and
+     * every auth transition, so signing out left customer A's account number, wallet
+     * balance, transactions and notifications sitting in memory. With the 5-minute
+     * default `gcTime` and a 10-minute `staleTime` on `['virtual-account']`, customer B
+     * signing in on the same handset within that window saw A's account number rendered
+     * immediately, from cache, with no refetch.
+     *
+     * It is also how a retired provider's account survives a migration: the server
+     * begins returning the correct 9PSB account and a long-lived session keeps showing
+     * the old Wema one.
+     *
+     * See lib/queryClient.ts. Placed after `clearSession()` so that anything the cancel
+     * step aborts cannot re-authenticate and refill the cache on its way out.
+     */
+    await clearQueryCacheForAuthChange();
     /*
      * The biometric sign-in credential deliberately SURVIVES a logout.
      *

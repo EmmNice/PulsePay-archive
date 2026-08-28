@@ -122,23 +122,95 @@ describe("AllaweeAdapter — MOCK MODE (ALLOW_MOCK_CARDS=true)", () => {
     expect(allawee.getCardTransactions).not.toHaveBeenCalled();
   });
 
-  it("listMerchantTokens returns mock merchant tokens for mock cards", async () => {
+  /*
+   * These two tests used to assert the opposite: that a mock card returns a list of
+   * merchant tokens, and that revoking one reports success.
+   *
+   * That behaviour was the reported bug. `MOCK_MERCHANT_TOKENS` was a hardcoded
+   * Netflix / Spotify / ChatGPT Plus array, and because `isMockCard()` also
+   * returned true for any card id beginning "MOCK-" or "PENDING-" — with no
+   * environment gate at all — real customers opening Connected Subscriptions on
+   * their own card were shown three subscriptions they had never signed up for,
+   * each with a Revoke button that only mutated an in-memory Set and forgot it on
+   * the next deploy.
+   *
+   * So the assertions are inverted deliberately. There is no honest list of
+   * merchants for a card that cannot be charged, and a revocation that did not
+   * reach the issuer must never be reported as one.
+   */
+  it("listMerchantTokens returns nothing for a mock card — it invents no subscriptions", async () => {
     const tokens = await adapter.listMerchantTokens("MOCK-USD-001");
-    expect(tokens.length).toBeGreaterThan(0);
-    expect(tokens[0]).toMatchObject({
-      merchantName: expect.any(String),
-      currency: "USD",
-      status: "active",
+    expect(tokens).toEqual([]);
+    expect(allawee.listMerchantTokens).not.toHaveBeenCalled();
+  });
+
+  it("never fabricates a well-known merchant name", async () => {
+    const tokens = await adapter.listMerchantTokens("MOCK-USD-001");
+    const names = tokens.map((t) => t.merchantName);
+    expect(names).not.toContain("Netflix");
+    expect(names).not.toContain("Spotify");
+    expect(names).not.toContain("ChatGPT Plus");
+  });
+});
+
+/*
+ * The prefix branch, tested on its own.
+ *
+ * `MOCK-` / `PENDING-` ids are cards that exist in our database but not at the
+ * issuer. They used to take the fabricating branch in EVERY environment, flags
+ * off, production included — which is how a fabricated funding confirmation could
+ * be returned for a real customer's real wallet debit. They must now refuse.
+ */
+describe("AllaweeAdapter — un-issued cards refuse rather than fabricate (live mode)", () => {
+  let adapter: AllaweeAdapter;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Live mode: a real key, and mock issuance explicitly OFF. This is the
+    // production-shaped configuration in which the prefix branch used to fire.
+    process.env.ALLAWEE_API_KEY = "live_test_key";
+    delete process.env.ALLOW_MOCK_CARDS;
+    adapter = new AllaweeAdapter();
+  });
+
+  afterEach(() => {
+    delete process.env.ALLAWEE_API_KEY;
+  });
+
+  const cardId = "MOCK-USD-001";
+
+  it("refuses to report a funding confirmation", async () => {
+    await expect(adapter.fundVirtualCard(cardId, 10)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.fundCard).not.toHaveBeenCalled();
+  });
+
+  it("refuses to report the card as frozen", async () => {
+    await expect(adapter.freezeVirtualCard(cardId)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.freezeCard).not.toHaveBeenCalled();
+  });
+
+  it("refuses to list merchant tokens", async () => {
+    await expect(adapter.listMerchantTokens(cardId)).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
     });
   });
 
-  it("revokeMerchantToken removes token from mock list (in-memory)", async () => {
-    const before = await adapter.listMerchantTokens("MOCK-USD-001");
-    const tokenId = before[0].id;
+  it("refuses to report a revocation", async () => {
+    await expect(adapter.revokeMerchantToken(cardId, "tok_netflix_001")).rejects.toMatchObject({
+      code: "CARD_NOT_ISSUED",
+    });
+    expect(allawee.revokeMerchantToken).not.toHaveBeenCalled();
+  });
 
-    const result = await adapter.revokeMerchantToken("MOCK-USD-001", tokenId);
-    expect(result.success).toBe(true);
-    expect(result.merchantName).toBe(before[0].merchantName);
+  it("still allows termination, so a dead card can be removed", async () => {
+    // The one exception: nothing to send upstream genuinely means success here, and
+    // refusing would trap the card in the customer's list with no way to delete it.
+    await expect(adapter.terminateVirtualCard(cardId)).resolves.toBeUndefined();
+    expect(allawee.terminateCard).not.toHaveBeenCalled();
   });
 });
 

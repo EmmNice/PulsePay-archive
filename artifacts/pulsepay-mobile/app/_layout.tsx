@@ -1,6 +1,17 @@
 import React, { useEffect } from 'react';
 import { View } from 'react-native';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+/*
+ * The shared client from `@/lib/queryClient`, not a locally constructed one.
+ *
+ * This branch predated that module and built its own `new QueryClient(...)` here.
+ * Two clients in one app means two caches: a query written through one is invisible
+ * to the other, and — more to the point — `clearQueryCacheForAuthChange()` clears
+ * the shared one, so anything still reading from a second client would keep serving
+ * the previous customer's data after a sign-in. That is exactly the leak fixed on
+ * web in #211, and it must not be reintroduced on mobile through a merge.
+ */
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '@/lib/queryClient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -31,14 +42,11 @@ import { configureNotifications } from '@/lib/notifications';
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30 * 1000,
-      retry: 1,
-    },
-  },
-});
+/*
+ * The client now lives in lib/queryClient.ts so the auth layer can clear it. It was
+ * constructed here, unreachable from anywhere else, which is why logout never cleared
+ * the cache — see the note in that module for the cross-customer leak that caused.
+ */
 
 function RootLayoutNav() {
   /*

@@ -1,0 +1,143 @@
+# Typecheck, test and bundle-check every push and pull request.
+#
+# ## Why this exists
+#
+# There were no workflows in this repository at all, and that absence has a cost that
+# is already documented in the code. `security-hardening.test.ts` pins that all four
+# bill routes require a transaction PIN server-side — and all four CLIENT screens
+# shipped unable to send one, so airtime, data, electricity and cable could not be
+# paid on either platform. The server half was tested thoroughly; nothing ran the
+# client half automatically, so nobody found out until a customer reported it.
+#
+# Three gates, cheapest first:
+#
+#   1. typecheck — the whole workspace, libraries built first
+#   2. unit tests — api-server, web and mobile
+#   3. bundle checks — a real Vite production build and a real Metro + Hermes compile
+#
+# The third gate is the one worth explaining. A typecheck cannot see a missing module,
+# a bad require, or syntax Hermes rejects. Those produce an app that installs and then
+# white-screens, or a web build that fails only in CI. Compiling both bundles here is
+# the difference between "the types line up" and "this actually builds".
+name: CI
+
+# Actions minutes are metered on this private repository, so a run that cannot fail is
+# a run not worth paying for. Markdown and the agent notebook are inert: no build reads
+# them and no test asserts on them.
+#
+# `docs/**` is deliberately NOT ignored as a whole. `psb-upgrade-contract.test.ts` reads
+# `docs/9psb-waas.postman.json` as a test INPUT — it is 9PSB's collection committed
+# verbatim, and the test compares our request shape against it. Skipping CI on a change
+# to that file would skip the one check that notices the provider contract moving.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.agents/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - '.agents/**'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # `fetch-depth: 0` so the mobile-change check below can diff against the pull
+      # request's base commit. The default shallow clone has no merge base to compare
+      # with, and a diff that silently returns nothing would skip the mobile compile on
+      # every pull request.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Runs typecheck:libs first, which builds the lib/* project references. Without
+      # that, api-server fails with TS6305 ("output file has not been built from source
+      # file") — a confusing error that has nothing to do with the change under test.
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Tests
+        run: pnpm -r --if-present run test
+
+      # APP_TARGET is mandatory and the build refuses to guess. That refusal is
+      # deliberate — "unset" silently meaning "customer" is how the admin console once
+      # came to build and serve the customer app. See railway.toml.
+      - name: Web production build (customer)
+        run: APP_TARGET=customer pnpm --filter @workspace/pulsepay-web run build
+
+      - name: Web production build (admin)
+        run: APP_TARGET=admin pnpm --filter @workspace/pulsepay-web run build
+
+      - name: API server bundle boots
+        run: pnpm --filter @workspace/api-server run verify:bundle
+
+      # Metro + Hermes over the real entry point — the only check in this file that
+      # validates the mobile app actually compiles. There is no emulator available, so
+      # this is the strongest automated signal the app is not broken; it is still
+      # weaker than running it on a handset, and should not be described as more.
+      #
+      # Conditional because it is by far the most expensive step here, and this is a
+      # PRIVATE repository: Actions minutes are metered against a monthly allowance,
+      # and a full Metro build on every push to every branch does not fit inside it.
+      # Running it on `main` and on pull requests that actually touch mobile keeps the
+      # signal where it changes anything.
+      #
+      # `dorny/paths-filter` is deliberately NOT used: it is another third-party action
+      # to trust in a pipeline that builds a payment system. `git diff` against the
+      # merge base answers the same question with no new dependency.
+      - name: Does this change touch mobile?
+        id: mobile_touched
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          # Shared libraries feed the mobile bundle too, so a change there must not
+          # skip the compile that would catch it.
+          if git diff --name-only "$base"...HEAD \
+               | grep -Eq '^(artifacts/pulsepay-mobile/|lib/|package.json|pnpm-lock.yaml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No mobile or shared-library changes — skipping the Hermes compile."
+          fi
+
+      - name: Mobile bundle compiles (Metro + Hermes)
+        if: steps.mobile_touched.outputs.run == 'true'
+        working-directory: artifacts/pulsepay-mobile
+        env:
+          EXPO_PUBLIC_API_URL: https://pulsepay.com.ng
+        run: |
+          pnpm exec expo export --platform android --output-dir .bundle-check
+          hbc="$(ls .bundle-check/_expo/static/js/android/*.hbc | head -1)"
+          test -f "$hbc" || { echo "::error::No Hermes bundle was produced."; exit 1; }
+          echo "Hermes bundle: $(du -h "$hbc" | cut -f1)"
+
+      # Reported, not enforced. The count is above its recorded baseline for reasons
+      # that predate this workflow, so failing the build on it would mean every pull
+      # request is red on arrival and the signal gets ignored. Surfacing the number
+      # lets it be driven down deliberately; flip this to a hard failure once it is
+      # at or under baseline.
+      - name: Design-system lint (advisory)
+        continue-on-error: true
+        run: pnpm --filter @workspace/pulsepay-web run design-lint

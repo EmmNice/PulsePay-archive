@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
+  Alert,
   FlatList,
   RefreshControl,
   ScrollView,
@@ -9,12 +10,19 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { toUserMessage } from '@/lib/errors';
+import {
+  ONBOARDING_STATUS_KEY,
+  VIRTUAL_ACCOUNT_KEY,
+  useAccountNumber,
+  type VirtualAccountInfo,
+} from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
 import { PromoBanner } from '@/components/PromoBanner';
 import { Avatar } from '@/components/Avatar';
@@ -68,22 +76,73 @@ export default function HomeScreen() {
     retry: 1,
   });
 
+  /*
+   * The account number comes from `virtual_accounts` via `GET /api/virtual-account`,
+   * NOT from the wallet row and not from the user record. This screen used to read
+   * `walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber` — two fields
+   * that do not exist in the API response or the database — so the balance card was
+   * handed `undefined` for every customer and always rendered the "Verify" pill.
+   * See hooks/useAccountNumber.ts for the full account of that bug.
+   */
+  const account = useAccountNumber();
+  const queryClient = useQueryClient();
+
+  /*
+   * Provisioning is user-initiated by design: the automatic attempt after identity
+   * verification happens outside that transaction, so it can fail without
+   * un-verifying anyone, and nothing retries it in the background. Web has offered
+   * this button for a while; mobile had no way to trigger it except by wandering
+   * into Add Money, which called the endpoint as a silent side effect.
+   */
+  const resolveAccount = useMutation({
+    mutationFn: () => api.post<VirtualAccountInfo>('/api/virtual-account/create', {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ONBOARDING_STATUS_KEY });
+      queryClient.invalidateQueries({ queryKey: VIRTUAL_ACCOUNT_KEY });
+    },
+    onError: (err: unknown) => {
+      /*
+       * Route on the code rather than echoing a sentence with nothing to press.
+       * KYC_TIER_REQUIRED and ONBOARDING_INCOMPLETE are both "go and finish
+       * something", and the destination differs.
+       */
+      const code = err instanceof ApiError ? err.code : undefined;
+      if (code === 'KYC_TIER_REQUIRED' || code === 'BVN_MISSING') {
+        router.push('/kyc');
+        return;
+      }
+      if (code === 'ONBOARDING_INCOMPLETE') {
+        router.push('/onboarding/profile');
+        return;
+      }
+      Alert.alert('Could not create your account number', toUserMessage(err, 'generic'));
+    },
+  });
+
   const txQ = useQuery({
     queryKey: ['transactions'],
     queryFn: () => api.get<Transaction[]>('/api/transactions'),
     retry: 1,
   });
 
-  // Drives the unread badge on the bell. The backend has no count endpoint, so the
-  // list is fetched and counted; a short stale window keeps the dashboard from
-  // refetching it on every focus.
+  /*
+   * Drives the unread badge on the bell — and nothing else on this screen.
+   *
+   * This used to fetch the full notification list (fifty rows, every body) purely to count
+   * the unread ones, because the backend had no count endpoint. It does now. That is fifty
+   * rows of JSON off the cold-launch path, on a screen that renders the result as a single
+   * digit.
+   *
+   * The count is also more CORRECT than counting the page was: with more than fifty unread
+   * items the old badge silently capped at the page size.
+   */
   const notifQ = useQuery({
-    queryKey: ['notifications'],
-    queryFn: () => api.get<InboxNotification[]>('/api/notifications'),
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => api.get<{ count: number }>('/api/notifications/unread-count'),
     retry: 1,
     staleTime: 30_000,
   });
-  const unread = unreadCount(notifQ.data ?? []);
+  const unread = notifQ.data?.count ?? 0;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -159,10 +218,11 @@ export default function HomeScreen() {
       ) : (
         <BalanceCard
           balance={walletQ.data?.balance ?? 0}
-          /* `virtualAccount` is the provisioned NUBAN; `user.accountNumber` is
-             the fallback the wallet endpoint does not always populate. */
-          accountNumber={walletQ.data?.virtualAccount?.accountNumber || user?.accountNumber}
-          bankName={walletQ.data?.virtualAccount?.bankName}
+          accountNumber={account.accountNumber}
+          bankName={account.bankName}
+          nextAction={account.nextAction}
+          onResolveAccount={() => resolveAccount.mutate()}
+          resolvingAccount={resolveAccount.isPending}
         />
       )}
 
@@ -190,7 +250,32 @@ export default function HomeScreen() {
               keeps the two rows aligned — letting only the long one grow would
               push its neighbours' labels out of line.
             */}
-            <Text style={[styles.actionLabel, { color: colors.foreground }]} numberOfLines={2}>{a.label}</Text>
+            {/*
+              `maxFontSizeMultiplier` is what stops the system font setting undoing
+              the fix above.
+
+              `allowFontScaling` defaults to TRUE, and Android offers font scales well
+              past 1.3x. At 1.3x an 11pt label renders at 14.3pt — WIDER than the 12pt
+              that produced the original orphaned "s" — so a customer who had enlarged
+              their system font silently got the bug back, and they are precisely the
+              customers most likely to be affected by it.
+
+              1.15 is measured, not chosen by eye: it is the largest cap at which every
+              label still fits one line in a 25%-width tile on a 360dp screen. See
+              lib/__tests__/quickActionLabels.test.ts, which computes the advance widths
+              from the shipped TTF.
+
+              Capping is a real accessibility cost and the lesser one: the label stops
+              growing, but it stays a word. Each tile also carries an icon, and body
+              text elsewhere in the app is untouched.
+            */}
+            <Text
+              style={[styles.actionLabel, { color: colors.foreground }]}
+              numberOfLines={2}
+              maxFontSizeMultiplier={1.15}
+            >
+              {a.label}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -319,16 +404,54 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: 'PlusJakartaSans_600SemiBold',
   },
-  actionItem: { alignItems: 'center', gap: 8, width: '25%', paddingHorizontal: 2 },
+  /*
+   * No horizontal padding, which buys 4px of label width per tile.
+   *
+   * The padding was not creating the visual gap between neighbouring labels — the text
+   * is centre-aligned, so that gap is `tileWidth - textWidth` either way. All the
+   * padding did was shrink the box the label had to wrap inside, which is the thing in
+   * short supply. Removing it takes the usable width at 360dp from 76px to 80px and
+   * changes nothing about the appearance of the grid.
+   */
+  actionItem: { alignItems: 'center', gap: 8, width: '25%' },
   actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 12,
+    /*
+     * 10pt, down from 12, so the longest label fits on ONE line — including when the
+     * customer has enlarged their system font.
+     *
+     * "Subscriptions" is thirteen characters and a single word, so it cannot break at a
+     * sensible point: at 12pt in a 25%-width tile it wrapped to "Subscription" + a lone
+     * "s" on the second line, which reads as a rendering fault rather than a label. A
+     * single word cannot be hyphenated by React Native, and shortening it would change
+     * the product's wording, so the text is made to fit instead.
+     *
+     * These numbers are MEASURED, not judged by eye. The first attempt at this fix used
+     * 11pt with a comment claiming it "buys about two characters, which is enough" —
+     * which was true at the default font scale and false as soon as the system font
+     * multiplier was taken into account. `lib/__tests__/quickActionLabels.test.ts`
+     * computes every label's advance width from the shipped TTF, and at 360dp:
+     *
+     *   11pt uncapped   → 71.7px in 80px. Fits, but any scaling breaks it.
+     *   11pt at 1.15x   → 82.6px in 80px. WRAPS.
+     *   10pt at 1.15x   → 75.0px in 80px. Fits, with 5px of margin.
+     *
+     * So 10pt is what allows the label to survive accessibility scaling at all. Two
+     * points smaller than the original is a real cost, paid to keep a word intact and
+     * still scalable; the icon above each label carries the meaning too.
+     *
+     * The two-line reservation stays: it keeps the rows aligned and is the fallback if a
+     * longer label is ever added. It is no longer the expected rendering.
+     */
+    fontSize: 10,
+    // Slightly tighter tracking, for the same reason and worth roughly another character.
+    letterSpacing: -0.1,
     textAlign: 'center',
-    lineHeight: 15,
+    lineHeight: 14,
     // Room for two lines on every tile, so a long label does not knock its
     // neighbours out of alignment. See the comment at the call site.
-    height: 30,
+    height: 28,
   },
   section: { gap: 4 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 8 },

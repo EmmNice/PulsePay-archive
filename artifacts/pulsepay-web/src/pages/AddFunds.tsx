@@ -34,6 +34,13 @@ interface VirtualAccount {
   accountName: string;
   accountNumber: string;
   bankName: string;
+  bankCode?: string | null;
+  /**
+   * Monnify-era column, no longer rendered — see the note in the component.
+   *
+   * Kept on the type because the server still returns it, so declaring it is honest
+   * about the response shape. Nothing reads it.
+   */
   allAccounts?: string;
   createdAt?: string;
 }
@@ -249,13 +256,30 @@ export default function AddFunds() {
     },
   });
 
-  const bankAccounts: BankAccount[] = va?.allAccounts
-    ? (() => {
-        try { return JSON.parse(va.allAccounts); }
-        catch { return [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]; }
-      })()
-    : va
-    ? [{ bankName: va.bankName, bankCode: "primary", accountNumber: va.accountNumber, accountName: va.accountName }]
+  /*
+   * ONE account, from the canonical record. `allAccounts` is no longer parsed here.
+   *
+   * NOTE: this page is currently UNROUTED — `/add-funds` renders `FundWallet` — so this
+   * is defence in depth rather than a live fix. It is corrected anyway because the bug
+   * would come back the moment anyone routed it.
+   *
+   * It used to `JSON.parse(va.allAccounts)` with no validation and render each element as
+   * its own fundable account, badging the FIRST element "Primary". `all_accounts` is a
+   * Monnify-era column: it held the several *collection* banks that provider returned for
+   * one reference. 9PSB returns exactly one wallet. So on a legacy record this rendered
+   * the retired provider's Wema account as a real, copyable, fundable account number —
+   * and called it Primary.
+   *
+   * `bankCode: "primary"` was also client-invented: a fabricated routing identifier
+   * attached to a real account number. The server's own bank code is used instead.
+   */
+  const bankAccounts: BankAccount[] = va
+    ? [{
+        bankName: va.bankName,
+        bankCode: va.bankCode || "",
+        accountNumber: va.accountNumber,
+        accountName: va.accountName,
+      }]
     : [];
 
   return (

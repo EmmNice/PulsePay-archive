@@ -211,12 +211,72 @@ export function Layout({
   const activeTab = activeTabFor(location);
 
   const { toast } = useToast();
+  /*
+   * The dropdown list, and the source for the new-notification toasts below.
+   *
+   * `?limit=15` — this fetched fifty full rows, including every notification BODY, and
+   * re-fetched on a 30-second interval for the entire session on EVERY authenticated page,
+   * because `Layout` wraps all of them. That made it the steadiest background drain in the
+   * product. The dropdown renders a handful and the toast listener only cares about items
+   * that have just arrived, so the other thirty-five rows were downloaded to be ignored.
+   *
+   * 60 s rather than 30 s: a notification is not time-critical, and anything genuinely
+   * urgent arrives by push.
+   */
   const { data: notifs = [] } = useQuery<any[]>({
-    queryKey: ["/api/notifications"],
+    queryKey: ["/api/notifications", { limit: 15 }],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/notifications?limit=15");
+      return res.json();
+    },
     enabled: !!user,
-    refetchInterval: 30000,
+    refetchInterval: 60000,
+    staleTime: 30000,
   });
-  const unreadCount = notifs.filter((n: any) => !n.isRead).length;
+
+  /*
+   * The badge number comes from the server, not from counting the list.
+   *
+   * Counting the fetched page was also WRONG once a customer had more unread items than
+   * the page held — it silently capped the badge at the page size. A `COUNT(*)` against
+   * the `(user_id, created_at DESC)` index is both cheaper and correct.
+   */
+  const { data: unreadData } = useQuery<{ count: number }>({
+    queryKey: ["/api/notifications/unread-count"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/notifications/unread-count");
+      return res.json();
+    },
+    enabled: !!user,
+    refetchInterval: 60000,
+    staleTime: 30000,
+  });
+  const unreadCount = unreadData?.count ?? 0;
+
+  /*
+   * Show a toast handed over from before a full page load.
+   *
+   * Sign-in replaces the document rather than navigating within it, because that is the
+   * only reliable way to guarantee the previous customer's cached data cannot be rendered
+   * to the next one (see the note in `Login.tsx`). The cost is that a toast queued just
+   * before the navigation is discarded with the old JS heap — and one of those messages
+   * carries a regulatory limit the customer needs to know about.
+   *
+   * Read once and removed, so it cannot re-appear on the next navigation.
+   */
+  useEffect(() => {
+    let pending: { title?: string; description?: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem("pulsepay_pending_toast");
+      if (raw) {
+        pending = JSON.parse(raw);
+        sessionStorage.removeItem("pulsepay_pending_toast");
+      }
+    } catch (_) {
+      /* Unparseable or storage unavailable — nothing to show, and nothing to clean up. */
+    }
+    if (pending?.title) toast({ title: pending.title, description: pending.description });
+  }, []);
 
   // ── Real-time in-app toast listener ─────────────────────────────────────────
   // Maps notification type → toast variant

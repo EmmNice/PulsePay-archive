@@ -234,6 +234,29 @@ export function creditNoteTag(args: {
  * stable interface, and mistaking a real failure for "already done" would silently
  * lose a customer's money.
  */
+/**
+ * Was this a unique-constraint violation of ANY kind?
+ *
+ * Split out from `isDuplicateCreditMarker` because the inbound webhook's idempotency
+ * mutex needs the general question. Its `catch` around the mutex insert had no
+ * condition, so a database that was merely unreachable was read as "this event was
+ * already processed" — the event was acked, the provider stopped retrying, and a real
+ * deposit was dropped. Asking specifically whether the insert was REFUSED (rather than
+ * failed) is what separates "already handled" from "we are broken".
+ *
+ * `23505` only. Not the message, for the same reason as below: wording is not an
+ * interface, and this decision is the difference between crediting a deposit and losing
+ * it.
+ */
+export function isUniqueViolation(err: unknown): boolean {
+  let e: any = err;
+  for (let depth = 0; depth < 5 && e != null; depth++) {
+    if (e.code === "23505") return true;
+    e = e.cause;
+  }
+  return false;
+}
+
 export function isDuplicateCreditMarker(err: unknown): boolean {
   let e: any = err;
   for (let depth = 0; depth < 5 && e != null; depth++) {
