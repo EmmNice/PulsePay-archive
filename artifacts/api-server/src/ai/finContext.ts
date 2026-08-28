@@ -97,6 +97,9 @@ import {
 import { detectRecurring, type Commitment } from "../fin/recurring.js";
 import { buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
 import { buildHealthIndicator } from "../fin/health.js";
+import type { BudgetProgress } from "../fin/budgets.js";
+import type { GoalProgress } from "../fin/goals.js";
+import { statedMonthlyIncome, type MemoryEntry } from "../fin/memoryKinds.js";
 
 function isCredit(tx: TransactionLike): boolean {
   return isCreditRow(tx);
@@ -147,6 +150,12 @@ export function buildFinancialContext(params: {
   commitments?: Commitment[];
   /** Total currently held in open vaults. Only used when `commitments` was supplied. */
   vaultBalance?: number;
+  /** Budgets with this month's progress already computed. Omit when not looked up. */
+  budgets?: BudgetProgress[];
+  /** Goals with progress already computed. Omit when not looked up. */
+  goals?: GoalProgress[];
+  /** What the customer has told Fin. Omit when not looked up. */
+  memory?: MemoryEntry[];
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -229,8 +238,59 @@ export function buildFinancialContext(params: {
     periods,
     commitments: params.commitments,
     vaultBalance: params.vaultBalance,
+    memory: params.memory,
     now,
   });
+
+  /*
+   * Budgets, goals and memory are mapped straight through rather than computed here: their
+   * progress needs database reads (this month's spend against a limit, a vault balance), and
+   * this function is deliberately pure so it can be tested without one. The caller does the
+   * reading; this decides what shape reaches the model.
+   */
+  const planningExtras: Partial<FinancialContext> = {};
+
+  if (params.budgets) {
+    planningExtras.budgets = params.budgets.map((b) => ({
+      label: b.label,
+      limit: b.limit,
+      spent: b.spent,
+      remaining: b.remaining,
+      share: b.share,
+      state: b.state,
+      daysLeftInMonth: b.daysLeftInMonth,
+    }));
+  }
+
+  if (params.goals) {
+    planningExtras.goals = params.goals.map((g) => ({
+      name: g.name,
+      target: g.target,
+      targetDate: g.targetDate,
+      saved: g.saved,
+      monthsRemaining: g.monthsRemaining,
+      perMonth: g.plan ? g.plan.perMonth : null,
+      achievable: g.plan ? g.plan.fitsCurrentSurplus : null,
+      shortfallPerMonth: g.plan ? g.plan.shortfallPerMonth : null,
+      linkBroken: g.linkBroken,
+      achieved: g.achievedAt !== null,
+    }));
+  }
+
+  if (params.memory) {
+    planningExtras.memory = params.memory.map((m) => ({
+      label: m.label,
+      /*
+       * Amounts are formatted here rather than left as numbers, because this block is prose
+       * in the prompt and `800000` invites the model to reproduce it as "800000" — which
+       * breaks the money-precision rule that every amount is written in full with separators.
+       */
+      value:
+        typeof m.value === "number"
+          ? formatNaira(m.value)
+          : String(m.value),
+    }));
+  }
 
   return {
     currency,
@@ -250,7 +310,16 @@ export function buildFinancialContext(params: {
     },
     periods,
     ...planning,
+    ...planningExtras,
   };
+}
+
+/** Naira with separators and two decimals, matching the money-precision rule. */
+function formatNaira(amount: number): string {
+  return `₦${amount.toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 /**
@@ -267,6 +336,7 @@ function buildPlanning(params: {
   periods: PeriodTotals[];
   commitments?: Commitment[];
   vaultBalance?: number;
+  memory?: MemoryEntry[];
   now: Date;
 }): Partial<FinancialContext> {
   if (!params.commitments) return {};
@@ -300,9 +370,25 @@ function buildPlanning(params: {
   const lastMonth = params.periods.find((p) => p.complete && p.label.startsWith("last month"));
   const completeMonths = params.periods.filter((p) => p.complete && p.label.startsWith("last month"));
 
+  /*
+   * Income the customer stated takes precedence over wallet inflow.
+   *
+   * PulsePay only sees what arrived in THIS wallet. For a great many customers that is a
+   * fraction of what they earn — salary paid to another bank, cash income, a second account.
+   * Scoring "spending against income" on wallet inflow alone reports somebody who funds this
+   * wallet with ₦50,000 a month and spends ₦45,000 as being on the edge, when they earn far
+   * more and this is their spending wallet.
+   *
+   * It is unverified, and the prompt says so wherever a figure derived from it is used. But
+   * the customer knows their own income and we do not, so treating our partial view as more
+   * authoritative than their statement is the wrong default.
+   */
+  const stated = params.memory ? statedMonthlyIncome(params.memory) : null;
+  const monthlyIncome = stated ?? lastMonth?.income ?? 0;
+
   const health = buildHealthIndicator({
     cashFlow,
-    monthlyIncome: lastMonth?.income ?? 0,
+    monthlyIncome,
     monthlySpend: lastMonth?.expenses ?? 0,
     monthlySpendHistory: completeMonths.map((p) => p.expenses),
     recurring: [],

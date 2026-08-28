@@ -164,6 +164,50 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
 };
 
 /**
+ * The categories a customer may set a budget on, with their labels.
+ *
+ * Not simply "every category". A budget is a limit on money the customer chooses to spend,
+ * so three groups are deliberately absent:
+ *
+ *   · `income` — budgeting money coming in is meaningless.
+ *   · `savings` and `card` — these move money between the customer's own pockets. A limit on
+ *     them would be a limit on saving, which is the opposite of the point.
+ *   · `other` — the catch-all for types nothing recognises. A budget against it would move
+ *     silently whenever a new transaction type was introduced.
+ *
+ * `fees` IS included, even though the customer does not choose to pay fees. Watching what
+ * PulsePay charges them is legitimate, and hiding it would be self-serving.
+ */
+export const BUDGETABLE_CATEGORIES: ReadonlyArray<{ key: CategoryKey; label: string }> = [
+  { key: "transfers", label: "Transfers" },
+  { key: "airtime", label: "Airtime" },
+  { key: "data", label: "Data" },
+  { key: "electricity", label: "Electricity" },
+  { key: "cable", label: "Cable TV" },
+  { key: "subscriptions", label: "Subscriptions" },
+  { key: "fees", label: "Fees and charges" },
+];
+
+/** Whether a budget may be set on this category. Used to validate request input. */
+export function isBudgetableCategory(key: string): boolean {
+  return BUDGETABLE_CATEGORIES.some((c) => c.key === key);
+}
+
+/**
+ * The customer-facing name for a category key.
+ *
+ * Distinct from `humaniseType`, which takes a `transactions.type`. Several types map to one
+ * category, so the reverse lookup needs its own function rather than being inferred.
+ */
+export function categoryLabel(key: string): string {
+  const budgetable = BUDGETABLE_CATEGORIES.find((c) => c.key === key);
+  if (budgetable) return budgetable.label;
+  const fromTypes = Object.values(BY_TYPE).find((c) => c.key === key);
+  if (fromTypes) return fromTypes.label;
+  return humaniseType(key);
+}
+
+/**
  * Turn a raw type into something sayable.
  *
  * The fallback matters as much as the table: an unknown type becomes "Vault top up"

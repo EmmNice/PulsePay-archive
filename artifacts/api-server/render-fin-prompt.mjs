@@ -82,6 +82,36 @@ const commitments = upcomingCommitments(
 // Most recent first, exactly as the route's `orderBy(desc(createdAt))` delivers them.
 transactions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
+/*
+ * Budgets, goals and remembered details are passed as already-computed progress, exactly as
+ * the route passes them: the shapes come from the fin modules, but computing them needs a
+ * database and this preview deliberately has none.
+ */
+const budgets = [
+  { id: 1, category: 'transfers', label: 'Transfers', limit: 500000, spent: 620000, remaining: -120000, share: 1.24, state: 'over', daysLeftInMonth: 3 },
+  { id: 2, category: 'airtime', label: 'Airtime', limit: 10000, spent: 9000, remaining: 1000, share: 0.9, state: 'approaching', daysLeftInMonth: 3 },
+  { id: 3, category: 'cable', label: 'Cable TV', limit: 20000, spent: 9500, remaining: 10500, share: 0.475, state: 'under', daysLeftInMonth: 3 },
+];
+
+const goals = [
+  {
+    id: 1, name: 'Rent 2027', target: 2000000, targetDate: '2027-07-01', vaultId: 7,
+    achievedAt: null, saved: 100000, remaining: 1900000, share: 0.05, linkBroken: false,
+    monthsRemaining: 10,
+    plan: { target: 2000000, alreadySaved: 100000, remaining: 1900000, months: 10, perMonth: 190000, perWeek: 43846, perDay: 6247, fitsCurrentSurplus: false, monthlySurplus: 120000, shortfallPerMonth: 70000 },
+  },
+  {
+    id: 2, name: 'New laptop', target: 900000, targetDate: null, vaultId: null,
+    achievedAt: null, saved: null, remaining: null, share: null, linkBroken: false,
+    monthsRemaining: null, plan: null,
+  },
+];
+
+const memory = [
+  { kind: 'monthly_income', label: 'Monthly income', value: 900000, updatedAt: NOW.toISOString() },
+  { kind: 'priority', label: 'What you are working towards', value: 'school fees in January', updatedAt: NOW.toISOString() },
+];
+
 const context = buildFinancialContext({
   balance: '243500.00',
   currency: 'NGN',
@@ -91,6 +121,9 @@ const context = buildFinancialContext({
   now: NOW,
   commitments,
   vaultBalance: 100000,
+  budgets,
+  goals,
+  memory,
 });
 
 const prompt = buildFinSystemPrompt(context);
