@@ -161,6 +161,7 @@ import { adminAuditTrail } from "../adminAudit";
 import { adminIpAllowlist } from "../adminIpAllowlist";
 import { createAdminWebauthnService, adminSecondFactorPolicy, ADMIN_CHALLENGE_TTL_MS } from "../adminWebauthn";
 import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTROL_ACTIONS } from "../fourEyes";
+import { countOtherActiveAdmins } from "../adminApprovers";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
@@ -946,17 +947,13 @@ export async function registerRoutes(
        * anything, and counting it would leave the control looking enforced while being
        * unsatisfiable.
        */
-      countEligibleApprovers: async (actorId: string) => {
-        const [row] = await db
-          .select({ count: sql<number>`cast(count(*) as int)` })
-          .from(users)
-          .where(and(
-            eq(users.isAdmin, true),
-            ne(users.id, actorId),
-            or(eq(users.isSuspended, false), isNull(users.isSuspended)),
-          ));
-        return row?.count ?? 0;
-      },
+      /*
+       * Moved to ../adminApprovers so the query can actually be executed by a test.
+       * Inline here it was unreachable, and this predicate decides whether a
+       * money-moving admin action proceeds with no second pair of eyes — the one
+       * place where "it looks right" is not good enough.
+       */
+      countEligibleApprovers: (actorId: string) => countOtherActiveAdmins(actorId),
       onSoleAdministrator: ({ actionKey, actorId, ip }) => {
         /*
          * The action went through without a second pair of eyes, because there is no

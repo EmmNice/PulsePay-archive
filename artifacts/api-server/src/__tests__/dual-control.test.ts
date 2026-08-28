@@ -591,20 +591,31 @@ describe("the sole-administrator wiring", () => {
   const routes = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
   const telemetry = readFileSync(join(import.meta.dirname, "..", "securityTelemetry.ts"), "utf8");
 
-  it("counts other active admins, excluding the actor", () => {
-    // Excluding the actor is the whole point: counting yourself makes every sole
-    // admin look like they have an approver.
+  it("wires the approver count into the middleware", () => {
+    /*
+     * This asserts the WIRING only, deliberately.
+     *
+     * It used to assert the query's clauses as source text — `ne(users.id, …)`,
+     * `eq(users.isAdmin, true)`, `isSuspended` — which was the weakest kind of test
+     * in this file: it proved the characters were present, not that the query
+     * returns the right number, and it broke the moment the query moved to its own
+     * module without anything behaving differently.
+     *
+     * The query now lives in `../adminApprovers` precisely so it can be EXECUTED,
+     * and its behaviour — including the bigint-to-string trap that would have made
+     * the whole fix a silent no-op — is covered against a real query planner in
+     * `admin-approver-count.db.test.ts`.
+     */
     expect(routes).toContain("countEligibleApprovers");
-    expect(routes).toMatch(/ne\(users\.id,/);
-    expect(routes).toMatch(/eq\(users\.isAdmin,\s*true\)/);
+    expect(routes).toContain("countOtherActiveAdmins");
   });
 
-  it("does not count a suspended admin as an eligible approver", () => {
-    // A suspended admin cannot log in, so treating them as an approver reinstates
-    // exactly the deadlock this fixes.
-    const at = routes.indexOf("countEligibleApprovers");
-    const body = routes.slice(at, at + 1200);
-    expect(body).toMatch(/isSuspended/);
+  it("keeps the counting query out of fourEyes, so the policy stays db-free", () => {
+    // The whole dual-control policy is testable without a database because
+    // fourEyes.ts imports only node:crypto and Express types. Worth protecting.
+    const fourEyes = readFileSync(join(import.meta.dirname, "..", "fourEyes.ts"), "utf8");
+    expect(fourEyes).not.toContain("@workspace/db");
+    expect(fourEyes).not.toMatch(/from\s+"\.\/db"/);
   });
 
   it("records the bypass at critical severity", () => {
