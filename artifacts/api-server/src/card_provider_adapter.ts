@@ -308,13 +308,44 @@ export async function withdrawFromCard(params: {
   amount: number;
   /** `virtual_cards.provider` — the issuer that holds this card. */
   issuedBy?: string | null;
-}): Promise<void> {
-  if (params.currency === "USD") {
-    await getCardProvider("USD", params.issuedBy).withdrawFromVirtualCard(
-      params.cardId,
-      params.amount,
-    );
+}): Promise<CardWithdrawalOutcome> {
+  if (params.currency !== "USD") {
+    /*
+     * NGN makes no provider call, so there is nothing to confirm and nothing that could
+     * arrive later. The movement is settled by definition the moment PulsePay's own
+     * ledger records it.
+     */
+    return { settlement: "CONFIRMED", providerRef: null };
   }
+
+  const provider = getCardProvider("USD", params.issuedBy);
+  await provider.withdrawFromVirtualCard(params.cardId, params.amount);
+
+  /*
+   * The provider declares when its withdrawals settle; this shim does not guess.
+   *
+   * An adapter that says nothing means `SYNCHRONOUS`, which is the historical behaviour
+   * and true of Allawee — whose API returns the updated card, so a 200 genuinely does
+   * mean the funds moved. Swerv declares `CONFIRMED_BY_WEBHOOK` because its response
+   * cannot carry that meaning.
+   */
+  return {
+    settlement:
+      provider.withdrawalSettlement === "CONFIRMED_BY_WEBHOOK" ? "PENDING_CONFIRMATION" : "CONFIRMED",
+    providerRef: null,
+  };
+}
+
+/** What a withdrawal instruction actually achieved at the issuer. */
+export interface CardWithdrawalOutcome {
+  /**
+   * `CONFIRMED` — the funds have moved and the customer may be credited now.
+   * `PENDING_CONFIRMATION` — the instruction was accepted. Crediting the customer on
+   * this would be crediting them for money that may not have moved.
+   */
+  settlement: "CONFIRMED" | "PENDING_CONFIRMATION";
+  /** The issuer's reference, when its response carries one. Swerv's does not. */
+  providerRef: string | null;
 }
 
 export async function getCardTransactions(

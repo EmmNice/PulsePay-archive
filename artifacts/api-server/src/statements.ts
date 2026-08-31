@@ -253,6 +253,7 @@ function prettyType(type: string): string {
     cable: "Cable TV subscription",
     bill_refund: "Bill refund",
     card_withdrawal: "Card withdrawal",
+    card_withdrawal_reversal: "Card withdrawal reversed",
     vault_deposit: "Vault deposit",
     vault_withdrawal: "Vault withdrawal",
     // Without an entry here this rendered as "Vault break penalty" via the

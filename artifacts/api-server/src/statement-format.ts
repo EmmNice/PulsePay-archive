@@ -316,6 +316,7 @@ export function channelOf(type: string): string {
     funding: "Bank Deposit",
     card_funding: "Card Payment",
     card_withdrawal: "Card Payment",
+    card_withdrawal_reversal: "Reversal",
     card_maintenance_fee: "Card Fee",
     card_issuance_fee: "Card Fee",
     card_issuance_refund: "Card Fee",

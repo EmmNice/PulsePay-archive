@@ -219,6 +219,20 @@ export interface IPaymentProvider {
 
   withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
 
+  /**
+   * When a withdrawal from this issuer is actually settled.
+   *
+   * `"SYNCHRONOUS"` — a successful `withdrawFromVirtualCard` means the funds have moved.
+   * `"CONFIRMED_BY_WEBHOOK"` — the call only ACCEPTS the withdrawal; settlement arrives
+   * later as a webhook, and the customer must not be credited until it does.
+   *
+   * Declared here rather than branched on provider name inside the card service, so the
+   * one module that knows a given API's semantics is that API's own adapter. Omitting it
+   * means `"SYNCHRONOUS"`, which is the historical behaviour and true of every adapter
+   * that does not set it.
+   */
+  readonly withdrawalSettlement?: "SYNCHRONOUS" | "CONFIRMED_BY_WEBHOOK";
+
   getCardTransactions(cardId: string): Promise<CardTransactionDTO[]>;
 
   // ── Customer Management ────────────────────────────────────────────────────

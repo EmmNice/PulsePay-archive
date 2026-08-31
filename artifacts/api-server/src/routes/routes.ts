@@ -8915,7 +8915,120 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
+  /**
+   * The naira value of a card withdrawal, for the fraud engine.
+   *
+   * `enforceFraudControls` scores amounts in naira and reads `body.amount ?? body.amountNgn`
+   * by default, which on this route is undefined — a USD withdrawal would be scored as
+   * `NaN` and pass through unscored however large it was. This converts through the same
+   * FX authority everything else uses, so a $500 card drain is seen as ₦800,000-odd rather
+   * than as nothing.
+   *
+   * Returns `NaN` on a bad amount, which the middleware treats as "not scoreable" and
+   * lets through — the route's own validation is what rejects it, with a message.
+   */
+  const cardWithdrawalAmountNgn = async (req: any): Promise<number> => {
+    const raw = req.body?.amountUsd ?? req.body?.amountNgn ?? req.body?.amount;
+    const amount = parseFloat(String(raw));
+    if (!Number.isFinite(amount) || amount <= 0) return NaN;
+    // A bare `amount` or an explicit `amountNgn` is already naira.
+    if (req.body?.amountUsd === undefined) return amount;
+    try {
+      const fxConfig = await cardFx.getFxConfig(db);
+      return cardFx.quoteUsdToNgn(fxConfig, amount).grossNgn;
+    } catch {
+      // Never let a rate-read problem be the reason an unscored withdrawal proceeds:
+      // returning the raw dollars still gives the engine a positive number to score.
+      return amount;
+    }
+  };
+
+  /**
+   * Show the customer what a withdrawal would pay them, before they commit.
+   *
+   * Read-only, and quoted through the same `cards/fx.ts` call the withdrawal itself uses,
+   * so the preview and the ledger cannot disagree by construction. The rate is the
+   * admin-configured one; the customer supplies only the amount.
+   *
+   * Deliberately NOT idempotency-keyed or rate-limited as a financial action: it moves no
+   * money. It does require authentication and card ownership, because the card's balance
+   * and its currency are the customer's information.
+   */
+  app.get("/api/cards/:cardId/withdraw/preview", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const amount = parseFloat(String(req.query.amount ?? req.query.amountUsd ?? ""));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ code: "INVALID_AMOUNT", message: "Enter an amount greater than zero." });
+        return;
+      }
+
+      const [card] = await db
+        .select({ cardId: virtualCards.cardId, currency: virtualCards.currency, balance: virtualCards.balance })
+        .from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      const currency = card.currency ?? "USD";
+      const fxConfig = await cardFx.getFxConfig(db);
+      const quote = currency === "USD" ? cardFx.quoteUsdToNgn(fxConfig, amount) : null;
+
+      res.json({
+        currency,
+        amount,
+        cardBalance: parseFloat(String(card.balance)),
+        sufficientBalance: parseFloat(String(card.balance)) >= amount,
+        // A withdrawal already in flight is why a valid-looking request may be refused,
+        // so the preview says so rather than letting the customer find out on submit.
+        withdrawalPending: (await cardWithdrawal.pendingWithdrawalForCard(cardId)) !== null,
+        conversion: quote
+          ? {
+              amountUsd: quote.amountUsd,
+              /** Naira the dollars are worth before the fee. */
+              grossNgn: quote.grossNgn,
+              /** The conversion fee, shown separately rather than buried in the rate. */
+              feeNgn: quote.feeNgn,
+              /** What the customer actually receives. */
+              amountNgn: quote.amountNgn,
+              baseRate: quote.baseRate,
+              effectiveRate: quote.effectiveRate,
+            }
+          : { amountNgn: amount, grossNgn: amount, feeNgn: 0, baseRate: 1, effectiveRate: 1 },
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * Withdraw from a card back to the customer's main naira wallet.
+   *
+   * ## On the policy middlewares
+   *
+   * `enforceKycLimits` is here for its tier and account-status gate — an unverified,
+   * locked or held account cannot move money — and NOT for its spend ceilings. It reads
+   * `body.amount ?? body.amountNgn`, so this route's `amountUsd` leaves the amount
+   * unresolved and the ceiling checks skip themselves while the tier gate still runs.
+   *
+   * That is the CORRECT behaviour and is load-bearing, not an oversight to tidy up: a
+   * withdrawal credits the customer's wallet, and a daily transaction limit is a promise
+   * about how much they may send OUT. Charging an inbound movement against that allowance
+   * would shrink the customer's own send limit because they moved their own money between
+   * their own pockets. If someone later teaches this middleware to read `amountUsd`, that
+   * is what will silently start happening.
+   *
+   * `enforceFraudControls` DOES get the amount, converted to naira, because the velocity
+   * of a card being drained is exactly the signal it exists to see.
+   *
+   * Not added here: `requirePinForDebit`. There is no `card_withdraw` scope in
+   * `TXN_BIOMETRIC_SCOPES`/`WEBAUTHN_SCOPES`, and inventing one without the matching
+   * client changes would silently downgrade every customer to typing a PIN. The value
+   * lands in the customer's own wallet and sending it anywhere else is already PIN-gated,
+   * so this is defence in depth rather than the primary control — worth doing as its own
+   * coordinated change.
+   */
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -8954,11 +9067,28 @@ export async function registerRoutes(
           case "CARD_TERMINATED":
             res.status(400).json({ message: "Card is terminated" });
             return;
+          case "CARD_FROZEN":
+            res.status(400).json({ code: "CARD_FROZEN", message: result.failure.message });
+            return;
           case "CURRENCY_MISMATCH":
             res.status(400).json({
               code: "CURRENCY_MISMATCH",
               message: result.failure.message,
               cardCurrency: result.failure.cardCurrency,
+            });
+            return;
+          case "INVALID_AMOUNT":
+            res.status(400).json({ code: "INVALID_AMOUNT", message: result.failure.message });
+            return;
+          case "PROCEEDS_TOO_SMALL":
+            res.status(400).json({ code: "PROCEEDS_TOO_SMALL", message: result.failure.message });
+            return;
+          case "WITHDRAWAL_ALREADY_PENDING":
+            // 409, not 400: the request is well-formed and may succeed once the
+            // in-flight withdrawal settles.
+            res.status(409).json({
+              code: "WITHDRAWAL_ALREADY_PENDING",
+              message: result.failure.message,
             });
             return;
           case "INSUFFICIENT_CARD_BALANCE":
@@ -8967,15 +9097,45 @@ export async function registerRoutes(
           case "ISSUER_REFUSED":
             res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });
             return;
-          case "ISSUER_REFUSED_REVERSAL_FAILED":
-            res.status(500).json({ code: "WITHDRAWAL_FAILED_REVERSAL_FAILED", message: result.failure.message });
+          case "ISSUER_INDETERMINATE":
+            // 502 rather than 500: the failure is the issuer's, and the body tells the
+            // customer explicitly not to retry — a retry would be refused by the
+            // one-pending-per-card rule anyway, but saying so is kinder than a bare error.
+            res.status(502).json({
+              code: "WITHDRAWAL_UNDER_REVIEW",
+              message: result.failure.message,
+              retryable: false,
+            });
             return;
           case "CREDIT_FAILED":
             res.status(500).json({ code: "WITHDRAWAL_CREDIT_FAILED", message: result.failure.message });
             return;
         }
       }
-      res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
+      /*
+       * `pending` is the part the client must not ignore.
+       *
+       * When the issuer confirms asynchronously the naira has NOT arrived yet, so the UI
+       * has to say "on its way" rather than "done". `amountNgn` is what will be credited,
+       * at the rate quoted and stored now.
+       */
+      res.json({
+        card: toSafeCard(result.card),
+        amountNgn: result.amountNgn,
+        pending: result.pending,
+        status: result.pending ? "PENDING_CONFIRMATION" : "COMPLETED",
+        withdrawalId: result.withdrawalId,
+        conversion: result.fx
+          ? {
+              amountUsd: result.fx.amountUsd,
+              grossNgn: result.fx.grossNgn,
+              feeNgn: result.fx.feeNgn,
+              amountNgn: result.fx.amountNgn,
+              baseRate: result.fx.baseRate,
+              effectiveRate: result.fx.effectiveRate,
+            }
+          : undefined,
+      });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -10557,6 +10717,44 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     void runSweep("boot");
     setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
     console.log("[VaultSweep] Started — checking every hour");
+  })();
+
+  /*
+   * ── Stale card-withdrawal sweeper ─────────────────────────────────────────
+   *
+   * A withdrawal waiting on an issuer webhook that never arrives would otherwise sit
+   * PENDING forever: the customer's card balance held, no naira credited, and nothing
+   * telling anybody. This escalates those to NEEDS_REVIEW so they surface in the operator
+   * queue and stop occupying the one-pending-per-card slot silently.
+   *
+   * It deliberately does NOT decide the withdrawal failed and release the hold. Silence
+   * from an issuer is not evidence that money did not move, and handing the balance back
+   * on a withdrawal Swerv actually executed would let the same dollars be spent twice.
+   * Resolution needs the issuer's transaction list or a human — not a timer's guess.
+   */
+  (function startCardWithdrawalSweeper() {
+    let running = false;
+    async function sweep(trigger: string): Promise<void> {
+      if (running) return;
+      running = true;
+      try {
+        const escalated = await cardWithdrawal.sweepStalePendingWithdrawals();
+        if (escalated.length > 0) {
+          console.error(
+            `[CardWithdrawSweep] ${trigger}: ${escalated.length} withdrawal(s) never confirmed ` +
+              `by the issuer and now need review: ${escalated.join(", ")}`,
+          );
+        }
+      } catch (err: any) {
+        console.error(`[CardWithdrawSweep] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+    // On boot too: a restart is one of the ways a confirmation gets lost.
+    void sweep("boot");
+    setInterval(() => void sweep("periodic"), 15 * 60 * 1000);
+    console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
   })();
 
   // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──

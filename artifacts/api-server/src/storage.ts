@@ -431,8 +431,15 @@ export class DatabaseStorage implements IStorage {
      *
      * Fire-and-forget and self-contained: `recoverOutstandingCardFees` never throws, and
      * a recovery problem must not turn a completed top-up into an error the customer sees.
+     *
+     * Skipped entirely when the caller supplied its own transaction. In that case
+     * `run` has returned but the enlisting caller has NOT committed yet, so "after the
+     * transaction commits" is not something this function can honour — and firing
+     * recovery here would reintroduce the very deadlock the paragraph above rules out.
+     * A caller that credits inside its own transaction and wants recovery must call
+     * `recoverOutstandingCardFees` itself once it has committed.
      */
-    if (isCustomerFundingType(type)) {
+    if (isCustomerFundingType(type) && !opts?.tx) {
       const creditedUserId = result.wallet?.userId;
       if (creditedUserId) {
         void recoverOutstandingCardFees(creditedUserId).catch(() => {});

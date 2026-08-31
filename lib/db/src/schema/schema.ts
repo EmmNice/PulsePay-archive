@@ -676,6 +676,95 @@ export const cardFailures = pgTable("card_failures", {
 }));
 export type CardFailure = typeof cardFailures.$inferSelect;
 
+/**
+ * A card withdrawal in flight, from the moment it is authorised to the moment the
+ * provider confirms it.
+ *
+ * ## Why this table exists
+ *
+ * A withdrawal used to be a single synchronous act: debit the card, call the issuer,
+ * credit the wallet. That is only correct for an issuer whose HTTP 200 means "settled".
+ * Swerv's does not — the withdrawal is confirmed by a later `card.transaction` webhook —
+ * so between the call and the confirmation there is a real state that nothing in the
+ * schema could hold. Crediting the customer's wallet in that gap would be crediting them
+ * for money that had not moved.
+ *
+ * So: the card-balance debit is taken at authorisation and IS the hold, this row records
+ * what is owed to the customer if the provider confirms, and the wallet credit happens
+ * only against a confirmed row.
+ *
+ * ## Why the FX quote is stored here rather than recomputed
+ *
+ * The rate is quoted once, at authorisation, from the admin-configured rate — and honoured
+ * at confirmation. Recomputing at confirmation would mean the customer is told one figure
+ * and paid another whenever an operator changed the rate mid-flight. The customer never
+ * supplies or influences any of these numbers; they are a snapshot of `cards/fx.ts`.
+ */
+export const cardWithdrawals = pgTable("card_withdrawals", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** The issuer that holds the card, so a legacy card is confirmed by its own provider. */
+  provider: text("provider"),
+  /** Amount taken off the card, in the CARD's currency. */
+  amount: numeric("amount", { precision: 14, scale: 4 }).notNull(),
+  currency: text("currency").notNull(),
+  /**
+   * PENDING — authorised, card debited, awaiting the provider.
+   * CONFIRMED — provider confirmed; the wallet has been credited.
+   * FAILED — provider refused; the hold has been released.
+   * REVERSED — provider reversed a previously confirmed withdrawal.
+   * NEEDS_REVIEW — indeterminate. The hold is deliberately NOT released, because the
+   *   money may have moved, and releasing it would let the same balance be spent twice.
+   */
+  status: text("status").default("PENDING").notNull(),
+  // ── The conversion, locked at authorisation ──────────────────────────────
+  /** Wholesale NGN per unit of card currency. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  fxMarkupRate: numeric("fx_markup_rate", { precision: 10, scale: 6 }),
+  /** Naira the amount is worth before the conversion fee. */
+  grossNgn: numeric("gross_ngn", { precision: 14, scale: 2 }),
+  /** The conversion fee, deducted from the proceeds rather than hidden in the rate. */
+  feeNgn: numeric("fee_ngn", { precision: 14, scale: 2 }),
+  /** What the customer receives on confirmation: gross − fee. */
+  netNgn: numeric("net_ngn", { precision: 14, scale: 2 }).notNull(),
+  // ── Correlation and outcome ──────────────────────────────────────────────
+  /** The provider's reference for the settling transaction. Known only on confirmation. */
+  providerRef: text("provider_ref"),
+  /** The PENDING `card_transactions` row this withdrawal owns. */
+  cardTransactionId: integer("card_transaction_id"),
+  /** The wallet credit, written only once the provider has confirmed. */
+  walletTransactionId: integer("wallet_transaction_id"),
+  /** Verbatim provider reason on failure, for audit. */
+  failureReason: text("failure_reason"),
+  confirmedAt: timestamp("confirmed_at"),
+  failedAt: timestamp("failed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * At most one in-flight withdrawal per card.
+   *
+   * Load-bearing, not hygiene. Swerv's withdraw call returns no reference of its own, so
+   * the ONLY way to correlate the confirming webhook back to a withdrawal is card plus
+   * amount. That correlation is ambiguous the moment two withdrawals on one card are in
+   * flight at once. This index makes the ambiguity impossible rather than handling it
+   * wrongly, and it is also what makes "no conflicting pending withdrawal" a database
+   * guarantee instead of a check that races.
+   */
+  onePendingPerCard: uniqueIndex("card_withdrawals_one_pending_per_card_idx")
+    .on(t.cardId)
+    .where(sql`status = 'PENDING'`),
+  /** One provider reference confirms one withdrawal, so a redelivery cannot confirm two. */
+  uniqueProviderRef: uniqueIndex("card_withdrawals_provider_ref_idx")
+    .on(t.provider, t.providerRef)
+    .where(sql`provider_ref IS NOT NULL`),
+  /** The reconciler's query: what has been pending too long. */
+  byStatusCreated: index("card_withdrawals_status_created_idx").on(t.status, t.createdAt),
+  byUser: index("card_withdrawals_user_idx").on(t.userId, t.createdAt.desc()),
+}));
+export type CardWithdrawal = typeof cardWithdrawals.$inferSelect;
+
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
   id: serial("id").primaryKey(),

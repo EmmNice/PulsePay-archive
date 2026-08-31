@@ -329,9 +329,67 @@ export async function runSwervMigrations(): Promise<void> {
     );
   }
 
+  // ── 8. card_withdrawals ────────────────────────────────────────────────────
+  //
+  // The in-flight state a withdrawal occupies between "instructed" and "confirmed".
+  // Without it there is nowhere to hold a withdrawal whose issuer settles by webhook, and
+  // the only way to answer "has this been paid out?" was to credit the wallet immediately
+  // and hope.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_withdrawals (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text,
+      amount numeric(14,4) NOT NULL,
+      currency text NOT NULL,
+      status text NOT NULL DEFAULT 'PENDING',
+      fx_base_rate numeric(14,4),
+      fx_markup_rate numeric(10,6),
+      gross_ngn numeric(14,2),
+      fee_ngn numeric(14,2),
+      net_ngn numeric(14,2) NOT NULL,
+      provider_ref text,
+      card_transaction_id integer,
+      wallet_transaction_id integer,
+      failure_reason text,
+      confirmed_at timestamp,
+      failed_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  /*
+   * At most one in-flight withdrawal per card. Load-bearing, not hygiene.
+   *
+   * Swerv's withdraw call returns no reference, so the confirming webhook can only be
+   * matched back to a withdrawal by card plus amount — which is ambiguous the moment two
+   * are in flight on one card. This index makes that state unreachable rather than
+   * resolving it by guesswork, and it is also what makes "no conflicting pending
+   * withdrawal" a database guarantee instead of a check that races.
+   */
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_withdrawals_one_pending_per_card_idx
+       ON card_withdrawals (card_id) WHERE status = 'PENDING'`,
+  );
+  // One provider reference settles one withdrawal.
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_withdrawals_provider_ref_idx
+       ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL`,
+  );
+  // The reconciler's query: what has been pending too long.
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_withdrawals_status_created_idx
+       ON card_withdrawals (status, created_at)`,
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_withdrawals_user_idx
+       ON card_withdrawals (user_id, created_at DESC)`,
+  );
+
   console.log(
     "[Swerv migration] provider_customers (+KYC readiness), virtual_cards.provider, " +
-      "card_webhook_events audit columns, card_kyc_sync, card_failures and the " +
-      "failure-policy settings are in place.",
+      "card_webhook_events audit columns, card_kyc_sync, card_failures, the " +
+      "failure-policy settings and card_withdrawals are in place.",
   );
 }

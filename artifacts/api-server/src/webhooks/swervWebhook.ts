@@ -60,6 +60,7 @@ import {
   type SwervEventIdentity,
 } from "../payment/adapters/swerv/webhookEvents.js";
 import {
+  isSwervWithdrawalCategory,
   mapSwervTransactionStatus,
   mapSwervTransactionType,
 } from "../payment/adapters/swerv/status.js";
@@ -72,6 +73,7 @@ import type {
 } from "../payment/adapters/swerv/types.js";
 import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
+import * as cardWithdrawal from "../cards/withdrawal.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
 import { PaymentError } from "../payment/types/errors.js";
@@ -613,6 +615,35 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   // payload id keeps a row matchable even if `reference` is absent.
   const providerRef = data.reference || data.id || null;
 
+  /*
+   * Is this Swerv settling one of OUR pending withdrawals?
+   *
+   * If so this event is not a new ledger fact to append — it is the missing half of a
+   * withdrawal PulsePay already authorised, and the withdrawal module owns the whole
+   * response to it: it credits the customer's naira wallet, settles the PENDING
+   * `card_transactions` row it created, and links the two.
+   *
+   * Handled before the insert and before the balance adjustment below, because both of
+   * those would otherwise double-count: the withdrawal already wrote its own card-ledger
+   * row and already debited `virtual_cards.balance` when it took the hold.
+   */
+  if (isSwervWithdrawalCategory(data.category)) {
+    const settled = await settlePendingWithdrawal({
+      providerCardId,
+      amount,
+      status,
+      providerRef,
+      reason:
+        (data as { reason?: string; description?: string }).reason ??
+        (data as { description?: string }).description ??
+        data.status,
+    });
+    if (settled) return settled;
+    // No pending withdrawal matched. Fall through and record it as an ordinary card
+    // movement — it is a withdrawal somebody made outside PulsePay's flow, or one already
+    // resolved, and either way the card ledger should still show it.
+  }
+
   const descriptionParts = [
     data.merchant_name?.trim(),
     data.category ? `(${data.category})` : undefined,
@@ -705,6 +736,119 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       `${amount} ${currency} on ${providerCardId} (ref=${providerRef ?? "none"})`,
   );
   return { status: "processed", note: `${type}/${status} ${amount} ${currency}` };
+}
+
+/**
+ * Resolve a pending PulsePay withdrawal from Swerv's settling event.
+ *
+ * Returns an outcome when this event belonged to a withdrawal PulsePay had authorised, and
+ * `null` when it did not — in which case the caller records it as an ordinary card
+ * movement.
+ *
+ * ## Why the customer's wallet is credited here and not at authorisation
+ *
+ * `POST /cards/{id}/withdraw` answers `{ message }`. That cannot tell us the funds moved,
+ * so `cards/withdrawal.ts` holds the card balance and waits. This event is the
+ * confirmation it was waiting for, and it is the first moment at which crediting the
+ * customer is a statement of fact rather than a hope.
+ *
+ * ## A failed withdrawal is not a decline the customer pays for
+ *
+ * Deliberately does NOT go through `recordCardFailure`. That path exists for declined
+ * *spend* — a merchant authorisation Swerv may have charged us for. A withdrawal PulsePay
+ * initiated and Swerv refused is our instruction failing, and billing the customer $1.00
+ * for it would be charging them for our own request.
+ */
+async function settlePendingWithdrawal(args: {
+  providerCardId: string;
+  amount: number;
+  status: string;
+  providerRef: string | null;
+  reason?: string | null;
+}): Promise<ProcessOutcome | null> {
+  const { providerCardId, amount, status, providerRef } = args;
+
+  /*
+   * A reversal is matched on the reference, not on a pending row: by definition the
+   * withdrawal it reverses was already CONFIRMED, so there is nothing pending to find.
+   */
+  if (status === "REVERSED") {
+    const confirmed = providerRef
+      ? await cardWithdrawal.findConfirmedWithdrawalByProviderRef(PROVIDER, providerRef)
+      : null;
+    if (!confirmed) return null;
+    const result = await cardWithdrawal.reverseConfirmedWithdrawal({
+      withdrawalId: confirmed.id,
+      reason: args.reason || "Reversed by issuer",
+      providerRef,
+    });
+    console.warn(
+      `[Swerv Webhook] withdrawal ${confirmed.id} on ${providerCardId} reversed by Swerv` +
+        (result.shortfallNgn ? ` — ₦${result.shortfallNgn} clawback could not be taken` : ""),
+    );
+    return {
+      status: "processed",
+      note: `withdrawal ${confirmed.id} reversed${result.shortfallNgn ? " with a shortfall" : ""}`,
+    };
+  }
+
+  const pending = await cardWithdrawal.matchPendingWithdrawal({
+    cardId: providerCardId,
+    amount,
+  });
+  if (!pending) return null;
+
+  if (status === "SUCCESS") {
+    const result = await cardWithdrawal.confirmWithdrawal({
+      withdrawalId: pending.id,
+      providerRef,
+    });
+    if (!result.ok) {
+      /*
+       * Retryable on purpose. The withdrawal is still PENDING because the credit
+       * transaction rolled back, so asking Swerv to redeliver is the cheapest correct
+       * recovery — and `finishEvent`/`releaseClaim` upstream turn a thrown retryable
+       * outcome into exactly that.
+       */
+      throw new Error(
+        `could not credit the wallet for confirmed withdrawal ${pending.id} — connection terminated`,
+      );
+    }
+    console.log(
+      `[Swerv Webhook] withdrawal ${pending.id} on ${providerCardId} confirmed — ` +
+        `₦${result.amountNgn ?? 0} credited`,
+    );
+    return {
+      status: "processed",
+      note: result.alreadyConfirmed
+        ? `withdrawal ${pending.id} was already confirmed`
+        : `withdrawal ${pending.id} confirmed, ₦${result.amountNgn} credited`,
+    };
+  }
+
+  if (status === "DECLINED" || status === "FAILED") {
+    await cardWithdrawal.failWithdrawal({
+      withdrawalId: pending.id,
+      reason: args.reason || `Swerv reported ${status}`,
+    });
+    console.warn(
+      `[Swerv Webhook] withdrawal ${pending.id} on ${providerCardId} refused by Swerv — ` +
+        `hold released`,
+    );
+    return { status: "processed", note: `withdrawal ${pending.id} failed, hold released` };
+  }
+
+  /*
+   * PENDING or UNKNOWN. Leave the withdrawal exactly as it is.
+   *
+   * Swerv reporting a transaction as still pending is not news, and treating an
+   * unrecognised status as either outcome would be inventing a settlement decision from a
+   * value we do not understand.
+   */
+  console.log(
+    `[Swerv Webhook] withdrawal ${pending.id} on ${providerCardId} still ${status} — no change`,
+  );
+  return { status: "processed", note: `withdrawal ${pending.id} still ${status}` };
 }
 
 /**

@@ -104,6 +104,7 @@ export interface Category {
 export const INTERNAL_TRANSFER_TYPES: ReadonlySet<string> = new Set([
   "card_funding",
   "card_withdrawal",
+  "card_withdrawal_reversal",
   "vault_deposit",
   "vault_withdrawal",
   "vault_maturity",
@@ -168,6 +169,10 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   vault_maturity: { key: "savings", label: "Vault savings", flow: "internal" },
   card_funding: { key: "card", label: "Card funding", flow: "internal" },
   card_withdrawal: { key: "card", label: "Card funding", flow: "internal" },
+  // The issuer reversing a withdrawal it had confirmed. Internal for the same reason the
+  // withdrawal itself is: the value went back to the customer's own card, not to anybody
+  // else, so it is not spending and must not read as such in a summary.
+  card_withdrawal_reversal: { key: "card", label: "Card funding", flow: "internal" },
 };
 
 /**

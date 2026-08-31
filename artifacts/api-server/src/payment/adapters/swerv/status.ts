@@ -196,3 +196,21 @@ export function mapSwervTransactionType(rawType: unknown, rawCategory: unknown):
   // than inventing spendable funds.
   return "DEBIT";
 }
+
+/**
+ * Whether this transaction is Swerv settling a card WITHDRAWAL, as opposed to card spend.
+ *
+ * The distinction decides whether an event confirms one of PulsePay's own pending
+ * withdrawals — and therefore whether a customer's wallet gets credited — so it is read
+ * from the explicit category rather than inferred from the amount or the direction. An
+ * ordinary card purchase is also a DEBIT of an arbitrary amount, and treating one as a
+ * withdrawal confirmation would pay a customer for money they spent at a merchant.
+ *
+ * Returns false for anything unrecognised. The consequence of a false negative is a
+ * withdrawal that stays pending until reconciliation; the consequence of a false positive
+ * is an unearned credit. Those are not symmetric.
+ */
+export function isSwervWithdrawalCategory(rawCategory: unknown): boolean {
+  const category = canonical(rawCategory);
+  return category === "withdraw" || category === "withdrawal";
+}

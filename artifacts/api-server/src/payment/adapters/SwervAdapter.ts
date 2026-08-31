@@ -308,15 +308,27 @@ export class SwervAdapter implements IPaymentProvider {
   }
 
   /**
-   * Card withdrawal — transport ready, authorisation pending. Same reasoning as
-   * `fundVirtualCard`.
+   * A Swerv withdrawal is confirmed by a webhook, not by this call returning.
    *
-   * Note for whoever enables this: Swerv's withdraw moves funds from the card to
-   * the *business* account, not to a customer wallet. Crediting the customer is a
-   * separate PulsePay ledger step, and the instruction accompanying this work was
-   * that a withdrawal stays PENDING until settlement is confirmed — which means
-   * the credit belongs after a confirming `card.transaction` webhook, not after
-   * this call returns.
+   * `POST /cards/{id}/withdraw` responds with `{ message }` and nothing else — no
+   * reference, no status, no amount. That response cannot distinguish "the funds have
+   * moved" from "the instruction was accepted", so PulsePay must treat it as the weaker
+   * of the two and wait for the settling `card.transaction` event before crediting
+   * anybody. See `docs/swerv-card-integration.md` — this is still an open question with
+   * Swerv, and this declaration is the safe reading of it rather than a guess.
+   *
+   * The `CONFIRMED_BY_WEBHOOK` declaration is the whole of what the rest of PulsePay
+   * needs to know about that; `cards/withdrawal.ts` branches on the capability, not on
+   * the provider's name.
+   */
+  readonly withdrawalSettlement = "CONFIRMED_BY_WEBHOOK" as const;
+
+  /**
+   * Instruct Swerv to release funds from the card to the business account.
+   *
+   * Swerv's withdraw moves funds from the card to the *business* account, not to a
+   * customer wallet. Crediting the customer is a separate PulsePay ledger step, and it
+   * happens after the confirming webhook — see `withdrawalSettlement` above.
    */
   async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
     this.assertMoneyMovementAllowed("withdrawFromVirtualCard");

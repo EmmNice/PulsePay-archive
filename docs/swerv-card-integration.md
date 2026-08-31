@@ -2,9 +2,11 @@
 
 Status: **implemented against Swerv's published contract plus their direct confirmations,
 sandbox-ready, not routed by default.** Card infrastructure, proactive KYC
-synchronisation, customer-facing pricing and FX are all in place. See
-[Still open](#11-still-open-with-swerv) for the documentation conflicts that remain
-deliberately unresolved.
+synchronisation, customer-facing pricing and FX, the decline/fee taxonomy and the
+authorise-then-confirm withdrawal flow are all in place. See
+[Still open](#11-still-open-with-swerv) for the conflicts that remain deliberately
+unresolved — **question 5 now has a working assumption the withdrawal flow depends on, and
+should be confirmed with Swerv before production traffic.**
 
 ## Confirmed directly by Swerv, 2026-08-31
 
@@ -71,6 +73,11 @@ string or payload shape appears anywhere outside `payment/adapters/swerv/` and
 | `payment/adapters/SwervAdapter.ts` | `IPaymentProvider` implementation |
 | `payment/providerCustomers.ts` | (user, provider) → provider customer id |
 | `webhooks/swervWebhook.ts` | Idempotent inbound event handling |
+| `cards/declineReasons.ts` | Decline taxonomy, billability, per-category actions |
+| `cards/failurePolicy.ts` | Admin-configured fee, threshold, window, eligible categories |
+| `cards/failures.ts` | Recording a failure, the fee, the counter, the freeze |
+| `cards/feeRecovery.ts` | Settling arrears on a wallet credit, and restoring the card |
+| `cards/withdrawal.ts` | Authorise-then-confirm withdrawal to the main NGN wallet |
 | `migrate_swerv.ts` | Schema for multi-issuer provisioning |
 
 ### Adding a third issuer later
@@ -524,8 +531,93 @@ one place and can be reconciled together.
 The figure the customer is shown, the figure credited to their wallet, the figure in
 `card_transactions` and the figure in the admin FX ledger are all one call into
 `cards/fx.ts`. `withdrawFromCard` returns the realised quote so the route can display
-exactly what was applied. The client-side preview replicates the same 2 dp rounding, which
-`fx.test.ts` pins.
+exactly what was applied. `GET /api/cards/:cardId/withdraw/preview` quotes through the same
+function, so a preview and a ledger row cannot disagree by construction.
+
+---
+
+## 6a. Withdrawal: authorise, then confirm
+
+```
+USD virtual card → Swerv withdrawal → PulsePay FX → customer's main NGN wallet
+```
+
+No second wallet, no withdrawal balance, no bank transfer. The proceeds land in the wallet
+the customer already has.
+
+### The two events
+
+| Step | What happens | What the customer has |
+|---|---|---|
+| **Authorise** | Validate → atomically debit the card balance (this **is** the hold) → write a `PENDING` `card_withdrawals` row and a `PENDING` `card_transactions` row with the FX snapshot → instruct the issuer | Card balance reduced. **No naira yet.** |
+| **Confirm** | The issuer's settling event arrives → claim the row → credit the main NGN wallet → settle both ledger rows | Naira in their wallet |
+
+For an issuer that settles synchronously (Allawee) both steps run inside the one request and
+nothing observable changes. For Swerv, step 2 is the `card.transaction` webhook.
+
+Which applies is read from the adapter's `withdrawalSettlement` declaration, so
+`cards/withdrawal.ts` never branches on a provider's name. Omitting the declaration means
+`SYNCHRONOUS`, which is the historical behaviour.
+
+### Three outcomes, not two
+
+| Issuer result | Hold | Why |
+|---|---|---|
+| Refused | **Released** — card balance restored | The funds definitely did not move |
+| Confirmed | Converted to a wallet credit | The funds moved |
+| Timeout / abort / reset | **Retained**, status `NEEDS_REVIEW` | We do not know |
+
+The third row is the one that matters. Releasing a hold on a withdrawal the issuer actually
+executed hands the customer back a balance that is already gone, and the same dollars can
+then be withdrawn twice — that creates money. Retaining it leaves the customer temporarily
+short of a balance they own, which is recoverable. Those costs are not symmetric, so the
+indeterminate case takes the recoverable error.
+
+The 15-minute sweeper escalates withdrawals that were never confirmed. It does **not**
+release their holds, for the same reason: silence from an issuer is not evidence.
+
+### One in-flight withdrawal per card
+
+`card_withdrawals_one_pending_per_card_idx`, a partial unique index. Load-bearing, not
+hygiene: Swerv's withdraw call returns no reference, so the confirming webhook can only be
+matched back by card + amount — ambiguous the moment two are in flight on one card. The
+index makes that state unreachable instead of resolving it by guesswork, and it is also what
+makes "no conflicting pending withdrawal" a database guarantee rather than a check that
+races. See open question 5: a reference in the response would let this be relaxed.
+
+### The rate is locked at authorisation
+
+Quoted once, stored on the row, honoured at confirmation. If an operator changes the rate
+while a withdrawal is in flight, the customer is still paid what they were shown — otherwise
+the number on the confirmation screen was a guess. The customer supplies none of these
+figures and cannot override them.
+
+### A failed withdrawal is not a decline the customer pays for
+
+The settlement path deliberately does **not** call `recordCardFailure`. The $1.00
+failed-transaction fee exists for declined *spend* — a merchant authorisation Swerv may have
+charged us for. A withdrawal PulsePay instructed and Swerv refused is our request failing,
+and billing the customer for it would be charging them for our own instruction.
+
+### Policy middlewares on the route
+
+`enforceKycLimits`, `enforceComplianceLimits` and
+`enforceFraudControls("card.withdraw", …)` are applied. Two deliberate details:
+
+- `enforceKycLimits` reads `body.amount ?? body.amountNgn`, so this route's `amountUsd`
+  leaves its **spend ceilings** unresolved while its tier and account-status gate still runs.
+  That is correct and load-bearing: a withdrawal credits the customer, and a daily
+  transaction limit is a promise about how much they may send *out*. Counting an inbound
+  movement against it would shrink the customer's own send allowance because they moved
+  their own money between their own pockets.
+- `enforceFraudControls` **does** get the amount, converted to naira, because the velocity of
+  a card being drained is exactly what it exists to see.
+
+`requirePinForDebit` is **not** applied. There is no `card_withdraw` scope in
+`TXN_BIOMETRIC_SCOPES`/`WEBAUTHN_SCOPES`, and adding one without the matching client changes
+would silently downgrade every customer to typing a PIN. The value lands in the customer's
+own wallet and sending it anywhere else is already PIN-gated, so this is defence in depth
+rather than the primary control — worth doing as its own coordinated change.
 
 ---
 
@@ -590,6 +682,22 @@ optimisation. Stores no KYC data — see [The outbox](#the-outbox).
 Added `provider`, `raw_payload` (jsonb), `signature_verified`, `process_status`,
 `process_error`, `processed_at` to the table that already carried the `UNIQUE(event_key)`
 mutex — so one table gives both idempotency and an auditable record.
+
+### `card_failures`
+
+Every declined or failed card transaction, classified. `UNIQUE (provider,
+provider_event_key)` is what stops a redelivered webhook charging the fee twice, and
+`outstanding_fee_ngn` / `recovered_at` are the arrears a wallet credit settles.
+
+### `card_withdrawals`
+
+The in-flight state a withdrawal occupies between "instructed" and "confirmed" — the state
+that had nowhere to live, which is why the wallet used to be credited immediately and hoped
+for the best. Carries the FX quote locked at authorisation, so confirmation pays what the
+customer was shown. Two partial unique indexes:
+`(card_id) WHERE status = 'PENDING'` (one in flight per card) and
+`(provider, provider_ref) WHERE provider_ref IS NOT NULL` (one reference settles one
+withdrawal).
 
 ---
 
@@ -749,15 +857,14 @@ issuance live. Use a dedicated test PulsePay account, and expect the startup log
 
 ## 11. Still open with Swerv
 
-Six of the original ten are resolved (see the table at the top). These remain, each handled
+Seven of the original ten are resolved (see the table at the top, plus amount units below).
+These remain, each handled
 by a conservative assumption named so the fix is a single change. **None has been silently
 guessed.**
 
-1. **Amount units.** Create Card documents `amount` as the currency's major unit; the
-   Fund/Withdraw prose says smallest unit. Which applies to `POST /cards/{id}/fund`,
-   `/withdraw`, `TypesBusinessVirtualCard.balance` and
-   `TypesBusinessVirtualCardTransaction.amount`? For USD the difference is 100×.
-   *(Assumed major throughout; `SWERV_AMOUNT_UNIT=minor` flips it in one place.)*
+1. ~~**Amount units.**~~ **RESOLVED** — Swerv confirmed amounts are in the **smallest
+   currency unit**. `toWireAmount`/`fromWireAmount` convert by default; `SWERV_AMOUNT_UNIT=major`
+   remains only as a no-deploy escape hatch, because a wrong answer here is a 100× error.
 
 2. **`card.transaction` identifiers.** The documented sample shows `id` and `card_id` with
    the same value (`card_123456789`), which looks like a copy-paste error. Which field
@@ -775,22 +882,46 @@ guessed.**
    `card.contactless.activation` — available for all card events? A static shared secret is
    replayable by construction, and we would prefer signatures on the money-relevant events.
 
-5. **Settlement semantics for withdrawal.** When `POST /cards/{id}/withdraw` returns 200,
-   have funds settled to the business account, or is a subsequent `card.transaction` with
-   `category: WITHDRAW` the settlement confirmation? **This blocks implementing
-   "withdrawals stay PENDING until settlement is confirmed"** — see §9.
+5. **Settlement semantics for withdrawal.** ⚠️ **Still open, and the withdrawal flow now
+   depends on the answer.** When `POST /cards/{id}/withdraw` returns 200, have funds settled
+   to the business account, or is a subsequent `card.transaction` with `category: WITHDRAW`
+   the settlement confirmation?
 
-6. **Card status vocabulary.** The spec does not enumerate
+   *Assumption taken:* the response only ACCEPTS the instruction, and the `card.transaction`
+   event is the settlement. `SwervAdapter.withdrawalSettlement = "CONFIRMED_BY_WEBHOOK"`, so
+   the customer's wallet is credited by that webhook and not by the call returning. This is
+   the safe reading — `{ message }` cannot carry the stronger meaning — but it is an
+   assumption, not a confirmation.
+
+   *Two things to confirm with Swerv:*
+   - Does a settling `card.transaction` with `category: WITHDRAW` **always** follow a
+     successful withdraw call? If it does not, every Swerv withdrawal will sit pending for
+     an hour and then escalate to `NEEDS_REVIEW`. The sweeper makes that visible rather than
+     silent, but it would be visible on every withdrawal.
+   - Does the withdraw response, or that event, carry a reference we can correlate on?
+     Because it does not today, PulsePay correlates on **card + amount** and therefore
+     allows only **one in-flight withdrawal per card** (a partial unique index). A reference
+     in the response would let that restriction be lifted.
+
+6. **A withdrawal reversal after the customer has spent the proceeds.** Not a Swerv
+   question — a PulsePay policy one, surfaced by building this. If Swerv reverses a
+   *confirmed* withdrawal and the customer has already spent the naira, the card is made
+   whole and the naira clawback is recorded as a shortfall and escalated. There is
+   deliberately **no automatic recovery from a future credit**, because taking money from a
+   later top-up to cover a provider's reversal is a decision about customer funds that
+   should be made explicitly, not inferred. Needs a product answer.
+
+7. **Card status vocabulary.** The spec does not enumerate
    `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full
    set, particularly during issuance and after termination? *(Unknown values map to
    `pending`, and the `freeze` boolean takes precedence for frozen-ness.)*
 
-7. **USD Mastercard product type.** Swerv confirmed Mastercard is supported for USD; the
+8. **USD Mastercard product type.** Swerv confirmed Mastercard is supported for USD; the
    Create Card page still says Mastercard USD is `LITE` only. Is USD + MASTERCARD +
    `DEFAULT` now valid? *(Only LITE is sent for Mastercard; `DEFAULT` on Mastercard is
    refused with a message pointing here.)*
 
-8. **Customer KYC tiers.** `POST /customers/{id}/kyc` takes a `tier` string that the spec
+9. **Customer KYC tiers.** `POST /customers/{id}/kyc` takes a `tier` string that the spec
    does not enumerate. We send `"1"` for PulsePay Tier 1 and `"2"` for Tier 2 and Tier 3.
    Is Swerv's full-KYC tier `"2"`, and is there a tier above it? *(PulsePay Tier 3 submits
    as Swerv tier 2 with the address filled in, rather than inventing a tier 3.)*
@@ -820,8 +951,11 @@ guessed.**
    `skipped` rows — the latter will include anyone whose identity is `SIMULATED`.
 6. Work through the sandbox list in §10.
 7. Open a Swerv live test account and work through the live-only list in §10.
-8. Resolve questions 1, 2 and 6 before production traffic; **question 5 before relying on
-   withdrawal settlement semantics.**
+8. Resolve questions 2 and 7 before production traffic. **Question 5 is the one to raise
+   first**: USD withdrawals now wait for a `card.transaction` confirmation before crediting
+   anybody, so if that event does not reliably arrive, every withdrawal will sit pending for
+   an hour and then escalate. Watch `card_withdrawals` for `NEEDS_REVIEW` during the live
+   test — an empty set there is the evidence the assumption holds.
 9. Point `SWERV_BASE_URL` at production once Swerv's own go-live checklist is complete.
 
 ### Monitoring
