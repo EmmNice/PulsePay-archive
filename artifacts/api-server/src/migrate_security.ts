@@ -191,6 +191,39 @@ export async function runMigrations() {
       `CREATE INDEX IF NOT EXISTS security_events_unacked_idx
          ON security_events (severity, created_at DESC)
          WHERE acknowledged_at IS NULL`,
+      // ── Personal-detail change requests ─────────────────────────────────────
+      /*
+       * A customer asking to have their name or date of birth corrected.
+       *
+       * `changes` stores the before AND after of each field, so the reviewer approves the
+       * exact values the customer submitted rather than "a name change" in the abstract —
+       * which is what `users.allow_name_edit` amounted to.
+       */
+      `CREATE TABLE IF NOT EXISTS profile_change_requests (
+        id serial PRIMARY KEY,
+        user_id varchar NOT NULL,
+        changes text NOT NULL,
+        reason text NOT NULL,
+        status text NOT NULL DEFAULT 'PENDING',
+        review_note text,
+        reviewed_by varchar,
+        reviewed_at timestamp,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      )`,
+      "CREATE INDEX IF NOT EXISTS profile_change_requests_user_idx ON profile_change_requests(user_id)",
+      "CREATE INDEX IF NOT EXISTS profile_change_requests_status_idx ON profile_change_requests(status)",
+      /*
+       * At most one request in flight per customer.
+       *
+       * Enforced here rather than only by the handler's 409, because two taps on a slow
+       * connection are two concurrent transactions and neither can see the other's uncommitted
+       * row. Without this the reviewer gets two identical requests, which is how a queue stops
+       * being trusted.
+       */
+      `CREATE UNIQUE INDEX IF NOT EXISTS profile_change_requests_one_pending_idx
+         ON profile_change_requests (user_id)
+         WHERE status = 'PENDING'`,
     ];
     for (const cmd of cmds) {
       await client.query(cmd);

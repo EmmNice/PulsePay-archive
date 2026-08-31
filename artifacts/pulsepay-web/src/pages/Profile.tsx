@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toUserMessage } from "@/lib/errors";
+import { ChangeRequestCard } from "@/features/profile/ChangeRequestCard";
 
 /**
  * KYC tier presentation.
@@ -55,6 +56,60 @@ export default function Profile() {
   const initials = (((user as any)?.firstName?.[0] || "") + ((user as any)?.lastName?.[0] || "") || "U").toUpperCase();
   const fullName = [user?.firstName, (user as any)?.middleName, user?.lastName].filter(Boolean).join(" ") || "—";
   const allowNameEdit = !!(user as any)?.allowNameEdit;
+
+  /*
+   * Details the customer supplied that this screen never showed.
+   *
+   * All of them already reach the client: `GET /api/auth/user` returns `toSafeUser`, which is
+   * the whole users row minus a secret denylist. So these were not missing data — they were
+   * data the page declined to render, while showing a field that does not exist.
+   *
+   * Each is conditional. Rendering "Gender: —" for somebody who has not reached the step that
+   * collects it is noise, and an em dash is what made the account-number row look like a bug
+   * for so long.
+   */
+  const gender = (() => {
+    const raw = String((user as any)?.gender ?? "").trim();
+    if (!raw) return null;
+    return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+  })();
+
+  /*
+   * The composed address, preferred over rebuilding it from parts.
+   *
+   * `users.address` is derived by `formatNigerianAddress()` server-side, so using it keeps one
+   * spelling of the customer's address in the product. The fallback assembles the structured
+   * columns for rows written before that column was populated.
+   */
+  const address = (() => {
+    const composed = String((user as any)?.address ?? "").trim();
+    if (composed) return composed;
+    const parts = [
+      (user as any)?.streetAddress,
+      (user as any)?.city,
+      (user as any)?.lga,
+      (user as any)?.state,
+    ]
+      .map((p) => String(p ?? "").trim())
+      .filter(Boolean);
+    return parts.length ? parts.join(", ") : null;
+  })();
+
+  /*
+   * Which identity document is on file — never the number.
+   *
+   * `bvnOnFile` and `ninOnFile` are the presence booleans `toSafeUser` derives for exactly
+   * this purpose; the encrypted values are on the secret denylist and never leave the server.
+   * Showing "BVN" tells the customer their verification is recorded without putting an
+   * identity number on a screen in a public place.
+   */
+  const identityOnFile = (() => {
+    const held = [
+      (user as any)?.bvnOnFile ? "BVN" : null,
+      (user as any)?.ninOnFile ? "NIN" : null,
+    ].filter(Boolean) as string[];
+    return held.length ? `${held.join(" and ")} on file` : null;
+  })();
 
   const [showNameEdit, setShowNameEdit] = useState(false);
   const [editFirstName, setEditFirstName] = useState(user?.firstName || "");
@@ -151,13 +206,57 @@ export default function Profile() {
           <div className="px-5 pb-3">
             <InfoRow label="Full Name" value={fullName} />
             <InfoRow label="Email" value={user?.email || "—"} verified />
-            <InfoRow label="Phone" value={(user as any)?.phone || "—"} />
+            {/*
+              The tick now reflects the actual flag instead of being unconditional. Mobile
+              already did this; web asserted every number was verified, including one changed
+              five minutes ago through PATCH /api/auth/profile, which explicitly clears
+              `phoneVerified` precisely because the new number is unproven.
+            */}
+            <InfoRow
+              label="Phone"
+              value={(user as any)?.phone || "—"}
+              verified={!!(user as any)?.phoneVerified}
+            />
             <InfoRow label="Date of Birth" value={(user as any)?.dateOfBirth || "Not provided"} />
-            <InfoRow label="Account No." value={(user as any)?.accountNumber || "—"} />
+            {/*
+              ── The ACCOUNT NO. row is gone ────────────────────────────────────
+              It read `user.accountNumber`, and there is no such field: the users table has no
+              account-number column, and the number lives in `virtual_accounts` behind
+              GET /api/virtual-account. So it rendered an em dash for every customer who had
+              ever looked at it, verified or not. Mobile had already diagnosed and fixed the
+              same read — see hooks/useAccountNumber.ts — and this page was never migrated.
+
+              Not re-pointed at the right source, removed: the account number has its own
+              panel on My account, with the copy affordance that makes it useful. A second
+              read-only copy here was duplication that happened to be broken.
+
+              What replaces it is what was actually asked for — the details the customer gave
+              us — every one of which was already on the /api/auth/user response and simply
+              not rendered.
+            */}
+            {gender && <InfoRow label="Gender" value={gender} />}
+            {address && <InfoRow label="Address" value={address} />}
+            {identityOnFile && <InfoRow label="Identity" value={identityOnFile} verified />}
           </div>
         </div>
 
-        {/* Name edit */}
+        {/*
+          Request a correction.
+          
+          The normal path. `allowNameEdit` below is now the support exception rather than the
+          only door — see features/profile/changeRequestLogic.ts for why that order was
+          backwards.
+        */}
+        <ChangeRequestCard
+          current={{
+            firstName: user?.firstName ?? null,
+            middleName: (user as any)?.middleName ?? null,
+            lastName: user?.lastName ?? null,
+            dateOfBirth: (user as any)?.dateOfBirth ?? null,
+          }}
+        />
+
+        {/* Name edit — the one-time unlock an admin can still grant directly. */}
         {allowNameEdit && (
           <div className="rounded-2xl border border-primary/30 bg-primary/5 dark:bg-primary/10 overflow-hidden mb-4">
             <button className="w-full flex items-center justify-between px-5 py-4"

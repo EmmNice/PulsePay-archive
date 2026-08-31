@@ -14,7 +14,7 @@ import {
 import { Image } from 'expo-image';
 import { SvgUri } from 'react-native-svg';
 import * as ImagePicker from 'expo-image-picker';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
@@ -33,6 +33,19 @@ import {
   memberSinceLabel,
   validateNameDraft,
 } from '@/lib/profileLogic';
+import {
+  changedFields,
+  draftFromCurrent,
+  pendingRequest,
+  requestPayload,
+  statusPresentation,
+  validateDraft,
+  REASON_MAX_LENGTH,
+  type ChangeRequestDraft,
+  type ChangeRequestSummary,
+  type CurrentDetails,
+} from '@/lib/changeRequestLogic';
+import { queryClient } from '@/lib/queryClient';
 
 /** Renders an avatar URL: DiceBear SVGs via SvgUri, uploaded data/photo via Image. */
 function Avatar({
@@ -67,6 +80,109 @@ export default function ProfileScreen() {
   const { bottomPad } = useScreenLayout();
   const { user, refreshUser } = useAuth();
   const { accountNumber } = useAccountNumber();
+
+  /*
+   * Details the customer gave us that this screen never showed.
+   *
+   * All of them already arrive on `GET /api/auth/user` — `toSafeUser` returns the whole users
+   * row minus a secret denylist — so these were data the screen declined to render rather than
+   * data it did not have. Each is conditional: "Gender: —" for somebody who has not reached
+   * the step that collects it is noise.
+   */
+  const genderLabel = (() => {
+    const raw = String((user as any)?.gender ?? '').trim();
+    if (!raw) return null;
+    return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+  })();
+
+  /*
+   * The server-composed address is preferred over rebuilding it from parts, so one spelling of
+   * the customer's address exists in the product. The fallback covers rows written before
+   * `users.address` was populated.
+   */
+  const addressLabel = (() => {
+    const composed = String((user as any)?.address ?? '').trim();
+    if (composed) return composed;
+    const parts = [
+      (user as any)?.streetAddress,
+      (user as any)?.city,
+      (user as any)?.lga,
+      (user as any)?.state,
+    ]
+      .map((part) => String(part ?? '').trim())
+      .filter(Boolean);
+    return parts.length ? parts.join(', ') : null;
+  })();
+
+  /*
+   * Which document is on file, never the number. `bvnOnFile`/`ninOnFile` are the presence
+   * booleans toSafeUser derives for exactly this; the encrypted values never leave the server.
+   */
+  const identityLabel = (() => {
+    const held = [
+      (user as any)?.bvnOnFile ? 'BVN' : null,
+      (user as any)?.ninOnFile ? 'NIN' : null,
+    ].filter(Boolean) as string[];
+    return held.length ? `${held.join(' and ')} on file` : null;
+  })();
+
+  // ── Request a correction ──────────────────────────────────────────────────
+  const currentDetails: CurrentDetails = {
+    firstName: user?.firstName ?? null,
+    middleName: (user as any)?.middleName ?? null,
+    lastName: user?.lastName ?? null,
+    dateOfBirth: user?.dateOfBirth ?? null,
+  };
+
+  const [showRequest, setShowRequest] = useState(false);
+  const [requestDraft, setRequestDraft] = useState<ChangeRequestDraft>(() =>
+    draftFromCurrent(currentDetails),
+  );
+  const [requestTouched, setRequestTouched] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+
+  const changeRequestsQuery = useQuery<{ requests: ChangeRequestSummary[] }>({
+    queryKey: ['/api/profile/change-requests'],
+    queryFn: () => api.get<{ requests: ChangeRequestSummary[] }>('/api/profile/change-requests'),
+    staleTime: 30 * 1000,
+  });
+  const pending = pendingRequest(changeRequestsQuery.data?.requests);
+  const lastDecided = changeRequestsQuery.data?.requests?.find(
+    (r) => r.status === 'APPROVED' || r.status === 'REJECTED',
+  );
+  const draftProblem = validateDraft(requestDraft, currentDetails);
+  const draftedChanges = changedFields(requestDraft, currentDetails);
+
+  const submitRequest = useMutation({
+    mutationFn: () =>
+      api.post('/api/profile/change-requests', requestPayload(requestDraft, currentDetails)),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/profile/change-requests'] });
+      setShowRequest(false);
+      setRequestTouched(false);
+      setRequestError(null);
+      Alert.alert('Request submitted', 'We will review it and let you know. Nothing has changed yet.');
+    },
+    onError: (err: unknown) => {
+      setRequestError(
+        err instanceof ApiError ? err.message : 'Could not submit the request. Please try again.',
+      );
+    },
+  });
+
+  const withdrawRequest = useMutation({
+    mutationFn: (id: number) => api.post(`/api/profile/change-requests/${id}/withdraw`, {}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/profile/change-requests'] });
+      Alert.alert('Request withdrawn', 'You can submit a new one now.');
+    },
+    onError: (err: unknown) => {
+      Alert.alert(
+        'Could not withdraw',
+        err instanceof ApiError ? err.message : 'Please try again.',
+      );
+    },
+  });
 
   const [showAvatar, setShowAvatar] = useState(false);
   const [showNameEdit, setShowNameEdit] = useState(false);
@@ -184,10 +300,190 @@ export default function ProfileScreen() {
           <InfoRow label="Date of birth" value={user?.dateOfBirth ?? 'Not provided'} colors={colors} />
           {/* From `virtual_accounts` via GET /api/virtual-account. Reading
               `user.accountNumber` here always produced the em dash. */}
-          <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} last />
+          <InfoRow label="Account no." value={accountNumber ?? 'Not yet issued'} colors={colors} />
+          {genderLabel && <InfoRow label="Gender" value={genderLabel} colors={colors} />}
+          {addressLabel && <InfoRow label="Address" value={addressLabel} colors={colors} />}
+          <InfoRow
+            label="Identity"
+            value={identityLabel ?? 'Not verified yet'}
+            verified={!!identityLabel}
+            colors={colors}
+            last
+          />
         </View>
 
-        {/* Name edit (gated) */}
+        {/*
+          ── Request a correction ────────────────────────────────────────────────
+          The normal path now. `allowNameEdit` below is the support exception rather than the
+          only door — see lib/changeRequestLogic.ts for why that order was backwards.
+        */}
+        {pending ? (
+          <View
+            style={[styles.card, { backgroundColor: `${colors.warning}12`, borderColor: `${colors.warning}40` }]}
+            testID="change-request-pending"
+          >
+            <View style={styles.requestHeaderRow}>
+              <Feather name="clock" size={16} color={colors.warning} />
+              <Text style={[styles.requestTitle, { color: colors.foreground }]}>
+                {statusPresentation(pending.status).label}
+              </Text>
+            </View>
+            <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
+              {statusPresentation(pending.status).detail}
+            </Text>
+            {pending.changes.map((c) => (
+              <Text key={c.field} style={[styles.requestDiff, { color: colors.foreground }]}>
+                {c.label}: {c.from || '(none)'} → {c.to || '(none)'}
+              </Text>
+            ))}
+            <TouchableOpacity
+              onPress={() => withdrawRequest.mutate(pending.id)}
+              disabled={withdrawRequest.isPending}
+              testID="button-withdraw-change-request"
+              style={{ paddingVertical: 8 }}
+            >
+              <Text style={[styles.requestLink, { color: colors.primary }]}>
+                {withdrawRequest.isPending ? 'Withdrawing…' : 'Withdraw this request'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <TouchableOpacity
+              style={styles.nameEditHeader}
+              onPress={() => {
+                setShowRequest((v) => !v);
+                if (!showRequest) {
+                  setRequestDraft(draftFromCurrent(currentDetails));
+                  setRequestTouched(false);
+                  setRequestError(null);
+                }
+              }}
+              testID="button-open-change-request"
+            >
+              <Feather name={showRequest ? 'x' : 'edit-2'} size={16} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.nameEditTitle, { color: colors.foreground }]}>
+                  Something wrong here?
+                </Text>
+                <Text style={[styles.nameEditSub, { color: colors.mutedForeground }]}>
+                  Request a correction to your name or date of birth
+                </Text>
+              </View>
+            </TouchableOpacity>
+            {showRequest && (
+              <View style={styles.nameForm}>
+                <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
+                  These details are on your bank account, so a person checks each change. Nothing
+                  changes until it is approved.
+                </Text>
+                <LabeledInput
+                  label="First name"
+                  value={requestDraft.firstName}
+                  onChangeText={(v) => setRequestDraft({ ...requestDraft, firstName: v })}
+                  colors={colors}
+                />
+                <LabeledInput
+                  label="Middle name (optional)"
+                  value={requestDraft.middleName}
+                  onChangeText={(v) => setRequestDraft({ ...requestDraft, middleName: v })}
+                  colors={colors}
+                />
+                <LabeledInput
+                  label="Last name"
+                  value={requestDraft.lastName}
+                  onChangeText={(v) => setRequestDraft({ ...requestDraft, lastName: v })}
+                  colors={colors}
+                />
+                <LabeledInput
+                  label="Date of birth (YYYY-MM-DD)"
+                  value={requestDraft.dateOfBirth}
+                  onChangeText={(v) => setRequestDraft({ ...requestDraft, dateOfBirth: v })}
+                  colors={colors}
+                />
+                <LabeledInput
+                  label="Why is this change needed?"
+                  value={requestDraft.reason}
+                  onChangeText={(v) => setRequestDraft({ ...requestDraft, reason: v })}
+                  onBlur={() => setRequestTouched(true)}
+                  multiline
+                  maxLength={REASON_MAX_LENGTH}
+                  colors={colors}
+                />
+                {draftedChanges.length > 0 && (
+                  <View style={[styles.diffBox, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+                    <Text style={[styles.diffLabel, { color: colors.mutedForeground }]}>
+                      You are asking to change
+                    </Text>
+                    {draftedChanges.map((c) => (
+                      <Text key={c.field} style={[styles.requestDiff, { color: colors.foreground }]}>
+                        {c.label}: {c.from || '(none)'} → {c.to || '(none)'}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+                {/*
+                  Held until the reason has been blurred: every field starts unchanged, so the
+                  form would otherwise be red the instant it opens.
+                */}
+                {requestTouched && draftProblem && (
+                  <Text style={[styles.error, { color: colors.destructive }]} testID="change-request-problem">
+                    {draftProblem.message}
+                  </Text>
+                )}
+                {requestError && (
+                  <Text style={[styles.error, { color: colors.destructive }]}>{requestError}</Text>
+                )}
+                <Button
+                  title="Submit request"
+                  onPress={() => {
+                    setRequestError(null);
+                    submitRequest.mutate();
+                  }}
+                  loading={submitRequest.isPending}
+                  disabled={!!draftProblem || submitRequest.isPending}
+                />
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* The outcome of the last decided request, so a decline and its reason outlive the email. */}
+        {!pending && lastDecided && (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor:
+                  lastDecided.status === 'APPROVED' ? `${colors.success}12` : `${colors.destructive}12`,
+                borderColor:
+                  lastDecided.status === 'APPROVED' ? `${colors.success}40` : `${colors.destructive}40`,
+              },
+            ]}
+            testID="change-request-outcome"
+          >
+            <View style={styles.requestHeaderRow}>
+              <Feather
+                name={lastDecided.status === 'APPROVED' ? 'check-circle' : 'x-circle'}
+                size={16}
+                color={lastDecided.status === 'APPROVED' ? colors.success : colors.destructive}
+              />
+              <Text style={[styles.requestTitle, { color: colors.foreground }]}>
+                {statusPresentation(lastDecided.status).label}
+              </Text>
+            </View>
+            <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
+              {statusPresentation(lastDecided.status).detail}
+            </Text>
+            {lastDecided.reviewNote && (
+              <Text style={[styles.requestDiff, { color: colors.foreground }]}>
+                {lastDecided.reviewNote}
+              </Text>
+            )}
+          </View>
+        )}
+
+        {/* Name edit (gated) — the one-time unlock an admin can still grant directly. */}
         {allowNameEdit && (
           <View style={[styles.card, { backgroundColor: `${colors.primary}0C`, borderColor: `${colors.primary}40` }]}>
             <TouchableOpacity style={styles.nameEditHeader} onPress={openNameEdit}>
@@ -313,13 +609,21 @@ function LabeledInput({
   label,
   value,
   onChangeText,
+  onBlur,
   error,
+  multiline,
+  maxLength,
   colors,
 }: {
   label: string;
   value: string;
   onChangeText: (t: string) => void;
+  /** Used by the change-request form to hold validation back until the field is left. */
+  onBlur?: () => void;
   error?: string;
+  /** The reason field is a paragraph a human reads, so it needs room to be one. */
+  multiline?: boolean;
+  maxLength?: number;
   colors: ReturnType<typeof useColors>;
 }) {
   return (
@@ -328,8 +632,15 @@ function LabeledInput({
       <TextInput
         value={value}
         onChangeText={onChangeText}
+        onBlur={onBlur}
+        multiline={multiline}
+        maxLength={maxLength}
+        // A multiline TextInput on Android centres its text vertically without this, which puts
+        // the first line of a three-line box in the middle of it.
+        textAlignVertical={multiline ? 'top' : 'center'}
         style={[
           styles.input,
+          multiline ? { height: 88, paddingTop: 10 } : null,
           { backgroundColor: colors.background, borderColor: error ? colors.destructive : colors.border, color: colors.foreground },
         ]}
       />
@@ -372,6 +683,13 @@ const styles = StyleSheet.create({
   nameForm: { gap: 12, marginTop: 14 },
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   input: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, height: 46, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  requestHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  requestTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  requestSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18, marginBottom: 6 },
+  requestDiff: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 19 },
+  requestLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
+  diffBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 2 },
+  diffLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },
   memberSince: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center' },

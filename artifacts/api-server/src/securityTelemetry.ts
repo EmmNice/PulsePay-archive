@@ -39,6 +39,18 @@ export type SecurityEventType =
   | "admin_suspicious"
   | "admin_forbidden"
   /*
+   * A customer asked to have their name or date of birth corrected, and an administrator
+   * decided it. Recorded on both the request and the approval because a change to the name on
+   * a bank account is exactly the kind of thing that has to be reconstructible afterwards —
+   * and because a burst of requests across unrelated accounts is a signal worth having.
+   *
+   * Both are `low`: the request grants nothing, and the approval is a deliberate,
+   * already-audited administrator action rather than an anomaly. There is nothing to alert on,
+   * which is precisely the criterion for recording without emailing.
+   */
+  | "profile_change_requested"
+  | "profile_change_approved"
+  /*
    * An administrator read a customer's full contact details through the console.
    *
    * Its own event type rather than a generic admin action, because "who has looked at
@@ -472,6 +484,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   api_abuse: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  profile_change_requested: "low",
+  profile_change_approved: "low",
   /*
    * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
    * paging somebody every time an agent looks up a phone number would train them to

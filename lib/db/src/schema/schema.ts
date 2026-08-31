@@ -2295,6 +2295,69 @@ export const businessVerifications = pgTable("business_verifications", {
 }));
 export type BusinessVerification = typeof businessVerifications.$inferSelect;
 
+// ── Personal-detail change requests ──────────────────────────────────────────
+//
+// A customer asking to have their name or date of birth corrected, for an
+// administrator to approve or refuse.
+//
+// This inverts what existed. The only route to a name change was
+// `users.allow_name_edit`: an admin flipped the flag, the customer then got one
+// self-revoking edit, and the flag turned itself off on save. Same two parties,
+// same decision, wrong order — the customer, who is the only person who knows
+// what is wrong, had no way to say so, and the admin granting the flag was
+// authorising "a name change" in the abstract because nothing recorded what had
+// been asked for. The Personal details screen showed no affordance at all until
+// the flag was set, so to a customer needing a correction the product had no
+// answer.
+//
+// Following `business_verifications` above: uppercase `status`, a `reviewNote`
+// for the refusal reason, and the reviewer's id and timestamp on the row.
+//
+// NOT append-only, and deliberately not in APPEND_ONLY_TABLES — `status` is a
+// workflow column that has to move. The tamper-evident copy of the decision is
+// `admin_audit_logs`, which is where the approval is recorded with its actor.
+export const profileChangeRequests = pgTable("profile_change_requests", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /**
+   * JSON array of `FieldChange` — field, label, from, to.
+   *
+   * The BEFORE value is stored alongside the after, not derived at review time.
+   * A request submitted on Monday and approved on Thursday must show the reviewer
+   * what the account held when the customer asked; deriving `from` live would
+   * silently rewrite the request if anything else changed in between, and the
+   * approval would then apply to a diff nobody agreed to.
+   */
+  changes: text("changes").notNull(),
+  /** Why the customer needs it. Mandatory — see REASON_MIN_LENGTH. */
+  reason: text("reason").notNull(),
+  /** PENDING | APPROVED | REJECTED | WITHDRAWN */
+  status: text("status").default("PENDING").notNull(),
+  /** Mandatory on a rejection, so the customer can act on the refusal. */
+  reviewNote: text("review_note"),
+  reviewedBy: varchar("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index("profile_change_requests_user_idx").on(t.userId),
+  statusIdx: index("profile_change_requests_status_idx").on(t.status),
+  /**
+   * At most one request in flight per customer.
+   *
+   * Partial unique index rather than a check in the handler: two taps on a slow
+   * connection are two concurrent inserts, and a handler-level "does a PENDING one
+   * already exist" check cannot see a row another transaction has not committed
+   * yet. Without this the reviewer gets two identical requests and approving both
+   * applies the same change twice — harmless for a name, but it makes the queue
+   * untrustworthy, and the handler's own 409 would look like it worked.
+   */
+  onePending: uniqueIndex("profile_change_requests_one_pending_idx")
+    .on(t.userId)
+    .where(sql`status = 'PENDING'`),
+}));
+export type ProfileChangeRequest = typeof profileChangeRequests.$inferSelect;
+
 // ── Card lifecycle events (append-only) ──────────────────────────────────────
 //
 // One row per attempted card state change, whoever initiated it — customer,

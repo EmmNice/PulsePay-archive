@@ -531,6 +531,65 @@ export function kycApprovedEmailHtml(firstName: string): string {
   </td></tr>`);
 }
 
+/**
+ * A personal-detail change request was approved and applied.
+ *
+ * `summary` is the field-by-field before and after, built by `summariseChanges`. Stating the
+ * old value as well as the new one is the point: this email is the customer's only record
+ * that their legal name on a bank account changed, and "your details were updated" tells
+ * somebody nothing they could dispute if it were wrong.
+ */
+export function profileChangeApprovedEmailHtml(firstName: string, summary: string): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="text-align:center;margin-bottom:24px;">
+      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
+        <span style="font-size:32px;">&#10004;&#65039;</span>
+      </div>
+    </div>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Your details have been updated</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
+      Hi ${firstName}, we have reviewed and applied the change you asked for.
+    </p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#166534;">What changed</p>
+      <p style="margin:0;font-size:14px;color:#166534;line-height:1.7;">${summary}</p>
+    </div>
+    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">
+      If you hold a PulsePay card, it will be updated with your new name automatically.
+    </p>
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
+      If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:#4F46E5;">contact support immediately</a>.
+    </p>
+  </td></tr>`);
+}
+
+/** A personal-detail change request was refused. `reason` is mandatory upstream. */
+export function profileChangeRejectedEmailHtml(
+  firstName: string,
+  summary: string,
+  reason: string,
+): string {
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We could not make that change</h1>
+    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Hi ${firstName}, we reviewed your request to change the following and were not able to approve it:
+    </p>
+    <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:12px;padding:16px 20px;margin-bottom:16px;">
+      <p style="margin:0;font-size:14px;color:#374151;line-height:1.7;">${summary}</p>
+    </div>
+    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:16px 20px;margin-bottom:24px;">
+      <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#92400E;">Why</p>
+      <p style="margin:0;font-size:14px;color:#92400E;line-height:1.7;">${reason}</p>
+    </div>
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
+      Nothing on your account has changed. You can submit a new request once you have what is
+      needed, or <a href="https://pulsepay.com.ng/support" style="color:#4F46E5;">talk to support</a>.
+    </p>
+  </td></tr>`);
+}
+
 export function kycRejectedEmailHtml(firstName: string, reason: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">

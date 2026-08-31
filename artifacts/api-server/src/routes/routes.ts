@@ -52,6 +52,16 @@ import {
   SETTLED_TRANSACTION_STATUS_LIST,
 } from "../fin/categorise";
 import { categorySpikes } from "../fin/alertRules";
+import {
+  validateChangeRequest,
+  approvedPatch,
+  affectsProviderIdentity,
+  summariseChanges,
+  waitingDays,
+  REQUESTABLE_FIELDS,
+  FIELD_LABELS,
+  type FieldChange,
+} from "../profileChangeRequests";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
@@ -133,7 +143,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -141,7 +151,7 @@ import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
-import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
+import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
@@ -3454,6 +3464,179 @@ export async function registerRoutes(
     }
   });
 
+  /*
+   * ── Personal-detail change requests ────────────────────────────────────────────
+   *
+   * The customer half of the flow that replaces `users.allow_name_edit` as the normal
+   * path. See profileChangeRequests.ts for why the order was backwards before: an admin
+   * granted a blank cheque, the customer then typed whatever they liked into it, and the
+   * screen offered nothing at all until the flag appeared.
+   *
+   * `allow_name_edit` still works and is still honoured by PATCH /api/auth/profile. It is
+   * now the support exception rather than the only door.
+   */
+
+  /**
+   * Read the stored `changes` JSON back without letting a bad row take down the queue.
+   *
+   * The column is written by this server from a validated structure, so a malformed value
+   * should be impossible — but "should be impossible" is not a reason to let one unparseable
+   * row 500 the whole admin queue and hide every other request behind it. Returns an empty
+   * array, and the review endpoint refuses to APPROVE an empty one rather than applying a
+   * patch it could not read.
+   */
+  function safeParseChanges(raw: string | null | undefined): FieldChange[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (c): c is FieldChange =>
+          !!c && typeof c === "object" && typeof (c as any).field === "string",
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /** GET /api/profile/change-requests — the customer's own history, newest first. */
+  app.get("/api/profile/change-requests", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await db
+        .select()
+        .from(profileChangeRequests)
+        .where(eq(profileChangeRequests.userId, userId))
+        .orderBy(desc(profileChangeRequests.createdAt))
+        .limit(20);
+
+      res.json({
+        requests: rows.map((row) => ({
+          id: row.id,
+          status: row.status,
+          reason: row.reason,
+          reviewNote: row.reviewNote,
+          reviewedAt: row.reviewedAt,
+          createdAt: row.createdAt,
+          changes: safeParseChanges(row.changes),
+        })),
+        /*
+         * Which fields may be asked about, sent with the list so the client does not carry
+         * its own copy of the allowlist. Two copies would drift, and the client's copy is the
+         * one that decides what the customer is offered.
+         */
+        requestableFields: REQUESTABLE_FIELDS.map((field) => ({ field, label: FIELD_LABELS[field] })),
+      });
+    } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
+  });
+
+  /** POST /api/profile/change-requests — ask for a correction. Grants nothing. */
+  app.post("/api/profile/change-requests", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+
+      const validated = validateChangeRequest({
+        requested: req.body?.changes,
+        reason: req.body?.reason,
+        current: {
+          firstName: user.firstName,
+          middleName: user.middleName,
+          lastName: user.lastName,
+          dateOfBirth: user.dateOfBirth,
+          dateOfBirthSource: (user as any).dateOfBirthSource,
+        },
+      });
+      if (!validated.ok) {
+        res.status(400).json({ message: validated.message, field: validated.field });
+        return;
+      }
+
+      try {
+        const [row] = await db
+          .insert(profileChangeRequests)
+          .values({
+            userId,
+            changes: JSON.stringify(validated.changes),
+            reason: validated.reason,
+            status: "PENDING",
+          })
+          .returning();
+
+        logSecurityEvent("profile_change_requested", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/profile/change-requests",
+          details: summariseChanges(validated.changes),
+        }).catch(() => {});
+
+        res.status(201).json({
+          id: row.id,
+          status: row.status,
+          changes: validated.changes,
+          createdAt: row.createdAt,
+          message: "Request submitted. We will review it and let you know.",
+        });
+      } catch (err: any) {
+        /*
+         * The partial unique index on (user_id) WHERE status = 'PENDING'.
+         *
+         * Reached by a double tap on a slow connection, which is two concurrent
+         * transactions neither of which can see the other's uncommitted row — so a
+         * pre-flight SELECT cannot prevent it. Answered as the same 409 a pre-flight check
+         * would have given, because from the customer's side it is the same situation.
+         */
+        if (String(err?.code) === "23505") {
+          res.status(409).json({
+            code: "REQUEST_ALREADY_PENDING",
+            message: "You already have a change request under review. We will come back to you on that one first.",
+          });
+          return;
+        }
+        throw err;
+      }
+    } catch (e: any) { internalError(res, e, "Failed to submit change request"); }
+  });
+
+  /**
+   * POST /api/profile/change-requests/:id/withdraw — take it back.
+   *
+   * Needed because the one-pending rule would otherwise trap a customer who made a typo in
+   * their own request: they could not submit a corrected one until a human got to the wrong
+   * one. Only their own, only while PENDING.
+   */
+  app.post("/api/profile/change-requests/:id/withdraw", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const id = parseInt(String(req.params.id), 10);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        res.status(400).json({ message: "Invalid request id" });
+        return;
+      }
+
+      const updated = await db
+        .update(profileChangeRequests)
+        .set({ status: "WITHDRAWN", updatedAt: new Date() })
+        .where(
+          and(
+            eq(profileChangeRequests.id, id),
+            // Ownership in the predicate, not in a prior read: this cannot be raced into
+            // withdrawing somebody else's request, and a mismatched id simply updates nothing.
+            eq(profileChangeRequests.userId, userId),
+            eq(profileChangeRequests.status, "PENDING"),
+          ),
+        )
+        .returning({ id: profileChangeRequests.id });
+
+      if (!updated.length) {
+        res.status(404).json({ message: "No pending request to withdraw" });
+        return;
+      }
+      res.json({ success: true });
+    } catch (e: any) { internalError(res, e, "Failed to withdraw request"); }
+  });
+
   // POST /api/auth/profile/avatar — Upload/replace profile photo
   app.post("/api/auth/profile/avatar", isAuthenticated, checkSuspension, (req: any, res: any, next: any) => {
     kycUpload.single("avatar")(req, res, async (err: any) => {
@@ -5730,6 +5913,228 @@ export async function registerRoutes(
       internalError(res, e, "Review failed");
     }
   });
+
+  /*
+   * ── Personal-detail change requests: the review queue ──────────────────────────
+   *
+   * Gated on `isComplianceAdminMiddleware`, not on plain admin. Approving a change to the
+   * name on a bank account is identity work — the same job as reading somebody's KYC
+   * documents — and the roles exist precisely so that reading a customer's identity and
+   * moving a customer's money are separate permissions.
+   */
+
+  /** GET /api/admin/profile-change-requests — oldest first, because that is who is waiting. */
+  app.get(
+    "/api/admin/profile-change-requests",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const status = typeof req.query.status === "string" && req.query.status.trim()
+          ? req.query.status.trim().toUpperCase()
+          : "PENDING";
+        const rows = await db
+          .select({
+            id: profileChangeRequests.id,
+            userId: profileChangeRequests.userId,
+            changes: profileChangeRequests.changes,
+            reason: profileChangeRequests.reason,
+            status: profileChangeRequests.status,
+            reviewNote: profileChangeRequests.reviewNote,
+            reviewedBy: profileChangeRequests.reviewedBy,
+            reviewedAt: profileChangeRequests.reviewedAt,
+            createdAt: profileChangeRequests.createdAt,
+            email: users.email,
+            phone: users.phone,
+            firstName: users.firstName,
+            lastName: users.lastName,
+            kycTier: users.kycTier,
+            bvnVerified: users.bvnVerified,
+          })
+          .from(profileChangeRequests)
+          .leftJoin(users, eq(users.id, profileChangeRequests.userId))
+          .where(eq(profileChangeRequests.status, status))
+          // Oldest first for PENDING — the same ordering the KYC queue uses, so the person
+          // who has waited longest is worked first rather than last.
+          .orderBy(status === "PENDING" ? profileChangeRequests.createdAt : desc(profileChangeRequests.createdAt))
+          .limit(200);
+
+        res.json({
+          requests: rows.map((row) => ({
+            ...row,
+            changes: safeParseChanges(row.changes),
+            waitingDays: waitingDays(row.createdAt),
+            /*
+             * Surfaced so the reviewer knows the stakes without opening another screen. A
+             * BVN-verified customer's name is the one 9PSB and the card issuer already hold,
+             * so approving a change there means a provider re-sync and a card that will be
+             * reissued in a different name.
+             */
+            identityVerified: !!row.bvnVerified,
+          })),
+          count: rows.length,
+        });
+      } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
+    },
+  );
+
+  /**
+   * POST /api/admin/profile-change-requests/:id/review — approve or refuse.
+   *
+   * Body: `{ action: "APPROVE" | "REJECT", note?: string }`.
+   *
+   * The new values are NOT taken from this body. They come from the stored request, so what
+   * is written is what the customer asked for and the reviewer was shown — an endpoint that
+   * accepted values here would let an admin session apply something nobody reviewed.
+   */
+  app.post(
+    "/api/admin/profile-change-requests/:id/review",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const adminId = getUserId(req);
+        const id = parseInt(String(req.params.id), 10);
+        const action = String(req.body?.action ?? "").toUpperCase();
+        const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.status(400).json({ message: "Invalid request id" });
+          return;
+        }
+        if (action !== "APPROVE" && action !== "REJECT") {
+          res.status(400).json({ message: "action must be APPROVE or REJECT" });
+          return;
+        }
+        // Mandatory on a refusal, matching the KYC review. A rejection the customer cannot
+        // act on leaves them resubmitting the same thing.
+        if (action === "REJECT" && !note) {
+          res.status(400).json({ message: "A reason is required when rejecting a request" });
+          return;
+        }
+
+        const [request] = await db
+          .select()
+          .from(profileChangeRequests)
+          .where(eq(profileChangeRequests.id, id));
+        if (!request) { res.status(404).json({ message: "Request not found" }); return; }
+        if (request.status !== "PENDING") {
+          // 409 rather than 400: the request is real, it has simply already been decided —
+          // usually because two reviewers opened the queue at once.
+          res.status(409).json({
+            code: "ALREADY_REVIEWED",
+            message: `This request is already ${request.status.toLowerCase()}.`,
+          });
+          return;
+        }
+
+        const changes = safeParseChanges(request.changes);
+        if (!changes.length) {
+          res.status(422).json({
+            code: "UNREADABLE_REQUEST",
+            message: "This request's stored changes could not be read, so it cannot be applied. Reject it and ask the customer to resubmit.",
+          });
+          return;
+        }
+
+        const [user] = await db.select().from(users).where(eq(users.id, request.userId));
+        if (!user) { res.status(404).json({ message: "The customer for this request no longer exists" }); return; }
+
+        if (action === "REJECT") {
+          await db
+            .update(profileChangeRequests)
+            .set({ status: "REJECTED", reviewNote: note, reviewedBy: adminId, reviewedAt: new Date(), updatedAt: new Date() })
+            .where(eq(profileChangeRequests.id, id));
+
+          await auditLog(req, "PROFILE_CHANGE_REJECT", "user", request.userId, {
+            requestId: id,
+            note,
+            changes: summariseChanges(changes),
+          });
+
+          notifyUser({
+            userId: request.userId,
+            title: "Change request declined",
+            body: note,
+            type: "warning",
+            channelId: "security",
+            dedupeKey: `profile-change-${id}-rejected`,
+          }).catch(() => {});
+          if (user.email) {
+            sendEmail({
+              to: user.email,
+              subject: "Your PulsePay details change request",
+              html: profileChangeRejectedEmailHtml(user.firstName || "there", summariseChanges(changes), note),
+            }).catch(() => {});
+          }
+
+          res.json({ success: true, status: "REJECTED" });
+          return;
+        }
+
+        // ── APPROVE ───────────────────────────────────────────────────────────────
+        const patch = approvedPatch(changes);
+        await db
+          .update(users)
+          .set({ ...patch, updatedAt: new Date() })
+          .where(eq(users.id, request.userId));
+        await db
+          .update(profileChangeRequests)
+          .set({ status: "APPROVED", reviewNote: note || null, reviewedBy: adminId, reviewedAt: new Date(), updatedAt: new Date() })
+          .where(eq(profileChangeRequests.id, id));
+
+        await auditLog(req, "PROFILE_CHANGE_APPROVE", "user", request.userId, {
+          requestId: id,
+          changes: summariseChanges(changes),
+          note: note || undefined,
+        });
+
+        /*
+         * The name is not local data. It goes to 9PSB on identity calls, is pushed to the
+         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed on
+         * every statement. Without this re-sync the customer's PulsePay profile and their card
+         * would silently disagree about who they are.
+         *
+         * Best-effort by design, like every other enqueue in this file: the approval has
+         * already committed and must not be undone because a queue write failed.
+         */
+        if (affectsProviderIdentity(changes)) {
+          cardKycSync.enqueueCardKycSync({
+            userId: request.userId,
+            tier: user.kycTier ?? 0,
+            reason: "profile_name_change_approved",
+          }).catch(() => {});
+        }
+
+        logSecurityEvent("profile_change_approved", {
+          userId: request.userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/profile-change-requests/:id/review",
+          details: `Admin ${adminId} approved — ${summariseChanges(changes)}`,
+        }).catch(() => {});
+
+        notifyUser({
+          userId: request.userId,
+          title: "Your details have been updated",
+          body: summariseChanges(changes),
+          type: "success",
+          channelId: "security",
+          dedupeKey: `profile-change-${id}-approved`,
+        }).catch(() => {});
+        if (user.email) {
+          sendEmail({
+            to: user.email,
+            subject: "Your PulsePay details have been updated",
+            html: profileChangeApprovedEmailHtml(user.firstName || "there", summariseChanges(changes)),
+          }).catch(() => {});
+        }
+
+        res.json({ success: true, status: "APPROVED", applied: patch });
+      } catch (e: any) { internalError(res, e, "Review failed"); }
+    },
+  );
 
   /*
    * POST /api/webhooks/swerv — Swerv card events.

@@ -7,6 +7,7 @@ import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import { SupportCenter } from "@/components/admin/SupportCenter";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
+import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -5875,13 +5876,25 @@ export default function Admin() {
 
         {/* ── KYC Review Tab ── */}
         {tab === "kyc" && (
-          <TabErrorBoundary label="KYC Review">
-            <KycReviewPanel
-              pendingKyc={pendingKyc}
-              onRefresh={() => queryClient.invalidateQueries({ queryKey: ["/api/admin/kyc/pending"] })}
-              isSuperAdmin={isSuperAdmin}
-            />
-          </TabErrorBoundary>
+          <div className="space-y-6">
+            <TabErrorBoundary label="KYC Review">
+              <KycReviewPanel
+                pendingKyc={pendingKyc}
+                onRefresh={() => queryClient.invalidateQueries({ queryKey: ["/api/admin/kyc/pending"] })}
+                isSuperAdmin={isSuperAdmin}
+              />
+            </TabErrorBoundary>
+            {/*
+              Sharing the KYC tab rather than taking one of its own. Approving a change to the
+              name on a bank account is the same job as reading somebody's identity documents,
+              done by the same reviewer under the same role (isComplianceAdminMiddleware), and a
+              separate tab would mean a compliance admin has two queues to remember instead of
+              one place identity work lives.
+            */}
+            <TabErrorBoundary label="Personal Detail Requests">
+              <ProfileChangeQueue active={tab === "kyc"} />
+            </TabErrorBoundary>
+          </div>
         )}
 
         {tab === "audit" && (
