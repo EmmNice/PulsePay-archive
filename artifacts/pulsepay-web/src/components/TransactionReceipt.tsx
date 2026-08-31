@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
+import { copyText } from "@/lib/clipboard";
 interface TxReceiptProps {
   tx: any | null;
   open: boolean;
@@ -74,9 +75,16 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
   const dateObj = new Date(tx.createdAt);
 
   const copy = (text: string, what: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      toast({ title: `${what} copied`, description: text });
-    });
+    copyText(text)
+      .then(() => {
+        toast({ title: `${what} copied`, description: text });
+      })
+      // No .catch() here meant a rejected copy became an unhandled rejection, and the
+      // customer got no feedback at all. The value goes in the description either way, so
+      // it can be selected by hand when the clipboard is unavailable.
+      .catch(() => {
+        toast({ title: `Could not copy ${what}`, description: text, variant: "destructive" });
+      });
   };
 
   const shareReceipt = () => {

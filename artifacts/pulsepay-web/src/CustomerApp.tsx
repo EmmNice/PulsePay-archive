@@ -1,5 +1,18 @@
 import { Switch, Route, Redirect, useLocation } from "wouter";
 import { queryClient, API_BASE } from "./lib/queryClient";
+/*
+ * Routes are split with `lazyRoute`, not `React.lazy`, so that a customer holding a stale
+ * document after a deploy recovers by reloading instead of being shown a crash screen.
+ * See lib/lazyRoute.ts — this is the single most common cause of the fallback screen in
+ * an app that deploys often, and it is not a bug in the screen that appears to fail.
+ */
+import { lazyRoute } from "./lib/lazyRoute";
+import {
+  BUILD_ID,
+  isChunkLoadError,
+  newErrorRef,
+  reportClientError,
+} from "./lib/clientErrorReport";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -20,18 +33,18 @@ import Signup from "@/pages/Signup";
 // here used to keep it out of the first chunk but not out of the deployment — around
 // five thousand lines of back-office code was still shipped to the customer origin
 // and fetchable by anyone who guessed the chunk name.
-const Dashboard = lazy(() => import("@/pages/Dashboard"));
-const Transactions = lazy(() => import("@/pages/Transactions"));
-const Subscriptions = lazy(() => import("@/pages/Subscriptions"));
-const Airtime = lazy(() => import("@/pages/Airtime"));
-const DataTopup = lazy(() => import("@/pages/DataTopup"));
-const Electricity = lazy(() => import("@/pages/Electricity"));
-const CableTV = lazy(() => import("@/pages/CableTV"));
-const Support = lazy(() => import("@/pages/Support"));
-const TicketDetail = lazy(() => import("@/pages/TicketDetail"));
-const ReportTransactionIssue = lazy(() => import("@/pages/ReportTransactionIssue"));
+const Dashboard = lazyRoute("Dashboard", () => import("@/pages/Dashboard"));
+const Transactions = lazyRoute("Transactions", () => import("@/pages/Transactions"));
+const Subscriptions = lazyRoute("Subscriptions", () => import("@/pages/Subscriptions"));
+const Airtime = lazyRoute("Airtime", () => import("@/pages/Airtime"));
+const DataTopup = lazyRoute("DataTopup", () => import("@/pages/DataTopup"));
+const Electricity = lazyRoute("Electricity", () => import("@/pages/Electricity"));
+const CableTV = lazyRoute("CableTV", () => import("@/pages/CableTV"));
+const Support = lazyRoute("Support", () => import("@/pages/Support"));
+const TicketDetail = lazyRoute("TicketDetail", () => import("@/pages/TicketDetail"));
+const ReportTransactionIssue = lazyRoute("ReportTransactionIssue", () => import("@/pages/ReportTransactionIssue"));
 /*
- * REMOVED: `const AddFunds = lazy(() => import("@/pages/AddFunds"));`
+ * REMOVED: `const AddFunds = lazyRoute("AddFunds", () => import("@/pages/AddFunds"));`
  *
  * `/add-funds` routes to `FundWallet`, so `AddFunds` was never rendered — but the lazy
  * import still pulled it into the build as its own chunk. Dropping the import stops an
@@ -39,36 +52,36 @@ const ReportTransactionIssue = lazy(() => import("@/pages/ReportTransactionIssue
  * routed by accident. The file itself is left in place pending a decision on whether to
  * delete it; a test reads it as source.
  */
-const Profile = lazy(() => import("@/pages/Profile"));
-const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
-const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
-const Privacy = lazy(() => import("@/pages/Privacy"));
-const Terms = lazy(() => import("@/pages/Terms"));
-const Transfer = lazy(() => import("@/pages/Transfer"));
-const VirtualCards = lazy(() => import("@/pages/VirtualCards"));
-const Vault = lazy(() => import("@/pages/Vault"));
-const FundWallet = lazy(() => import("@/pages/FundWallet"));
-const KYC = lazy(() => import("@/pages/KYC"));
-const Onboarding = lazy(() => import("@/pages/Onboarding"));
-const Settings = lazy(() => import("@/pages/Settings"));
-const Fin = lazy(() => import("@/pages/MoneyAI"));
-const TransactionDetails = lazy(() => import("@/pages/TransactionDetails"));
-const MoneyPage = lazy(() => import("@/pages/Money"));
-const Payments = lazy(() => import("@/pages/Payments"));
-const Services = lazy(() => import("@/pages/Services"));
-const Rewards = lazy(() => import("@/pages/Rewards"));
-const Account = lazy(() => import("@/pages/Account"));
-const SecurityCenter = lazy(() => import("@/pages/SecurityCenter"));
-const NotificationsPage = lazy(() => import("@/pages/Notifications"));
-const Demo = lazy(() => import("@/pages/Demo"));
-const Features = lazy(() => import("@/pages/Features"));
-const HowItWorks = lazy(() => import("@/pages/HowItWorks"));
-const SecurityPage = lazy(() => import("@/pages/Security"));
-const FAQ = lazy(() => import("@/pages/FAQ"));
-const Contact = lazy(() => import("@/pages/Contact"));
+const Profile = lazyRoute("Profile", () => import("@/pages/Profile"));
+const ForgotPassword = lazyRoute("ForgotPassword", () => import("@/pages/ForgotPassword"));
+const ResetPassword = lazyRoute("ResetPassword", () => import("@/pages/ResetPassword"));
+const Privacy = lazyRoute("Privacy", () => import("@/pages/Privacy"));
+const Terms = lazyRoute("Terms", () => import("@/pages/Terms"));
+const Transfer = lazyRoute("Transfer", () => import("@/pages/Transfer"));
+const VirtualCards = lazyRoute("VirtualCards", () => import("@/pages/VirtualCards"));
+const Vault = lazyRoute("Vault", () => import("@/pages/Vault"));
+const FundWallet = lazyRoute("FundWallet", () => import("@/pages/FundWallet"));
+const KYC = lazyRoute("KYC", () => import("@/pages/KYC"));
+const Onboarding = lazyRoute("Onboarding", () => import("@/pages/Onboarding"));
+const Settings = lazyRoute("Settings", () => import("@/pages/Settings"));
+const Fin = lazyRoute("Fin", () => import("@/pages/MoneyAI"));
+const TransactionDetails = lazyRoute("TransactionDetails", () => import("@/pages/TransactionDetails"));
+const MoneyPage = lazyRoute("MoneyPage", () => import("@/pages/Money"));
+const Payments = lazyRoute("Payments", () => import("@/pages/Payments"));
+const Services = lazyRoute("Services", () => import("@/pages/Services"));
+const Rewards = lazyRoute("Rewards", () => import("@/pages/Rewards"));
+const Account = lazyRoute("Account", () => import("@/pages/Account"));
+const SecurityCenter = lazyRoute("SecurityCenter", () => import("@/pages/SecurityCenter"));
+const NotificationsPage = lazyRoute("NotificationsPage", () => import("@/pages/Notifications"));
+const Demo = lazyRoute("Demo", () => import("@/pages/Demo"));
+const Features = lazyRoute("Features", () => import("@/pages/Features"));
+const HowItWorks = lazyRoute("HowItWorks", () => import("@/pages/HowItWorks"));
+const SecurityPage = lazyRoute("SecurityPage", () => import("@/pages/Security"));
+const FAQ = lazyRoute("FAQ", () => import("@/pages/FAQ"));
+const Contact = lazyRoute("Contact", () => import("@/pages/Contact"));
 
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useState, useRef, useCallback, Component, lazy, Suspense } from "react";
+import { useEffect, useState, useRef, useCallback, Component, Suspense } from "react";
 import type { ReactNode } from "react";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AccountLockedModal } from "@/components/AccountLockedModal";
@@ -89,19 +102,137 @@ import {
   writePersistedLock,
 } from "@/features/security/lockPolicy";
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+/**
+ * Shown when the crash was a route chunk that would not load.
+ *
+ * ## Why this is a separate screen and not the generic one
+ *
+ * Because the generic one would be false. Nothing went wrong with this customer's account
+ * or with the screen they clicked — their browser is running a build we have since
+ * replaced, and it is asking for files that no longer exist under those names. The cure is
+ * to fetch the current build, which is a reload, and the honest thing to say is that a new
+ * version is available.
+ *
+ * Saying "something went wrong" instead has a real cost: it invites a support ticket for a
+ * non-fault, and it teaches customers that PulsePay breaks at random. A customer who reads
+ * "a new version is ready" and clicks reload has had a mildly clunky moment, not an outage.
+ *
+ * `lazyRoute` already attempts this reload automatically. Reaching this screen means the
+ * automatic attempt was spent or could not be made safely — so the reload here is manual
+ * and deliberate, which is also what prevents a refresh loop.
+ */
+function StaleBuildScreen() {
+  return (
+    <div
+      className="select-none flex flex-col items-center justify-center min-h-screen bg-muted dark:bg-background p-6"
+      aria-live="assertive"
+    >
+      <div className="w-full max-w-sm mx-auto flex flex-col items-center gap-5 text-center">
+        <div className="relative flex items-center justify-center w-20 h-20">
+          <div className="absolute inset-0 rounded-full bg-primary/10" />
+          <svg
+            className="relative w-9 h-9 text-primary"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M21 2v6h-6" />
+            <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+            <path d="M3 22v-6h6" />
+            <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+          </svg>
+        </div>
+
+        <div className="space-y-2">
+          <h1 className="text-xl font-bold text-foreground tracking-tight">
+            A new version of PulsePay is ready
+          </h1>
+          <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
+            {/*
+              Says explicitly that nothing is wrong with their money. That is the actual
+              worry when a banking app shows an error screen, and this screen can answer it
+              truthfully — a chunk that failed to download never reached any account state.
+            */}
+            Reload to continue. Your account and balance are unaffected.
+          </p>
+        </div>
+
+        <button
+          onClick={() => window.location.reload()}
+          data-testid="button-reload-stale-build"
+          className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-foreground text-background text-sm font-semibold hover:opacity-85 active:scale-[0.97] transition-all shadow-sm"
+        >
+          Reload PulsePay
+        </button>
+
+        <p className="text-caption text-muted-foreground/70">Build {BUILD_ID}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The last line of defence for a render that threw.
+ *
+ * ## What changed here, and why
+ *
+ * This used to do one thing on catch: `console.error`. The customer's console is not a
+ * place we can read, so in practice every crash was reported to nobody — the only signal
+ * that reached us was somebody describing a grey screen. That is why the fallback screen
+ * could persist across several deploys with no one able to say what caused it.
+ *
+ * Three things are different now:
+ *
+ *   1. **The crash is reported to the server**, scrubbed, with the route and the build id.
+ *      See lib/clientErrorReport.ts.
+ *   2. **The customer gets a reference code on screen.** It is generated locally, so it is
+ *      readable even when the network is the broken thing, and it lets support find the
+ *      matching record instead of asking "what did it say?".
+ *   3. **A stale build is treated as its own case.** After a deploy, an out-of-date
+ *      document asks for chunk filenames that no longer exist; that is not a fault in the
+ *      screen the customer clicked, and telling them "something went wrong" is simply
+ *      untrue. They are told a new version is available and offered a reload, which fixes
+ *      it. (lib/lazyRoute.ts tries to do this automatically first; this screen is what
+ *      happens when the automatic attempt has already been spent.)
+ */
+type ErrorBoundaryState = {
+  error: Error | null;
+  /** Local, readable, on screen at the instant of the crash. */
+  ref: string | null;
+  /** Whether this was a failed route chunk rather than a genuine code fault. */
+  stale: boolean;
+};
+
+class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: ReactNode }) {
     super(props);
-    this.state = { error: null };
+    this.state = { error: null, ref: null, stale: false };
   }
-  static getDerivedStateFromError(error: Error) {
-    return { error };
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    /*
+     * The reference is minted here rather than in `componentDidCatch` so that it is part
+     * of the same state update that renders the fallback. Generated in the render path is
+     * safe because `newErrorRef` cannot throw — it falls back to `Math.random` if `crypto`
+     * is missing — and it guarantees the code on screen is the code we report.
+     */
+    return { error, ref: newErrorRef(), stale: isChunkLoadError(error) };
   }
   componentDidCatch(error: Error, info: { componentStack: string }) {
+    // Kept: on a developer's machine this is still the fastest way to see what happened.
     console.error("[PulsePay ErrorBoundary] Caught render exception:", error, info.componentStack);
+    reportClientError({
+      kind: isChunkLoadError(error) ? "chunk_load" : "render",
+      error,
+      componentStack: info.componentStack,
+      ref: this.state.ref,
+    });
   }
   render() {
     if (this.state.error) {
+      if (this.state.stale) return <StaleBuildScreen />;
       return (
         <div
           className="select-none flex flex-col items-center justify-center min-h-screen bg-muted dark:bg-background p-6"
@@ -159,9 +290,22 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
               </button>
             </div>
 
-            <p className="text-caption text-muted-foreground mt-1">
-              If the problem persists, please contact support.
-            </p>
+            {/*
+              The reference, shown because "it said something went wrong" is not a
+              reportable fault. With this on screen, a support conversation starts from the
+              actual error, its route and its build instead of from a guess.
+            */}
+            <div className="w-full rounded-2xl border border-border bg-card/60 px-4 py-3">
+              <p className="text-caption text-muted-foreground">
+                Quote this reference to support
+              </p>
+              <p
+                className="text-sm font-bold tracking-wider text-foreground mt-0.5 select-all"
+                data-testid="text-error-ref"
+              >
+                {this.state.ref ?? "unavailable"}
+              </p>
+            </div>
           </div>
         </div>
       );

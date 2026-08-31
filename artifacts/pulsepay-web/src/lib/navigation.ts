@@ -163,7 +163,15 @@ export const SERVICE_GROUPS: NavGroup[] = [
       {
         href: "/rewards",
         label: "Refer and earn",
-        description: "Share your code and earn free transfers",
+        /*
+         * "earn free transfers" described the scheme this replaced, which minted
+         * `freeTransferTokens`. Referrals have paid cash to both sides since the cash-reward
+         * rewrite, so the old wording promised the wrong reward — and a customer who followed
+         * this link expecting free transfers found a naira amount instead. The amount itself
+         * is operator-configurable, so it is deliberately not quoted here; the screen reads
+         * the live figure from the server.
+         */
+        description: "Invite friends and you both earn cash",
         icon: Gift,
       },
     ],

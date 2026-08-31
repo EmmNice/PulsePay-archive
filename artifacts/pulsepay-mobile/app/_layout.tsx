@@ -16,6 +16,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { reportBoundaryError } from '@/lib/reportBoundaryError';
 import {
   Outfit_400Regular,
   Outfit_500Medium,
@@ -155,7 +156,16 @@ export default function RootLayout() {
      */
     <DeviceIntegrityGate>
       <SafeAreaProvider>
-        <ErrorBoundary>
+        {/*
+          `onError` reports the crash to the server.
+          
+          The boundary has always accepted this callback and nothing ever passed one, so a
+          caught crash went as far as `componentStack` and then stopped — no error, no
+          screen, no build reached us. That is worse on mobile than on web: there is no
+          console to ask a customer to open, and a crash nobody can name stays in the store
+          build until the next release.
+        */}
+        <ErrorBoundary onError={reportBoundaryError}>
           <QueryClientProvider client={queryClient}>
             <GestureHandlerRootView style={{ flex: 1 }}>
               <KeyboardProvider>

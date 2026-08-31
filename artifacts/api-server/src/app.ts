@@ -7,6 +7,7 @@ import fs from "fs";
 import path from "path";
 import { logger } from "./lib/logger";
 import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
+import { registerClientErrorRoute } from "./clientErrors";
 import { runPushDevicesMigration } from "./migrate_push_devices";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { scheduleCronJob } from "./cron-utils";
@@ -978,6 +979,13 @@ app.use("/api/", generalApiLimiter);
   // verifiers got HTML instead of JSON and neither platform's links ever verified.
   // Order is the whole point: below serveStatic this route is unreachable.
   registerWellKnownRoutes(app);
+
+  /*
+   * Browser crash reports. Registered here, above the /api catch-all, so a report is
+   * accepted rather than answered with "Endpoint not found" — a reporter that gets a 404
+   * is indistinguishable from no reporter at all, which is the situation this replaces.
+   */
+  registerClientErrorRoute(app);
 
   // ── Unmatched /api/* must fail as JSON, never as the SPA HTML shell ─────────
   // serveStatic() installs a catch-all that returns index.html for ANY unhandled

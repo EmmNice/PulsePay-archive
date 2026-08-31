@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { toUserMessage } from "@/lib/errors";
 
+import { copyText } from "@/lib/clipboard";
 interface BankAccount {
   bankName: string;
   bankCode: string;
@@ -45,11 +46,17 @@ interface VirtualAccount {
   createdAt?: string;
 }
 
-function copyText(text: string, toast: any) {
-  navigator.clipboard.writeText(text).then(() => {
+/**
+ * Copy-and-tell, for the account numbers on this screen.
+ *
+ * Named `copyAndToast` rather than `copyText` because the shared clipboard helper owns that
+ * name now — this is the toast wrapper around it, not the copy itself.
+ */
+function copyAndToast(text: string, toast: any) {
+  copyText(text).then(() => {
     toast({ title: "Copied!", description: text });
   }).catch(() => {
-    toast({ title: "Copy failed", description: "Please copy manually", variant: "destructive" });
+    toast({ title: "Copy failed", description: text, variant: "destructive" });
   });
 }
 
@@ -58,7 +65,7 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    copyText(acct.accountNumber, toast);
+    copyAndToast(acct.accountNumber, toast);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -445,7 +452,7 @@ function RecentTopups({ walletId }: { walletId?: number }) {
                 {tx.note ?? "Wallet top-up"}
               </p>
               <p className="text-xs text-muted-foreground">
-                {tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : ""}
+                {tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : ""}
               </p>
             </div>
             <p className="text-sm font-bold text-money-in shrink-0" data-testid={`text-topup-amount-${tx.id}`}>

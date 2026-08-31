@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toUserMessage } from "@/lib/errors";
 
+import { copyText } from "@/lib/clipboard";
 interface VirtualAccount {
   id: number;
   accountName: string;
@@ -130,11 +131,21 @@ export default function FundWallet() {
   }
 
   function copyToClipboard(text: string, idx: number) {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedIdx(idx);
-      toast({ title: "Copied!", description: "Account number copied." });
-      setTimeout(() => setCopiedIdx(null), 2000);
-    });
+    copyText(text)
+      .then(() => {
+        setCopiedIdx(idx);
+        toast({ title: "Copied!", description: "Account number copied." });
+        setTimeout(() => setCopiedIdx(null), 2000);
+      })
+      // Same reasoning as the dashboard copy button: this is a funding blocker, so the
+      // fallback shows the number instead of failing silently.
+      .catch(() => {
+        toast({
+          title: "Could not copy automatically",
+          description: `Your account number is ${text}`,
+          variant: "destructive",
+        });
+      });
   }
 
   /*

@@ -4,6 +4,7 @@ import { Check, Clock, Copy, Gift, Wallet } from "lucide-react";
 
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/clipboard";
 import {
   formatNgn,
   paidTotalLabel,
@@ -50,7 +51,7 @@ export function ReferralCard() {
 
   const handleCopy = () => {
     if (!info.hasCode) return;
-    navigator.clipboard.writeText(info.code).then(() => {
+    copyText(info.code).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
       toast({ title: "Referral code copied!" });
@@ -69,10 +70,34 @@ export function ReferralCard() {
         text: referralShareMessage(info.code, link, info.rewardPerSideNgn),
         url: link,
       }).catch(() => {});
-    } else {
-      navigator.clipboard.writeText(link);
-      toast({ title: "Share link copied!" });
+      return;
     }
+    /*
+     * `navigator.clipboard` is not always there, and not always allowed.
+     *
+     * It is undefined on any page not served over HTTPS or localhost (it is a
+     * secure-context-only API), and `writeText` rejects outright when the document does not
+     * have permission — an iframe without `clipboard-write`, or Firefox with
+     * `dom.events.asyncClipboard.clipboardItem` disabled. Unguarded, the first case threw
+     * `TypeError: Cannot read properties of undefined` straight out of the click handler
+     * and the second produced an unhandled rejection.
+     *
+     * Either way the old code then showed "Share link copied!" — announcing success for a
+     * copy that had not happened, so the customer pasted whatever was in the clipboard
+     * before. Telling them nothing would be better than that; telling them the truth and
+     * showing the link so they can copy it by hand is better still.
+     */
+    void (async () => {
+      try {
+        await copyText(link);
+        toast({ title: "Share link copied!" });
+      } catch {
+        toast({
+          title: "Copy your referral link",
+          description: link,
+        });
+      }
+    })();
   };
 
   if (isLoading) {

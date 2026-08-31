@@ -480,6 +480,53 @@ export class DatabaseStorage implements IStorage {
          * self-contained and neither throws.
          */
         void recoverObligations(creditedUserId).catch(() => {});
+        /*
+         * ── The referral funding milestone ────────────────────────────────────
+         *
+         * A referral only qualifies when the referee has BOTH verified their BVN AND
+         * received at least one qualifying wallet credit. Two conditions means two
+         * triggers, because either can be satisfied second.
+         *
+         * The BVN trigger existed (routes.ts, after identity verification). The funding
+         * trigger did NOT — `checkAndProcessMilestone` had exactly one call site in the
+         * whole codebase, despite the header comment in referral.ts listing "a wallet
+         * funding completes" as trigger (b).
+         *
+         * The consequence was a referral programme that looked complete and paid almost
+         * nobody. Every referee who verified their identity BEFORE funding their wallet —
+         * which is the order the product actually pushes people through, because
+         * verification is what unlocks a virtual account to fund INTO — had their milestone
+         * checked exactly once, at a moment when the funding condition could not yet be
+         * true. Nothing ever looked at that row again. The referral sat `pending` forever,
+         * both sides believed the reward was coming, and no error was raised anywhere
+         * because a milestone that does not qualify is not a failure.
+         *
+         * Hooked at the same chokepoint as the recovery calls above, for the same reason:
+         * every wallet credit in the system passes through here — the 9PSB inbound webhook,
+         * both Flutterwave paths, the admin manual credit — so one hook covers them all and
+         * cannot drift from a second implementation.
+         *
+         * `checkAndProcessMilestone` re-derives every condition from the database itself,
+         * including whether the credit was large enough and of a qualifying type. So it is
+         * safe to call on any credit: this is a "something changed, look again" nudge, not
+         * an assertion that the milestone has been met. That is also why the broader
+         * `isCustomerFundingType` filter above is not a problem — a `card_funding` credit
+         * simply causes a re-check that finds nothing.
+         *
+         * Fire-and-forget, after the commit, exactly like its neighbours: the function
+         * swallows its own errors, and a reward must never turn a completed customer top-up
+         * into a failure the customer sees.
+         *
+         * Imported dynamically, not at the top of this file, because `referral.ts` imports
+         * `storage` — paying a reward credits two wallets through it. A static import here
+         * would close that cycle, and with `storage` being a module-level `const` the
+         * partially-initialised binding is exactly the shape that fails at require time
+         * rather than in a test. The same deferred-import pattern is used for the email and
+         * alert modules elsewhere for the same reason.
+         */
+        void import("./referral")
+          .then(({ checkAndProcessMilestone }) => checkAndProcessMilestone(creditedUserId))
+          .catch(() => {});
       }
     }
 

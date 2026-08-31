@@ -2,6 +2,7 @@ import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { prefersDarkScheme, readLocal } from "@/lib/safeStorage";
 import {
   Home,
   Receipt,
@@ -31,7 +32,7 @@ import { Headset } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTheme } from "@/hooks/use-theme";
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
 import { ACCOUNT_PATH, PRIMARY_TABS, activeTabFor, pageTitleFor } from "@/lib/navigation";
 import { initials } from "@/lib/format";
@@ -67,11 +68,30 @@ function AvatarButton({ user, onClick }: { user: any; onClick: () => void }) {
 
 const THEME_KEY = "pulsepay-ui-theme";
 
+/**
+ * The theme to render with, from storage or the OS preference.
+ *
+ * ## Why this reads through safeStorage
+ *
+ * It used to call `localStorage.getItem` and `window.matchMedia` directly, and it is called
+ * from a `useState` initialiser — so it runs during the render of `Layout`, the component
+ * that wraps every signed-in screen.
+ *
+ * Both of those calls throw in ordinary situations: Safari in a private window, Safari with
+ * Lockdown Mode, any browser configured to block site data, and embedded webviews with DOM
+ * storage disabled all raise `SecurityError` on the *access*, not on the read. A throw here
+ * is not a lost colour preference — it is a throw during the shell's render, which means the
+ * error boundary and a dead screen on every route, for every affected customer, with nothing
+ * they can click to get past it.
+ *
+ * A display preference is worth nothing next to the app rendering at all, so an unavailable
+ * store degrades to the OS preference, and an unavailable `matchMedia` degrades to light.
+ */
 function resolveTheme(): "dark" | "light" {
-  const saved = localStorage.getItem(THEME_KEY);
+  const saved = readLocal(THEME_KEY);
   if (saved === "dark") return "dark";
   if (saved === "light") return "light";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return prefersDarkScheme() ? "dark" : "light";
 }
 
 function applyTheme(next: "dark" | "light") {
@@ -229,6 +249,21 @@ export function Layout({
       const res = await apiRequest("GET", "/api/notifications?limit=15");
       return res.json();
     },
+    /*
+     * Force an array, whatever the endpoint actually returned.
+     *
+     * The `= []` default only applies while `data` is undefined. Once a response arrives,
+     * `data` is whatever the body parsed to — and this code then calls `.length`, `.forEach`
+     * and `.filter` on it in four places. A body that is an object rather than an array
+     * (an error envelope served with a 200, a future response wrapped as `{ items: [...] }`,
+     * anything a proxy or captive portal injects) therefore throws `TypeError` inside
+     * `Layout` — the shell that wraps every signed-in screen — so a malformed notifications
+     * response takes down the whole app rather than emptying one dropdown.
+     *
+     * Normalising in `select` rather than at each use site means the type and the runtime
+     * value agree from here on, so no later reader has to remember this.
+     */
+    select: (data) => (Array.isArray(data) ? data : []),
     enabled: !!user,
     refetchInterval: 60000,
     staleTime: 30000,
@@ -540,7 +575,7 @@ export function Layout({
                             </div>
                             <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{n.body}</p>
                             <p className="text-micro text-muted-foreground/50 mt-1.5">
-                              {format(new Date(n.createdAt), "MMM d, h:mm a")}
+                              {formatDate(n.createdAt, "MMM d, h:mm a")}
                             </p>
                           </div>
                           <button

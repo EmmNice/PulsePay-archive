@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { ChevronRight, Headset, Loader2, Mail, Plus } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
@@ -51,7 +51,7 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
           </span>
           <span className="mt-1 block truncate text-body-strong text-foreground">{ticket.subject}</span>
           <span className="mt-0.5 block text-label text-muted-foreground">
-            {ticket.categoryLabel} · updated {format(new Date(ticket.updatedAt), "d MMM")}
+            {ticket.categoryLabel} · updated {formatDate(ticket.updatedAt, "d MMM")}
           </span>
         </span>
         <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />

@@ -44,6 +44,7 @@ import { formatNaira } from "@/lib/format";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
+import { copyText } from "@/lib/clipboard";
 interface MoneySummaryData {
   moneyIn: number;
   moneyOut: number;
@@ -312,7 +313,7 @@ export default function MoneyAI() {
 
   const copyReply = async (text: string, index: number) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopiedIndex(index);
       window.setTimeout(() => setCopiedIndex((c) => (c === index ? null : c)), 1600);
     } catch {

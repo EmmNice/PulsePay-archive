@@ -12,7 +12,8 @@ import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
   CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet
 } from "lucide-react";
-import { format, formatDistanceToNow } from "date-fns";
+import { formatDistanceToNow } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { toUserMessage } from "@/lib/errors";
 
 interface VaultSaving {
@@ -218,7 +219,7 @@ export default function Vault() {
               <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
               <div className="text-xs text-warning leading-relaxed">
                 <strong>Early withdrawal warning.</strong> This vault is locked until{" "}
-                {format(new Date(v.lockUntil!), "dd MMM yyyy")}. Breaking it early incurs a{" "}
+                {formatDate(v.lockUntil!, "dd MMM yyyy")}. Breaking it early incurs a{" "}
                 <strong>{penaltyRateLabel} penalty</strong> on your saved principal.
               </div>
             </div>
@@ -391,7 +392,7 @@ export default function Vault() {
                   <div>
                     <p className="text-xs text-muted-foreground">Maturity Date</p>
                     <p className="text-sm font-semibold text-foreground">
-                      {format(new Date(v.lockUntil), "dd MMM yyyy")}
+                      {formatDate(v.lockUntil, "dd MMM yyyy")}
                       {locked && (
                         <span className="ml-2 text-xs text-muted-foreground font-normal">
                           ({formatDistanceToNow(new Date(v.lockUntil), { addSuffix: true })})
@@ -594,7 +595,7 @@ export default function Vault() {
                         {locked && v.lockUntil && (
                           <p className="text-xs text-muted-foreground flex items-center gap-1">
                             <Lock className="w-3 h-3" />
-                            Matures {format(new Date(v.lockUntil), "dd MMM yyyy")}
+                            Matures {formatDate(v.lockUntil, "dd MMM yyyy")}
                           </p>
                         )}
                       </div>

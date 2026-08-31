@@ -12,7 +12,7 @@ import { PinConfirmSheet } from "@/components/PinConfirmSheet";
 import { WebauthnStepUpChrome } from "@/components/WebauthnStepUpChrome";
 import { useAuth } from "@/hooks/use-auth";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { toUserMessage } from "@/lib/errors";
 import {
   CreditCard, Plus, Loader2, Snowflake,
@@ -570,7 +570,7 @@ function CardNotifications({ cardId }: { cardId: number }) {
             <div className="flex-1 min-w-0">
               <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
               <p className="text-xs text-muted-foreground mt-0.5 leading-snug">{n.body}</p>
-              <p className="text-micro text-muted-foreground/70 mt-1">{n.createdAt ? format(new Date(n.createdAt), "MMM d · h:mm a") : ""}</p>
+              <p className="text-micro text-muted-foreground/70 mt-1">{n.createdAt ? formatDate(n.createdAt, "MMM d · h:mm a") : ""}</p>
             </div>
             {!n.isRead && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1.5" />}
           </div>
@@ -2252,7 +2252,7 @@ export default function VirtualCards() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium truncate">{tx.description || tx.type}</p>
-                        <p className="text-xs text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : ""}</p>
+                        <p className="text-xs text-muted-foreground">{tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : ""}</p>
                       </div>
                       <div className="text-right shrink-0">
                         <p className={`text-sm font-bold ${color}`}>

@@ -421,7 +421,36 @@ export type SecurityEventType =
    * A money-out request was refused because the session had been idle too long to
    * authorise a payment without re-entering the PIN.
    */
-  | "step_up_idle_reauth_required";
+  | "step_up_idle_reauth_required"
+  /**
+   * A customer's browser hit an unrecoverable render error and showed the fallback screen.
+   *
+   * ## Why this is in the security event log rather than a new table
+   *
+   * Not because a render crash is a security problem — it usually is not. Because this
+   * table is the one place that already has the three properties this needs: it is
+   * append-only, it is bounded and indexed, and an operator can already read it. A new
+   * `client_errors` table would need its own migration, its own retention policy and its
+   * own admin screen to be worth anything, and it would still be answering the same
+   * question: "what broke, for whom, and when".
+   *
+   * ## Why it exists at all
+   *
+   * The error boundary reported to `console.error` and nowhere else. `console` is on the
+   * customer's machine, so in practice a crash was reported to nobody: the only signal
+   * reaching us was a customer saying they saw a grey screen, with no error, no stack and
+   * no route. That is not a diagnosable position, and it is the reason the "Something went
+   * wrong" screen could persist across several deploys without anyone knowing what it was.
+   *
+   * ## Severity is deliberately low
+   *
+   * `low` means `sendCriticalAlert` is never reached, so a crash loop in one customer's
+   * browser can never mail the operator — and this endpoint is unauthenticated and
+   * client-driven, which is exactly the shape that should never be able to spend the
+   * shared email quota. It is also listed in NEVER_EMAIL so that stays true even if a
+   * caller passes an explicit severity.
+   */
+  | "client_error";
 
 export type Severity = "low" | "medium" | "high" | "critical";
 
@@ -603,6 +632,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   transfer_hold_enforced: "medium",
   velocity_limit_enforced: "medium",
   step_up_idle_reauth_required: "low",
+  // See the note on the union member: low is what keeps this off the email channel.
+  client_error: "low",
   admin_force_reset_blocked: "high",
   /*
    * High: while this is true, every event the provider sends is being rejected, so card
@@ -761,6 +792,18 @@ const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
    * An email is not one.
    */
   "admin_session_ip_drift",
+  /*
+   * Raised from an UNAUTHENTICATED, client-supplied endpoint. Anything with that shape
+   * must not be able to reach the email channel, whatever severity a caller passes:
+   * otherwise a loop in one browser — or one script — spends the sending quota that a
+   * real incident needs. `SEVERITY_MAP` already says `low`, which is enough today; this
+   * entry is what makes it stay true if somebody later raises it explicitly.
+   *
+   * The operator still sees these. They are written to `security_events` in full, which
+   * is where "what is crashing in production" is answered — a per-occurrence email was
+   * never the right channel for a browser error anyway.
+   */
+  "client_error",
 ]);
 
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {

@@ -255,6 +255,29 @@ export const statementVerifyLimiter = rateLimit({
   },
 });
 
+/**
+ * Browser crash-report guard — 20 reports per 5 minutes per IP.
+ *
+ * `POST /api/client-error` is unauthenticated by necessity: the error boundary wraps the
+ * sign-in screen, and a crash on the way to logging in is the one that costs the most to
+ * lose. That makes it an open, write-shaped endpoint, so it needs its own ceiling rather
+ * than only the general one.
+ *
+ * Twenty per five minutes is sized for the worst honest case — a render loop where a
+ * component throws, remounts and throws again a few times before the customer gives up —
+ * and far too low to grow the event table from a shell loop.
+ *
+ * Exceeding it is not worth a message: the client ignores the response body entirely (see
+ * clientErrors.ts), and a human never sees this endpoint.
+ */
+export const clientErrorLimiter = rateLimit({
+  store: sharedRateLimitStore("client-error"),
+  windowMs: 5 * 60_000,
+  max: 20,
+  standardHeaders: false,
+  legacyHeaders: false,
+});
+
 /** Registration guard — 5 new accounts per hour per IP */
 export const registrationLimiter = rateLimit({
   store: sharedRateLimitStore("registration"),

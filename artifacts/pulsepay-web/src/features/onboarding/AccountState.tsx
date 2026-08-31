@@ -4,6 +4,7 @@ import { Loader2, ShieldCheck, AlertTriangle, Sparkles, RefreshCw, Check, Copy }
 import { useState } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/clipboard";
 
 /**
  * The customer's financial-account state, on the dashboard.
@@ -117,9 +118,21 @@ export function AccountState({ compact = false }: { compact?: boolean }) {
     return (
       <button
         onClick={() => {
-          navigator.clipboard?.writeText(accountNumber);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1800);
+          /*
+           * The tick used to appear whether or not anything was copied: `navigator.clipboard`
+           * is undefined outside a secure context, the optional chain quietly evaluated to
+           * undefined, and `setCopied(true)` ran regardless. So the UI confirmed a copy that
+           * had not happened and the customer pasted whatever was there before.
+           *
+           * `copyText` also adds a fallback path for those browsers, so on most of them the
+           * copy now genuinely succeeds rather than merely claiming to.
+           */
+          copyText(accountNumber)
+            .then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1800);
+            })
+            .catch(() => {});
         }}
         className="mb-5 inline-flex items-center gap-1.5 rounded-lg border border-foreground/20 bg-foreground/10 px-3 py-1.5 font-mono text-xs text-foreground/70 transition-colors hover:bg-foreground/15"
         data-testid="button-copy-account"

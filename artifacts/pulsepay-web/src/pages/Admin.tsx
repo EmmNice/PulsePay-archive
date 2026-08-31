@@ -4,7 +4,7 @@ import { queryClient } from "@/lib/queryClient";
 import React, { useState, useEffect, useRef, Component } from "react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { SupportCenter } from "@/components/admin/SupportCenter";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
@@ -46,6 +46,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
+import { copyText } from "@/lib/clipboard";
 type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
 type SupportFilter = "all" | "open" | "resolved";
 
@@ -242,7 +243,7 @@ function GatewayInflowPanel() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-medium truncate">{t.note || t.type}</p>
-                        <p className="text-micro text-muted-foreground">{t.createdAt ? format(new Date(t.createdAt), "MMM d, HH:mm") : ""} · User {t.userId}</p>
+                        <p className="text-micro text-muted-foreground">{t.createdAt ? formatDate(t.createdAt, "MMM d, HH:mm") : ""} · User {t.userId}</p>
                       </div>
                       <span className="text-xs font-bold text-green-600 shrink-0">+₦{parseFloat(t.amount).toLocaleString()}</span>
                     </div>
@@ -344,7 +345,7 @@ function FloatMonitorPanel() {
             <p className="text-micro text-muted-foreground">Alerts sent every 4 hours when float is below this amount</p>
           </div>
           <p className="text-micro text-muted-foreground text-right">
-            {data.walletCount} wallets · as of {data.timestamp ? format(new Date(data.timestamp), "HH:mm:ss") : "—"}
+            {data.walletCount} wallets · as of {data.timestamp ? formatDate(data.timestamp, "HH:mm:ss") : "—"}
           </p>
         </div>
       ) : null}
@@ -392,7 +393,7 @@ function ReconciliationPanel() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold">
-                    {r.periodStart ? format(new Date(r.periodStart), "d MMM yyyy") : r.runDate ? format(new Date(r.runDate), "d MMM yyyy") : "—"}
+                    {r.periodStart ? formatDate(r.periodStart, "d MMM yyyy") : r.runDate ? formatDate(r.runDate, "d MMM yyyy") : "—"}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {r.totalWebhookEvents} webhooks · {r.totalDbTransactions} DB txns ·{" "}
@@ -461,7 +462,7 @@ function VelocityLimitsPanel() {
                 <div className="flex-1 min-w-0">
                   <p className="font-semibold text-sm">{info.label}</p>
                   <p className="text-xs text-muted-foreground">{info.hint}</p>
-                  {ctrl.updatedAt && <p className="text-micro text-muted-foreground">Updated {format(new Date(ctrl.updatedAt), "MMM d, yyyy HH:mm")}</p>}
+                  {ctrl.updatedAt && <p className="text-micro text-muted-foreground">Updated {formatDate(ctrl.updatedAt, "MMM d, yyyy HH:mm")}</p>}
                 </div>
                 <input
                   type="number"
@@ -835,7 +836,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                     </p>
                     <p className="text-xs text-muted-foreground truncate">{u.email}</p>
                     <p className="text-micro text-muted-foreground mt-0.5">
-                      Submitted {u.updatedAt ? format(new Date(u.updatedAt), "d MMM yyyy, h:mm a") : "—"}
+                      Submitted {u.updatedAt ? formatDate(u.updatedAt, "d MMM yyyy, h:mm a") : "—"}
                     </p>
                   </div>
                   <span className="text-micro px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-bold shrink-0">
@@ -877,7 +878,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       { label: "User ID", value: selected.id },
                       { label: "KYC Tier", value: `Tier ${selected.kycTier}` },
                       { label: "KYC Status", value: selected.kycStatus || "—" },
-                      { label: "Submitted", value: selected.updatedAt ? format(new Date(selected.updatedAt), "d MMM yyyy") : "—" },
+                      { label: "Submitted", value: selected.updatedAt ? formatDate(selected.updatedAt, "d MMM yyyy") : "—" },
                     ].map(({ label, value }) => (
                       <div key={label} className="bg-muted/40 rounded-lg p-2">
                         <p className="text-micro text-muted-foreground uppercase tracking-wide">{label}</p>
@@ -1252,7 +1253,7 @@ function PsbIntegrationPanel() {
 
   const copy = async (label: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       setCopied(label);
       setTimeout(() => setCopied((c) => (c === label ? null : c)), 2000);
     } catch {
@@ -2049,10 +2050,14 @@ export default function Admin() {
 
   const copyInviteUrl = () => {
     if (!generatedUrl) return;
-    navigator.clipboard.writeText(generatedUrl).then(() => {
-      setCopiedInvite(true);
-      setTimeout(() => setCopiedInvite(false), 2000);
-    });
+    copyText(generatedUrl)
+      .then(() => {
+        setCopiedInvite(true);
+        setTimeout(() => setCopiedInvite(false), 2000);
+      })
+      // The URL is rendered on screen beside this button, so there is something to fall
+      // back to; what mattered was not leaving a rejected promise unhandled.
+      .catch(() => {});
   };
 
   const runVerification = async () => {
@@ -3642,7 +3647,7 @@ export default function Admin() {
                         <div className="space-y-2 max-h-[500px] overflow-y-auto">
                           {userDetail.transactions.map((tx: any) => {
                             const Icon = getTxIcon(tx.type);
-                            const txDate = tx.createdAt ? format(new Date(tx.createdAt), "MMM d, HH:mm") : "—";
+                            const txDate = tx.createdAt ? formatDate(tx.createdAt, "MMM d, HH:mm") : "—";
                             return (
                               <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
                                 <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
@@ -3717,7 +3722,7 @@ export default function Admin() {
                     <div key={t.id} className="flex flex-wrap items-center gap-3 p-3 bg-card border border-border/60 rounded-lg" data-testid={`admin-pending-transfer-${t.id}`}>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold truncate">{t.recipientAccountName} · {t.recipientAccountNumber}</p>
-                        <p className="text-xs text-muted-foreground">₦{Number(t.amount).toLocaleString()} · {t.recipientBankName} · {t.createdAt ? format(new Date(t.createdAt), "MMM d, h:mm a") : "—"}</p>
+                        <p className="text-xs text-muted-foreground">₦{Number(t.amount).toLocaleString()} · {t.recipientBankName} · {t.createdAt ? formatDate(t.createdAt, "MMM d, h:mm a") : "—"}</p>
                       </div>
                       <Button size="sm" variant="outline" className="text-xs" disabled={requeryTransferMut.isPending}
                         onClick={() => requeryTransferMut.mutate({ id: t.id })} data-testid={`btn-requery-transfer-${t.id}`}>
@@ -3795,7 +3800,7 @@ export default function Admin() {
                       <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold capitalize">{tx.type}</p>
-                        <p className="text-xs text-muted-foreground">{tx.createdAt ? format(new Date(tx.createdAt), "MMM d, yyyy · h:mm a") : "—"}</p>
+                        <p className="text-xs text-muted-foreground">{tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : "—"}</p>
                       </div>
                       <div className="text-right shrink-0">
                         <p className={`text-sm font-bold ${isIncoming ? "text-green-600 dark:text-green-400" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
@@ -4246,7 +4251,7 @@ export default function Admin() {
                             <div className="flex-1 min-w-0">
                               <p className="font-semibold truncate">{inv.recipientName}</p>
                               <p className="text-muted-foreground mt-0.5">
-                                {expired ? "Expired" : inv.isUsed ? "Claimed — device locked" : "Active"} · expires {format(new Date(inv.expiresAt), "MMM d, HH:mm")}
+                                {expired ? "Expired" : inv.isUsed ? "Claimed — device locked" : "Active"} · expires {formatDate(inv.expiresAt, "MMM d, HH:mm")}
                               </p>
                             </div>
                             <span className={`shrink-0 text-micro font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400" : "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400"}`}>
@@ -4300,7 +4305,7 @@ export default function Admin() {
                         <AlertCircle className="w-4 h-4" />{verifyResult.failed} failed
                       </span>
                     )}
-                    <span className="text-muted-foreground text-xs ml-auto">ran {format(new Date(verifyResult.runAt), "HH:mm:ss")}</span>
+                    <span className="text-muted-foreground text-xs ml-auto">ran {formatDate(verifyResult.runAt, "HH:mm:ss")}</span>
                   </div>
                   <div className="space-y-1.5">
                     {verifyResult.results?.map((r: any, i: number) => (
@@ -4366,7 +4371,7 @@ export default function Admin() {
                       <CheckCircle2 className="w-3.5 h-3.5" />{auditSuiteResult.summary.passed} passed
                     </span>
                     <span className="text-muted-foreground font-normal ml-auto">
-                      {auditSuiteResult.summary.passed}/{auditSuiteResult.summary.total} checks · {auditSuiteResult.environment} · {format(new Date(auditSuiteResult.runAt), "HH:mm:ss")}
+                      {auditSuiteResult.summary.passed}/{auditSuiteResult.summary.total} checks · {auditSuiteResult.environment} · {formatDate(auditSuiteResult.runAt, "HH:mm:ss")}
                     </span>
                   </div>
                   {/* Findings grouped by severity */}
@@ -4452,7 +4457,7 @@ export default function Admin() {
                             {ev.details ?? "No details"}
                           </p>
                         </div>
-                        <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(ev.createdAt), "MMM d HH:mm")}</p>
+                        <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{formatDate(ev.createdAt, "MMM d HH:mm")}</p>
                       </div>
                     );
                   })}
@@ -4833,7 +4838,7 @@ export default function Admin() {
                     </p>
                     <p className="text-micro text-muted-foreground mt-0.5">
                       {fxSetting("fx_base_rate")?.updatedAt
-                        ? `Updated ${format(new Date(fxSetting("fx_base_rate").updatedAt), "MMM d, h:mm a")}`
+                        ? `Updated ${formatDate(fxSetting("fx_base_rate").updatedAt, "MMM d, h:mm a")}`
                         : "Never updated"}
                     </p>
                   </div>
@@ -4899,7 +4904,7 @@ export default function Admin() {
                           {saved?.updatedBy && (
                             <p className="text-micro text-muted-foreground mt-1">
                               Last changed by {saved.updatedBy}
-                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                              {saved.updatedAt ? ` · ${formatDate(saved.updatedAt, "MMM d, h:mm a")}` : ""}
                             </p>
                           )}
                         </div>
@@ -5010,7 +5015,7 @@ export default function Admin() {
                           {saved?.updatedBy && (
                             <p className="text-micro text-muted-foreground mt-1">
                               Last changed by {saved.updatedBy}
-                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                              {saved.updatedAt ? ` · ${formatDate(saved.updatedAt, "MMM d, h:mm a")}` : ""}
                             </p>
                           )}
                         </div>
@@ -5100,7 +5105,7 @@ export default function Admin() {
                           {saved?.updatedBy && (
                             <p className="text-micro text-muted-foreground mt-1">
                               Last changed by {saved.updatedBy}
-                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                              {saved.updatedAt ? ` · ${formatDate(saved.updatedAt, "MMM d, h:mm a")}` : ""}
                             </p>
                           )}
                         </div>
@@ -5182,7 +5187,7 @@ export default function Admin() {
                                 </span>
                               </td>
                               <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
-                                {c.createdAt ? format(new Date(c.createdAt), "MMM d, h:mm a") : "—"}
+                                {c.createdAt ? formatDate(c.createdAt, "MMM d, h:mm a") : "—"}
                               </td>
                               <td className="px-4 py-2.5 text-micro font-mono text-muted-foreground whitespace-nowrap">{c.reference}</td>
                             </tr>
@@ -5773,7 +5778,7 @@ export default function Admin() {
                           </p>
                           <p className="text-micro text-muted-foreground truncate">
                             {r.referrer_email} · Code {r.referral_code} · joined{" "}
-                            {r.created_at ? format(new Date(r.created_at), "MMM d, yyyy") : "—"}
+                            {r.created_at ? formatDate(r.created_at, "MMM d, yyyy") : "—"}
                             {r.rejection_reason ? ` · rejected: ${r.rejection_reason}` : ""}
                           </p>
                         </div>
@@ -5939,7 +5944,7 @@ export default function Admin() {
                           </p>
                         )}
                       </div>
-                      <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{format(new Date(trail.createdAt), "MMM d HH:mm")}</p>
+                      <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{formatDate(trail.createdAt, "MMM d HH:mm")}</p>
                     </div>
                   );
                 })}

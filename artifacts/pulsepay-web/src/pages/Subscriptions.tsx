@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { CalendarIcon, Plus, Trash2, Zap, AlertCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -213,7 +214,7 @@ export default function Subscriptions() {
                       <p className="text-3xl font-bold tracking-tight">₦{Number(sub.amount).toLocaleString()}</p>
                       <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
                         <AlertCircle className="w-3 h-3" />
-                        Next: {format(new Date(sub.nextPaymentDate), "MMM d, yyyy")}
+                        Next: {formatDate(sub.nextPaymentDate, "MMM d, yyyy")}
                       </p>
                     </div>
                     <Button 

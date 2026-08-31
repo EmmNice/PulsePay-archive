@@ -119,8 +119,28 @@ const targetAliases: Record<AppTarget, Record<string, string>> = {
   },
 };
 
+/**
+ * The commit this bundle was built from, baked in at build time.
+ *
+ * Needed because a crash report without a build is close to useless: the first question
+ * about any browser error is "which version was that?", and on a single-page app the
+ * answer is frequently "one we replaced two deploys ago" — a customer holding a stale
+ * `index.html` whose chunk URLs no longer exist. Being able to compare this against the
+ * `commit` field that `/api/health` reports is what distinguishes a real bug from a
+ * customer who simply needs to reload.
+ *
+ * Railway supplies the SHA during the build. Locally there is none, and "dev" is a more
+ * honest answer than a fabricated hash.
+ */
+const buildId = (process.env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7) || 'dev';
+
 export default defineConfig({
   base: basePath,
+  define: {
+    // JSON.stringify, not bare interpolation: `define` performs a raw textual
+    // substitution, so an unquoted value would be spliced in as an identifier.
+    __PULSEPAY_BUILD__: JSON.stringify(buildId),
+  },
   plugins: [react(), shellPlugin(appTarget)],
   css: {
     postcss: {

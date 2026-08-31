@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -191,7 +191,7 @@ export function SupportCenter({ adminUserId }: { adminUserId: string }) {
                     {t.customer.name || t.customer.email || "Unknown customer"}
                     {t.transactionReference ? ` · tx ${t.transactionReference}` : ""}
                     {" · "}
-                    {format(new Date(t.updatedAt), "d MMM, h:mm a")}
+                    {formatDate(t.updatedAt, "d MMM, h:mm a")}
                   </p>
                 </div>
               </button>
@@ -304,7 +304,7 @@ function TicketWorkspace({
                 <h3 className="mt-0.5 text-base font-bold text-foreground">{ticket.subject}</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {ticket.category} / {ticket.issueType} · {SOURCE_LABEL[ticket.source] ?? ticket.source} ·
-                  opened {format(new Date(ticket.createdAt), "d MMM yyyy, h:mm a")}
+                  opened {formatDate(ticket.createdAt, "d MMM yyyy, h:mm a")}
                 </p>
               </div>
               <div className="flex flex-col items-end gap-1">
@@ -350,7 +350,7 @@ function TicketWorkspace({
                       </span>
                     )}
                     <span className="ml-auto text-micro text-muted-foreground">
-                      {format(new Date(m.createdAt), "d MMM, h:mm a")}
+                      {formatDate(m.createdAt, "d MMM, h:mm a")}
                     </span>
                   </div>
                   <p className="whitespace-pre-wrap text-foreground">{m.body}</p>
@@ -506,7 +506,7 @@ function TicketWorkspace({
                   <span className="font-medium text-foreground">{e.type.replace(/_/g, " ")}</span>
                   {e.toStatus && <span className="text-muted-foreground"> → {e.toStatus.replace(/_/g, " ")}</span>}
                   <span className="block text-micro text-muted-foreground">
-                    {e.actorName ?? e.actorType} · {format(new Date(e.createdAt), "d MMM, h:mm a")}
+                    {e.actorName ?? e.actorType} · {formatDate(e.createdAt, "d MMM, h:mm a")}
                   </span>
                   {e.detail && <span className="block text-micro text-muted-foreground">{e.detail}</span>}
                 </li>

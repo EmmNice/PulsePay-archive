@@ -165,6 +165,37 @@ export function isControlKey(key: string): key is keyof BankControlDefaults {
 }
 
 /**
+ * The single definition of what a stored boolean control looks like.
+ *
+ * ## Why this had to be extracted
+ *
+ * There were two answers to "is this control on", and they disagreed. `validateControlValue`
+ * accepted `true/1/yes/on` (and their negatives) from an administrator, while `getControlBool`
+ * read the stored row with a bare `val === "true" || val === "1"`.
+ *
+ * On the admin PATCH path that mismatch is invisible, because validation normalises to the
+ * literal `"true"` before storing. It bites on every OTHER way a row can be written: a
+ * migration seeding `"TRUE"`, a support engineer running an UPDATE by hand, a restored
+ * backup from a system that spelled it `"on"`. All of those store a value the writer plainly
+ * intended as true and the reader silently treats as **false**.
+ *
+ * "Silently false" is the dangerous direction for this particular set of keys. `referral_enabled`
+ * reading false pauses a live promotion; a customer is told "referral rewards are paused right
+ * now" and no reward accrues, with nothing in any log to say why. The operator who typed
+ * `TRUE` has every reason to believe they switched it on.
+ *
+ * @returns true, false, or null when the string is not a boolean at all — so a caller can
+ *          distinguish "explicitly off" from "unparseable", which is the difference between
+ *          honouring a value and falling back to the default.
+ */
+export function parseControlBool(raw: string): boolean | null {
+  const t = raw.trim().toLowerCase();
+  if (["true", "1", "yes", "on", "y", "t"].includes(t)) return true;
+  if (["false", "0", "no", "off", "n", "f"].includes(t)) return false;
+  return null;
+}
+
+/**
  * Validate + normalise an admin-supplied control value against the type implied
  * by its default. Without this, `PATCH /api/admin/controls/:key` accepted any
  * string for any key — writing "abc" to a fee key, or inventing a typo'd key
@@ -178,10 +209,11 @@ export function validateControlValue(
   const str = String(raw).trim();
 
   if (typeof expected === "boolean") {
-    const t = str.toLowerCase();
-    if (["true", "1", "yes", "on"].includes(t)) return { ok: true, value: "true" };
-    if (["false", "0", "no", "off"].includes(t)) return { ok: true, value: "false" };
-    return { ok: false, error: `${key} expects a boolean (true/false), got "${str}"` };
+    const parsed = parseControlBool(str);
+    if (parsed === null) {
+      return { ok: false, error: `${key} expects a boolean (true/false), got "${str}"` };
+    }
+    return { ok: true, value: parsed ? "true" : "false" };
   }
 
   if (typeof expected === "number") {
@@ -225,7 +257,17 @@ export async function getControl(key: keyof BankControlDefaults, exec: Executor 
 
 export async function getControlBool(key: keyof BankControlDefaults, exec: Executor = db): Promise<boolean> {
   const val = await getControl(key, exec);
-  return val === "true" || val === "1";
+  const parsed = parseControlBool(val);
+  /*
+   * An unparseable value falls back to the declared default rather than to `false`.
+   *
+   * Defaulting to false would mean that corrupt data silently disables a feature — and for
+   * the keys where the default is `true` (transfers, funding, the referral programme) that
+   * turns one bad row into a self-inflicted outage nobody can explain. Falling back to the
+   * default gives the same behaviour as no row at all, which is the honest reading of a value
+   * we cannot interpret.
+   */
+  return parsed ?? (DEFAULTS[key] as boolean);
 }
 
 export async function getControlNumber(key: keyof BankControlDefaults, exec: Executor = db): Promise<number> {

@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { prefersDarkScheme, readLocal, writeLocal } from "@/lib/safeStorage";
 
 /**
  * Public marketing/auth routes have no dark-mode styling of their own — see
@@ -64,13 +65,30 @@ export function ThemeProvider({
   ...props
 }: ThemeProviderProps & { storageKey: string }) {
   const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem(storageKey) as Theme | null;
+    /*
+     * Read through safeStorage, because this runs during render.
+     *
+     * `localStorage` here was a bare, unguarded access inside a `useState` initialiser —
+     * and `ThemeProvider` wraps the entire application, public pages and sign-in included.
+     * Web Storage throws rather than returning null whenever a browser has decided the
+     * page may not have it: Safari private windows, Safari with Lockdown Mode, any
+     * "block all site data" setting, and embedded webviews with DOM storage off all raise
+     * `SecurityError` on the property access itself.
+     *
+     * That made a stored colour preference a hard dependency of the app booting. For an
+     * affected customer, every route — including the login form — threw during render.
+     * Nothing about a theme justifies that, so an unavailable store now simply means
+     * "no saved choice".
+     */
+    const stored = readLocal(storageKey) as Theme | null;
     // PulsePay Mist (light) is the default appearance, so a customer who has
     // never chosen gets light. "system" is a legitimate saved choice and must be
     // preserved — an earlier version coerced it to the default, which silently
     // removed the System option for anyone who had picked it.
     if (stored !== "dark" && stored !== "light" && stored !== "system") {
-      localStorage.setItem(storageKey, defaultTheme);
+      // Best-effort: if the write is refused the app still renders, it just re-derives
+      // the default on the next load.
+      writeLocal(storageKey, defaultTheme);
       return defaultTheme;
     }
     return stored;
@@ -80,6 +98,13 @@ export function ThemeProvider({
   // on mount: otherwise the app stops matching the phone at sunset.
   useEffect(() => {
     if (theme !== "system") return;
+    /*
+     * Guarded like every other `matchMedia` call: it is absent in some embedded webviews, and
+     * an unguarded call here throws inside an effect on the provider that wraps the whole
+     * app. The consequence of it being missing is only that the theme stops following the OS
+     * at sunset, which is not worth a crash.
+     */
+    if (typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       if (isLightOnlyPath(window.location.pathname)) return;
@@ -110,9 +135,7 @@ export function ThemeProvider({
     const root = window.document.documentElement;
     root.classList.remove("light", "dark");
     if (theme === "system") {
-      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light";
+      const systemTheme = prefersDarkScheme() ? "dark" : "light";
       root.classList.add(systemTheme);
       return;
     }
@@ -122,7 +145,13 @@ export function ThemeProvider({
   const value = {
     theme,
     setTheme: (theme: Theme) => {
-      localStorage.setItem(storageKey, theme);
+      /*
+       * The write is best-effort but `setTheme` is not: the choice must take effect for
+       * this session even where it cannot be persisted, so the state update happens
+       * regardless. Previously a refused write threw out of the click handler and the
+       * theme silently did not change.
+       */
+      writeLocal(storageKey, theme);
       setTheme(theme);
     },
   };

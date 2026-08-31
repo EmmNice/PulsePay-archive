@@ -4,8 +4,17 @@ import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 
-export const API_BASE =
-  process.env.EXPO_PUBLIC_API_URL || 'https://pulsepay.com.ng';
+/*
+ * Re-exported from `apiBase.ts`, which holds no other imports.
+ *
+ * Every existing `import { API_BASE } from '@/lib/api'` keeps working, and there is still
+ * exactly one definition. It moved because this file imports `react-native`, and this
+ * project's Vitest setup cannot parse react-native's Flow-syntax entry point — so anything
+ * that needed only the base URL became untestable by importing it from here. The crash
+ * reporter is the module that made that unacceptable.
+ */
+import { API_BASE } from '@/lib/apiBase';
+export { API_BASE };
 
 const COOKIE_KEY = 'pulsepay_session';
 const DEVICE_ID_KEY = 'pulsepay_device_id';

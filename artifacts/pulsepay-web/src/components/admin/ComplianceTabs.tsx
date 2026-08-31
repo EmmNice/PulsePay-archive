@@ -11,7 +11,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import {
@@ -320,7 +320,7 @@ export function TxMonitorTab() {
           )}
           {dataUpdatedAt > 0 && (
             <p className="text-micro text-muted-foreground flex items-center gap-1">
-              <Clock className="w-3 h-3" /> Updated {format(new Date(dataUpdatedAt), "HH:mm:ss")}
+              <Clock className="w-3 h-3" /> Updated {formatDate(dataUpdatedAt, "HH:mm:ss")}
             </p>
           )}
           <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-1.5">
@@ -398,7 +398,7 @@ export function TxMonitorTab() {
                     <td className="px-4 py-3"><RiskBadge rating={tx.riskRating ?? "LOW"} /></td>
                     <td className="px-4 py-3">
                       <span className="text-micro text-muted-foreground">
-                        {tx.createdAt ? format(new Date(tx.createdAt), "MMM d HH:mm") : "—"}
+                        {tx.createdAt ? formatDate(tx.createdAt, "MMM d HH:mm") : "—"}
                       </span>
                     </td>
                   </tr>
@@ -533,7 +533,7 @@ export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                   </div>
                   {doc.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{doc.notes}</p>}
                   <p className="text-micro text-muted-foreground mt-0.5">
-                    Added {doc.uploadedAt ? format(new Date(doc.uploadedAt), "d MMM yyyy") : "—"}
+                    Added {doc.uploadedAt ? formatDate(doc.uploadedAt, "d MMM yyyy") : "—"}
                     {doc.uploadedBy && ` · by ${doc.uploadedBy}`}
                   </p>
                 </div>
@@ -676,12 +676,12 @@ export function StrReportTab() {
                 records.map((r: any) => (
                   <tr key={r.transaction_id} className="hover:bg-red-50/30 dark:hover:bg-red-900/5 transition-colors">
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground">#{r.transaction_id}</td>
-                    <td className="px-4 py-3 text-xs">{r.date ? format(new Date(r.date), "d MMM yyyy HH:mm") : "—"}</td>
+                    <td className="px-4 py-3 text-xs">{r.date ? formatDate(r.date, "d MMM yyyy HH:mm") : "—"}</td>
                     <td className="px-4 py-3 text-xs font-bold">₦{parseFloat(r.amount_ngn || "0").toLocaleString("en-NG")}</td>
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground truncate max-w-[100px]">{r.sender_id}</td>
                     <td className="px-4 py-3 text-xs capitalize">{r.type}</td>
                     <td className="px-4 py-3"><RiskBadge rating={r.risk_flag ?? "HIGH"} /></td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground">{r.flagged_at ? format(new Date(r.flagged_at), "d MMM HH:mm") : "—"}</td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground">{r.flagged_at ? formatDate(r.flagged_at, "d MMM HH:mm") : "—"}</td>
                   </tr>
                 ))
               )}

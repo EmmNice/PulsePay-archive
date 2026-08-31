@@ -55,11 +55,34 @@ describe('SSL pinning configuration', () => {
     expect(src).toMatch(/PIN_EXPIRATION_DATE\s*=\s*"\d{4}-\d{2}-\d{2}"/);
   });
 
-  it('pins the production API host, matching the default in lib/api.ts', () => {
-    const apiSrc = read('lib/api.ts');
+  it('pins the production API host, matching the default in lib/apiBase.ts', () => {
+    /*
+     * Reads `lib/apiBase.ts`, which is where `API_BASE` now lives.
+     *
+     * It used to be declared at the top of `lib/api.ts` and was moved out because that file
+     * imports `react-native`, whose Flow-syntax entry point this project's Vitest setup
+     * cannot parse — so any module needing only the base URL became untestable by importing
+     * it from there. `lib/api.ts` re-exports it, so there is still one definition.
+     *
+     * The guarantee is unchanged and is the point of the test: the host we pin certificates
+     * for must be the host the app actually calls. If those drift, either every request fails
+     * pinning or — far worse — requests go somewhere unpinned.
+     */
+    const apiSrc = read('lib/apiBase.ts');
     const hostMatch = src.match(/PULSEPAY_HOST\s*=\s*"([^"]+)"/);
     expect(hostMatch).toBeTruthy();
     expect(apiSrc).toContain(hostMatch![1]);
+  });
+
+  it('still resolves API_BASE through apiBase.ts, so the pin check reads the live value', () => {
+    /*
+     * Guards the assertion above against being quietly defeated. If someone re-declared
+     * `API_BASE` in `lib/api.ts`, the test would keep passing while checking a file the app
+     * no longer used.
+     */
+    const apiSrc = codeOnly(read('lib/api.ts'));
+    expect(apiSrc).toContain("from '@/lib/apiBase'");
+    expect(apiSrc).not.toMatch(/export const API_BASE\s*=/);
   });
 
   it('includes subdomains, so a subdomain of the pinned host cannot bypass pinning', () => {

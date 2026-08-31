@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useLocation } from "wouter";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import {
   CheckCircle2,
   Headset,
@@ -187,7 +187,7 @@ export default function TicketDetail() {
               </h1>
               <p className="mt-1 text-label text-muted-foreground">
                 {ticket.categoryLabel} · {ticket.issueLabel} · opened{" "}
-                {format(new Date(ticket.createdAt), "d MMM yyyy")}
+                {formatDate(ticket.createdAt, "d MMM yyyy")}
               </p>
             </div>
             <Badge
@@ -363,7 +363,7 @@ export default function TicketDetail() {
                       className={`mt-1 text-micro ${mine ? "text-primary-foreground/70" : "text-muted-foreground"}`}
                     >
                       {m.author === "ai" ? "PulsePay Support" : mine ? "You" : m.authorName} ·{" "}
-                      {format(new Date(m.createdAt), "d MMM, h:mm a")}
+                      {formatDate(m.createdAt, "d MMM, h:mm a")}
                     </p>
                   </div>
                 </div>

@@ -14,7 +14,14 @@ import { createRoot } from "react-dom/client";
  */
 import App from "@app-root";
 import { launchTimeline, variantFor } from "@workspace/launch-sequence";
+import { installGlobalErrorReporting } from "./lib/globalErrorReporting";
 import "./index.css";
+
+/*
+ * Installed before the app mounts, so a failure during the very first render — the most
+ * damaging kind, because it leaves the customer with no app at all — is still reported.
+ */
+installGlobalErrorReporting();
 
 function removePreLoader() {
   const loader = document.getElementById("pre-loader");

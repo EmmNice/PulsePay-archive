@@ -24,13 +24,14 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 
+import { copyText } from "@/lib/clipboard";
 // ── Animated balance counter ──────────────────────────────────────────────────
 function AnimatedNumber({ from, to, prefix = "", suffix = "", decimals = 2 }: {
   from: number; to: number; prefix?: string; suffix?: string; decimals?: number;
@@ -259,11 +260,26 @@ export default function Dashboard() {
 
   function copyAccount() {
     if (!accountNumber) return;
-    navigator.clipboard.writeText(accountNumber).then(() => {
-      setCopied(true);
-      toast({ title: "Copied!", description: "Account number copied to clipboard." });
-      setTimeout(() => setCopied(false), 2000);
-    });
+    copyText(accountNumber)
+      .then(() => {
+        setCopied(true);
+        toast({ title: "Copied!", description: "Account number copied to clipboard." });
+        setTimeout(() => setCopied(false), 2000);
+      })
+      /*
+       * This is the button a customer presses to get the number they need in order to send
+       * themselves money. It had no failure path: on any browser without the Clipboard API
+       * the tap did nothing, silently, and the "Copied!" toast never appeared either — so
+       * the customer could not tell whether it had worked. Showing the number is the useful
+       * answer, because it is short enough to read straight off the toast.
+       */
+      .catch(() => {
+        toast({
+          title: "Could not copy automatically",
+          description: `Your account number is ${accountNumber}`,
+          variant: "destructive",
+        });
+      });
   }
 
   return (
@@ -509,7 +525,7 @@ export default function Dashboard() {
                           )}
                         </div>
                         <p className="text-xs text-muted-foreground/60 mt-0.5">
-                          {format(new Date(t.createdAt), "d MMM | h:mm a")}
+                          {formatDate(t.createdAt, "d MMM | h:mm a")}
                         </p>
                       </div>
                       <div className="text-right shrink-0">

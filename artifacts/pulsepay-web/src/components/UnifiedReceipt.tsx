@@ -1,4 +1,4 @@
-import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
 import {
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
+import { copyText } from "@/lib/clipboard";
 export interface UnifiedReceiptProps {
   status: "success" | "pending" | "failed";
   type: "internal" | "external" | "airtime" | "data" | "electricity" | "cable";
@@ -127,7 +128,7 @@ export function UnifiedReceipt({
     `Amount:      ${formatCurrency(amount)}`,
     fee ? `Fee:         ${formatCurrency(fee)}` : null,
     `Status:      ${config.label}`,
-    `Date:        ${format(new Date(timestamp), "dd MMM yyyy, h:mm a")}`,
+    `Date:        ${formatDate(timestamp, "dd MMM yyyy, h:mm a")}`,
     `Reference:   ${reference}`,
     recipientName ? `Recipient:   ${recipientName}` : null,
     recipientAccount ? `Account:     ${recipientAccount}` : null,
@@ -153,8 +154,21 @@ export function UnifiedReceipt({
         return;
       } catch {}
     }
-    await navigator.clipboard.writeText(receiptLines);
-    toast({ title: "Receipt copied to clipboard" });
+    /*
+     * The bare `await` here reported success unconditionally: if the copy rejected, the
+     * toast never ran and the rejection went unhandled, so the customer pressed Share and
+     * got no response of any kind. Told either way now.
+     */
+    try {
+      await copyText(receiptLines);
+      toast({ title: "Receipt copied to clipboard" });
+    } catch {
+      toast({
+        title: "Could not share the receipt",
+        description: "Use Download instead to save a copy.",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleDownload = () => {
@@ -170,14 +184,32 @@ export function UnifiedReceipt({
   };
 
   const handleCopyRef = async () => {
-    await navigator.clipboard.writeText(reference);
-    toast({ title: "Reference copied" });
+    try {
+      await copyText(reference);
+      toast({ title: "Reference copied" });
+    } catch {
+      // The reference is short and already on screen, so showing it is a real fallback.
+      toast({ title: "Could not copy", description: reference, variant: "destructive" });
+    }
   };
 
   const handleCopyToken = async () => {
     if (electricityToken) {
-      await navigator.clipboard.writeText(electricityToken);
-      toast({ title: "Token copied to clipboard" });
+      try {
+        await copyText(electricityToken);
+        toast({ title: "Token copied to clipboard" });
+      } catch {
+        /*
+         * A meter token is the whole point of an electricity purchase — it is what the
+         * customer types into the meter. Failing silently here would look like the token
+         * was never issued, so it is shown in full instead.
+         */
+        toast({
+          title: "Could not copy the token",
+          description: electricityToken,
+          variant: "destructive",
+        });
+      }
     }
   };
 
@@ -301,7 +333,7 @@ export function UnifiedReceipt({
           <div className="flex items-start justify-between gap-4">
             <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Date</span>
             <span className="text-sm font-semibold text-right text-foreground">
-              {format(new Date(timestamp), "dd MMM yyyy, h:mm a")}
+              {formatDate(timestamp, "dd MMM yyyy, h:mm a")}
             </span>
           </div>
           <div className="flex items-start justify-between gap-4">

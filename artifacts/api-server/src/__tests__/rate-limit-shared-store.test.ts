@@ -181,14 +181,21 @@ describe("every limiter uses it", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
     /*
-     * 11 now. The most recent arrival and why the blanket general limiter was
+     * 12 now. The most recent arrival and why the blanket general limiter was
      * not enough:
+     *
+     *   clientErrorLimiter ("client-error") — POST /api/client-error accepts browser
+     *   crash reports and is unauthenticated by necessity, because the error boundary
+     *   wraps the sign-in screen and a crash on the way to logging in is the one that
+     *   costs the most to lose. An open, write-shaped endpoint that appends to
+     *   `security_events` needs its own ceiling: a render loop in one browser, or a
+     *   shell loop from anywhere, should not be able to grow that table.
+     *
+     * Previous arrivals:
      *
      *   supportChatLimiter ("support-chat") — the authenticated chatbot endpoint
      *   calls OpenAI on every request and can create tickets; a per-user throttle
      *   bounds cost and queue flooding.
-     *
-     * Previous arrivals:
      *
      *   accountLookupLimiter ("account-lookup") — the lookup discloses a customer's
      *   name (and, before the same fix, their email) for a given account number.
@@ -197,8 +204,9 @@ describe("every limiter uses it", () => {
      *   since the person checking a statement is a landlord with no PulsePay
      *   account, and it returns a closing balance.
      */
-    expect(prefixes.length).toBe(11);
-    expect(new Set(prefixes).size).toBe(11);
+    expect(prefixes.length).toBe(12);
+    expect(new Set(prefixes).size).toBe(12);
+    expect(prefixes).toContain("client-error");
   });
 });
 

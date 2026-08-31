@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSystemColors } from '@/hooks/useSystemColors';
 import { Feather } from '@expo/vector-icons';
 import { reloadAppAsync } from 'expo';
+import { lastErrorRef } from '@/lib/reportBoundaryError';
 
 export type ErrorFallbackProps = {
   error: Error;
@@ -29,6 +30,20 @@ export function ErrorFallback({ error, resetError }: ErrorFallbackProps) {
   const insets = useSafeAreaInsets();
 
   const [isModalVisible, setIsModalVisible] = useState(false);
+
+  /*
+   * The support reference for this crash.
+   *
+   * Read in an effect rather than during render, deliberately. React calls
+   * `componentDidCatch` — which is what mints the reference — during the commit's layout
+   * phase, and this effect runs in the passive phase afterwards. Reading during render would
+   * race it and show an empty space on the first paint, which is the paint the customer
+   * actually looks at.
+   */
+  const [supportRef, setSupportRef] = useState<string | null>(null);
+  useEffect(() => {
+    setSupportRef(lastErrorRef());
+  }, []);
 
   const handleRestart = async () => {
     try {
@@ -81,6 +96,32 @@ export function ErrorFallback({ error, resetError }: ErrorFallbackProps) {
         <Text style={[styles.message, { color: colors.mutedForeground }]}>
           Please reload the app to continue.
         </Text>
+
+        {/*
+          Shown so that "it said something went wrong" becomes a reportable fault. Without
+          it, a support conversation about a mobile crash starts from a description of a grey
+          screen — there is no console to ask the customer to open and no way to inspect a
+          release build after the fact.
+        */}
+        {supportRef ? (
+          <View
+            style={[
+              styles.refBox,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.refLabel, { color: colors.mutedForeground }]}>
+              Quote this reference to support
+            </Text>
+            <Text
+              style={[styles.refValue, { color: colors.foreground }]}
+              selectable
+              testID="text-error-ref"
+            >
+              {supportRef}
+            </Text>
+          </View>
+        ) : null}
 
         <Pressable
           onPress={handleRestart}
@@ -199,6 +240,24 @@ const styles = StyleSheet.create({
     fontSize: 16,
     textAlign: 'center',
     lineHeight: 24,
+  },
+  refBox: {
+    width: '100%',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+  },
+  refLabel: {
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  refValue: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    textAlign: 'center',
+    marginTop: 2,
   },
   topButton: {
     position: 'absolute',

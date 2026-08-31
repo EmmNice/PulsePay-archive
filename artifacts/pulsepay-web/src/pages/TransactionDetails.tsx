@@ -4,6 +4,7 @@ import { Layout } from "@/components/Layout";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
+import { formatDate } from "@/lib/formatDate";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+import { copyText } from "@/lib/clipboard";
 function fmt(n: number | string) {
   const v = typeof n === "string" ? parseFloat(n) : n;
   if (isNaN(v)) return "\u20a6--";
@@ -76,14 +78,18 @@ export default function TransactionDetails() {
   });
 
   const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      toast({ title: "Copied", description: `${label} copied to clipboard` });
-    });
+    copyText(text)
+      .then(() => {
+        toast({ title: "Copied", description: `${label} copied to clipboard` });
+      })
+      .catch(() => {
+        toast({ title: `Could not copy ${label}`, description: text, variant: "destructive" });
+      });
   };
 
   const handleShare = async () => {
     if (!tx) return;
-    const shareText = `Transaction: ${typeLabel(tx.type)}\nAmount: ${fmt(tx.amount)}\nStatus: ${tx.status}\nRef: ${tx.walletTransactionReference || "N/A"}\nDate: ${tx.createdAt ? format(new Date(tx.createdAt), "PPpp") : "N/A"}`;
+    const shareText = `Transaction: ${typeLabel(tx.type)}\nAmount: ${fmt(tx.amount)}\nStatus: ${tx.status}\nRef: ${tx.walletTransactionReference || "N/A"}\nDate: ${tx.createdAt ? formatDate(tx.createdAt, "PPpp") : "N/A"}`;
     if (navigator.share) {
       try {
         await navigator.share({ title: "Transaction Receipt", text: shareText });
@@ -233,8 +239,14 @@ export default function TransactionDetails() {
             {tx.gatewayTransactionReference && (
               <DetailRow label="Gateway Ref" value={tx.gatewayTransactionReference} />
             )}
-            {createdAt && <DetailRow label="Date" value={format(createdAt, "PPP")} />}
-            {createdAt && <DetailRow label="Time" value={format(createdAt, "p")} />}
+            {/*
+              `createdAt` above is `tx.createdAt ? new Date(tx.createdAt) : null`, and an
+              unparseable timestamp makes that an *Invalid Date* — which is truthy, so this
+              guard passed it straight into `format()` and threw `RangeError` on the whole
+              screen. `formatDate` is the check that actually holds.
+            */}
+            {createdAt && <DetailRow label="Date" value={formatDate(createdAt, "PPP")} />}
+            {createdAt && <DetailRow label="Time" value={formatDate(createdAt, "p")} />}
             <DetailRow label="Status" value={status.label} />
             <DetailRow label="Amount" value={fmt(tx.amount)} />
             {tx.direction && <DetailRow label="Direction" value={tx.direction} />}
