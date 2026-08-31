@@ -116,6 +116,11 @@ export const CREDIT_TYPES: ReadonlySet<string> = new Set(["topup", "credit", "tr
 export const FEE_TYPES: ReadonlySet<string> = new Set([
   "card_maintenance_fee",
   "card_issuance_fee",
+  "card_failed_txn_fee",
+  // The deferred collection of a `card_failed_txn_fee` that the wallet could not cover at
+  // the time. It is not a double count: when a failure fee goes to arrears no ledger row
+  // is written at all, so this is the only row that fee ever produces.
+  "card_fee_recovery",
   "vault_break_penalty",
   "kyc_lookup_fee",
   "utility_convenience_fee",
@@ -150,6 +155,8 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
 
   card_maintenance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   card_issuance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
+  card_failed_txn_fee: { key: "fees", label: "Fees and charges", flow: "out" },
+  card_fee_recovery: { key: "fees", label: "Fees and charges", flow: "out" },
   kyc_lookup_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   utility_convenience_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   transfer_margin: { key: "fees", label: "Fees and charges", flow: "out" },

@@ -18,6 +18,7 @@
  * through here.
  */
 import { sql } from "drizzle-orm";
+import { validateFailureSetting } from "./failurePolicy.js";
 import { cardSettings } from "@workspace/db";
 
 /** Used when there is no operator setting and no env override. */
@@ -33,6 +34,22 @@ export const FALLBACK_MARKUP_RATE = 0.015;
  * than accepting any string — see `validateFxSetting`.
  */
 export const FX_SETTING_KEYS = [
+  /*
+   * Card failure/protection settings.
+   *
+   * They live in the same `card_settings` table and the same whitelist as the FX keys,
+   * so they inherit the admin PATCH route, the audit log and the validation gate
+   * without a second mechanism. The module is named `fx` for historical reasons; the
+   * table it fronts is the operator's card configuration generally.
+   */
+  /** Customer-facing fee for a CONFIRMED-BILLABLE failed card transaction, in USD. */
+  "card_failed_txn_fee_usd",
+  /** How many eligible billable failures trigger a protective freeze. */
+  "card_failure_protection_threshold",
+  /** The rolling window those failures are counted over, in hours. */
+  "card_failure_protection_window_hours",
+  /** Comma-separated failure categories eligible for the counter. */
+  "card_failure_protection_categories",
   "fx_base_rate",
   "fx_markup_rate",
   "fx_is_active",
@@ -320,6 +337,19 @@ export function checkFundingLimits(config: FxConfig, amountNgn: number, amountUs
  * setting gets broken.
  */
 export function validateFxSetting(key: string, value: unknown): { ok: boolean; error?: string } {
+  /*
+   * The failure/protection settings validate themselves.
+   *
+   * Delegated rather than inlined so the rules live next to the code that reads them —
+   * a threshold's bounds and its parser drifting apart is how a value the admin panel
+   * accepted becomes a value the policy reader silently ignores. Returns null when the
+   * key is not one of those, and this function carries on to its own cases below.
+   */
+  if (typeof value === "string") {
+    const delegated = validateFailureSetting(key, value.trim());
+    if (delegated) return delegated;
+  }
+
   const raw = String(value ?? "").trim();
   if (raw === "") return { ok: false, error: `${key} cannot be empty` };
 

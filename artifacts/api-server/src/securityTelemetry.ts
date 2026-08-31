@@ -26,6 +26,15 @@ export type SecurityEventType =
   | "forbidden_access"
   | "webhook_signature_fail"
   | "webhook_replay_attempt"
+  /**
+   * A card issuer declined an authorisation for a fraud-related reason.
+   *
+   * Its own event type rather than a generic card failure, because it is the issuer's own
+   * risk system firing on a live card — a different signal from a customer running out of
+   * money, and one that should be reviewable on its own without filtering every decline.
+   * The card is frozen immediately rather than after a threshold.
+   */
+  | "card_fraud_decline"
   | "api_abuse"
   | "admin_suspicious"
   | "admin_forbidden"
@@ -416,6 +425,9 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   forbidden_access: "medium",
   webhook_signature_fail: "high",
   webhook_replay_attempt: "high",
+  // The issuer's own risk system firing on a live card. High: it means somebody
+  // attempted a transaction the issuer considered fraudulent.
+  card_fraud_decline: "high",
   api_abuse: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",

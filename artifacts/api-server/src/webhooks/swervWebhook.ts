@@ -71,6 +71,7 @@ import type {
   SwervWebhookEnvelope,
 } from "../payment/adapters/swerv/types.js";
 import { reconcileCard } from "../cards/lifecycle.js";
+import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
 import { PaymentError } from "../payment/types/errors.js";
@@ -643,6 +644,47 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
    * read-modify-write, so two concurrent events cannot lose one another's effect
    * and a balance can never go negative.
    */
+  /*
+   * A failed or declined authorisation is a failure event, not just a ledger row.
+   *
+   * `cards/failures.ts` classifies the provider's reason, decides whether Swerv has
+   * confirmed the failure is billable, charges the customer fee only if so, and counts it
+   * towards the protective freeze only if the category is eligible AND it is billable.
+   * All of that is idempotent on Swerv's own transaction reference, so a redelivery
+   * cannot charge twice or freeze twice.
+   *
+   * Deliberately NOT inferred from the status alone: Swerv publishes a fee for failed
+   * transactions, but that is not the same as Swerv having charged for THIS one.
+   */
+  if (status === "DECLINED" || status === "FAILED") {
+    const failure = await recordCardFailure({
+      cardId: providerCardId,
+      provider: PROVIDER,
+      // Swerv's own reference is the idempotency key. Falling back to the payload id
+      // keeps a reference-less event de-duplicated rather than repeatedly processed.
+      providerEventKey: data.reference || data.id || `${providerCardId}:${data.updated_at ?? ""}`,
+      providerReason:
+        (data as { reason?: string; description?: string; report_message?: string }).reason ??
+        (data as { description?: string }).description ??
+        (data as { report_message?: string }).report_message ??
+        data.status,
+      amount,
+      currency,
+      merchantName: data.merchant_name,
+      // The evidence billability is decided from. `charges` is what Swerv reported it
+      // took on this transaction; absent or zero means no confirmation, which means no
+      // customer fee.
+      providerCharges:
+        typeof data.charges === "number" ? fromWireAmount(data.charges, currency) : null,
+    });
+    if (failure) {
+      console.log(
+        `[Swerv Webhook] failure on ${providerCardId}: ${failure.category}/${failure.billability} ` +
+          `recorded=${failure.recorded} fee=${failure.feeChargedUsd ?? 0} frozen=${failure.frozen}`,
+      );
+    }
+  }
+
   const settles = status === "SUCCESS" || status === "REVERSED";
   if (settles && amount > 0) {
     // A reversal of a debit returns money to the card; a plain credit adds to it.
@@ -696,6 +738,34 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
       (data.funding_source ? ` (from ${data.funding_source})` : ""),
     providerRef: data.reference || data.id || null,
   });
+
+  /*
+   * A decline fee is Swerv confirming that an earlier failure WAS billable.
+   *
+   * This is the reconciliation path the billability model depends on. A decline arriving
+   * with no charge information is recorded `UNKNOWN` and costs the customer nothing; if
+   * Swerv later reports a `CARD_DECLINE_FEE` for that transaction, this promotes the
+   * record and only then applies the customer fee and the protection counter.
+   *
+   * Idempotent: promotion only acts on a row still marked `UNKNOWN`, so two charge events
+   * for one failure apply one fee.
+   */
+  if ((data.charge_type ?? "").trim().toUpperCase() === "CARD_DECLINE_FEE") {
+    const reference = data.reference || data.id;
+    if (reference) {
+      const promoted = await confirmFailureBillable({
+        provider: PROVIDER,
+        providerEventKey: reference,
+        chargeAmount: amount,
+      });
+      if (promoted.promoted) {
+        console.log(
+          `[Swerv Webhook] decline fee confirmed billable for ${reference} ` +
+            `(frozen=${promoted.frozen})`,
+        );
+      }
+    }
+  }
 
   console.log(
     `[Swerv Webhook] card.charges recorded ${data.charge_type} ${amount} ${currency} on ${providerCardId}`,

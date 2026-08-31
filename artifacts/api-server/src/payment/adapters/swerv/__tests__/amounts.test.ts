@@ -1,11 +1,13 @@
 /**
  * Amount-unit conversion.
  *
- * These tests exist because Swerv's documentation contradicts itself about units
- * (Create Card says major units, Fund/Withdraw prose says smallest units). The
- * contradiction is quarantined in `amounts.ts`; these tests pin the behaviour of
- * both settings so that flipping `SWERV_AMOUNT_UNIT` once Swerv confirms the rule
- * is a one-line change with proof attached rather than a hopeful edit.
+ * Swerv confirmed (2026-08-31) that card amounts are in the **smallest currency unit**:
+ * $10.00 is sent as `1000`. That is the default these tests pin.
+ *
+ * The `major` override is still tested because this is a hundred-fold conversion and the
+ * ability to correct it without a deploy is worth keeping — but note the guard has
+ * flipped direction: only an explicit `major` disables the conversion, so a typo cannot
+ * silently turn it off and start sending amounts a hundred times too small.
  */
 
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
@@ -21,31 +23,38 @@ afterEach(() => {
 });
 
 describe("unit selection", () => {
-  it("defaults to major units", () => {
-    expect(swervAmountUnit()).toBe("major");
-  });
-
-  it("switches to minor only on the exact string 'minor'", () => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
+  it("defaults to minor units, as Swerv confirmed", () => {
     expect(swervAmountUnit()).toBe("minor");
   });
 
-  it.each(["MINOR", "Minor", "kobo", "cents", "true", "1", ""])(
-    "treats %o as major, so a typo cannot switch on a hundred-fold conversion",
+  it("switches to major only on the exact string 'major'", () => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
+    expect(swervAmountUnit()).toBe("major");
+  });
+
+  it.each(["MAJOR", "Major", "dollars", "naira", "true", "1", ""])(
+    "treats %o as minor, so a typo cannot silently disable the conversion",
     (value) => {
+      // The guard points the other way now: the dangerous mistake is turning the x100
+      // conversion OFF and sending amounts a hundred times too small.
       process.env.SWERV_AMOUNT_UNIT = value;
-      expect(swervAmountUnit()).toBe("major");
+      expect(swervAmountUnit()).toBe("minor");
     },
   );
 
-  it("reports the active assumption for the startup log", () => {
-    expect(describeAmountUnit()).toContain("major");
-    process.env.SWERV_AMOUNT_UNIT = "minor";
+  it("reports the active unit for the startup log, and flags an override", () => {
     expect(describeAmountUnit()).toContain("minor");
+    process.env.SWERV_AMOUNT_UNIT = "major";
+    expect(describeAmountUnit()).toContain("major");
+    expect(describeAmountUnit()).toMatch(/overridden/i);
   });
 });
 
-describe("major mode (the default)", () => {
+describe("major mode (the explicit override)", () => {
+  beforeEach(() => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
+  });
+
   it("passes amounts through unchanged in both directions", () => {
     expect(toWireAmount(10, "USD")).toBe(10);
     expect(toWireAmount(10.5, "USD")).toBe(10.5);
@@ -54,11 +63,7 @@ describe("major mode (the default)", () => {
   });
 });
 
-describe("minor mode", () => {
-  beforeEach(() => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
-  });
-
+describe("minor mode (the Swerv-confirmed default)", () => {
   it("multiplies on the way out and divides on the way in", () => {
     expect(toWireAmount(10, "USD")).toBe(1000);
     expect(fromWireAmount(1000, "USD")).toBe(10);
@@ -103,7 +108,6 @@ describe("defensive behaviour", () => {
   });
 
   it("falls back to 100 minor units for an unknown currency instead of failing", () => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
     expect(toWireAmount(5, "GBP")).toBe(500);
     expect(fromWireAmount(500, "GBP")).toBe(5);
   });

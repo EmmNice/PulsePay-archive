@@ -226,7 +226,8 @@ const transactionEvent = (over: Record<string, unknown> = {}) => ({
     id: "txn_1",
     card_id: CARD_ID,
     reference: "ref_abc",
-    amount: 12.5,
+    // Wire values are minor units (Swerv-confirmed): 1250 = $12.50.
+    amount: 1250,
     charges: 0,
     status: "APPROVED",
     type: "DEBIT",
@@ -419,7 +420,7 @@ describe("transaction recording", () => {
       makeReq({
         event: "card.charges",
         data: {
-          card_id: CARD_ID, reference: "chg_1", amount: 0.5, currency: "USD",
+          card_id: CARD_ID, reference: "chg_1", amount: 50, currency: "USD",
           charge_type: "CARD_DECLINE_FEE", funding_source: "BUSINESS_WALLET", status: "COMPLETED",
         },
       }),
@@ -441,10 +442,16 @@ describe("transaction recording", () => {
     expect(row.process_status).toBe("ignored");
   });
 
-  it("converts amounts through the unit module", async () => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
+  it("converts amounts from the smallest currency unit", async () => {
+    await handleSwervWebhook(makeReq(transactionEvent({ amount: 1250 })), makeRes().res);
+    const [txn] = await rows("SELECT * FROM card_transactions");
+    expect(Number(txn.amount)).toBe(12.5);
+  });
+
+  it("honours the major-unit override", async () => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
     try {
-      await handleSwervWebhook(makeReq(transactionEvent({ amount: 1250 })), makeRes().res);
+      await handleSwervWebhook(makeReq(transactionEvent({ amount: 12.5 })), makeRes().res);
       const [txn] = await rows("SELECT * FROM card_transactions");
       expect(Number(txn.amount)).toBe(12.5);
     } finally {
@@ -458,7 +465,7 @@ describe("card.updated refreshes the balance from the issuer's own figure", () =
     await handleSwervWebhook(
       makeReq({
         event: "card.updated",
-        data: { id: CARD_ID, balance: 75.25, status: "ACTIVE", updated_at: "2026-08-31T10:00:00Z" },
+        data: { id: CARD_ID, balance: 7525, status: "ACTIVE", updated_at: "2026-08-31T10:00:00Z" },
       }),
       makeRes().res,
     );
@@ -471,7 +478,7 @@ describe("card.updated refreshes the balance from the issuer's own figure", () =
 
   it("writes no card_transactions row, because the transaction event does that", async () => {
     await handleSwervWebhook(
-      makeReq({ event: "card.updated", data: { id: CARD_ID, balance: 75.25 } }),
+      makeReq({ event: "card.updated", data: { id: CARD_ID, balance: 7525 } }),
       makeRes().res,
     );
     expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
@@ -641,7 +648,7 @@ describe("a Swerv event must not act on another issuer's card", () => {
 
   it("refuses to rewrite an Allawee card's balance", async () => {
     await handleSwervWebhook(
-      makeReq({ event: "card.updated", data: { id: "card_allawee_1", balance: 999 } }),
+      makeReq({ event: "card.updated", data: { id: "card_allawee_1", balance: 99900 } }),
       makeRes().res,
     );
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = 'card_allawee_1'`);
@@ -667,14 +674,14 @@ describe("the card balance follows settled transactions", () => {
     // Swerv fires card.updated only on funding, so without this the balance is
     // stale-high from the first spend — and cards/withdrawal.ts treats that column
     // as the authority for how much may be withdrawn.
-    await handleSwervWebhook(makeReq(transactionEvent({ amount: 4, status: "APPROVED" })), makeRes().res);
+    await handleSwervWebhook(makeReq(transactionEvent({ amount: 400, status: "APPROVED" })), makeRes().res);
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
     expect(Number(card.balance)).toBe(6);
   });
 
   it("credits the card on a funding transaction", async () => {
     await handleSwervWebhook(
-      makeReq(transactionEvent({ amount: 5, category: "FUNDING", type: "CREDIT", status: "COMPLETED" })),
+      makeReq(transactionEvent({ amount: 500, category: "FUNDING", type: "CREDIT", status: "COMPLETED" })),
       makeRes().res,
     );
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
@@ -683,7 +690,7 @@ describe("the card balance follows settled transactions", () => {
 
   it("returns money to the card on a reversal", async () => {
     await handleSwervWebhook(
-      makeReq(transactionEvent({ amount: 4, status: "REVERSE" })),
+      makeReq(transactionEvent({ amount: 400, status: "REVERSE" })),
       makeRes().res,
     );
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
@@ -692,9 +699,9 @@ describe("the card balance follows settled transactions", () => {
 
   it("leaves the balance untouched for a declined or failed transaction", async () => {
     // No money moved, so nothing to adjust.
-    await handleSwervWebhook(makeReq(transactionEvent({ amount: 4, status: "DECLINED" })), makeRes().res);
+    await handleSwervWebhook(makeReq(transactionEvent({ amount: 400, status: "DECLINED" })), makeRes().res);
     await handleSwervWebhook(
-      makeReq(transactionEvent({ amount: 4, status: "FAILED", reference: "ref_two" })),
+      makeReq(transactionEvent({ amount: 400, status: "FAILED", reference: "ref_two" })),
       makeRes().res,
     );
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
@@ -702,7 +709,7 @@ describe("the card balance follows settled transactions", () => {
   });
 
   it("never drives the balance negative", async () => {
-    await handleSwervWebhook(makeReq(transactionEvent({ amount: 500, status: "APPROVED" })), makeRes().res);
+    await handleSwervWebhook(makeReq(transactionEvent({ amount: 50000, status: "APPROVED" })), makeRes().res);
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
     expect(Number(card.balance)).toBe(0);
   });
@@ -711,8 +718,8 @@ describe("the card balance follows settled transactions", () => {
     // A relative SQL expression rather than read-modify-write, so two events in
     // flight cannot overwrite one another.
     await Promise.all([
-      handleSwervWebhook(makeReq(transactionEvent({ amount: 3, reference: "ref_a" })), makeRes().res),
-      handleSwervWebhook(makeReq(transactionEvent({ amount: 2, reference: "ref_b" })), makeRes().res),
+      handleSwervWebhook(makeReq(transactionEvent({ amount: 300, reference: "ref_a" })), makeRes().res),
+      handleSwervWebhook(makeReq(transactionEvent({ amount: 200, reference: "ref_b" })), makeRes().res),
     ]);
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
     expect(Number(card.balance)).toBe(5);

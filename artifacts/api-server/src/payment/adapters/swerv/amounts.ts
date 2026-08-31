@@ -1,9 +1,15 @@
 /**
- * Swerv amount units — the one place the documentation's contradiction is encoded.
+ * Swerv amount units — a single, confirmed conversion point.
  *
- * ## The contradiction
+ * ## Resolved
  *
- * Swerv's own documentation says both things:
+ * Swerv confirmed on 2026-08-31 that card amounts are in the **smallest currency
+ * unit**: $10.00 is `1000`. That is now the default, and the ambiguity below is kept
+ * only as the record of why this module exists at all.
+ *
+ * ## The contradiction it resolves
+ *
+ * Swerv's documentation said both things:
  *
  *   Create Card (`/api-reference/cards/create`):
  *     "amount is expressed in the currency's major unit. For example, 1000 means
@@ -54,12 +60,17 @@ export type SwervAmountUnit = "major" | "minor";
 /**
  * Which unit Swerv's card amount fields use.
  *
- * Set `SWERV_AMOUNT_UNIT=minor` if Swerv confirms the fund/withdraw wording
- * applies to all card amounts. Anything other than `minor` resolves to `major`,
- * so a typo cannot silently switch a hundred-fold conversion on.
+ * **RESOLVED: Swerv confirmed the smallest currency unit (2026-08-31.)** So $10.00 is
+ * sent as `1000`, and a balance of `1000` reads back as $10.00.
+ *
+ * `minor` is therefore the default. The override remains because this is a
+ * hundred-fold conversion and the ability to correct it without a deploy is worth
+ * keeping — but note the direction of the guard has flipped: only an explicit
+ * `major` disables the conversion, so a typo cannot silently turn it off and start
+ * sending amounts a hundred times too small.
  */
 export function swervAmountUnit(): SwervAmountUnit {
-  return process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major";
+  return process.env.SWERV_AMOUNT_UNIT === "major" ? "major" : "minor";
 }
 
 function minorPerMajor(currency: string): number {
@@ -114,13 +125,13 @@ function assertFiniteAmount(value: unknown, fn: string): void {
 }
 
 /**
- * A one-line description of the active unit assumption, for the startup log and
- * the provider diagnostics endpoint. Surfacing it means an operator can see which
- * assumption a deployment is running under without reading this file.
+ * A one-line description of the active unit, for the startup log and the provider
+ * diagnostics endpoint. Surfacing it means an operator can see which convention a
+ * deployment is running under without reading this file.
  */
 export function describeAmountUnit(): string {
   const unit = swervAmountUnit();
   return unit === "minor"
-    ? "minor units (÷100 on read, ×100 on write) — set via SWERV_AMOUNT_UNIT=minor"
-    : "major units (1:1, provisional default — see amounts.ts and confirm with Swerv)";
+    ? "minor units (÷100 on read, ×100 on write) — Swerv-confirmed default"
+    : "major units (1:1) — OVERRIDDEN via SWERV_AMOUNT_UNIT=major, contrary to Swerv's confirmation";
 }

@@ -38,6 +38,7 @@ import {
 } from "@workspace/db";
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
+import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
 import {
   classifyVirtualAccountConflict,
   VirtualAccountConflictError,
@@ -408,7 +409,37 @@ export class DatabaseStorage implements IStorage {
       }).returning();
       return { wallet: updated, transaction: record };
     };
-    return opts?.tx ? await run(opts.tx) : await db.transaction(run);
+    const result = opts?.tx ? await run(opts.tx) : await db.transaction(run);
+
+    /*
+     * Outstanding card fees are recovered the moment the customer funds their wallet.
+     *
+     * Hooked here because this is the one chokepoint every wallet credit passes through —
+     * the 9PSB inbound webhook, both Flutterwave funding paths and the admin manual
+     * credit all arrive at this function, so a single hook covers them without four
+     * call-site edits that could drift apart.
+     *
+     * AFTER the transaction commits, not inside it. Recovery takes its own row locks on
+     * the same wallet, so running it inside this transaction would either deadlock or
+     * couple an unrelated failure to the credit — and the credit is the part the customer
+     * is waiting on.
+     *
+     * Filtered to funding-ish types: a refund of our own fee, a referral bonus or a
+     * reversal should not be immediately swallowed by arrears recovery, because the
+     * customer did not choose to put that money in. `card_funding` appears in both
+     * directions in the ledger, which is safe here because this is the credit path.
+     *
+     * Fire-and-forget and self-contained: `recoverOutstandingCardFees` never throws, and
+     * a recovery problem must not turn a completed top-up into an error the customer sees.
+     */
+    if (isCustomerFundingType(type)) {
+      const creditedUserId = result.wallet?.userId;
+      if (creditedUserId) {
+        void recoverOutstandingCardFees(creditedUserId).catch(() => {});
+      }
+    }
+
+    return result;
   }
 
 

@@ -15435,7 +15435,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         koboToNumber(sumKobo(recentTxs.filter((t) => types.includes(t.type)).map((t) => t.amount)));
       const totalInflows30d = sumOfTypes(["funding", "topup"]);
       const totalOutflows30d = sumOfTypes(["transfer_out", "withdrawal"]);
-      const cardFees30d = sumOfTypes(["card_maintenance_fee"]);
+      // Every card charge, not just maintenance. `card_issuance_fee` was missing, which
+      // understated card revenue by the whole issuance line. `card_fee_recovery` is the
+      // deferred collection of a `card_failed_txn_fee` the wallet could not cover — the
+      // arrears path writes no ledger row when it defers, so counting both is not a
+      // double count.
+      const cardFees30d = sumOfTypes([
+        "card_maintenance_fee",
+        "card_issuance_fee",
+        "card_failed_txn_fee",
+        "card_fee_recovery",
+      ]);
 
       // Total wallet balances by currency
       const userWallets = await db.select({ balance: wallets.balance, currency: wallets.currency }).from(wallets);

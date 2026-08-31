@@ -84,6 +84,18 @@ export type FreezeReason =
   | "NSF"
   /** Too many wrong card-PIN attempts. */
   | "PIN_LOCKOUT"
+  /**
+   * Too many eligible, provider-confirmed-billable failed authorisations in the window.
+   *
+   * A distinct reason rather than reusing `ADMIN_RISK` or `NSF`, because the exit is
+   * different: this one clears when the outstanding card fees are settled, which is what
+   * `cards/feeRecovery.ts` acts on. `NSF` is arrears on the maintenance fee specifically,
+   * and conflating them would let one be cleared by settling the other.
+   *
+   * Not customer-liftable — `CUSTOMER_LIFTABLE` below is an allowlist of one, so this is
+   * non-liftable automatically.
+   */
+  | "REPEATED_FAILED_TRANSACTIONS"
   /** Customer reported a lost or compromised device. */
   | "DEVICE_COMPROMISE"
   /** The issuer changed it on their side; we are following. */

@@ -594,6 +594,88 @@ export const cardKycSync = pgTable("card_kyc_sync", {
 }));
 export type CardKycSync = typeof cardKycSync.$inferSelect;
 
+/**
+ * One failed or declined card authorisation, classified.
+ *
+ * ## Why this is a table and not a `card_transactions` row
+ *
+ * A declined authorisation moved no money, so it is not a ledger entry — but it does
+ * carry consequences (a possible fee, a possible freeze) that have to be decided once
+ * and auditable afterwards. Keeping it separate means the card ledger stays a record of
+ * money and this stays a record of attempts, and neither has to be filtered out of the
+ * other.
+ *
+ * ## The three columns that matter
+ *
+ * `category` is PulsePay's own classification of the provider's reason, so a fraud
+ * decline is never reported to a customer as an empty balance.
+ *
+ * `billability` is `BILLABLE | NOT_BILLABLE | UNKNOWN` and is **evidence-based**. Swerv
+ * publishes a fee for failed transactions, but that does not mean every failure carries
+ * one — so this is set from what Swerv actually reported (a charge on the transaction,
+ * or a `card.charges` event), never inferred from a status. `UNKNOWN` means no fee was
+ * charged and none is asserted; a later `card.charges` event promotes the row to
+ * `BILLABLE`, which is the reconciliation path.
+ *
+ * `countsTowardsProtection` records whether this failure contributed to the freeze
+ * counter — stored rather than recomputed, because the eligible categories are
+ * operator-configurable and a later configuration change must not retroactively rewrite
+ * why a card was frozen.
+ *
+ * ## Idempotency
+ *
+ * `UNIQUE (provider, provider_event_key)` where the key is Swerv's own transaction
+ * reference. A redelivered webhook cannot charge the fee twice, count the failure twice
+ * or freeze the card twice, because it cannot insert a second row.
+ */
+export const cardFailures = pgTable("card_failures", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  provider: text("provider").notNull(),
+  /** Swerv's transaction reference — the idempotency and reconciliation key. */
+  providerEventKey: text("provider_event_key").notNull(),
+  /** The provider's own reason text, verbatim, for audit and for improving the mapping. */
+  providerReason: text("provider_reason"),
+  /** INSUFFICIENT_FUNDS | INVALID_DETAILS | EXPIRED_CARD | UNSUPPORTED_MERCHANT | TIMEOUT | LIMIT_EXCEEDED | FRAUD | OTHER */
+  category: text("category").notNull(),
+  /** BILLABLE | NOT_BILLABLE | UNKNOWN */
+  billability: text("billability").notNull(),
+  /** Whether this failure contributed to the freeze counter, as decided at the time. */
+  countsTowardsProtection: boolean("counts_towards_protection").default(false).notNull(),
+  /** The attempted amount, for context. Not a ledger figure. */
+  amount: numeric("amount", { precision: 14, scale: 4 }),
+  currency: text("currency"),
+  merchantName: text("merchant_name"),
+  /** Provider-reported charge on this transaction, when it reported one. */
+  providerChargeAmount: numeric("provider_charge_amount", { precision: 14, scale: 4 }),
+  /** The customer fee actually charged, in USD. Null when nothing was charged. */
+  customerFeeUsd: numeric("customer_fee_usd", { precision: 10, scale: 2 }),
+  /** The wallet transaction that collected the fee, when it was collected immediately. */
+  feeTransactionId: integer("fee_transaction_id"),
+  /**
+   * Outstanding customer fee in NGN, when it could not be collected at the time.
+   *
+   * This is the arrears the recovery path settles when the customer next funds their
+   * wallet. Null or 0 means nothing is owed for this failure.
+   */
+  outstandingFeeNgn: numeric("outstanding_fee_ngn", { precision: 14, scale: 2 }),
+  /** When the outstanding amount was recovered. Null while still owed. */
+  recoveredAt: timestamp("recovered_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /** The idempotency guarantee — a redelivered webhook cannot create a second row. */
+  uniqueProviderEvent: uniqueIndex("card_failures_provider_event_idx").on(
+    t.provider,
+    t.providerEventKey,
+  ),
+  /** The counter query: eligible failures for one card inside the window. */
+  byCardWindow: index("card_failures_card_created_idx").on(t.cardId, t.createdAt.desc()),
+  /** The recovery query: who owes what. */
+  byOutstanding: index("card_failures_outstanding_idx").on(t.userId, t.recoveredAt),
+}));
+export type CardFailure = typeof cardFailures.$inferSelect;
+
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
   id: serial("id").primaryKey(),

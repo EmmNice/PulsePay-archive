@@ -261,6 +261,8 @@ function prettyType(type: string): string {
     card_maintenance_fee: "Card maintenance fee",
     card_issuance_fee: "Card issuance fee",
     card_issuance_refund: "Card issuance fee refund",
+    card_failed_txn_fee: "Declined card transaction fee",
+    card_fee_recovery: "Outstanding card fee settlement",
   };
   return map[type] ?? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
@@ -275,6 +277,8 @@ function prettyType(type: string): string {
 const FEE_TRANSACTION_TYPES = new Set([
   "card_maintenance_fee",
   "card_issuance_fee",
+  "card_failed_txn_fee",
+  "card_fee_recovery",
   "vault_break_penalty",
   "kyc_lookup_fee",
   "utility_convenience_fee",

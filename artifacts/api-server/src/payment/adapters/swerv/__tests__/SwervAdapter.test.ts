@@ -68,7 +68,8 @@ const swervCard = (over: Partial<SwervVirtualCard> = {}): SwervVirtualCard => ({
   type: "DEFAULT",
   status: "ACTIVE",
   freeze: false,
-  balance: 25,
+  // Wire values are minor units (Swerv-confirmed): 2500 = $25.00.
+  balance: 2500,
   masked_pan: "•••• •••• •••• 5678",
   name_on_card: "JANE DOE",
   expiry: "12/28",
@@ -160,7 +161,7 @@ describe("createVirtualCard", () => {
       fundingAmountUsd: 10,
     });
 
-    expect(request.mock.calls[0][2]).toMatchObject({ amount: 10 });
+    expect(request.mock.calls[0][2]).toMatchObject({ amount: 1000 });
   });
 
   it("refuses to pre-fund when money movement is switched off", async () => {
@@ -354,7 +355,7 @@ describe("getVirtualCard mapping", () => {
     // Degrading to "details unavailable" is right; making the card vanish from the
     // customer's list is not.
     request.mockResolvedValueOnce(
-      swervCard({ encrypted_details: "bm90LXZhbGlkLWNpcGhlcnRleHQ=", balance: 42 }),
+      swervCard({ encrypted_details: "bm90LXZhbGlkLWNpcGhlcnRleHQ=", balance: 4200 }),
     );
 
     const card = await adapter.getVirtualCard("card_123456789");
@@ -370,11 +371,16 @@ describe("getVirtualCard mapping", () => {
     expect(card.status).toBe("pending");
   });
 
-  it("converts the balance through the amount-unit module", async () => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
+  it("converts the balance from the smallest currency unit", async () => {
     request.mockResolvedValueOnce(swervCard({ balance: 2500 }));
     const card = await adapter.getVirtualCard("card_123456789");
     expect(card.balance).toBe(25);
+  });
+
+  it("honours the major-unit override when reading a balance", async () => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
+    request.mockResolvedValueOnce(swervCard({ balance: 25 }));
+    expect((await adapter.getVirtualCard("card_123456789")).balance).toBe(25);
   });
 
   it("never claims a Swerv card is a mock", async () => {
@@ -447,7 +453,7 @@ describe("getCardTransactions", () => {
       {
         id: "txn_1",
         reference: "ref_1",
-        amount: 12.5,
+        amount: 1250,
         currency: "USD",
         type: "DEBIT",
         category: "Transaction",
@@ -473,14 +479,14 @@ describe("getCardTransactions", () => {
   });
 
   it("records Swerv's REVERSE as REVERSED", async () => {
-    request.mockResolvedValueOnce([{ id: "t", amount: 1, currency: "USD", status: "REVERSE" }]);
+    request.mockResolvedValueOnce([{ id: "t", amount: 100, currency: "USD", status: "REVERSE" }]);
     expect((await adapter.getCardTransactions("card_1"))[0].status).toBe("REVERSED");
   });
 
   it("keeps DECLINED distinct from FAILED", async () => {
     request.mockResolvedValueOnce([
-      { id: "a", amount: 1, currency: "USD", status: "DECLINED" },
-      { id: "b", amount: 1, currency: "USD", status: "FAILED" },
+      { id: "a", amount: 100, currency: "USD", status: "DECLINED" },
+      { id: "b", amount: 100, currency: "USD", status: "FAILED" },
     ]);
     const txns = await adapter.getCardTransactions("card_1");
     expect(txns[0].status).toBe("DECLINED");
@@ -489,7 +495,7 @@ describe("getCardTransactions", () => {
 
   it("treats a FUNDING row as a credit to the card", async () => {
     request.mockResolvedValueOnce([
-      { id: "t", amount: 50, currency: "USD", type: "DEBIT", category: "FUNDING", status: "COMPLETED" },
+      { id: "t", amount: 5000, currency: "USD", type: "DEBIT", category: "FUNDING", status: "COMPLETED" },
     ]);
     expect((await adapter.getCardTransactions("card_1"))[0].type).toBe("CREDIT");
   });
@@ -647,31 +653,33 @@ describe("fund and withdraw", () => {
    * cards/fx.ts and cards/fees.ts), so refusing to fund a card is no longer the safe
    * option — it is just a broken card. The flag remains as a kill switch.
    */
-  it("funds through Swerv by default", async () => {
+  it("funds through Swerv in the smallest currency unit", async () => {
+    // Swerv confirmed minor units: $10.00 goes on the wire as 1000.
     request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
     await adapter.fundVirtualCard("card_123456789", 10);
-    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 10 });
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1000 });
   });
 
-  it("withdraws through Swerv by default", async () => {
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-    await adapter.withdrawFromVirtualCard("card_123456789", 10);
-    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 10 });
-  });
-
-  it("contains no FX logic — it is handed a USD figure and passes it on", async () => {
-    // The conversion belongs to cards/fx.ts, which reads the admin-configured rate and
-    // fee. An adapter that converted would be a second source of truth for a rate.
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-    await adapter.fundVirtualCard("card_123456789", 12.34);
-    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 12.34 });
-  });
-
-  it("converts the amount through the unit module", async () => {
-    process.env.SWERV_AMOUNT_UNIT = "minor";
+  it("withdraws through Swerv in the smallest currency unit", async () => {
     request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
     await adapter.withdrawFromVirtualCard("card_123456789", 10);
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 1000 });
+  });
+
+  it("contains no FX logic — it is handed a USD figure and only changes the unit", async () => {
+    // The NGN<->USD conversion belongs to cards/fx.ts, which reads the admin-configured
+    // rate and fee. An adapter that converted currency would be a second rate authority.
+    // Changing the UNIT of a USD figure is not that.
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.fundVirtualCard("card_123456789", 12.34);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1234 });
+  });
+
+  it("honours the major-unit override", async () => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 10 });
   });
 
   it("can be switched off without a deploy", async () => {
@@ -770,7 +778,7 @@ describe("processWebhook", () => {
       {
         event: "card.transaction",
         data: {
-          card_id: "card_1", reference: "ref_1", amount: 12.5, currency: "USD",
+          card_id: "card_1", reference: "ref_1", amount: 1250, currency: "USD",
           status: "APPROVED", type: "DEBIT", category: "Transaction", merchant_name: "Google Inc",
         },
       },

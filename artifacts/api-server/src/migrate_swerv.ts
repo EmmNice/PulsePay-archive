@@ -34,6 +34,7 @@
  * ORDERING: runs BEFORE `drizzle-kit push`, like the sibling migration scripts.
  */
 import { pool } from "./db.js";
+import { FAILURE_SETTING_SEEDS } from "./cards/failurePolicy.js";
 
 /** Columns added to `card_webhook_events` for raw-event audit and outcome tracking. */
 export const WEBHOOK_EVENT_COLUMNS: Array<{ name: string; type: string; comment: string }> = [
@@ -259,8 +260,78 @@ export async function runSwervMigrations(): Promise<void> {
     // Cosmetic only; never allowed to fail the migration.
   }
 
+  // ── 6. card_failures ───────────────────────────────────────────────────────
+  //
+  // A declined authorisation moved no money, so it is not a card_transactions row — but
+  // it carries consequences (a possible fee, a possible freeze) that must be decided
+  // once and auditable afterwards. The UNIQUE index on the provider's own transaction
+  // reference is what stops a redelivered webhook charging the fee twice, counting the
+  // failure twice or freezing the card twice.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_failures (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      provider_event_key text NOT NULL,
+      provider_reason text,
+      category text NOT NULL,
+      billability text NOT NULL,
+      counts_towards_protection boolean NOT NULL DEFAULT false,
+      amount numeric(14,4),
+      currency text,
+      merchant_name text,
+      provider_charge_amount numeric(14,4),
+      customer_fee_usd numeric(10,2),
+      fee_transaction_id integer,
+      outstanding_fee_ngn numeric(14,2),
+      recovered_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_failures_provider_event_idx
+       ON card_failures (provider, provider_event_key)`,
+  );
+  // The counter query: eligible failures for one card inside the window.
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_failures_card_created_idx
+       ON card_failures (card_id, created_at DESC)`,
+  );
+  // The recovery query: who owes what.
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_failures_outstanding_idx
+       ON card_failures (user_id, recovered_at)`,
+  );
+
+  // ── 7. Failure-policy settings ─────────────────────────────────────────────
+  //
+  // Seeded so the admin panel can edit them: its Save button is disabled for a key with
+  // no stored row, so an unseeded setting is invisible to an operator even though the
+  // PATCH route would happily create it.
+  const { rows: settingsTable } = await pool.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_name = 'card_settings'`,
+  );
+  if (settingsTable.length > 0) {
+    for (const s of FAILURE_SETTING_SEEDS) {
+      await pool.query(
+        `INSERT INTO card_settings (key, value, description)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO NOTHING`,
+        [s.key, s.value, s.description],
+      );
+    }
+  } else {
+    console.warn(
+      "[Swerv migration] card_settings does not exist — the failed-transaction fee and " +
+        "protection rules will fall back to their compiled defaults and the admin panel " +
+        "will show nothing to edit.",
+    );
+  }
+
   console.log(
     "[Swerv migration] provider_customers (+KYC readiness), virtual_cards.provider, " +
-      "card_webhook_events audit columns and card_kyc_sync are in place.",
+      "card_webhook_events audit columns, card_kyc_sync, card_failures and the " +
+      "failure-policy settings are in place.",
   );
 }

@@ -319,6 +319,8 @@ export function channelOf(type: string): string {
     card_maintenance_fee: "Card Fee",
     card_issuance_fee: "Card Fee",
     card_issuance_refund: "Card Fee",
+    card_failed_txn_fee: "Card Fee",
+    card_fee_recovery: "Card Fee",
     airtime: "Airtime",
     data: "Data",
     electricity: "Utility",

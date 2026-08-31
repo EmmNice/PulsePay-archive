@@ -4934,6 +4934,96 @@ export default function Admin() {
                   </div>
                 </div>
 
+                {/*
+                  Declined-transaction handling. Same `card_settings` table, same PATCH
+                  route and same server-side validation as the FX keys above — this panel
+                  is separate only because the settings answer a different question.
+                */}
+                <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
+                  <div className="p-5 border-b border-border/60">
+                    <h3 className="font-bold">Declined Card Transactions</h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      The fee applies only when the provider confirms it charged us for the decline. Internal
+                      errors, timeouts and duplicate events are never billed to the customer.
+                    </p>
+                  </div>
+                  <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {[
+                      {
+                        key: "card_failed_txn_fee_usd",
+                        label: "Failed Transaction Fee ($)",
+                        placeholder: "1.00",
+                        type: "number",
+                        step: "0.01",
+                        hint: "Set to 0 to stop charging for declines entirely.",
+                      },
+                      {
+                        key: "card_failure_protection_threshold",
+                        label: "Freeze After N Failures",
+                        placeholder: "3",
+                        type: "number",
+                        step: "1",
+                        hint: "Only eligible, confirmed-billable failures count.",
+                      },
+                      {
+                        key: "card_failure_protection_window_hours",
+                        label: "Counting Window (hours)",
+                        placeholder: "24",
+                        type: "number",
+                        step: "1",
+                        hint: "Failures older than this no longer count towards a freeze.",
+                      },
+                      {
+                        key: "card_failure_protection_categories",
+                        label: "Categories That Count",
+                        placeholder: "INSUFFICIENT_FUNDS",
+                        type: "text",
+                        step: undefined,
+                        hint: 'Comma-separated. Use "none" to disable freezing. A mistyped CVV or an unsupported merchant is not fixed by freezing the card.',
+                      },
+                    ].map((f) => {
+                      const saved = fxSetting(f.key);
+                      const dirty = fxDraft[f.key] !== undefined && fxDraft[f.key] !== (saved?.value ?? "");
+                      return (
+                        <div key={f.key}>
+                          <label className="text-micro font-bold text-muted-foreground uppercase">{f.label}</label>
+                          <div className="flex gap-2 mt-1">
+                            <input
+                              type={f.type}
+                              step={f.step}
+                              value={fxValue(f.key)}
+                              placeholder={f.placeholder}
+                              onChange={(e) => setFxDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                              className="flex-1 h-9 rounded-lg border border-input bg-background px-3 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
+                              data-testid={`fx-input-${f.key}`}
+                            />
+                            <button
+                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
+                              className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                              data-testid={`fx-save-${f.key}`}
+                            >
+                              Save
+                            </button>
+                          </div>
+                          <p className="text-micro text-muted-foreground mt-1">{f.hint}</p>
+                          {!saved && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Not configured — set it in the database or redeploy to seed it.
+                            </p>
+                          )}
+                          {saved?.updatedBy && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Last changed by {saved.updatedBy}
+                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* FX revenue + conversion ledger */}
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                   <div className="p-5 border-b border-border/60 flex items-center justify-between flex-wrap gap-3">
