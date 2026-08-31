@@ -8,6 +8,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { Button } from '@/components/Button';
+import { AppDialog } from '@/components/AppDialog';
 import { toUserMessage } from '@/lib/errors';
 import type { Card, CardPricing } from '@/lib/types';
 
@@ -66,6 +67,12 @@ export default function CreateCardScreen() {
   const [currency, setCurrency] = useState<'USD' | 'NGN'>('NGN');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  /** The pre-payment confirmation. Null when closed. */
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+  } | null>(null);
 
   const profileQ = useQuery<{ kycTier?: number | null }>({
     queryKey: ['auth', 'user'],
@@ -107,6 +114,33 @@ export default function CreateCardScreen() {
 
   const blocked = needsTier || selectedHeld || !pricing;
 
+  /**
+   * Ask before charging. The CTA opens this; only "Confirm & Pay" calls `handleCreate`.
+   *
+   * Creating a card is an immediate, non-refundable wallet debit AND it starts a recurring
+   * charge. The maintenance fee used to be disclosed in a grey paragraph above the button,
+   * where it competed with four other sentences; a recurring commitment belongs next to the
+   * tap that begins it. This is also the last point at which cancelling costs nothing.
+   */
+  const confirmAndCreate = () => {
+    setError('');
+    const priced = issuance?.priced ?? '';
+    const recurring =
+      currency === 'USD' && maintenance?.priced && maintenance.everyDays
+        ? `USD Virtual Cards incur a ${maintenance.priced} monthly maintenance fee charged every ${maintenance.everyDays} days starting from creation.`
+        : null;
+    setConfirm({
+      title: currency === 'USD' ? 'Create your USD card?' : 'Create your NGN card?',
+      message: [
+        priced ? `${priced} will be debited from your wallet now.` : null,
+        recurring,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      confirmLabel: priced ? `Confirm & Pay ${priced}` : 'Confirm',
+    });
+  };
+
   const handleCreate = async () => {
     setError('');
     setLoading(true);
@@ -146,7 +180,13 @@ export default function CreateCardScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        /*
+         * `insets.bottom + 32` was not enough on a device with a gesture nav bar: the CTA sat
+         * hard against it and the last few pixels were unreachable. 48 clears the bar with
+         * room to breathe, and the inset still handles the notch/home-indicator difference
+         * between devices.
+         */
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 48 }]}
         showsVerticalScrollIndicator={false}
       >
         <View>
@@ -242,69 +282,58 @@ export default function CreateCardScreen() {
                     issuance.priced}
             </Text>
           </View>
-          <View style={[styles.feeDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.feeRow}>
-            {/*
-              The cadence sits UNDER the label, not inside it.
-
-              "Maintenance (every 30 days)" plus "$1.50 (≈ ₦2,475.00)" on one row wrapped
-              onto three lines on a 360pt screen — the exact mess in the reported screenshot.
-              A label column and a value column, each with one job, cannot do that.
-            */}
-            <View style={styles.feeLabelWrap}>
-              <Text style={[styles.feeLabel, { color: colors.foreground }]}>Maintenance</Text>
-              <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>
-                {maintenance?.everyDays ? `Every ${maintenance.everyDays} days` : 'Recurring'}
-              </Text>
-            </View>
-            <Text style={[styles.feeValue, { color: colors.foreground }]}>
-              {pricingQ.isLoading
-                ? '…'
-                : !maintenance
-                  ? 'Unavailable'
-                  : maintenance.amountNgn === 0
-                    ? 'Free'
-                    : maintenance.priced}
-            </Text>
-          </View>
         </View>
 
         {/*
-          The explainer, in the customer's language. Word-for-word the same
-          substance as web's, because the two apps must not describe the same
-          product differently — particularly the part about a card being suspended
-          and then terminated for non-payment, which costs somebody their card.
+          THE FEATURE BANNER, in place of the explainer paragraph.
+
+          The paragraph it replaces was four sentences of grey text doing three jobs at once
+          — selling the product, quoting an FX rate and listing a suspension schedule — and
+          reading like terms and conditions on the screen where somebody decides to buy. The
+          maintenance fee moved to the confirmation modal, which is where a recurring charge
+          belongs: next to the button that starts it, not buried above it.
         */}
-        <View
-          style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}
-        >
-          {/*
-            Four things were removed from this paragraph, each for its own reason.
-
-            The card partner. Customers do not need the issuer's name or its existence to
-            decide whether to create a card, and naming a supplier on a product screen is
-            noise at best.
-
-            The live NGN/USD rate and the FX spread. A rate belongs where a conversion is
-            actually happening — funding and withdrawal, both of which quote it — not on a
-            screen that moves no money. Shown here it is a number the customer cannot act on
-            and which is stale by the time they use the card.
-
-            "The first 30 days are free." PulsePay does not sell that. Billing starts the
-            day the card is issued.
-
-            The suspension and termination schedule. True, and not what somebody deciding
-            between two card types needs in the same breath as the price; it belongs with
-            the fee when the fee is actually due.
-          */}
-          <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
-            {currency === 'USD'
-              ? `Spend in dollars anywhere online. Fund it from your naira wallet at any time — you'll see the exact rate before you confirm.${
-                  maintenance?.everyDays ? ` Maintenance is charged every ${maintenance.everyDays} days from the day your card is created.` : ''
-                }`
-              : 'Spend in naira with no conversion. No recurring maintenance fee.'}
-          </Text>
-        </View>
+        {currency === 'USD' ? (
+          <View
+            style={[
+              styles.feature,
+              { backgroundColor: `${colors.primary}0D`, borderColor: `${colors.primary}26`, borderRadius: 16 },
+            ]}
+          >
+            <View style={[styles.featureIcon, { backgroundColor: `${colors.primary}1A` }]}>
+              <Feather name="globe" size={20} color={colors.primary} />
+            </View>
+            <View style={styles.featureBody}>
+              <Text style={[styles.featureTitle, { color: colors.foreground }]}>
+                Unlock Global Payments
+              </Text>
+              <Text style={[styles.featureText, { color: colors.mutedForeground }]}>
+                Spend limitlessly on international subscriptions and stores—funded instantly
+                from Naira.
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.feature,
+              { backgroundColor: `${colors.primary}0D`, borderColor: `${colors.primary}26`, borderRadius: 16 },
+            ]}
+          >
+            <View style={[styles.featureIcon, { backgroundColor: `${colors.primary}1A` }]}>
+              <Feather name="shopping-bag" size={20} color={colors.primary} />
+            </View>
+            <View style={styles.featureBody}>
+              <Text style={[styles.featureTitle, { color: colors.foreground }]}>
+                Shop Anywhere in Nigeria
+              </Text>
+              <Text style={[styles.featureText, { color: colors.mutedForeground }]}>
+                Pay in Naira with no conversion and no recurring fee—straight from your
+                wallet.
+              </Text>
+            </View>
+          </View>
+        )}
 
         {/* Tier 2, when it is actually outstanding — routed, not just stated. */}
         {needsTier && (
@@ -353,7 +382,7 @@ export default function CreateCardScreen() {
 
         <Button
           title={ctaLabel()}
-          onPress={handleCreate}
+          onPress={confirmAndCreate}
           loading={loading || pricingQ.isLoading}
           size="lg"
           disabled={blocked}
@@ -369,6 +398,29 @@ export default function CreateCardScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/*
+        The confirmation. Two actions only: Cancel is `quiet` so it reads as the safe
+        default, and the paying action carries the amount so nobody confirms a figure they
+        have to scroll up to check.
+      */}
+      <AppDialog
+        visible={confirm !== null}
+        tone="info"
+        title={confirm?.title ?? ''}
+        message={confirm?.message}
+        onDismiss={() => setConfirm(null)}
+        actions={[
+          {
+            label: confirm?.confirmLabel ?? 'Confirm',
+            onPress: () => {
+              setConfirm(null);
+              void handleCreate();
+            },
+          },
+          { label: 'Cancel', quiet: true, onPress: () => setConfirm(null) },
+        ]}
+      />
     </View>
   );
 }
@@ -419,6 +471,16 @@ const styles = StyleSheet.create({
    * read as a footnote rather than as the point of the row.
    */
   feeValue: { fontFamily: 'Outfit_700Bold', fontSize: 17, textAlign: 'right' },
+
+  /*
+   * The feature banner. 16px internal padding, a soft primary tint and a light border in the
+   * same hue, so it reads as a highlight rather than as another content card.
+   */
+  feature: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, padding: 16, borderWidth: StyleSheet.hairlineWidth },
+  featureIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  featureBody: { flex: 1, gap: 3 },
+  featureTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14 },
+  featureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
 
   explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
   explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 19 },

@@ -180,6 +180,18 @@ export type SecurityEventType =
    */
   | "kyc_upgrade_stuck_pending"
   /*
+   * A provider webhook was rejected because PulsePay has no secret configured for it.
+   *
+   * Deliberately NOT `webhook_signature_fail`. That event means somebody presented a wrong
+   * secret, which is what a probe looks like and deserves a prompt alert. This means an
+   * environment variable was never set — an operations task, not an attack — and the
+   * provider will retry on a schedule of its own. Filed as its own type so it can carry a
+   * long coalescing window without also blunting the probe alert: conflating them emailed
+   * an operator every few minutes until their monthly send quota was exhausted, at which
+   * point NOTHING got through, including the alerts that would have mattered.
+   */
+  | "webhook_secret_missing"
+  /*
    * 9PSB's upgrade webhook and their own upgrade_status API reported different
    * outcomes for the same account.
    *
@@ -592,6 +604,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   velocity_limit_enforced: "medium",
   step_up_idle_reauth_required: "low",
   admin_force_reset_blocked: "high",
+  /*
+   * High: while this is true, every event the provider sends is being rejected, so card
+   * settlements and status changes are silently not arriving. It is a real outage of an
+   * inbound path, even though the cause is a missing variable rather than an attack.
+   */
+  webhook_secret_missing: "high",
 };
 
 /**
@@ -603,6 +621,39 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
  * alert, so nothing urgent is meaningfully delayed.
  */
 const ALERT_COALESCE_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Types whose window is longer, because the CONDITION lasts longer than 30 minutes.
+ *
+ * Thirty minutes is tuned for something that repeats per request. It is the wrong number
+ * for a state that persists for days and is re-detected on a schedule: an hourly cron
+ * finding the same stuck upgrade produced one email every hour, indefinitely, and a
+ * provider retrying a webhook we cannot authenticate produced one per retry. Between them
+ * they exhausted a month's send quota — which is worse than no alerting at all, because a
+ * saturated channel drops the alert that mattered and teaches the reader to ignore the rest.
+ *
+ * The test for putting a type here: would a human do anything differently on the second
+ * email? For a Tier 2 upgrade that has been stuck for five days, or a secret that is still
+ * not set, the answer is no — one a day says the same thing and stays readable.
+ */
+const ALERT_COALESCE_WINDOW_OVERRIDES: Partial<Record<SecurityEventType, number>> = {
+  /*
+   * A stuck upgrade is re-detected every hour by `cron:kyc-upgrade-reconcile` and stays
+   * true until somebody chases 9PSB or clears `identityStatus`. Five days pending emailed
+   * roughly 120 times about one account.
+   */
+  kyc_upgrade_stuck_pending: 24 * 60 * 60 * 1000,
+  /*
+   * The provider decides the retry cadence, so this is bounded by them and not by us.
+   * Daily is enough to keep an unset secret visible without competing with real events.
+   */
+  webhook_secret_missing: 24 * 60 * 60 * 1000,
+};
+
+/** The coalescing window for one event type. */
+function coalesceWindowFor(type: SecurityEventType): number {
+  return ALERT_COALESCE_WINDOW_OVERRIDES[type] ?? ALERT_COALESCE_WINDOW_MS;
+}
 
 /**
  * Highest number of distinct alert subjects tracked at once.
@@ -657,7 +708,7 @@ export function alertCoalescing(
   const key = `${type}:${userId ?? "-"}`;
   const existing = recentAlerts.get(key);
 
-  if (existing && now - existing.sentAt < ALERT_COALESCE_WINDOW_MS) {
+  if (existing && now - existing.sentAt < coalesceWindowFor(type)) {
     existing.suppressed += 1;
     return { send: false, suppressedSincePrevious: existing.suppressed };
   }

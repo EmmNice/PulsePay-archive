@@ -268,3 +268,100 @@ describe('withdrawal FX: show the figure, from the server', () => {
     expect(cardFx).not.toMatch(/function\s+computeWithdrawPreview/);
   });
 });
+
+
+// ── The create-card screen ───────────────────────────────────────────────────
+
+/**
+ * The screen where somebody decides to buy. Every rule below exists because the previous
+ * version broke it, and all of them have to hold on BOTH clients or the two apps describe
+ * the same purchase differently.
+ */
+describe('create-card: the purchase screen', () => {
+  const createCard = codeOnly(read(join(MOBILE, 'app', 'create-card.tsx')));
+
+  it('shows only the one-off fee in the main pricing block', () => {
+    /*
+     * The recurring fee moved to the confirmation dialog. Two prices side by side on the
+     * decision screen read as "this costs $4.50", and the one the customer is about to be
+     * charged is $3.
+     */
+    const pricingBlock = createCard.slice(
+      createCard.indexOf('feeCard'),
+      createCard.indexOf('feature,'),
+    );
+    expect(pricingBlock).toContain('Card creation');
+    expect(pricingBlock, 'maintenance belongs in the confirmation, not here').not.toContain(
+      'Maintenance',
+    );
+  });
+
+  it('does the same on web', () => {
+    const between = webCards.slice(
+      webCards.indexOf('PRICING · '),
+      webCards.indexOf('THE FEATURE BANNER'),
+    );
+    expect(between).toContain('Card creation');
+    expect(between).not.toContain('Maintenance');
+  });
+
+  it('leads with the benefit rather than the terms', () => {
+    // Replaces four sentences of grey text that quoted an FX rate and listed a suspension
+    // schedule on the screen where somebody decides to buy.
+    for (const [name, source] of [['mobile', createCard], ['web', webCards]] as const) {
+      expect(source, `${name} needs the feature banner`).toContain('Unlock Global Payments');
+      expect(source).toContain('international subscriptions and stores');
+    }
+  });
+
+  it('no longer quotes an FX rate or a suspension schedule on this screen', () => {
+    /*
+     * A rate belongs where a conversion happens — funding and withdrawal both quote it live
+     * — and it is stale the moment it renders anywhere else.
+     */
+    const webCreate = webCards.slice(
+      webCards.indexOf('Layout title="Create Virtual Card"'),
+      webCards.indexOf('button-confirm-create'),
+    );
+    for (const [name, source] of [['mobile', createCard], ['web', webCreate]] as const) {
+      expect(source, `${name} must not quote a rate here`).not.toMatch(/ngnPerUsd/);
+      expect(source, `${name} must not list the termination schedule here`).not.toMatch(
+        /terminatedAfterDays/,
+      );
+    }
+  });
+
+  it('confirms before charging, and discloses the recurring fee in that confirmation', () => {
+    /*
+     * Creating a card is an immediate non-refundable debit AND it starts a recurring charge.
+     * The CTA must open a confirmation, not fire the mutation — and the confirmation is
+     * where the monthly fee is stated, beside the button that begins it.
+     */
+    expect(createCard).toContain('confirmAndCreate');
+    expect(createCard).toContain('monthly maintenance fee charged every');
+    expect(createCard).toMatch(/Confirm & Pay/);
+    expect(createCard).toMatch(/label: 'Cancel'/);
+
+    expect(webCards).toContain('setConfirmCreate');
+    expect(webCards).toContain('monthly maintenance fee charged');
+    expect(webCards).toMatch(/Confirm & Pay/);
+    expect(webCards).toContain('button-cancel-create');
+  });
+
+  it('does not let the CTA charge directly', () => {
+    // The regression that matters: wiring the button straight back to the mutation removes
+    // the disclosure without removing anything visible.
+    expect(createCard, 'mobile CTA must open the confirmation').toContain(
+      'onPress={confirmAndCreate}',
+    );
+    expect(webCards, 'web CTA must open the confirmation').not.toContain(
+      'onClick={() => createMutation.mutate()}',
+    );
+  });
+
+  it('leaves room for the system navigation bar', () => {
+    // The CTA sat hard against the gesture bar and its last pixels were unreachable.
+    expect(createCard).toContain('insets.bottom + 48');
+    expect(webCards).toContain('pb-8');
+  });
+});

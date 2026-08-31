@@ -19,7 +19,7 @@ import {
   Eye, EyeOff, ArrowDownLeft, ArrowUpRight,
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
-  History, Trash2, AlertTriangle, Globe, DollarSign, KeyRound, Smartphone, WifiOff,
+  History, Trash2, AlertTriangle, Globe, ShoppingBag, DollarSign, KeyRound, Smartphone, WifiOff,
   Archive, ArrowLeft, AlertCircle,
 } from "lucide-react";
 import { describePinWeakness } from "@workspace/pin-policy";
@@ -1132,6 +1132,15 @@ export default function VirtualCards() {
    * `issuerPin` behaves as before rather than telling everyone their PIN is PulsePay-only.
    */
   const [issuerHoldsPin, setIssuerHoldsPin] = useState(true);
+  /**
+   * The pre-payment confirmation on the create screen.
+   *
+   * Creating a card is an immediate, non-refundable wallet debit AND it starts a recurring
+   * charge. The maintenance fee used to sit in a grey paragraph above the button competing
+   * with four other sentences; a recurring commitment belongs beside the tap that begins it,
+   * and this is the last point at which cancelling costs nothing.
+   */
+  const [confirmCreate, setConfirmCreate] = useState(false);
   /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
   const [cardPinWarning, setCardPinWarning] = useState("");
   const [spendLimitInput, setSpendLimitInput] = useState("");
@@ -2592,55 +2601,33 @@ export default function VirtualCards() {
                       : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-              {/*
-                The cadence sits UNDER the label, and the dollar price stands alone.
-
-                "Maintenance (every 30 days)" beside "$1.50 (≈ ₦2,475.00)" wrapped onto three
-                lines on a narrow screen. And the naira figure moves with the rate, so it is
-                stale the moment it renders — the customer sees the naira cost where they
-                actually pay it, at funding and withdrawal, both of which quote it live.
-              */}
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground">Maintenance</p>
-                <p className="text-xs text-muted-foreground">
-                  {maintenanceEveryDays ? `Every ${maintenanceEveryDays} days` : "Recurring"}
-                </p>
-              </div>
-              <span className="text-lg font-bold tabular-nums whitespace-nowrap">
-                {pricingLoading
-                  ? "…"
-                  : maintenanceFeeNgn === null
-                    ? "Unavailable"
-                    : maintenanceFeeNgn === 0
-                      ? "Free"
-                      : maintenancePriced}
-              </span>
-            </div>
           </div>
 
           {/*
-            Four things came out of this paragraph, each for its own reason.
+            THE FEATURE BANNER, in place of the explainer paragraph.
 
-            The card partner. Its existence is PulsePay's arrangement; the customer's
-            relationship is with PulsePay, and naming a supplier on a product screen is noise.
-
-            The live NGN/USD rate and the FX spread. A rate belongs where a conversion is
-            happening — funding and withdrawal both quote it — not on a screen that moves no
-            money and where it is stale by the time the card is used.
-
-            "The first N days are free." PulsePay does not sell that; billing starts the day
-            the card is issued. The field it read no longer exists.
-
-            The suspension and termination schedule. True, and not what somebody choosing
-            between two card types needs beside the price.
+            The paragraph it replaced was four sentences of grey text doing three jobs at
+            once — selling the product, quoting an FX rate and listing a suspension schedule
+            — and reading like terms and conditions on the screen where somebody decides to
+            buy. The maintenance fee moved to the confirmation dialog, which is where a
+            recurring charge belongs: beside the button that starts it, not above it.
           */}
-          <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
-            {newCurrency === "USD"
-              ? `Spend in dollars anywhere online. Fund it from your naira wallet at any time — you'll see the exact rate before you confirm.${
-                  maintenanceEveryDays ? ` Maintenance is charged every ${maintenanceEveryDays} days from the day your card is created.` : ""
-                }`
-              : "Spend in naira with no conversion. No recurring maintenance fee."}
+          <div className="rounded-2xl border border-primary/15 bg-primary/5 p-4 flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+              {newCurrency === "USD"
+                ? <Globe className="w-5 h-5 text-primary" />
+                : <ShoppingBag className="w-5 h-5 text-primary" />}
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-foreground">
+                {newCurrency === "USD" ? "Unlock Global Payments" : "Shop Anywhere in Nigeria"}
+              </p>
+              <p className="text-xs text-muted-foreground leading-relaxed mt-0.5">
+                {newCurrency === "USD"
+                  ? "Spend limitlessly on international subscriptions and stores—funded instantly from Naira."
+                  : "Pay in Naira with no conversion and no recurring fee—straight from your wallet."}
+              </p>
+            </div>
           </div>
 
           {pricingError && (
@@ -2665,7 +2652,7 @@ export default function VirtualCards() {
 
           <Button
             className="w-full h-11"
-            onClick={() => createMutation.mutate()}
+            onClick={() => setConfirmCreate(true)}
             disabled={
               createMutation.isPending ||
               pricingLoading ||
@@ -2692,6 +2679,78 @@ export default function VirtualCards() {
                         : `Create ${newCurrency} Card — ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
         </div>
+
+        {/*
+          The confirmation. Two actions: Cancel reads as the safe default, and the paying
+          action carries the amount so nobody confirms a figure they would have to scroll up
+          to check.
+        */}
+        {confirmCreate && (
+          <div
+            className="fixed inset-0 bg-black/50 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !createMutation.isPending) setConfirmCreate(false);
+            }}
+          >
+            <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full sm:max-w-sm p-6 space-y-4 shadow-xl" data-testid="dialog-confirm-create">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                  <CreditCard className="w-5 h-5 text-primary" />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-bold">
+                    Create your {newCurrency} card?
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {newCurrency === "USD"
+                      ? `${issuancePriced} will be debited from your wallet now.`
+                      : `₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })} will be debited from your wallet now.`}
+                  </p>
+                </div>
+              </div>
+
+              {/*
+                The recurring charge, stated plainly and only for the card that has one.
+                This is the disclosure that used to be a clause in a paragraph nobody reads.
+              */}
+              {newCurrency === "USD" && maintenancePriced && maintenanceEveryDays && (
+                <div className="rounded-xl border border-warning/25 bg-warning-surface p-3 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+                  <p className="text-xs text-warning leading-relaxed">
+                    USD Virtual Cards incur a {maintenancePriced} monthly maintenance fee charged
+                    every {maintenanceEveryDays} days starting from creation.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  className="flex-1 h-11"
+                  disabled={createMutation.isPending}
+                  onClick={() => setConfirmCreate(false)}
+                  data-testid="button-cancel-create"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  className="flex-1 h-11"
+                  disabled={createMutation.isPending}
+                  onClick={() => {
+                    setConfirmCreate(false);
+                    createMutation.mutate();
+                  }}
+                  data-testid="button-pay-create"
+                >
+                  {createMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  {newCurrency === "USD"
+                    ? `Confirm & Pay ${issuancePriced}`
+                    : `Confirm & Pay ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </Layout>
     );
   }

@@ -267,3 +267,91 @@ describe("the drift event is recorded, but no longer alerts by default", () => {
     expect(middleware).toContain("shouldRecordAdminIpDrift(");
   });
 });
+
+
+// ── Conditions that outlast the default window ───────────────────────────────
+
+/**
+ * The default 30-minute window is tuned for something that repeats per REQUEST. It is the
+ * wrong number for a state that persists for days and is re-detected on a schedule, and
+ * getting that wrong exhausted a real deployment's monthly email quota.
+ *
+ * Two sources did it. `cron:kyc-upgrade-reconcile` runs hourly and re-detects the same stuck
+ * Tier 2 upgrade every run — an upgrade pending five days emailed about one account roughly
+ * 120 times. And a Swerv webhook rejected for a missing secret emailed on every provider
+ * retry. A saturated alert channel is worse than none: it drops the alert that mattered and
+ * teaches the reader to ignore the rest.
+ */
+describe("alerts for conditions that last days", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  beforeEach(() => {
+    __resetAlertCoalescingForTests();
+  });
+
+  it("emails once a day about a stuck Tier 2 upgrade, not once an hour", () => {
+    const t0 = 1_700_000_000_000;
+    let sent = 0;
+    // The reconciler's real cadence, for five days — the duration in the reported alert.
+    for (let hour = 0; hour < 24 * 5; hour++) {
+      if (alertCoalescing("kyc_upgrade_stuck_pending", "user-1", t0 + hour * HOUR).send) sent++;
+    }
+    // Five daily emails, not 120.
+    expect(sent).toBe(5);
+  });
+
+  it("emails once a day about a webhook secret that is not set", () => {
+    const t0 = 1_700_000_000_000;
+    let sent = 0;
+    // A provider retrying every two minutes for a day.
+    for (let i = 0; i < 720; i++) {
+      if (alertCoalescing("webhook_secret_missing", null, t0 + i * 2 * 60_000).send) sent++;
+    }
+    expect(sent).toBe(1);
+  });
+
+  it("still reports how many occurrences were swallowed", () => {
+    // The volume must never become invisible — that is the difference between coalescing
+    // and dropping.
+    const t0 = 1_700_000_000_000;
+    alertCoalescing("kyc_upgrade_stuck_pending", "user-1", t0);
+    for (let hour = 1; hour < 24; hour++) {
+      alertCoalescing("kyc_upgrade_stuck_pending", "user-1", t0 + hour * HOUR);
+    }
+    const next = alertCoalescing("kyc_upgrade_stuck_pending", "user-1", t0 + 25 * HOUR);
+    expect(next.send).toBe(true);
+    expect(next.suppressedSincePrevious).toBe(23);
+  });
+
+  it("does not slow down the events that genuinely repeat per request", () => {
+    /*
+     * The override is per type, deliberately. Widening the DEFAULT window would have been
+     * the easy fix and would have delayed a real incident — a burst of failed logins or a
+     * fraud block needs to be readable within the half hour.
+     */
+    const t0 = 1_700_000_000_000;
+    let sent = 0;
+    for (let hour = 0; hour < 5; hour++) {
+      if (alertCoalescing("webhook_signature_fail", null, t0 + hour * HOUR).send) sent++;
+    }
+    // One per hour, because the default window is 30 minutes.
+    expect(sent).toBe(5);
+  });
+
+  it("keeps a real signature mismatch on the short window, unlike a missing secret", () => {
+    /*
+     * The pair that must not be conflated. A wrong secret is what a probe looks like and
+     * wants a prompt alert; an unset one is an operations task. They were the same event
+     * type, so making the noisy case quiet would have blunted the probe alert too.
+     */
+    const t0 = 1_700_000_000_000;
+    const probe = alertCoalescing("webhook_signature_fail", null, t0).send;
+    const probeAgain = alertCoalescing("webhook_signature_fail", null, t0 + 31 * 60_000).send;
+    expect([probe, probeAgain]).toEqual([true, true]);
+
+    __resetAlertCoalescingForTests();
+    const gap = alertCoalescing("webhook_secret_missing", null, t0).send;
+    const gapAgain = alertCoalescing("webhook_secret_missing", null, t0 + 31 * 60_000).send;
+    expect([gap, gapAgain]).toEqual([true, false]);
+  });
+});

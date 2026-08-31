@@ -125,14 +125,28 @@ export async function handleSwervWebhook(req: Request, res: Response): Promise<v
 
   if (!auth.ok) {
     console.warn(`[Swerv Webhook] rejected: ${auth.reason}`);
-    // Recorded as a security event for the same reason the Allawee handler does
-    // it: otherwise somebody probing the card provider's webhook endpoint is
-    // invisible to security_events, to the admin failure diagnostics and to the
-    // critical-alert path, while the identical probe against 9PSB pages someone.
-    logSecurityEvent("webhook_signature_fail", {
+    /*
+     * Recorded as a security event for the same reason the Allawee handler does it:
+     * otherwise somebody probing the card provider's webhook endpoint is invisible to
+     * security_events, to the admin failure diagnostics and to the critical-alert path,
+     * while the identical probe against 9PSB pages someone.
+     *
+     * But a MISSING SECRET is not a probe, and filing it as one was a real problem. Swerv
+     * retries on its own schedule, so every retry raised a HIGH `webhook_signature_fail`
+     * and emailed — enough to exhaust a month's send quota, at which point nothing gets
+     * through including the alerts that matter. `webhook_secret_missing` carries a 24-hour
+     * coalescing window, so an unset variable says so once a day instead of every few
+     * minutes, and the probe alert keeps its short window.
+     */
+    const configGap = auth.code === "NOT_CONFIGURED";
+    logSecurityEvent(configGap ? "webhook_secret_missing" : "webhook_signature_fail", {
       ipAddress: getClientIp(req),
       endpoint: "/api/webhooks/swerv",
-      details: `Swerv webhook rejected: ${auth.reason}`,
+      details: configGap
+        ? `Swerv webhooks are being rejected because ${auth.reason}. Every event Swerv ` +
+          `sends is being dropped until it is set — card settlements and status changes ` +
+          `are not arriving. Set it in the deployment environment.`
+        : `Swerv webhook rejected: ${auth.reason}`,
     }).catch(() => {});
     res.status(401).json({ message: "Invalid webhook authentication" });
     return;

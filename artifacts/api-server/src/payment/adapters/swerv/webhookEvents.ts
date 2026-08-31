@@ -87,7 +87,23 @@ function header(headers: Record<string, unknown>, name: string): string | undefi
 
 export type SwervWebhookAuthResult =
   | { ok: true; scheme: "shared_secret" | "hmac" }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; code: SwervAuthFailure };
+
+/**
+ * Why authentication failed, as a code rather than a sentence.
+ *
+ * The caller has to treat these differently and must not do it by matching on `reason`.
+ * `NOT_CONFIGURED` is an operations task — a secret nobody has set — and Swerv retries, so
+ * alerting it as a security event per delivery emailed an operator every few minutes until
+ * their monthly quota was gone. `MISMATCH` and `MISSING_HEADER` are what a probe looks
+ * like, and those genuinely want a prompt alert.
+ */
+export type SwervAuthFailure =
+  | "NOT_CONFIGURED"
+  | "MISSING_HEADER"
+  | "MISMATCH"
+  | "STALE_TIMESTAMP"
+  | "MALFORMED";
 
 /**
  * Authenticate a standard (shared-secret) Swerv webhook delivery.
@@ -101,14 +117,18 @@ export function verifySharedSecret(
   configuredSecret: string,
 ): SwervWebhookAuthResult {
   if (!configuredSecret) {
-    return { ok: false, reason: "SWERV_WEBHOOK_SECRET is not configured" };
+    return {
+      ok: false,
+      reason: "SWERV_WEBHOOK_SECRET is not configured",
+      code: "NOT_CONFIGURED",
+    };
   }
   const supplied = header(headers, "x-swerv-secret");
   if (!supplied) {
-    return { ok: false, reason: "missing X-SWERV-SECRET header" };
+    return { ok: false, reason: "missing X-SWERV-SECRET header", code: "MISSING_HEADER" };
   }
   if (!constantTimeEquals(supplied, configuredSecret)) {
-    return { ok: false, reason: "X-SWERV-SECRET did not match" };
+    return { ok: false, reason: "X-SWERV-SECRET did not match", code: "MISMATCH" };
   }
   return { ok: true, scheme: "shared_secret" };
 }
@@ -129,22 +149,27 @@ export function verifyContactlessSignature(
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): SwervWebhookAuthResult {
   if (!signingKey) {
-    return { ok: false, reason: "SWERV_WEBHOOK_SIGNING_KEY is not configured" };
+    return {
+      ok: false,
+      reason: "SWERV_WEBHOOK_SIGNING_KEY is not configured",
+      code: "NOT_CONFIGURED",
+    };
   }
 
   const timestamp = header(headers, "x-swerv-timestamp");
   const supplied = header(headers, "x-swerv-signature");
-  if (!timestamp) return { ok: false, reason: "missing X-SWERV-Timestamp header" };
-  if (!supplied) return { ok: false, reason: "missing X-SWERV-Signature header" };
+  if (!timestamp) return { ok: false, reason: "missing X-SWERV-Timestamp header", code: "MISSING_HEADER" };
+  if (!supplied) return { ok: false, reason: "missing X-SWERV-Signature header", code: "MISSING_HEADER" };
 
   const ts = Number(timestamp);
   if (!Number.isFinite(ts)) {
-    return { ok: false, reason: "X-SWERV-Timestamp is not numeric" };
+    return { ok: false, reason: "X-SWERV-Timestamp is not numeric", code: "MALFORMED" };
   }
   if (Math.abs(nowSeconds - ts) > SIGNATURE_TOLERANCE_SECONDS) {
     return {
       ok: false,
       reason: `X-SWERV-Timestamp is outside the ${SIGNATURE_TOLERANCE_SECONDS}s tolerance`,
+      code: "STALE_TIMESTAMP",
     };
   }
 
@@ -152,7 +177,7 @@ export function verifyContactlessSignature(
   // throws, and a verifier that treated "no body" as "nothing to check" would
   // fail open — the exact trap app.ts's rawBody comment describes.
   if (rawBody === undefined || rawBody === null) {
-    return { ok: false, reason: "raw request body unavailable — cannot verify signature" };
+    return { ok: false, reason: "raw request body unavailable — cannot verify signature", code: "MALFORMED" };
   }
 
   const body = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : rawBody;
@@ -160,7 +185,7 @@ export function verifyContactlessSignature(
   const expected = `t=${timestamp},v1=${digest}`;
 
   if (!constantTimeEquals(supplied, expected)) {
-    return { ok: false, reason: "X-SWERV-Signature did not match" };
+    return { ok: false, reason: "X-SWERV-Signature did not match", code: "MISMATCH" };
   }
   return { ok: true, scheme: "hmac" };
 }
