@@ -311,10 +311,31 @@ describe('the EAS archive, by path', () => {
   });
 });
 
-describe('the build script enables the mode that makes .easignore work', () => {
+describe('the EAS build scripts enable the mode that makes .easignore work', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'artifacts', 'pulsepay-mobile', 'package.json'), 'utf8')) as {
     scripts: Record<string, string>;
   };
+
+  it('does not collide with the prebuild:* lifecycle hooks', () => {
+    /*
+     * The scripts are named `eas:*`, not `build:*`, and that is not cosmetic.
+     *
+     * npm and pnpm treat `pre<name>` as a lifecycle hook for `<name>`, and this package
+     * already has `prebuild:android`. A script called `build:android` therefore ran
+     * `expo prebuild` first — generating a local `android/` directory on every build, which
+     * EAS then reads as a bare workflow and uses INSTEAD of prebuilding. Silent, and it
+     * makes a stale native config the source of truth.
+     */
+    const names = Object.keys(pkg.scripts);
+    for (const name of names) {
+      if (!name.startsWith('pre')) continue;
+      const target = name.slice(3);
+      expect(
+        names,
+        `"${name}" is a lifecycle hook for "${target}", so no script may be named "${target}"`,
+      ).not.toContain(target);
+    }
+  });
 
   it('sets EAS_NO_VCS on the android build script', () => {
     /*
@@ -322,15 +343,121 @@ describe('the build script enables the mode that makes .easignore work', () => {
      * instead of 3.4 MB. This assertion is the only thing preventing that regressing to a
      * plain `eas build` that looks identical and uploads sixty times as much.
      */
-    expect(pkg.scripts['build:android']).toBeDefined();
-    expect(pkg.scripts['build:android']).toContain('EAS_NO_VCS=1');
-    expect(pkg.scripts['build:android']).toContain('--platform android');
+    expect(pkg.scripts['eas:android']).toBeDefined();
+    expect(pkg.scripts['eas:android']).toContain('EAS_NO_VCS=1');
+    expect(pkg.scripts['eas:android']).toContain('--platform android');
+    // Via npx: eas-cli is not a dependency and a bare `eas` fails with "command not found".
+    expect(pkg.scripts['eas:android']).toContain('npx eas-cli');
   });
 
   it('sets it on every build script, not just the one that was measured', () => {
     for (const [name, script] of Object.entries(pkg.scripts)) {
-      if (!name.startsWith('build:') || name === 'build:static') continue;
+      if (!name.startsWith('eas:')) continue;
       expect(script, `${name} must archive in no-VCS mode`).toContain('EAS_NO_VCS=1');
+      expect(script, `${name} must invoke the CLI via npx`).toContain('npx eas-cli');
+    }
+  });
+});
+
+
+// ── The nested .gitignore, which nobody had noticed ──────────────────────────
+
+/**
+ * `.easignore` replaces EVERY `.gitignore`, including the one nested in this package.
+ *
+ * The original mirroring was written against the repo-root `.gitignore` only.
+ * `artifacts/pulsepay-mobile/.gitignore` was never considered, and in no-VCS mode its rules
+ * are inert too — so switching archive modes would have uploaded, verified by probing real
+ * paths rather than by reading:
+ *
+ *   credentials/        the Google Play service account key, which signs Play releases
+ *   *.jks               the Android upload/release keystore
+ *   *.p8                an Apple API key
+ *   *.mobileprovision   an iOS provisioning profile
+ *
+ * A worse exposure than the one the root mirroring existed to prevent, and invisible until
+ * the archive mode changed. These assertions are what make the second file's rules real.
+ */
+describe('the nested mobile .gitignore is mirrored too', () => {
+  const easignore = readFileSync(EASIGNORE, 'utf8');
+  const { rules } = parseIgnore(easignore);
+  const ignored = (path: string) => isIgnored(path, rules).ignored;
+  const M = 'artifacts/pulsepay-mobile/';
+
+  it('carries every rule the nested .gitignore has', () => {
+    /*
+     * Behavioural, not textual: the root file writes `node_modules` unanchored where the
+     * nested one writes `node_modules/`, and those are the same rule. Comparing strings
+     * reports a difference that is not one, so instead a representative path is generated
+     * for each nested rule and matched.
+     */
+    const nested = readFileSync(join(ROOT, 'artifacts', 'pulsepay-mobile', '.gitignore'), 'utf8');
+    const unprotected: string[] = [];
+    for (const line of nested.split(/\r?\n/)) {
+      const rule = line.trim();
+      if (!rule || rule.startsWith('#') || rule.startsWith('!')) continue;
+      // Turn the rule into a path it must match: `*.jks` → `x.jks`, `credentials/` →
+      // `credentials/x`, `.harness/dist/` → `.harness/dist/x`.
+      const relative = rule.replace(/^\//, '');
+      const sample = relative.endsWith('/')
+        ? `${M}${relative}probe`
+        : `${M}${relative.replace(/\*/g, 'probe')}`;
+      /*
+       * The path is always built under the mobile package, because that is what the nested
+       * rule means. `.easignore` may satisfy it either with an unanchored pattern (`*.jks`
+       * matches at any depth) or with a re-anchored one
+       * (`artifacts/pulsepay-mobile/.harness/...`). Both are correct; copying an anchored
+       * rule verbatim to the root is not, and that is what this catches.
+       */
+      if (!ignored(sample)) unprotected.push(`${rule}  (probe: ${sample})`);
+    }
+    expect(
+      unprotected,
+      `these nested .gitignore rules are NOT mirrored into .easignore:\n  ${unprotected.join('\n  ')}`,
+    ).toEqual([]);
+  });
+
+  it('excludes the store credentials that sign releases', () => {
+    // Asserted individually so a failure names WHICH credential is at risk.
+    expect(ignored(`${M}credentials/google-play-service-account.json`)).toBe(true);
+    expect(ignored(`${M}release.jks`)).toBe(true);
+    expect(ignored(`${M}AuthKey_ABCD1234.p8`)).toBe(true);
+    expect(ignored(`${M}PulsePay_AdHoc.mobileprovision`)).toBe(true);
+  });
+
+  it('excludes generated native projects, for correctness not just size', () => {
+    /*
+     * EAS treats a project containing android/ or ios/ as a BARE workflow and skips
+     * prebuild, building from whatever native config the archive carries. A stray local
+     * `expo prebuild` — easy to run by accident, and this session did exactly that — would
+     * then silently become the source of truth for the build.
+     */
+    expect(ignored(`${M}android/build.gradle`)).toBe(true);
+    expect(ignored(`${M}android/app/src/main/AndroidManifest.xml`)).toBe(true);
+    expect(ignored(`${M}ios/Podfile`)).toBe(true);
+  });
+
+  it('excludes local env overrides and build output', () => {
+    expect(ignored(`${M}.env.production.local`)).toBe(true);
+    expect(ignored(`${M}web-build/index.html`)).toBe(true);
+    expect(ignored(`${M}expo-env.d.ts`)).toBe(true);
+    expect(ignored(`${M}.harness/dist/bundle.js`)).toBe(true);
+  });
+
+  it('still keeps everything the build needs, after all that excluding', () => {
+    // The other half of the trade. Over-excluding breaks the build in the container, which
+    // is far more expensive to diagnose than here.
+    for (const path of [
+      `${M}app.json`,
+      `${M}google-services.json`,
+      `${M}assets/images/icon.png`,
+      `${M}plugins/withAndroidAbiFilter.js`,
+      `${M}app/card-detail.tsx`,
+      'lib/nigeria/src/index.ts',
+      'package.json',
+      'pnpm-lock.yaml',
+    ]) {
+      expect(ignored(path), `${path} must survive`).toBe(false);
     }
   });
 });

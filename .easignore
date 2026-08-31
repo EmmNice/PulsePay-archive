@@ -125,6 +125,59 @@ aws-credentials*
 # — a textual check that the file "contains uploads/" cannot tell you whether the pattern
 # actually matches `uploads/passport.jpg`.
 
+# ─── Mirrored from artifacts/pulsepay-mobile/.gitignore ──────────────────────
+#
+# There is a SECOND .gitignore, nested in the mobile package, and this file replaces that
+# one too. It was never mirrored here — nobody had noticed it existed — and in no-VCS mode
+# every rule in it was therefore inert. Probing real paths against these rules (rather than
+# reading them) showed the archive would have carried:
+#
+#   credentials/     the Google Play service account key — signs Play Store releases
+#   *.jks            the Android upload/release keystore
+#   *.p8             an Apple API key
+#   *.mobileprovision  an iOS provisioning profile
+#
+# That is a worse exposure than the one the root mirroring was written to prevent, and it
+# was invisible until the archive mode changed. Mirrored in full below.
+
+# Store credentials referenced by eas.json's submit profiles. Secrets: they live on a
+# developer machine or as EAS secrets, never in the repository and never in the archive.
+credentials/
+*.jks
+*.p8
+*.mobileprovision
+
+# Generated native projects. Excluded for CORRECTNESS as much as size: EAS treats a project
+# containing android/ or ios/ as a bare workflow and SKIPS prebuild, building from whatever
+# stale native config the archive happens to carry. A local `expo prebuild` — which is easy
+# to run by accident — would then silently become the source of truth for the build.
+android/
+ios/
+
+# Expo/Metro/web build output and generated types.
+web-build/
+expo-env.d.ts
+.metro-health-check*
+# RE-ANCHORED, and this is the subtle part of mirroring a nested ignore file.
+#
+# A pattern containing a slash is relative to the file it lives in. `.harness/dev.log` in
+# artifacts/pulsepay-mobile/.gitignore means THAT package's .harness; copied verbatim to the
+# repo root it would mean <root>/.harness and silently protect nothing. Only patterns with
+# no slash (`*.jks`, `expo-env.d.ts`) can be mirrored as-is, because those match at any
+# depth. The parity test probes real paths precisely so this distinction cannot be missed.
+artifacts/pulsepay-mobile/.harness/dist/
+artifacts/pulsepay-mobile/.harness/dev.log
+artifacts/pulsepay-mobile/.harness/render.html
+artifacts/pulsepay-mobile/.harness/shot.js
+
+# Local env overrides, and package-manager debug logs.
+.env*.local
+*.orig.*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.vercel
+
 # ─── EAS-specific: things the ANDROID BUILD does not need ────────────────────
 
 # Marketing videos and audio, ~150 MB. Nothing in artifacts/pulsepay-mobile
