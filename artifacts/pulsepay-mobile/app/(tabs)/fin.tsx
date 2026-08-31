@@ -10,6 +10,8 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,9 +26,11 @@ import {
   FIN_OPENER_GROUPS,
   groupConversations,
   parseFinBlocks,
+  queryKeyForFinAction,
   splitBold,
   trendPresentation,
   turnsToMessages,
+  type FinAction,
   type FinConversationSummary,
   type FinMessageModel,
   type MoneySummaryData,
@@ -35,6 +39,15 @@ import {
 } from '@/lib/aiLogic';
 import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
+
+/**
+ * How close to the bottom still counts as "at the bottom".
+ *
+ * The same 96px the web client uses (`AT_BOTTOM_THRESHOLD_PX` in pages/MoneyAI.tsx), so the
+ * follow behaviour triggers at the same point on both. A couple of lines of slack means a reader
+ * who is essentially at the end is not treated as having scrolled away.
+ */
+const AT_BOTTOM_THRESHOLD_PX = 96;
 
 const CONVERSATION_KEY = ['ai', 'fin', 'conversation'] as const;
 const CONVERSATIONS_KEY = ['ai', 'fin', 'conversations'] as const;
@@ -62,6 +75,15 @@ export default function MoneyAIScreen() {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  /*
+   * Whether the reader is already at the bottom of the thread.
+   *
+   * Mobile followed every new message unconditionally, which is the behaviour the web client's
+   * own comment calls "the most irritating thing a chat can do": someone scrolled up re-reading
+   * an earlier answer gets thrown back down the moment a reply lands. Web has had the
+   * at-bottom check and a Jump to latest control; mobile had neither.
+   */
+  const [atBottom, setAtBottom] = useState(true);
 
   const walletQ = useQuery({
     queryKey: ['wallet'],
@@ -96,8 +118,23 @@ export default function MoneyAIScreen() {
   };
 
   useEffect(() => {
-    if (messages.length > 0) scrollToEnd();
-  }, [messages.length, sending]);
+    // Only follow the conversation when the customer is already at the bottom. When they are
+    // scrolled up, the Jump to latest pill appears instead and they choose.
+    if (messages.length > 0 && atBottom) scrollToEnd();
+  }, [messages.length, sending, atBottom]);
+
+  /**
+   * Track whether the thread is scrolled to the bottom.
+   *
+   * The same 96px threshold the web client uses, so "near enough the bottom" means the same
+   * thing on both — a couple of lines of slack, so a reader who is essentially at the end still
+   * gets the follow behaviour.
+   */
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
+    setAtBottom(distance < AT_BOTTOM_THRESHOLD_PX);
+  };
 
   const sendMessage = async (text: string) => {
     const body = text.trim();
@@ -108,9 +145,10 @@ export default function MoneyAIScreen() {
     setSending(true);
     try {
       // No history in the request: the server reads the thread from its own record.
-      const data = await api.post<{ reply?: string; degraded?: boolean }>('/api/ai/money-chat', {
-        message: body,
-      });
+      const data = await api.post<{ reply?: string; degraded?: boolean; actions?: FinAction[] }>(
+        '/api/ai/money-chat',
+        { message: body },
+      );
       setMessages((prev) => [
         ...prev.map((m) => (m === optimistic ? { ...m, sending: false } : m)),
         {
@@ -118,6 +156,15 @@ export default function MoneyAIScreen() {
           text: data.reply ?? 'I could not answer that just now. Please try again.',
           ts: Date.now(),
           degraded: Boolean(data.degraded),
+          /*
+           * Things the customer can confirm, straight from the server.
+           *
+           * The reply itself references these — the server prompt tells Fin "the app is showing
+           * the customer a button for each of these" and forbids it from claiming anything was
+           * saved. Dropping them, which is what happened until now, left Fin describing a budget
+           * the customer had no way to accept.
+           */
+          actions: Array.isArray(data.actions) ? data.actions : undefined,
         },
       ]);
       qc.invalidateQueries({ queryKey: CONVERSATION_KEY });
@@ -129,6 +176,60 @@ export default function MoneyAIScreen() {
       );
     } finally {
       setSending(false);
+    }
+  };
+
+  /**
+   * Perform a proposal the customer has just accepted.
+   *
+   * Posts back exactly what the server proposed — its endpoint, its method, its body. The client
+   * composes none of it, so the figure that gets stored is the figure that was on screen.
+   *
+   * Status lives on the message and is keyed by both indexes, so two proposals in one reply
+   * settle independently and a reply further up the thread is untouched.
+   */
+  const confirmAction = async (messageIndex: number, actionIndex: number) => {
+    const action = messages[messageIndex]?.actions?.[actionIndex];
+    // `done` is terminal: POST /api/fin/goals is not idempotent, so a second confirmation
+    // would create a second goal.
+    if (!action || action.status === 'running' || action.status === 'done') return;
+
+    const patch = (next: Partial<FinAction>) =>
+      setMessages((prev) =>
+        prev.map((m, mi) =>
+          mi !== messageIndex || !m.actions
+            ? m
+            : {
+                ...m,
+                actions: m.actions.map((a, ai) => (ai === actionIndex ? { ...a, ...next } : a)),
+              },
+        ),
+      );
+
+    patch({ status: 'running', error: undefined });
+
+    try {
+      if (action.method === 'PUT') await api.put(action.endpoint, action.body);
+      else await api.post(action.endpoint, action.body);
+      patch({ status: 'done', error: undefined });
+
+      const key = queryKeyForFinAction(action.endpoint);
+      if (key) qc.invalidateQueries({ queryKey: [key] });
+    } catch (e) {
+      /*
+       * Failed means nothing was written, which is why `Try again` is safe to offer. The
+       * server's own message is preferred — it knows whether the amount was rejected or the
+       * category was not budgetable. `ApiError` was imported and unused before this.
+       */
+      patch({
+        status: 'failed',
+        error:
+          e instanceof ApiError
+            ? e.status === 429
+              ? 'Too many requests just now. Wait a moment and try again.'
+              : e.message
+            : 'That did not save. Please try again.',
+      });
     }
   };
 
@@ -216,13 +317,31 @@ export default function MoneyAIScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
+        {/*
+          The list wrapped, so the Jump to latest pill can float over its bottom edge.
+
+          `flex: 1` on the wrapper rather than the list, because an absolutely-positioned child
+          needs a positioned parent with a known height — pinning the pill to the FlatList itself
+          would put it inside the scrolling content and it would scroll away with the thread.
+        */}
+        <View style={styles.listWrap}>
         <FlatList
           ref={listRef}
           data={messages}
           keyExtractor={(m, i) => `${m.ts}-${i}`}
           contentContainerStyle={styles.list}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => <FinBubble message={item} colors={colors} />}
+          onScroll={handleScroll}
+          // 16 events/second is enough to drive a visibility toggle and far cheaper than the
+          // default of one per frame.
+          scrollEventThrottle={64}
+          renderItem={({ item, index }) => (
+            <FinBubble
+              message={item}
+              colors={colors}
+              onConfirmAction={(ai) => confirmAction(index, ai)}
+            />
+          )}
           ListEmptyComponent={
             savedQ.isLoading ? (
               <View style={styles.restoring}>
@@ -284,6 +403,33 @@ export default function MoneyAIScreen() {
             ) : null
           }
         />
+
+        {/*
+          Jump to latest, shown only when the reader has scrolled away from the bottom.
+
+          Web has had this; mobile followed every message instead, so there was nothing to
+          return to because the reader was never allowed to leave. Tapping it restores the
+          follow behaviour as well as scrolling, so the next reply lands in view.
+        */}
+        {!atBottom && messages.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => {
+              setAtBottom(true);
+              scrollToEnd();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Jump to latest message"
+            testID="button-jump-latest"
+            style={[
+              styles.jumpLatest,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Feather name="arrow-down" size={13} color={colors.foreground} />
+            <Text style={[styles.jumpLatestText, { color: colors.foreground }]}>Latest</Text>
+          </TouchableOpacity>
+        ) : null}
+        </View>
 
         {/*
           Composer.
@@ -350,7 +496,16 @@ function SummaryCell({
 }
 
 /** Renders one Fin turn, using parseFinBlocks for the amount-table formatting. */
-function FinBubble({ message, colors }: { message: FinMessageModel; colors: ReturnType<typeof useColors> }) {
+function FinBubble({
+  message,
+  colors,
+  onConfirmAction,
+}: {
+  message: FinMessageModel;
+  colors: ReturnType<typeof useColors>;
+  /** Confirm the action at this index. Omitted where confirmation is not offered. */
+  onConfirmAction?: (index: number) => void;
+}) {
   const isUser = message.role === 'user';
   const blocks = parseFinBlocks(message.text);
 
@@ -442,6 +597,74 @@ function FinBubble({ message, colors }: { message: FinMessageModel; colors: Retu
             <Text style={[styles.msgTime, { color: colors.warning }]}>from your records</Text>
           )}
         </View>
+
+        {/*
+          Below the reply and the meta row, inside the message column so the cards align with
+          the bubble rather than the full width of the list.
+
+          Only for assistant turns, and only when a handler was supplied — a read-only rendering
+          of a past thread has no business offering to write records.
+        */}
+        {!isUser && onConfirmAction && message.actions?.length
+          ? message.actions.map((action, index) => {
+              const done = action.status === 'done';
+              const running = action.status === 'running';
+              const failed = action.status === 'failed';
+              return (
+                <View
+                  key={`${action.kind}-${action.endpoint}-${index}`}
+                  style={[
+                    styles.actionCard,
+                    {
+                      backgroundColor: done ? `${colors.success}14` : colors.secondary,
+                      borderColor: done ? `${colors.success}55` : colors.border,
+                    },
+                  ]}
+                >
+                  {/*
+                    The summary above the button. Checking the figure is the whole point of a
+                    confirmation, so the amount is read before the control is reachable.
+                  */}
+                  <Text style={[styles.actionSummary, { color: colors.foreground }]}>
+                    {action.summary}
+                  </Text>
+
+                  {failed && action.error ? (
+                    <Text style={[styles.actionError, { color: colors.destructive }]}>
+                      {action.error}
+                    </Text>
+                  ) : null}
+
+                  <TouchableOpacity
+                    onPress={() => onConfirmAction(index)}
+                    // Disabled while running and permanently once done — a `done` button that
+                    // still responds is how a customer gets two identical savings goals.
+                    disabled={done || running}
+                    accessibilityRole="button"
+                    accessibilityLabel={done ? 'Already saved' : action.label}
+                    style={[
+                      styles.actionButton,
+                      {
+                        backgroundColor: done ? `${colors.success}22` : colors.primary,
+                        opacity: running ? 0.6 : 1,
+                      },
+                    ]}
+                  >
+                    {running ? <ActivityIndicator size="small" color={colors.primaryForeground} /> : null}
+                    {done ? <Feather name="check" size={13} color={colors.success} /> : null}
+                    <Text
+                      style={[
+                        styles.actionButtonText,
+                        { color: done ? colors.success : colors.primaryForeground },
+                      ]}
+                    >
+                      {done ? 'Done' : running ? 'Saving…' : failed ? 'Try again' : action.label}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })
+          : null}
       </View>
     </View>
   );
@@ -631,6 +854,48 @@ const styles = StyleSheet.create({
   bulletRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   bulletDot: { width: 4, height: 4, borderRadius: 2, marginTop: 9, opacity: 0.5 },
   msgMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, paddingHorizontal: 4 },
+  listWrap: { flex: 1, position: 'relative' },
+  jumpLatest: {
+    position: 'absolute',
+    bottom: 12,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    // Lifted off the thread so it reads as a control over the content, not part of it.
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  jumpLatestText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
+  // ── Confirmable actions ────────────────────────────────────────────────────
+  actionCard: {
+    marginTop: 8,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  actionSummary: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
+  actionError: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11, marginTop: 6 },
+  actionButton: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    // 44 so the control meets the tap-target guideline without the card growing around it.
+    minHeight: 44,
+  },
+  actionButtonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   msgTime: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10.5 },
   typingRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end' },
   typingBubble: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10 },

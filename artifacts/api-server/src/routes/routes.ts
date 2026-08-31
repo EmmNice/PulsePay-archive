@@ -40,10 +40,18 @@ import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
-import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
+import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
-import { categorise, spendByCategory, BUDGETABLE_CATEGORIES } from "../fin/categorise";
+import {
+  categorise,
+  spendByCategory,
+  categoryLabel,
+  isSettled,
+  BUDGETABLE_CATEGORIES,
+  SETTLED_TRANSACTION_STATUS_LIST,
+} from "../fin/categorise";
+import { categorySpikes } from "../fin/alertRules";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
@@ -11832,7 +11840,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── PulseAssist AI Chat ──────────────────────────────────────────────────
   app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
     try {
-      const { message, history } = req.body;
+      // `history` is accepted by older clients and deliberately ignored — the thread is the
+      // server's record, not the caller's claim.
+      const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
       const userId = getUserId(req);
       const [u] = await db.select({
@@ -13453,7 +13463,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post("/api/ai/money-chat", isAuthenticated, aiChatLimiter, async (req: any, res) => {
     try {
-      const { message, history } = req.body;
+      /*
+       * `history` is deliberately NOT read from the body.
+       *
+       * It used to be destructured here and never used — a leftover from when the thread lived in
+       * React state and was posted back each turn. The server reads its own record instead (see
+       * the note further down), which is also what stops a client fabricating a history to steer
+       * the answer. Naming it here again would invite someone to start trusting it.
+       */
+      const { message } = req.body;
       if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
 
       const userId = getUserId(req);
@@ -13476,10 +13494,29 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       const now = new Date();
       const windowStart = startOfPreviousLagosMonth(now);
+      /*
+       * Settled rows only.
+       *
+       * This filter was missing, and its absence was the most serious factual error in
+       * Fin. A declined bill keeps its original debit row — flipped to `refunded`, at full
+       * value — and gains a `bill_refund` credit beside it. Without the status predicate
+       * both were fed to every aggregate, so a ₦20,000 electricity bill the provider
+       * rejected was reported as ₦20,000 of electricity spending, attributed to IKEDC, and
+       * measured against the customer's Electricity budget. `/api/money/summary` filtered
+       * correctly all along, so the total printed above Fin's reply disagreed with the
+       * reply. See SETTLED_TRANSACTION_STATUSES in fin/categorise.ts for why `pending` is
+       * excluded too.
+       */
       const recentTxs = await db
         .select()
         .from(transactions)
-        .where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, windowStart)))
+        .where(
+          and(
+            storage.walletStatementScope(wallet.id),
+            gte(transactions.createdAt, windowStart),
+            inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST),
+          ),
+        )
         .orderBy(desc(transactions.createdAt))
         .limit(400);
 
@@ -13710,6 +13747,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         budgets: budgetsWithProgress,
         goals: goalsWithProgress,
         memory,
+        /*
+         * The amount this turn is deliberating about, if any.
+         *
+         * Parsed from the customer's own message, never from the model's output — the same
+         * boundary `proposeActions` below is built on. `buildFinancialContext` turns it into a
+         * computed affordability assessment; null on most turns and the prompt then carries no
+         * affordability block at all.
+         */
+        affordabilityAmount: spendAmountInQuestion(message),
       });
 
       /*
@@ -13870,8 +13916,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       /*
        * ── Both range scans, in parallel, projecting only what is read ──────────
        *
-       * Three wastes were stacked here. The arithmetic below is left byte-for-byte
-       * identical, deliberately, because it produces figures a customer reads.
+       * Three wastes were stacked here.
+       *
+       * The classification below WAS left byte-for-byte identical when this query was first
+       * optimised, deliberately, because it produces figures a customer reads. It has since
+       * been replaced by `isSettled` and `categorise` from fin/categorise.ts — not to tidy
+       * it, but because four hand-copied versions of these predicates existed (here, in
+       * /trends, in /insights and in adminFinance.ts) while Fin had a fifth and the chat had
+       * none at all, and the same customer's spending came out differently depending on
+       * which one answered. The predicates are equivalent for every row the current code can
+       * write; `categorise` additionally gets NULL-`direction` historic rows right, which
+       * the `tx.direction === "CREDIT"` test silently counted as spending.
        *
        * 1. `select()` fetched ALL FIFTEEN columns of every transaction in the period —
        *    references, balance snapshots, notes, admin ids — when the loops read exactly
@@ -13935,27 +13990,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const categoryMap: Record<string, { total: number; count: number }> = {};
 
       for (const tx of allTxs) {
-        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
+        if (!isSettled(tx)) continue;
         const amount = Math.abs(Number(tx.amount) || 0);
-        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
-        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
-        if (isInternal) continue;
+        const cat = categorise(tx);
+        // Internal: funding a card or a vault moves the customer's money between their own
+        // pockets. Counting it as spending tells them they spent money that is still theirs.
+        if (cat.flow === "internal") continue;
 
-        if (isCredit) {
+        if (cat.flow === "in") {
           moneyIn += amount;
         } else {
           moneyOut += amount;
-          const cat = tx.type || "other";
-          if (!categoryMap[cat]) categoryMap[cat] = { total: 0, count: 0 };
-          categoryMap[cat].total += amount;
-          categoryMap[cat].count++;
+          const row = (categoryMap[cat.key] ??= { total: 0, count: 0 });
+          row.total += amount;
+          row.count++;
         }
       }
 
       const categoryBreakdown = Object.entries(categoryMap)
         .map(([category, v]) => ({
           category,
-          label: category.replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase()),
+          label: categoryLabel(category),
           total: Math.round(v.total * 100) / 100,
           count: v.count,
           percentage: moneyOut > 0 ? Math.round((v.total / moneyOut) * 100) : 0,
@@ -13968,10 +14023,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // `prevTxs` is already resolved above (empty for period="all"), so the same guard
         // is expressed by the array being empty rather than by a second query.
         for (const tx of prevTxs) {
-          if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
-          const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
-          const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
-          if (isInternal || isCredit) continue;
+          if (!isSettled(tx)) continue;
+          if (categorise(tx).flow !== "out") continue;
           previousPeriodOut += Math.abs(Number(tx.amount) || 0);
         }
       }
@@ -14036,17 +14089,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       for (const tx of allTxs) {
-        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
-        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
-        if (isInternal) continue;
+        if (!isSettled(tx)) continue;
+        const flow = categorise(tx).flow;
+        if (flow === "internal") continue;
         const d = tx.createdAt ? new Date(tx.createdAt) : null;
         if (!d || isNaN(d.getTime())) continue;
         const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
         if (!monthMap[key]) continue;
 
         const amount = Math.abs(Number(tx.amount) || 0);
-        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
-        if (isCredit) {
+        if (flow === "in") {
           monthMap[key].moneyIn += amount;
         } else {
           monthMap[key].moneyOut += amount;
@@ -14099,11 +14151,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       let thisMonthDays = Math.max(1, Math.ceil((now.getTime() - thisMonthStart.getTime()) / (1000 * 60 * 60 * 24)));
 
       for (const tx of recentTxs) {
-        if (!["completed", "success", "successful", "delivered"].includes(String(tx.status ?? "").toLowerCase())) continue;
-        const isInternal = ["card_funding", "card_withdrawal", "vault_deposit", "vault_withdrawal", "vault_maturity"].includes(tx.type || "");
-        if (isInternal) continue;
-        const isCredit = tx.direction === "CREDIT" || tx.type === "topup" || tx.type === "credit" || tx.type === "transfer_in";
-        if (isCredit) continue;
+        if (!isSettled(tx)) continue;
+        const cat = categorise(tx);
+        // Only money the customer actually spent: income and own-pocket movements are out.
+        if (cat.flow !== "out") continue;
 
         const amount = Math.abs(Number(tx.amount) || 0);
         const d = tx.createdAt ? new Date(tx.createdAt) : null;
@@ -14111,12 +14162,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
         if (d >= thisMonthStart) {
           thisMonthOut += amount;
-          const cat = tx.type || "other";
-          thisMonthCategories[cat] = (thisMonthCategories[cat] || 0) + amount;
+          thisMonthCategories[cat.key] = (thisMonthCategories[cat.key] || 0) + amount;
         } else {
           lastMonthOut += amount;
-          const cat = tx.type || "other";
-          lastMonthCategories[cat] = (lastMonthCategories[cat] || 0) + amount;
+          lastMonthCategories[cat.key] = (lastMonthCategories[cat.key] || 0) + amount;
         }
       }
 
@@ -14146,7 +14195,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const topCat = Object.entries(thisMonthCategories).sort((a, b) => b[1] - a[1])[0];
       if (topCat) {
         const pct = thisMonthOut > 0 ? Math.round((topCat[1] / thisMonthOut) * 100) : 0;
-        const catLabel = topCat[0].replace(/[_-]+/g, " ").replace(/^\w/, c => c.toUpperCase());
+        const catLabel = categoryLabel(topCat[0]);
         insights.push({
           type: "top_category",
           title: `${catLabel} leads spending`,
@@ -14155,7 +14204,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
       }
 
-      // Insight 3: daily average
+      /*
+       * Insight 3: a category that has jumped.
+       *
+       * Uses the same `categorySpikes` threshold as the chat context and the hourly push, so
+       * all three surfaces agree about what counts as a rise. Before this, `lastMonthCategories`
+       * was accumulated and then never read — the endpoint collected exactly the input for this
+       * comparison and threw it away.
+       */
+      for (const shift of categorySpikes(
+        new Map(Object.entries(thisMonthCategories)),
+        new Map(Object.entries(lastMonthCategories)),
+      ).slice(0, 1)) {
+        insights.push({
+          type: "category_spike",
+          title: `${shift.label} is up ${shift.percent}%`,
+          description: `You have spent ${formatAmount(shift.thisMonth)} on ${shift.label.toLowerCase()} this month, against ${formatAmount(shift.lastMonth)} last month.`,
+          icon: "alert-triangle",
+        });
+      }
+
+      // Insight 4: daily average
       const dailyAvg = thisMonthOut / thisMonthDays;
       insights.push({
         type: "saving_tip",

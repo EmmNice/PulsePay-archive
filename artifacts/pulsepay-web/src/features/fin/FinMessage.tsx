@@ -23,6 +23,7 @@
 import { Check, Copy } from "lucide-react";
 
 import { FinMark } from "@/components/brand/AssistMark";
+import { FinActions, type FinAction } from "@/features/fin/FinActions";
 import { cn } from "@/lib/utils";
 
 export interface FinMessageModel {
@@ -34,6 +35,15 @@ export interface FinMessageModel {
   sending?: boolean;
   /** Set when the send failed, so the row can say so. */
   failed?: boolean;
+  /**
+   * Things the customer can confirm, proposed by the server for this turn.
+   *
+   * Deliberately NOT persisted with the conversation: `appendTurn` stores role and text only,
+   * so reopening a thread shows the reply without the buttons. That is the honest behaviour —
+   * a proposal was parsed from one message at one moment against the balance at that moment,
+   * and offering it again days later would be offering a figure nobody re-checked.
+   */
+  actions?: FinAction[];
 }
 
 /** `**Electricity:** ₦2,000.00` → label + amount. */
@@ -163,10 +173,13 @@ export function FinMessage({
   message,
   copied,
   onCopy,
+  onConfirmAction,
 }: {
   message: FinMessageModel;
   copied: boolean;
   onCopy: () => void;
+  /** Confirm the action at this index. Omitted where confirmation is not offered. */
+  onConfirmAction?: (index: number) => void;
 }) {
   const isUser = message.role === "user";
   const blocks = parseFinBlocks(message.text);
@@ -240,6 +253,17 @@ export function FinMessage({
 
           {message.degraded && <span className="text-micro text-warning">from your records</span>}
         </div>
+
+        {/*
+          Below the reply and the meta row, inside the message column so the cards align with
+          the bubble rather than the full width of the scroller.
+
+          Only for assistant turns, and only when a confirm handler was supplied — a read-only
+          rendering of a past thread has no business offering to write records.
+        */}
+        {!isUser && onConfirmAction && message.actions?.length ? (
+          <FinActions actions={message.actions} onConfirm={onConfirmAction} />
+        ) : null}
       </div>
     </div>
   );

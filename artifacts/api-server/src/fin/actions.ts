@@ -73,6 +73,55 @@ export function looksLikeMoneyMovement(message: string): boolean {
   return MONEY_MOVING_INTENT.test(String(message ?? ""));
 }
 
+/**
+ * Asking whether an amount is a sensible thing to part with.
+ *
+ * Narrower than the money-movement pattern on purpose. That one is broad because its cost of
+ * being wrong is a declined request; this one decides whether a whole block of computed
+ * arithmetic enters the prompt, and a false positive there puts an affordability verdict in
+ * front of somebody who asked how much they spent on food.
+ *
+ * So it requires an explicit deliberation phrasing — "can I", "should I", "is it wise",
+ * "do I have enough" — rather than the mere presence of a verb.
+ */
+const AFFORDABILITY_INTENT =
+  /\b(can|could|should)\s+i\b|\bdo\s+i\s+have\s+enough\b|\bis\s+it\s+(safe|wise|ok|okay|sensible)\b|\bcan\s+i\s+afford\b|\bafford\b/i;
+
+/**
+ * The amount the customer is weighing up, if they are weighing one up.
+ *
+ * ## Why this exists
+ *
+ * `assessAffordability` in cashflow.ts has been complete, tested and **never called** — so
+ * "Can I afford ₦100,000 right now?", which is one of the suggested prompts on both the web
+ * and mobile Fin screens, was answered by the model doing the arithmetic itself from a
+ * balance and a run rate. That is precisely what this codebase forbids everywhere else: see
+ * finContext.ts on why period totals are computed here rather than by the model, and
+ * actions.ts above on why a model never originates a financial figure.
+ *
+ * This is the missing half — the bit that decides there is an amount worth assessing and
+ * what it is. The assessment itself was already written.
+ *
+ * ## Why money-movement messages count too
+ *
+ * `MONEY_MOVEMENT_REFUSAL` already instructs Fin, after declining, to say "if there is
+ * something useful you can say about the amount they mentioned — whether it fits their
+ * balance, what it would leave them with". Until now Fin had to work that out unaided. So
+ * "send ₦50,000 to John" gets the assessment as well: the refusal is unchanged and the
+ * follow-through it asks for becomes a computed figure instead of a guess.
+ *
+ * @returns the amount in naira, or null when the customer is not weighing up a purchase or
+ *          did not name a figure. Null is the common case and costs nothing — the prompt
+ *          simply carries no affordability block, and Fin asks for the amount if it needs one.
+ */
+export function spendAmountInQuestion(message: string): number | null {
+  const text = String(message ?? "");
+  const amount = parseAmount(text);
+  if (amount === null) return null;
+  if (!AFFORDABILITY_INTENT.test(text) && !looksLikeMoneyMovement(text)) return null;
+  return amount;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Parsing                                                                    */
 /* -------------------------------------------------------------------------- */

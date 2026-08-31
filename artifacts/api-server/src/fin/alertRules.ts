@@ -61,6 +61,67 @@ export interface AlertState {
   lastMonthByCategory: ReadonlyMap<string, number>;
 }
 
+/** A category spending materially more this month than last. */
+export interface CategoryShift {
+  /** The stable category key. */
+  category: string;
+  /** What a customer calls it. */
+  label: string;
+  thisMonth: number;
+  lastMonth: number;
+  increase: number;
+  /** The rise as a percentage of last month. */
+  percent: number;
+}
+
+/**
+ * Categories up enough on last month to be worth mentioning.
+ *
+ * ## Why this is extracted rather than left inside the alert rule
+ *
+ * It was inline in `evaluateAlerts`, which meant the comparison only ever ran on the hourly
+ * proactive sweep — and that sweep only considers customers who have already set a budget or a
+ * goal. So a customer whose food spending had doubled could ask Fin "what should I cut back on"
+ * and Fin had nothing to say about it, because the one piece of code that knew was reachable
+ * only from a push notification they were not eligible for.
+ *
+ * Extracting it means the chat context and the alert rule share ONE definition of what counts
+ * as a spike. Two thresholds drifting apart would be worse than the original gap: the push and
+ * the conversation would disagree about the same month.
+ *
+ * Sorted by size of increase, largest first, so a caller taking the top few takes the ones that
+ * matter.
+ */
+export function categorySpikes(
+  thisMonthByCategory: ReadonlyMap<string, number>,
+  lastMonthByCategory: ReadonlyMap<string, number>,
+): CategoryShift[] {
+  const out: CategoryShift[] = [];
+
+  for (const [category, thisMonth] of thisMonthByCategory) {
+    const lastMonth = lastMonthByCategory.get(category) ?? 0;
+    /*
+     * A comparison needs something to compare against. With no spend last month any figure is
+     * an infinite rise, which is not information — it is a first purchase.
+     */
+    if (lastMonth <= 0) continue;
+    const increase = thisMonth - lastMonth;
+    if (increase < SPIKE_MINIMUM_INCREASE) continue;
+    if (thisMonth / lastMonth < SPIKE_MULTIPLE) continue;
+
+    out.push({
+      category,
+      label: categoryLabel(category),
+      thisMonth,
+      lastMonth,
+      increase,
+      percent: Math.round((increase / lastMonth) * 100),
+    });
+  }
+
+  return out.sort((a, b) => b.increase - a.increase);
+}
+
 /**
  * Every situation currently true for this customer.
  *
@@ -157,25 +218,16 @@ export function evaluateAlerts(state: AlertState, now: Date = new Date()): Alert
   }
 
   /* ── A category well up on last month ───────────────────────────────────── */
-  for (const [category, thisMonth] of state.thisMonthByCategory) {
-    const lastMonth = state.lastMonthByCategory.get(category) ?? 0;
-    /*
-     * A comparison needs something to compare against. With no spend last month any figure is
-     * an infinite rise, which is not information — it is a first purchase.
-     */
-    if (lastMonth <= 0) continue;
-    const increase = thisMonth - lastMonth;
-    if (increase < SPIKE_MINIMUM_INCREASE) continue;
-    if (thisMonth / lastMonth < SPIKE_MULTIPLE) continue;
-
-    const percent = Math.round((increase / lastMonth) * 100);
+  // Shares `categorySpikes` with the chat context, so a push and a conversation cannot
+  // disagree about whether the same month contains a spike.
+  for (const shift of categorySpikes(state.thisMonthByCategory, state.lastMonthByCategory)) {
     out.push({
       rule: "category_spike",
-      dedupeKey: `${category}:${month}`,
-      title: `${categoryLabel(category)} is up this month`,
+      dedupeKey: `${shift.category}:${month}`,
+      title: `${shift.label} is up this month`,
       body:
-        `${money(thisMonth)} on ${categoryLabel(category)} so far this month, ` +
-        `${percent}% more than the ${money(lastMonth)} you spent last month.`,
+        `${money(shift.thisMonth)} on ${shift.label} so far this month, ` +
+        `${shift.percent}% more than the ${money(shift.lastMonth)} you spent last month.`,
       route: "/fin",
     });
   }

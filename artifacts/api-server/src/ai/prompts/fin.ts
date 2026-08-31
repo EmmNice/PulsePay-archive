@@ -152,6 +152,30 @@ export interface FinancialContext {
     expectedNext: string | null;
   }>;
 
+  /**
+   * Categories spending materially more this month than last.
+   *
+   * ## Why this is in the chat context at all
+   *
+   * The comparison existed only inside the hourly proactive sweep, and that sweep only
+   * considers customers who have already set a budget or a goal. So a customer whose food
+   * spending had doubled could ask "what should I cut back on" and Fin had nothing measured to
+   * say — the one piece of code that knew was reachable only from a push they were not
+   * eligible for.
+   *
+   * Same thresholds as the alert rule, from the same function (`categorySpikes`), so a push and
+   * a conversation cannot disagree about the same month.
+   *
+   * An empty array means the comparison ran and found nothing, which is a usable answer.
+   * Absence of the key means it was not run.
+   */
+  unusualSpending?: Array<{
+    label: string;
+    thisMonth: number;
+    lastMonth: number;
+    percent: number;
+  }>;
+
   /** Measured run rate and the month-end projection built from it. */
   cashFlow?: {
     committed: number;
@@ -172,6 +196,28 @@ export interface FinancialContext {
     projectedMonthEnd: number | null;
   };
 
+  /**
+   * Whether a specific amount the customer is weighing up leaves them somewhere sensible.
+   *
+   * Present only when the customer named an amount AND was deliberating about it — see
+   * `spendAmountInQuestion` in fin/actions.ts. Absent on most turns, and absence is not a
+   * verdict: it means no amount was under consideration, not that the answer is no.
+   *
+   * Every figure behind the verdict travels with it so Fin can show the reasoning. The
+   * verdict deliberately names a situation rather than answering yes or no, because the
+   * customer knows things about their month that the ledger does not.
+   */
+  affordability?: {
+    amount: number;
+    /** comfortable | tight | not-without-going-short | insufficient-balance | unknown */
+    verdict: string;
+    balance: number;
+    committedBeforeMonthEnd: number;
+    expectedOrdinarySpend: number | null;
+    remainingAfter: number | null;
+    weeklyYardstick: number | null;
+  };
+
   /** PulsePay's own health indicator. Never a credit score; the disclosure travels with it. */
   health?: {
     overall: number | null;
@@ -179,6 +225,21 @@ export interface FinancialContext {
     dimensions: Array<{ label: string; score: number; explanation: string }>;
     notMeasured: Array<{ label: string; reason: string }>;
     disclosure: string;
+    /**
+     * The lowest-scoring measured dimension, named rather than left to be found.
+     *
+     * `weakestDimension` in fin/health.ts has existed since the indicator was written — its
+     * own docblock calls it "what Fin should talk about instead of the total" — and had no
+     * caller. The prompt asked the model to "name the weakest dimension", which meant asking
+     * it to compare five scores and pick the minimum. That is small arithmetic and it is still
+     * arithmetic, and this file's whole approach is that PulsePay does the arithmetic.
+     *
+     * It also matters beyond the indicator itself: "What should I cut back on?" and "How can I
+     * save more money?" are answerable from this, and neither question mentions health.
+     *
+     * `null` when nothing could be measured.
+     */
+    weakest?: { label: string; score: number; explanation: string } | null;
   };
 
   /**
@@ -444,6 +505,28 @@ function formatPlanning(ctx: FinancialContext): string {
     );
   }
 
+  if (ctx.unusualSpending) {
+    blocks.push(
+      ctx.unusualSpending.length
+        ? `## SPENDING THAT HAS JUMPED — this month against last, already calculated\n` +
+          ctx.unusualSpending
+            .map(
+              (u) =>
+                `- ${u.label}: ${formatMoney(u.thisMonth, ctx.currency)} so far this month,` +
+                ` ${u.percent}% more than the ${formatMoney(u.lastMonth, ctx.currency)} last month.`,
+            )
+            .join("\n") +
+          `\nThis month is still running, so these are compared against a FINISHED month and will` +
+          ` grow. Say "so far this month" rather than implying the month is done.\n` +
+          `Raise these unprompted when the customer asks how they are doing, what to cut back on,` +
+          ` or where their money is going — it is the measured answer to those questions. Do not` +
+          ` moralise about any of them: a category being up is a fact, not a mistake, and the` +
+          ` customer may already know why.`
+        : `## SPENDING THAT HAS JUMPED\nNothing is materially up on last month. If the customer` +
+          ` asks what changed, say that plainly rather than hunting for something to flag.`,
+    );
+  }
+
   if (ctx.cashFlow) {
     const cf = ctx.cashFlow;
     const rate =
@@ -464,6 +547,74 @@ function formatPlanning(ctx: FinancialContext): string {
       `## CASH FLOW\n${rate}\n` +
         `Days left in this month: ${cf.daysLeftInMonth}.\n` +
         `Total scheduled payments ahead: ${formatMoney(cf.committed, ctx.currency)}.${projection}`,
+    );
+  }
+
+  if (ctx.affordability) {
+    const a = ctx.affordability;
+    const money = (n: number | null) => (n === null ? null : formatMoney(n, ctx.currency));
+
+    /*
+     * The workings, then the verdict, then what to do with it.
+     *
+     * Given as separate lines rather than a sentence because Fin has to be able to quote any
+     * one of them. "You'd have ₦12,000 left after your bills and normal spending" is the
+     * answer a customer can act on; "you can afford it" is not.
+     */
+    const workings = [
+      `Amount being considered: ${formatMoney(a.amount, ctx.currency)}.`,
+      `Balance now: ${money(a.balance)}.`,
+      `Scheduled payments still due this month: ${money(a.committedBeforeMonthEnd)}.`,
+      a.expectedOrdinarySpend === null
+        ? `Ordinary spending for the rest of the month: NOT MEASURABLE.`
+        : `Ordinary spending expected for the rest of the month: ${money(a.expectedOrdinarySpend)}.`,
+      a.remainingAfter === null
+        ? null
+        : `What would be left after all of that: ${money(a.remainingAfter)}.`,
+      a.weeklyYardstick === null
+        ? null
+        : `For comparison, a typical week costs them ${money(a.weeklyYardstick)}.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    /*
+     * One reading per verdict, written out rather than left to the model.
+     *
+     * The verdicts are not synonyms and the difference between them is the whole value of the
+     * assessment. `unknown` in particular must not be rounded up to "yes": the money is there
+     * and the consequences are unmeasured, and those are different claims.
+     */
+    const reading: Record<string, string> = {
+      comfortable:
+        `This amount fits with room to spare. Say so plainly and give the figure that would be` +
+        ` left. Do not manufacture a warning to sound careful.`,
+      tight:
+        `This amount fits, but it would leave them with less than a typical week costs. Say it` +
+        ` is possible AND name that consequence in the same breath. Do not call it unaffordable.`,
+      "not-without-going-short":
+        `The balance covers the amount itself, but not the amount plus what is already` +
+        ` scheduled plus normal spending — so it would run them short before the month ends.` +
+        ` Say exactly that, and by how much. Do not say they cannot afford it: they can, at a` +
+        ` cost, and the cost is the useful part.`,
+      "insufficient-balance":
+        `The balance does not cover this amount at all. State that first and give both figures.` +
+        ` Nothing about run rates is relevant here.`,
+      unknown:
+        `The balance covers it. There is NOT enough spending history to say what the rest of the` +
+        ` month will cost, so you cannot say what it would leave them with. Say the money is` +
+        ` there and that you cannot yet judge the knock-on effect. Do not estimate one, and do` +
+        ` not present this as approval.`,
+    };
+
+    blocks.push(
+      `## CAN THEY AFFORD IT — already calculated, do not recompute\n${workings}\n\n` +
+        `Assessment: ${a.verdict}.\n${reading[a.verdict] ?? ""}\n\n` +
+        `These figures are PulsePay's arithmetic on this customer's own records. Use them as` +
+        ` they are — do not re-derive them, round them differently, or add to them.\n` +
+        `This is guidance, not permission. They know things about their month that the ledger` +
+        ` does not, so never forbid a purchase and never scold. Give them the position and let` +
+        ` them decide.`,
     );
   }
 
@@ -567,9 +718,18 @@ function formatPlanning(ctx: FinancialContext): string {
           ? `\nCould not be measured: ${h.notMeasured.map((n) => `${n.label} (${n.reason})`).join("; ")}`
           : "") +
         `\n${h.disclosure}\n` +
-        `When you report this, name the weakest dimension and what would move it. Do not give the` +
-        ` overall number on its own — a score with no explanation cannot be acted on. NEVER call it` +
-        ` a credit score, a credit rating or a credit check, and never imply it affects borrowing.`,
+        (h.weakest
+          ? `The weakest measured dimension is ${h.weakest.label} at ${h.weakest.score}/100.` +
+            ` ${h.weakest.explanation}\n` +
+            `Lead with this rather than the total, and say what would move it.\n` +
+            `Use it for improvement questions generally — "what should I cut back on", "how can I` +
+            ` save more", "where am I going wrong" — even when the customer never mentions the` +
+            ` indicator. It is the measured answer to those, so a generic tip is a worse answer` +
+            ` than the one their own figures point at.\n`
+          : "") +
+        `Do not give the overall number on its own — a score with no explanation cannot be acted` +
+        ` on. NEVER call it a credit score, a credit rating or a credit check, and never imply it` +
+        ` affects borrowing.`,
     );
   }
 

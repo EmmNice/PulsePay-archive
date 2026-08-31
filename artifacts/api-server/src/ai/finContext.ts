@@ -95,8 +95,9 @@ import {
   extractMerchant,
 } from "../fin/categorise.js";
 import { detectRecurring, type Commitment } from "../fin/recurring.js";
-import { buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
-import { buildHealthIndicator } from "../fin/health.js";
+import { categorySpikes } from "../fin/alertRules.js";
+import { assessAffordability, buildCashFlow, MIN_RUN_RATE_DAYS } from "../fin/cashflow.js";
+import { buildHealthIndicator, weakestDimension } from "../fin/health.js";
 import type { BudgetProgress } from "../fin/budgets.js";
 import type { GoalProgress } from "../fin/goals.js";
 import { statedMonthlyIncome, type MemoryEntry } from "../fin/memoryKinds.js";
@@ -156,6 +157,17 @@ export function buildFinancialContext(params: {
   goals?: GoalProgress[];
   /** What the customer has told Fin. Omit when not looked up. */
   memory?: MemoryEntry[];
+  /**
+   * An amount the customer is weighing up, when this turn's message named one.
+   *
+   * Supplied by the caller because deciding it requires the message, and this function is
+   * deliberately about the ledger rather than the conversation. `spendAmountInQuestion` in
+   * fin/actions.ts is what produces it.
+   *
+   * Null or absent on most turns. Only used when `commitments` was also supplied, since the
+   * assessment is built on the cash-flow picture.
+   */
+  affordabilityAmount?: number | null;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -239,6 +251,7 @@ export function buildFinancialContext(params: {
     commitments: params.commitments,
     vaultBalance: params.vaultBalance,
     memory: params.memory,
+    affordabilityAmount: params.affordabilityAmount,
     now,
   });
 
@@ -337,6 +350,8 @@ function buildPlanning(params: {
   commitments?: Commitment[];
   vaultBalance?: number;
   memory?: MemoryEntry[];
+  /** An amount the customer is weighing up, when they named one. */
+  affordabilityAmount?: number | null;
   now: Date;
 }): Partial<FinancialContext> {
   if (!params.commitments) return {};
@@ -348,6 +363,44 @@ function buildPlanning(params: {
     commitments,
     now,
   });
+
+  /*
+   * Which categories have jumped since last month.
+   *
+   * Built from the raw transactions rather than from `params.periods`, because the per-period
+   * `categories` list is capped at the top five — a spike in a sixth category would be invisible.
+   * The windows come from `namedPeriods` and the grouping from `spendByCategory`, which is
+   * exactly how `fin/watch.ts` builds the same two maps for the alert path.
+   */
+  const monthWindows = namedPeriods(now);
+  const inWindow = (from: Date, to: Date) =>
+    params.transactions.filter((tx) => {
+      const at = tx.createdAt instanceof Date ? tx.createdAt : new Date(String(tx.createdAt ?? ""));
+      return !Number.isNaN(at.getTime()) && at >= from && at < to;
+    });
+  const unusualSpending = categorySpikes(
+    new Map(
+      spendByCategory(inWindow(monthWindows.thisMonth.from, monthWindows.thisMonth.to)).map((r) => [
+        r.key,
+        r.total,
+      ]),
+    ),
+    new Map(
+      spendByCategory(inWindow(monthWindows.lastMonth.from, monthWindows.lastMonth.to)).map((r) => [
+        r.key,
+        r.total,
+      ]),
+    ),
+  )
+    // Three at most, matching the list cap in the voice standard. The function sorts by size of
+    // increase, so these are the ones that matter.
+    .slice(0, 3)
+    .map((u) => ({
+      label: u.label,
+      thisMonth: u.thisMonth,
+      lastMonth: u.lastMonth,
+      percent: u.percent,
+    }));
 
   const recurring = detectRecurring(params.transactions, now).map((r) => ({
     payee: r.payee,
@@ -398,6 +451,7 @@ function buildPlanning(params: {
   return {
     commitments: commitments.map((c) => ({ ...c })),
     recurring,
+    unusualSpending,
     cashFlow: {
       committed: cashFlow.committed,
       daysLeftInMonth: cashFlow.daysLeftInMonth,
@@ -411,6 +465,39 @@ function buildPlanning(params: {
             : undefined,
       projectedMonthEnd: cashFlow.projectedMonthEnd,
     },
+    /*
+     * The affordability assessment, only when there is an amount to assess.
+     *
+     * Computed HERE, from the same `cashFlow` the rest of this block is built on, for the
+     * reason the module docblock gives about period totals: a model handed a balance and a
+     * run rate does this arithmetic badly, and the customer cannot tell that it did. The
+     * function has existed and been tested since the cash-flow layer was written — it simply
+     * had no caller, so "Can I afford ₦100,000?" (a suggested prompt on both clients) was
+     * being answered by the model unaided.
+     *
+     * Conditional spread rather than an explicit `undefined`, so the key is genuinely absent
+     * when no amount was named. `formatFinancialContext` keys the whole prompt section off
+     * `ctx.affordability` being present, and an absent assessment must not read as a verdict.
+     */
+    ...(params.affordabilityAmount
+      ? {
+          affordability: (() => {
+            const a = assessAffordability({
+              amount: params.affordabilityAmount,
+              cashFlow,
+            });
+            return {
+              amount: a.amount,
+              verdict: a.verdict,
+              balance: a.balance,
+              committedBeforeMonthEnd: a.committedBeforeMonthEnd,
+              expectedOrdinarySpend: a.expectedOrdinarySpend,
+              remainingAfter: a.remainingAfter,
+              weeklyYardstick: a.weeklyYardstick,
+            };
+          })(),
+        }
+      : {}),
     health: {
       overall: health.overall,
       band: health.band,
@@ -421,6 +508,17 @@ function buildPlanning(params: {
       })),
       notMeasured: health.notMeasured.map((n) => ({ label: n.label, reason: n.reason })),
       disclosure: health.disclosure,
+      /*
+       * The weakest dimension, picked here rather than by the model.
+       *
+       * `weakestDimension` was written alongside the indicator and never called. Its purpose is
+       * stated in its own docblock — "what Fin should talk about instead of the total" — and the
+       * prompt was separately instructing the model to find it by eye.
+       */
+      weakest: (() => {
+        const w = weakestDimension(health);
+        return w ? { label: w.label, score: w.score, explanation: w.explanation } : null;
+      })(),
     },
   };
 }

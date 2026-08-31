@@ -33,7 +33,7 @@
  * that makes somebody distrust the app.
  */
 
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { transactions, wallets, subscriptions } from "@workspace/db";
 
 import { db } from "../db.js";
@@ -42,9 +42,9 @@ import { notifyUser } from "../notifications/notifyUser.js";
 import { namedPeriods } from "../ai/finPeriods.js";
 import { ensureFinPlanningSchema } from "./schema.js";
 import { listBudgets, budgetProgress } from "./budgets.js";
-import { listGoals, goalProgress, vaultBalancesFor, markAchieved } from "./goals.js";
+import { listGoals, goalProgress, vaultBalancesFor, markAchieved, newlyAchieved } from "./goals.js";
 import { upcomingCommitments } from "./recurring.js";
-import { spendByCategory } from "./categorise.js";
+import { spendByCategory, SETTLED_TRANSACTION_STATUS_LIST } from "./categorise.js";
 import { evaluateAlerts } from "./alertRules.js";
 import { decideAlert, weekAgo, type AlertCandidate, type SuppressionReason } from "./alertPolicy.js";
 
@@ -130,7 +130,23 @@ async function loadState(userId: string, now: Date) {
       note: transactions.note,
     })
     .from(transactions)
-    .where(and(storage.walletStatementScope(wallet.id), gte(transactions.createdAt, periods.lastMonth.from)))
+    /*
+     * Settled rows only — the same predicate the conversation uses.
+     *
+     * The watch is the half of Fin that speaks without being asked, so an unsettled row
+     * counted here does not just produce a wrong answer, it produces an unprompted push
+     * about money that never moved: a declined bill keeps its full-value debit row (status
+     * `refunded`) and was enough on its own to push "you have hit your Electricity budget".
+     * The threshold in alertRules.ts is shared with the conversation, so the inputs have to
+     * be filtered identically or the two halves of Fin disagree about the same month.
+     */
+    .where(
+      and(
+        storage.walletStatementScope(wallet.id),
+        gte(transactions.createdAt, periods.lastMonth.from),
+        inArray(transactions.status, SETTLED_TRANSACTION_STATUS_LIST),
+      ),
+    )
     .orderBy(desc(transactions.createdAt))
     .limit(600);
 
@@ -199,10 +215,11 @@ export async function runFinWatch(now: Date = new Date()): Promise<WatchOutcome>
        * re-evaluates it every hour until it happens to run at a permitted time — and the
        * customer's goal shows as unachieved in the meantime, which is simply wrong.
        */
-      for (const g of state.goals) {
-        if (!g.achievedAt && g.saved !== null && g.saved >= g.target) {
-          await markAchieved(userId, g.id).catch(() => {});
-        }
+      // `newlyAchieved` owns the predicate. It was re-implemented inline here, which meant two
+      // definitions of "reached its target" that could drift — and the module that owns goals is
+      // the right place for it to live.
+      for (const g of newlyAchieved(state.goals)) {
+        await markAchieved(userId, g.id).catch(() => {});
       }
 
       const candidates = evaluateAlerts(state, now);

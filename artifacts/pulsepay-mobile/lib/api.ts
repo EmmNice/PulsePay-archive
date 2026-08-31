@@ -323,6 +323,22 @@ export const api = {
       idempotencyKey: opts?.idempotencyKey,
     }),
   /**
+   * PUT, for the endpoints that upsert.
+   *
+   * Added because Fin's confirmable actions post back the method the SERVER chose, and two of
+   * the three are PUTs — `PUT /api/fin/budgets/:category` and `PUT /api/fin/memory/:kind`, both
+   * upserts keyed on the path. Without this the mobile client would have had to substitute
+   * POST, which those routes do not answer.
+   *
+   * No idempotency key parameter, deliberately: a PUT to a keyed path is already idempotent by
+   * construction, so a retry cannot duplicate anything and a key would imply otherwise.
+   */
+  put: <T>(path: string, body?: unknown) =>
+    apiRequest<T>(path, {
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  /**
    * DELETE, optionally with a body.
    *
    * A body on DELETE is unusual but the server expects one for

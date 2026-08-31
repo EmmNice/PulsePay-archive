@@ -96,10 +96,11 @@ export interface Category {
 /**
  * Types that move money between the customer's own pockets.
  *
- * Canonical. `ai/finContext.ts` imports this set rather than declaring its own, which is
- * one fewer of the copies that were scattered across the codebase — `routes.ts` still has
- * three more, in `/api/money/summary`, `/trends` and `/insights`. They agree today. The
- * reason to consolidate is that nothing makes them agree tomorrow.
+ * Canonical, and now the only copy. `ai/finContext.ts` imports this set rather than
+ * declaring its own, and the three hand-written duplicates in `routes.ts` —
+ * `/api/money/summary`, `/trends` and `/insights` — have been replaced by `categorise`
+ * itself. They agreed at the time; the reason to consolidate was that nothing made them
+ * agree tomorrow, and Fin had already drifted by omitting the status filter entirely.
  */
 export const INTERNAL_TRANSFER_TYPES: ReadonlySet<string> = new Set([
   "card_funding",
@@ -111,6 +112,76 @@ export const INTERNAL_TRANSFER_TYPES: ReadonlySet<string> = new Set([
 
 /** Types that are money arriving, for rows where `direction` was never normalised. */
 export const CREDIT_TYPES: ReadonlySet<string> = new Set(["topup", "credit", "transfer_in"]);
+
+/**
+ * Statuses that mean the money actually moved.
+ *
+ * ## Why this is here, and why Fin was wrong without it
+ *
+ * `transactions.status` is only ever written with one of `completed`, `pending`,
+ * `processing`, `failed` or `refunded`. A bill that the provider declines has its original
+ * debit row flipped to `refunded` and a separate `bill_refund` credit written beside it —
+ * so the failed purchase stays in the table, at full value, forever.
+ *
+ * Every other money surface in the product excluded those rows. Fin did not: neither the
+ * conversation query nor the hourly watch selected `status` at all, so a ₦20,000
+ * electricity bill that was declined and refunded was counted as ₦20,000 of electricity
+ * spending — in the category breakdown, in the merchant list ("IKEDC ₦20,000"), in the
+ * period totals, in affordability, and against the customer's budget. It could fire a
+ * "you have hit your Electricity budget" push for money that never left the wallet.
+ *
+ * That is the single thing Fin is not allowed to do: state financial activity that did not
+ * happen. Worse, it was self-contradicting on one screen — `/api/money/summary` filtered
+ * correctly, so the header total and Fin's answer about the same month disagreed.
+ *
+ * ## Why the set is wider than the one value that occurs
+ *
+ * Only `completed` is ever written today. `success`, `successful`, `delivered`, `complete`
+ * and `settled` are carried because the three `/api/money/*` endpoints and `statements.ts`
+ * each hard-coded a different subset of them, and this set has to be a superset of all of
+ * them for the consolidation to be provably behaviour-preserving on those surfaces. They
+ * are unreachable rather than wrong: `delivered` and `success` are provider DTO values that
+ * `markTx` translates to `completed` before any write, and `providerStatus` on the airtime
+ * and bills responses is composed per-response and never persisted.
+ *
+ * ## What is deliberately excluded
+ *
+ * `pending` and `processing` are NOT settled here, which is a real trade: an unresolved bill
+ * debit has already left the balance, so Fin's spending total can sit slightly below the
+ * drop in the balance. That is the same trade `/api/money/summary` already makes, and
+ * agreeing with the number printed above Fin's own reply matters more than the last few
+ * naira of a transaction whose outcome nobody knows yet. Overstating settled spending is a
+ * false statement; omitting an in-flight one is an incomplete one.
+ */
+export const SETTLED_TRANSACTION_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "complete",
+  "success",
+  "successful",
+  "delivered",
+  "settled",
+]);
+
+/**
+ * The same values as a plain array, for `inArray(transactions.status, …)`.
+ *
+ * Drizzle's `inArray` needs an indexable list and will not take a Set, and building one at
+ * each call site is how the copies started. Derived from the Set so the two cannot drift.
+ */
+export const SETTLED_TRANSACTION_STATUS_LIST: readonly string[] = [
+  ...SETTLED_TRANSACTION_STATUSES,
+];
+
+/**
+ * Whether this row represents money that actually moved.
+ *
+ * Case-folded and null-tolerant because `status` is a free `text` column with no default,
+ * so a historic row may carry `NULL` or a different case. A row with no status is treated
+ * as NOT settled: an unknown outcome must not be counted as spending.
+ */
+export function isSettled(tx: { status?: string | null }): boolean {
+  return SETTLED_TRANSACTION_STATUSES.has(String(tx.status ?? "").trim().toLowerCase());
+}
 
 /** Charges PulsePay levied, as opposed to something the customer chose to buy. */
 export const FEE_TYPES: ReadonlySet<string> = new Set([

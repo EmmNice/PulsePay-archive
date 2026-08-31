@@ -36,6 +36,59 @@ export interface FinConversationSummary {
   active: boolean;
 }
 
+/**
+ * A proposal from the server that the customer can confirm.
+ *
+ * ## Why this type exists on the client at all
+ *
+ * `POST /api/ai/money-chat` has returned an `actions` array since the Fin planning layer
+ * landed, and the server's system prompt tells Fin that "the app is showing the customer a
+ * button for each of these" and forbids it from claiming anything was saved. Neither client
+ * rendered them, so Fin was describing a budget the customer had no way to accept — honest
+ * about a UI that was missing.
+ *
+ * Every field is the server's and is posted back unchanged. The client never composes the
+ * endpoint, the method or the body, which is what keeps the figure the customer confirmed
+ * identical to the figure that gets stored. The proposals are parsed deterministically from
+ * the customer's own message, never from the model's output.
+ *
+ * Mirrored in artifacts/pulsepay-web/src/features/fin/FinActions.tsx; there is no shared
+ * package between the two clients.
+ */
+export interface FinAction {
+  /** `create_goal` | `create_budget` | `remember_income`. */
+  kind: string;
+  /** The button text, phrased as the thing it will do. */
+  label: string;
+  /** One line describing the outcome in full, including the exact amount. */
+  summary: string;
+  endpoint: string;
+  method: 'PUT' | 'POST';
+  body: Record<string, unknown>;
+  /**
+   * Absent means never attempted. `done` is TERMINAL: `POST /api/fin/goals` is not
+   * idempotent, so a re-confirmable button is how a customer ends up with two identical
+   * savings goals.
+   */
+  status?: 'running' | 'done' | 'failed';
+  /** Why it failed, in the server's words where it gave any. */
+  error?: string;
+}
+
+/**
+ * The cache key a confirmed action invalidates.
+ *
+ * Derived from the endpoint the server chose rather than from `kind`, so a new action kind
+ * pointing at an existing collection refreshes it without another change here. Null when
+ * nothing needs refreshing — a stale list is a smaller problem than guessing at a key.
+ */
+export function queryKeyForFinAction(endpoint: string): string | null {
+  if (endpoint.startsWith('/api/fin/goals')) return '/api/fin/goals';
+  if (endpoint.startsWith('/api/fin/budgets')) return '/api/fin/budgets';
+  if (endpoint.startsWith('/api/fin/memory')) return '/api/fin/memory';
+  return null;
+}
+
 export interface FinMessageModel {
   role: FinRole;
   text: string;
@@ -46,6 +99,15 @@ export interface FinMessageModel {
   sending?: boolean;
   /** Set when the send failed, so the row can say so. */
   failed?: boolean;
+  /**
+   * Things the customer can confirm, proposed for this turn.
+   *
+   * Deliberately NOT persisted with the conversation — the server stores role and text only,
+   * so reopening a thread shows the reply without the buttons. That is the honest behaviour: a
+   * proposal was parsed from one message against the balance at that moment, and offering it
+   * again days later would be offering a figure nobody re-checked.
+   */
+  actions?: FinAction[];
 }
 
 export interface MoneySummaryData {

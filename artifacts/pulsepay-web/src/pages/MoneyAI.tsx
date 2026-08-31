@@ -30,14 +30,14 @@ import {
   History,
   Loader2,
   Send,
-  TrendingDown,
-  TrendingUp,
 } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 import { FinMark } from "@/components/brand/AssistMark";
 import { FinHistorySheet, type FinConversationSummary } from "@/features/fin/FinHistorySheet";
 import { FinMessage, type FinMessageModel } from "@/features/fin/FinMessage";
+import { queryKeyForAction, type FinAction } from "@/features/fin/FinActions";
+import { trendPresentation, type PeriodComparison } from "@/features/fin/finTrend";
 import { useAuth } from "@/hooks/use-auth";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatNaira } from "@/lib/format";
@@ -50,8 +50,14 @@ interface MoneySummaryData {
   moneyOut: number;
   net: number;
   periodLabel: string;
-  dailyAverage: number;
-  periodComparison: { changePercent: number; direction: string };
+  /*
+   * Optional, because the server does not always send them and declaring them required made the
+   * type a claim the API does not honour. `periodComparison` in particular is absent for an
+   * account with no history, which is exactly the case the trend cell has to render.
+   */
+  transactionCount?: number;
+  dailyAverage?: number;
+  periodComparison?: PeriodComparison;
 }
 
 interface SavedTurn {
@@ -102,8 +108,6 @@ const OPENER_GROUPS: Array<{ title: string; prompts: string[] }> = [
     prompts: ["How am I doing this month?", "Give me a financial health check"],
   },
 ];
-
-const OPENERS = OPENER_GROUPS.flatMap((g) => g.prompts);
 
 /** Below this distance from the bottom, the customer is considered "at the latest". */
 const AT_BOTTOM_THRESHOLD_PX = 96;
@@ -261,6 +265,15 @@ export default function MoneyAI() {
           text: data.reply ?? "I could not answer that just now. Please try again.",
           ts: Date.now(),
           degraded: Boolean(data.degraded),
+          /*
+           * Things the customer can confirm, straight from the server.
+           *
+           * The reply itself references these — `buildActionInstruction` tells Fin that "the app
+           * is showing the customer a button for each of these" and forbids it from claiming
+           * anything was saved. Dropping them on the floor, which is what happened until now,
+           * left Fin describing a budget the customer had no way to accept.
+           */
+          actions: Array.isArray(data.actions) ? (data.actions as FinAction[]) : undefined,
         },
       ]);
       queryClient.invalidateQueries({ queryKey: ["/api/ai/fin/conversation"] });
@@ -311,6 +324,61 @@ export default function MoneyAI() {
     },
   });
 
+  /**
+   * Perform a proposal the customer has just accepted.
+   *
+   * Posts back exactly what the server proposed — its endpoint, its method, its body. The
+   * client composes none of it, so the figure that gets stored is the figure that was on screen.
+   *
+   * Status lives on the message, keyed by both indexes, so two proposals in one reply settle
+   * independently and a reply further up the thread is untouched.
+   */
+  const confirmAction = async (messageIndex: number, actionIndex: number) => {
+    const action = messages[messageIndex]?.actions?.[actionIndex];
+    // `done` is terminal: POST /api/fin/goals is not idempotent, so a second confirmation
+    // would create a second goal.
+    if (!action || action.status === "running" || action.status === "done") return;
+
+    const patch = (next: Partial<FinAction>) =>
+      setMessages((prev) =>
+        prev.map((m, mi) =>
+          mi !== messageIndex || !m.actions
+            ? m
+            : {
+                ...m,
+                actions: m.actions.map((a, ai) => (ai === actionIndex ? { ...a, ...next } : a)),
+              },
+        ),
+      );
+
+    patch({ status: "running", error: undefined });
+
+    try {
+      await apiRequest(action.method, action.endpoint, action.body);
+      patch({ status: "done", error: undefined });
+
+      /*
+       * Refresh whatever collection this wrote to, so the budgets or goals screen does not show
+       * a stale list a moment after Fin confirmed the change.
+       */
+      const key = queryKeyForAction(action.endpoint);
+      if (key) queryClient.invalidateQueries({ queryKey: [key] });
+    } catch (e: any) {
+      /*
+       * Failed means nothing was written, which is why `Try again` is safe to offer. The
+       * server's own message is preferred over a generic one: it knows whether the amount was
+       * rejected as invalid or the category was not budgetable.
+       */
+      patch({
+        status: "failed",
+        error:
+          e?.status === 429
+            ? "Too many requests just now. Wait a moment and try again."
+            : (e?.message as string | undefined) || "That did not save. Please try again.",
+      });
+    }
+  };
+
   const copyReply = async (text: string, index: number) => {
     try {
       await copyText(text);
@@ -321,7 +389,14 @@ export default function MoneyAI() {
     }
   };
 
-  const trend = summaryData?.periodComparison;
+  /*
+   * The rendered trend, not the raw comparison.
+   *
+   * This used to be the comparison itself, and the cell below formatted it inline — which is how
+   * "no prior period" and "spent exactly the same" both ended up as a bare em-dash that reads as
+   * a bug. `trendPresentation` is the same helper mobile has had since that was reported there.
+   */
+  const trend = trendPresentation(summaryData?.periodComparison);
   const showWelcome = messages.length === 0 && !threadLoading;
   const busy = newChat.isPending || openConversation.isPending;
 
@@ -389,23 +464,18 @@ export default function MoneyAI() {
             divided
           />
           <SummaryCell
-            label="Trend"
+            /*
+              "vs last mo." rather than "Trend", matching mobile. "Trend" does not say what is
+              being compared, and the cell shows a comparison against the previous period.
+            */
+            label="vs last mo."
             divided
-            value={trend ? `${trend.changePercent > 0 ? "+" : ""}${trend.changePercent}%` : "—"}
-            tone={
-              trend?.direction === "up"
-                ? "warning"
-                : trend?.direction === "down"
-                  ? "success"
-                  : undefined
-            }
-            icon={
-              trend?.direction === "up" ? (
-                <TrendingUp className="h-3 w-3 shrink-0" />
-              ) : trend?.direction === "down" ? (
-                <TrendingDown className="h-3 w-3 shrink-0" />
-              ) : null
-            }
+            value={trend.label}
+            tone={trend.tone === "muted" ? undefined : trend.tone}
+            /*
+              No icon. The arrow is inside the label now, so an icon beside it would say the same
+              thing twice — and the label carries the direction without depending on colour.
+            */
           />
         </div>
       </div>
@@ -472,6 +542,7 @@ export default function MoneyAI() {
                 message={msg}
                 copied={copiedIndex === i}
                 onCopy={() => copyReply(msg.text, i)}
+                onConfirmAction={(ai) => confirmAction(i, ai)}
               />
             ))}
 
