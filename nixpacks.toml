@@ -1,3 +1,9 @@
+# Nixpacks only. The Railway service is currently on the RAILPACK builder, which ignores
+# this file entirely — so the Node version is ALSO pinned in `.node-version` and
+# `package.json` engines, both of which Railpack does read. Three places is not redundancy
+# here: it is the only way to get the same Node version whichever builder the service
+# happens to be set to, and a silent major-version change is exactly the kind of difference
+# that passes every local check and fails in the build container.
 providers = ["node"]
 
 [phases.setup]

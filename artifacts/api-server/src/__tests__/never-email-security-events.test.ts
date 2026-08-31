@@ -93,11 +93,22 @@ describe("the never-email list", () => {
 });
 
 describe("/api/health reports what is actually deployed", () => {
+  /*
+   * Read from app.ts, not routes.ts.
+   *
+   * The route moved, and the move IS the fix. `registerRoutes` runs after ~24 migrations
+   * and `index.ts` starts listening without waiting for any of it, so a healthcheck
+   * arriving during boot hit a bare Express 404 and Railway failed the deploy while the
+   * migrations were still running — with the build itself perfectly fine. Two consecutive
+   * production deploys failed that way, and both had added migrations.
+   */
+  const APP = fs.readFileSync(path.join(path.resolve(__dirname, ".."), "app.ts"), "utf8");
   const ROUTES = fs.readFileSync(
     path.join(path.resolve(__dirname, ".."), "routes", "routes.ts"),
     "utf8",
   );
-  const handler = ROUTES.slice(ROUTES.indexOf('app.get("/api/health"'), ROUTES.indexOf('app.get("/api/health"') + 900);
+  const healthAt = APP.indexOf('app.get("/api/health"');
+  const handler = APP.slice(healthAt, healthAt + 1400);
 
   it("returns the deployed commit", () => {
     /*
@@ -117,7 +128,43 @@ describe("/api/health reports what is actually deployed", () => {
     expect(handler).toContain('?? "unknown"');
   });
 
-  it("still reports status ok, because Railway's healthcheck depends on it", () => {
-    expect(handler).toContain('status: "ok"');
+  it("reports ok once ready, because Railway's healthcheck depends on it", () => {
+    expect(handler).toContain('"ok"');
+    expect(handler).toContain("bootState");
+  });
+
+  // ── The deploy failure these three exist to prevent ────────────────────────
+
+  it("is registered BEFORE the boot IIFE, so it can answer during boot", () => {
+    // The whole bug. A probe that only works once everything else is ready cannot report
+    // on getting ready, and the platform fails the deploy while boot is still in progress.
+    expect(healthAt).toBeGreaterThan(-1);
+    const bootIife = APP.indexOf("(async () => {");
+    expect(bootIife).toBeGreaterThan(-1);
+    expect(healthAt).toBeLessThan(bootIife);
+  });
+
+  it("does not report ready while still booting", () => {
+    /*
+     * A cheerful 200 during boot would trade a failed deploy for a brief outage — the
+     * platform would cut traffic to a container that 404s every API call. Worse, because
+     * that one reaches customers.
+     */
+    expect(handler).toMatch(/503/);
+    expect(handler).toContain("booting");
+  });
+
+  it("is not also registered in routes.ts, where it would be dead code", () => {
+    // Express matches the first handler registered, so a second one would never run —
+    // while looking authoritative to anyone reading routes.ts.
+    expect(ROUTES).not.toContain('app.get("/api/health"');
+  });
+
+  it("only reports ready after every route is registered", () => {
+    // `bootState = "ready"` must be the last thing the IIFE does. Setting it earlier would
+    // declare the container ready while work was still outstanding.
+    const ready = APP.indexOf('bootState = "ready"');
+    expect(ready).toBeGreaterThan(-1);
+    expect(ready).toBeGreaterThan(APP.indexOf("registerWellKnownRoutes"));
   });
 });

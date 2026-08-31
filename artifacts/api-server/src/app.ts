@@ -410,6 +410,80 @@ app.use(adminHostGuard);
 
 app.use(securityHeaders);
 
+/*
+ * ── The healthcheck goes ABOVE the rate limiter, and that placement is the fix ──
+ *
+ * `generalApiLimiter` is backed by `PostgresRateLimitStore`, so with the limiter in front of
+ * it every single healthcheck probe performed a DATABASE WRITE. A cold or slow Postgres —
+ * exactly what a deploy hits, since the database is often waking up alongside the container
+ * — therefore made the probe hang, and the platform failed a deploy whose build was fine.
+ *
+ * A readiness probe must not depend on the database. This one now touches nothing but a
+ * module-level variable.
+ *
+ * Exempting it from the limiter is also correct on its own terms: the platform probes on a
+ * short interval, and letting those probes consume a 120/minute-per-IP budget shared with
+ * real traffic means a busy minute can throttle the healthcheck and fail a healthy deploy.
+ */
+/**
+ * Boot state, and the healthcheck that reads it.
+ *
+ * ## The deploy failure this fixes
+ *
+ * `index.ts` calls `httpServer.listen()` as soon as this module is imported — it does not
+ * await the boot IIFE below. So for as long as the ~24 migrations take, the process is
+ * listening but NO route is registered, and `/api/health` (which used to live inside
+ * `registerRoutes`) did not exist yet. Railway's healthcheck got a bare Express 404,
+ * treated the deploy as unhealthy, and with `healthcheckTimeout = 30` it gave up while the
+ * migrations were still running.
+ *
+ * That is invisible in development and invisible in review: the build passes, the tests
+ * pass, the container starts, the log says "Server listening". It only shows up as a
+ * platform-level FAILED deploy with the previous release left serving — and it gets worse
+ * every time a migration is added, which is precisely what the two failed deploys before
+ * this change had in common.
+ *
+ * The docblock on the IIFE's `.catch` below already described this hazard for the case
+ * where a migration THROWS. The case where migrations merely take a while was not covered.
+ *
+ * ## Why 503 rather than a cheerful 200
+ *
+ * Answering 200 while the routes do not exist would let the platform cut traffic over to a
+ * container that 404s every API call — trading a failed deploy for a brief outage, which is
+ * worse because it reaches customers. So this reports NOT READY until boot finishes, and
+ * `railway.toml` allows enough time for that to happen. The healthcheck is a readiness
+ * probe; it should tell the truth and be given time, not be made to lie so it passes.
+ */
+type BootState = "booting" | "ready" | "failed";
+let bootState: BootState = "booting";
+const PROCESS_STARTED_AT = new Date().toISOString();
+
+/**
+ * Registered BEFORE the boot IIFE, deliberately, so it can answer during boot.
+ *
+ * This is the canonical `/api/health`. Express matches the first registered handler, so
+ * this one wins over anything later — which is the point: a healthcheck that only works
+ * once everything else is ready cannot report on getting ready.
+ */
+app.get("/api/health", (_req, res) => {
+  const body = {
+    status: bootState === "ready" ? "ok" : bootState,
+    commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
+    branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
+    /*
+     * When this process started. A timestamp that has not moved after a deploy is the
+     * clearest possible evidence that the deploy did not take effect.
+     */
+    startedAt: PROCESS_STARTED_AT,
+    uptimeSeconds: Math.round(process.uptime()),
+  };
+  // 503 while booting: honest, and it keeps the platform from routing traffic to a
+  // container whose routes do not exist yet. 500 when boot failed, so a crash-looping
+  // container is distinguishable from a slow one.
+  if (bootState === "ready") return res.json(body);
+  return res.status(bootState === "failed" ? 500 : 503).json(body);
+});
+
 // General API rate limit
 app.use("/api/", generalApiLimiter);
 
@@ -925,6 +999,18 @@ app.use("/api/", generalApiLimiter);
   } else {
     logger.info("No dist/public found — skipping static serving (dev mode)");
   }
+
+  /*
+   * Boot is complete: every migration has run and every route is registered. Only now does
+   * `/api/health` report ready, which is the signal the platform waits for before sending
+   * traffic here. Last statement in the IIFE on purpose — anything after it would be work
+   * happening on a container already declared ready.
+   */
+  bootState = "ready";
+  logger.info(
+    { startedAt: PROCESS_STARTED_AT, bootSeconds: Math.round(process.uptime()) },
+    "Boot complete — /api/health now reports ready",
+  );
 })().catch((err) => {
   /*
    * THE FATAL MIGRATIONS WERE NOT ACTUALLY FATAL WITHOUT THIS.
@@ -959,6 +1045,13 @@ app.use("/api/", generalApiLimiter);
    * Exiting non-zero makes the intent real. The container dies, the platform reports a
    * crash rather than an unhealthy deploy, and the reason is the last thing in the log.
    */
+  /*
+   * Recorded before the exit, so that in the window between this catch and the process
+   * actually dying, `/api/health` answers 500 rather than 503. The distinction matters to
+   * whoever is looking: 503 means "still coming up, wait", 500 means "this will not come up,
+   * stop waiting and read the log".
+   */
+  bootState = "failed";
   logger.error({ err }, "[BOOT] Startup failed — exiting rather than serving without a verified schema");
 
   /*

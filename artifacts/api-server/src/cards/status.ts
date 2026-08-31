@@ -236,6 +236,16 @@ export function unfreezeBlockedMessage(reason: string | null | undefined): strin
       return "This card is frozen after several incorrect PIN attempts. Reset your card PIN to unfreeze it, or contact support@pulsepay.com.ng.";
     case "NSF":
       return "This card is frozen because a maintenance fee is unpaid. Top up your wallet and the card will be reinstated automatically.";
+    case "REPEATED_FAILED_TRANSACTIONS":
+      /*
+       * Names the real cause and the real exit.
+       *
+       * Without this case the reason fell through to the generic "contact support" line,
+       * which is both unhelpful and untrue: this freeze clears automatically once the
+       * failed-transaction fees are settled, and telling the customer to contact support
+       * would send them to a queue for something they can fix themselves in one tap.
+       */
+      return "This card is frozen after several declined payments left fees unpaid. Top up your wallet and the card will be reinstated automatically.";
     case "ISSUER":
       return "The card issuer has placed a block on this card. Please contact support@pulsepay.com.ng so we can look into it with them.";
     default:
@@ -276,5 +286,86 @@ export function customerStatusMessage(status: string): string {
     case "pending":
       return "Your card is being activated by the issuer. It usually takes a moment, and you'll be able to use it as soon as they confirm.";
     default: return "We're checking this card's status.";
+  }
+}
+
+
+// ── The customer-facing card state ───────────────────────────────────────────
+
+/**
+ * The five states a card is described by outside this module.
+ *
+ * Distinct from `CardStatus`, which is the storage vocabulary — lowercase, with the
+ * `*_pending` states the lifecycle machine needs. This is the vocabulary the product speaks:
+ * it answers "what can the customer do with this card, and who decided that?", which
+ * `status` alone cannot because `frozen` covers both a customer's own freeze and one
+ * PulsePay imposed.
+ */
+export type CardState =
+  | "ACTIVE"
+  | "FROZEN_BY_CUSTOMER"
+  | "MAINTENANCE_DUE"
+  | "FROZEN_BY_PULSEPAY"
+  | "TERMINATED";
+
+/**
+ * Derive the customer-facing state from what is actually stored.
+ *
+ * Deliberately DERIVED rather than stored in a column of its own. The state is a function of
+ * `status`, `freezeReason` and `nsfDay`, and duplicating it into a sixth column would create
+ * a second source of truth that drifts — a card unfrozen by the lifecycle machine while the
+ * label still said `FROZEN_BY_PULSEPAY` would be shown to the customer as blocked when it
+ * was not. One writer, one answer.
+ *
+ * ## Two judgements worth stating
+ *
+ * **A pending transition reports the more restrictive state.** A card mid-freeze cannot be
+ * relied on, so `freeze_pending` reads as frozen rather than active; `unfreeze_pending`
+ * likewise stays frozen until the issuer confirms, because a freeze we have asked to lift is
+ * not a freeze that has lifted. Showing "Active" while the issuer still holds a block would
+ * be a promise PulsePay cannot keep at the terminal.
+ *
+ * **`MAINTENANCE_DUE` is a warning, not a block.** A card with unpaid maintenance that has
+ * not yet been frozen is still usable, and the state says so while making the arrears
+ * visible before the freeze arrives. It is only reported for a card that is otherwise active
+ * — once frozen, the freeze is the more important fact.
+ */
+export function cardStateOf(card: {
+  status: string | null | undefined;
+  freezeReason?: string | null;
+  nsfDay?: number | null;
+}): CardState {
+  const status = card.status ?? "active";
+
+  if (status === "terminated" || status === "termination_pending") return "TERMINATED";
+
+  const frozen = status === "frozen" || status === "freeze_pending" || status === "unfreeze_pending";
+  if (frozen) {
+    // Only the customer's own freeze is theirs to lift; everything else is PulsePay's or
+    // the issuer's, and must not be presented as self-serviceable.
+    return customerMayUnfreeze(card.freezeReason) ? "FROZEN_BY_CUSTOMER" : "FROZEN_BY_PULSEPAY";
+  }
+
+  if ((card.nsfDay ?? 0) > 0) return "MAINTENANCE_DUE";
+  return "ACTIVE";
+}
+
+/** Whether the customer may lift this state themselves. */
+export function stateIsCustomerLiftable(card: {
+  status: string | null | undefined;
+  freezeReason?: string | null;
+  nsfDay?: number | null;
+}): boolean {
+  return cardStateOf(card) === "FROZEN_BY_CUSTOMER";
+}
+
+/** A short label for each state, for a card list or a badge. */
+export function cardStateLabel(state: CardState): string {
+  switch (state) {
+    case "ACTIVE": return "Active";
+    case "FROZEN_BY_CUSTOMER": return "Frozen by you";
+    case "MAINTENANCE_DUE": return "Fee due";
+    case "FROZEN_BY_PULSEPAY": return "Frozen";
+    case "TERMINATED": return "Terminated";
   }
 }

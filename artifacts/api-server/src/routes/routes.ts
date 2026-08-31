@@ -531,19 +531,18 @@ export async function registerRoutes(
    * repository is not a secret worth protecting at the cost of being unable to diagnose a
    * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
    */
-  app.get("/api/health", (_req, res) =>
-    res.json({
-      status: "ok",
-      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
-      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
-      /*
-       * When this process started. A timestamp that has not moved after a deploy is the
-       * clearest possible evidence that the deploy did not take effect.
-       */
-      startedAt: PROCESS_STARTED_AT,
-      uptimeSeconds: Math.round(process.uptime()),
-    }),
-  );
+  /*
+   * `/api/health` is NOT registered here any more — it lives in `app.ts`, above the boot
+   * IIFE.
+   *
+   * It had to move. `registerRoutes` runs after ~24 migrations, and `index.ts` starts
+   * listening without waiting for any of it, so a healthcheck arriving during boot hit a
+   * bare Express 404 and the platform failed the deploy while the migrations were still
+   * running. A liveness/readiness probe cannot be the last thing to become available.
+   *
+   * Registering it here as well would be dead code: Express matches the first handler
+   * registered, so this one would never run.
+   */
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
