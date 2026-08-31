@@ -98,8 +98,6 @@ async function resetDb() {
       user_id varchar NOT NULL,
       source text NOT NULL,
       amount_ngn numeric(14,2) NOT NULL,
-      amount_usd numeric(14,4),
-      fx_rate numeric(14,4),
       transaction_id integer,
       created_at timestamp NOT NULL DEFAULT now()
     );
@@ -363,15 +361,13 @@ describe("recovering against incoming funds", () => {
 
 // ── The recovery order ───────────────────────────────────────────────────────
 
-describe("the USD-then-NGN recovery order", () => {
-  it("recovers in naira today, because no USD wallet exists", async () => {
+describe("recovery draws on the naira wallet, and only the naira wallet", () => {
+  it("recovers from the NGN wallet, which is where the money was credited", async () => {
     /*
-     * The specified order is USD first. `usdRecoverySource` returns null because PulsePay
-     * has no per-user USD wallet — `wallets.user_id` is UNIQUE, so a customer has exactly
-     * one wallet and it is NGN — and the withdrawal credited that NGN wallet. So the USD
-     * step is a real step with nothing to draw on, and recovery lands where the money
-     * actually went. Pinned as a test so the day a USD wallet appears, the expectation is
-     * explicit rather than discovered.
+     * A settled decision, not a limitation. PulsePay keeps USD on the card inside the Cards
+     * section and does not have a per-user USD wallet, so the naira wallet is the correct
+     * and only source: the withdrawal credited it after conversion, so the naira IS the
+     * debt, and recovering it undoes exactly what was done.
      */
     await setBalance(10000);
     const result = await obligations.raiseAndRecoverObligation(reversal());
@@ -380,6 +376,34 @@ describe("the USD-then-NGN recovery order", () => {
     const [row] = await rows("SELECT * FROM card_obligations");
     const recoveries = await obligations.recoveriesFor(Number(row.id));
     expect(recoveries.every((r) => r.source === "NGN_WALLET")).toBe(true);
+  });
+
+  it("never touches the card balance", async () => {
+    /*
+     * The card balance is the PROVIDER's figure, not a fund PulsePay can spend. A reversal
+     * has just returned the withdrawn value to the card at Swerv, so debiting it here would
+     * leave our balance disagreeing with Swerv's — and making them agree would mean
+     * withdrawing from the card again, which is the operation that just reversed.
+     *
+     * Asserted against a card row so this cannot regress into "recover from wherever there
+     * is USD", which looks reasonable and quietly desynchronises the card.
+     */
+    await client.exec(`
+      CREATE TABLE IF NOT EXISTS virtual_cards (
+        id serial PRIMARY KEY, user_id varchar NOT NULL, card_id text NOT NULL UNIQUE,
+        currency text DEFAULT 'USD', balance numeric(10,2) NOT NULL DEFAULT '0.00',
+        status text NOT NULL DEFAULT 'active'
+      );
+      DELETE FROM virtual_cards;
+      INSERT INTO virtual_cards (user_id, card_id, currency, balance)
+        VALUES ('${USER}', 'card_1', 'USD', '25.00');
+    `);
+    // No naira at all, so recovery has nothing to take — and must not reach for the $25.
+    await obligations.raiseAndRecoverObligation(reversal());
+
+    const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = 'card_1'`);
+    expect(parseFloat(String(card.balance))).toBe(25);
+    expect(await obligations.outstandingNgnFor(USER)).toBe(DEBT_NGN);
   });
 
   it("recovers at the rate the original credit used, not a current one", async () => {

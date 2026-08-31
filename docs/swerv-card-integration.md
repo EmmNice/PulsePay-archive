@@ -649,9 +649,14 @@ reversal confirmed
   → outbound money movement is restricted until it is settled
 ```
 
-**Recovery order.** USD balance first, then NGN — but see the ⚠️ below: PulsePay has no
-per-user USD wallet, so today the USD step finds nothing and recovery happens in naira,
-which is where the money actually went.
+**Recovery source: the NGN wallet, and only the NGN wallet.** A settled decision, not a
+limitation. PulsePay keeps USD on the card inside the Cards section and does **not** have a
+per-user USD wallet; the NGN wallet plus this ledger are the source of truth for
+PulsePay-side money movement. That makes naira the correct source for two reasons: the
+withdrawal credited the NGN wallet after conversion, so the naira **is** the debt; and a card
+balance is the *provider's* figure rather than a fund PulsePay can spend — debiting it would
+desynchronise our balance from Swerv's, and resynchronising would mean withdrawing from the
+card again, which is the operation that just reversed.
 
 **The rate.** Recovery uses the rate stored on the withdrawal, not the current admin rate.
 Both are "PulsePay's approved rate" — the stored one is a snapshot of exactly that config —
@@ -681,20 +686,12 @@ restriction lifts the instant the last naira is recovered, with no cleanup step 
 PulsePay's own charges and the recovery debits themselves are exempt — otherwise the
 restriction would block the only thing that lifts it.
 
-> ⚠️ **Two conflicts to resolve, both flagged rather than guessed.**
+> ⚠️ **One conflict remains.** Swerv has no PIN for USD cards — see
+> [Card PIN](#6b-card-pin).
 >
-> **1. There is no USD wallet.** The requirement says to recover "from the customer's USD
-> wallet first, because that is where the original funds were credited". `wallets.user_id`
-> carries a UNIQUE constraint, so a customer has exactly one wallet and every writer creates
-> it as NGN — and the withdrawal flow specified earlier credits the **main NGN wallet** after
-> conversion. So the funds were never in a USD wallet. The USD-then-NGN order is implemented
-> and `usdRecoverySource` is the single function to change, but it returns null today.
->
-> A card balance is deliberately **not** used as the USD source: the reversal has just
-> returned the withdrawn value *to* the card, so taking it straight back off would undo the
-> reversal we were told to honour.
->
-> **2. Swerv has no PIN for USD cards** — see [Card PIN](#6b-card-pin) below.
+> The USD-wallet question is **resolved**: PulsePay will not introduce one. The earlier
+> USD-then-NGN ordering and its `usdRecoverySource` stub have been removed rather than left
+> as a comment promising a path that is not coming.
 
 ### One in-flight withdrawal per card
 
@@ -1114,14 +1111,18 @@ Three asks are still worth putting to Swerv, none urgent:
    apply a financial-recovery restriction rather than locking the account. Implemented as
    `card_obligations` — see [A reversal after the money has been spent](#a-reversal-after-the-money-has-been-spent).
 
-   **One conflict remains open, and it is a PulsePay question rather than a Swerv one:** the
-   specified recovery order is "USD wallet first, because that is where the original funds
-   were credited", but there is no per-user USD wallet (`wallets.user_id` is UNIQUE and every
-   writer creates NGN), and the withdrawal flow specified earlier credits the **main NGN
-   wallet** after conversion. The ordering is implemented and `usdRecoverySource` is the one
-   function to change; today it returns null and recovery happens in naira, which is where the
-   money actually is. Needs a decision: introduce per-user USD wallets, or accept that
-   recovery is naira-denominated.
+   **The USD-wallet question is RESOLVED: PulsePay will not introduce one.** USD stays on the
+   card, within the Cards section; the existing NGN wallet and internal ledger remain the
+   source of truth for PulsePay-side money movement.
+
+   So recovery draws on the naira wallet, which is both where the money went and the only
+   balance PulsePay can actually spend — a card balance is the *provider's* figure, and
+   debiting it would desynchronise us from Swerv. The earlier USD-then-NGN ordering and its
+   `usdRecoverySource` stub have been **removed** rather than left in place: a function
+   returning null under a comment saying it will work "the day a USD wallet exists" is worse
+   than no function at all once that day has been ruled out. `card_obligation_recoveries` lost
+   its `amount_usd` and `fx_rate` columns for the same reason, and a test now asserts recovery
+   never touches a card balance.
 
 10. **A card PIN for USD cards.** Swerv documents `PATCH /cards/{id}/pin` under Verve NGN
     cards only. Is there a PIN facility for the USD Visa/Mastercard products — and if not,

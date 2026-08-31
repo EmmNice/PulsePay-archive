@@ -879,14 +879,17 @@ export const cardObligationRecoveries = pgTable("card_obligation_recoveries", {
   id: serial("id").primaryKey(),
   obligationId: integer("obligation_id").notNull(),
   userId: varchar("user_id").notNull(),
-  /** USD_WALLET | NGN_WALLET — which balance this instalment came from. */
+  /**
+   * Which balance this instalment came from. `NGN_WALLET` is the only value today.
+   *
+   * Text rather than an enum because provenance is worth recording explicitly, and a second
+   * funding source could be added without a migration — but there is deliberately no USD
+   * source: PulsePay keeps USD on the card, inside the Cards section, and a card balance is
+   * the provider's figure rather than a fund PulsePay can spend. See `cards/obligations.ts`.
+   */
   source: text("source").notNull(),
-  /** Naira taken. For a USD source this is the naira equivalent at `fxRate`. */
+  /** Naira taken in this instalment. */
   amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
-  /** The USD taken, when the source was a USD balance. */
-  amountUsd: numeric("amount_usd", { precision: 14, scale: 4 }),
-  /** The rate used to convert, when a currency was crossed. */
-  fxRate: numeric("fx_rate", { precision: 14, scale: 4 }),
   /** The wallet ledger row this recovery wrote. The audit trail's other end. */
   transactionId: integer("transaction_id"),
   createdAt: timestamp("created_at").defaultNow().notNull(),

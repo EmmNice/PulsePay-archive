@@ -24,15 +24,27 @@
  * some are, and the remainder stays recoverable against future credits. Nothing is ever
  * manufactured, and every debit carries its reason.
  *
- * ## Recovery order, and the honest caveat
+ * ## Recovery is from the naira wallet, and that is a settled decision
  *
- * The specified order is **USD balance first, then NGN**, because a reversed USD withdrawal
- * is a USD event. That order is implemented here. But see `usdRecoverySource`: PulsePay has
- * no per-user USD wallet today — `wallets.user_id` is UNIQUE, so a customer has exactly one
- * wallet and it is NGN — and the withdrawal flow credits the main NGN wallet after
- * conversion. So in practice the USD step finds nothing and recovery happens in naira,
- * which is where the money actually went. The ordering is real and will start doing work
- * the day a USD wallet exists; it is not a comment pretending to be code.
+ * A reversed USD withdrawal looks like it should be recovered from a USD balance, and an
+ * earlier version of this module carried a USD-then-NGN ordering with a stub for the USD
+ * half. It has been removed, because PulsePay has decided **not** to introduce a per-user
+ * USD wallet: USD lives on the card, inside the Cards section, and the NGN wallet plus this
+ * ledger are the source of truth for PulsePay-side money movement.
+ *
+ * That makes the naira wallet not a fallback but the correct and only source, for two
+ * reasons:
+ *
+ * **It is where the money went.** The withdrawal credited the main NGN wallet after
+ * conversion, so the naira is the debt. Recovering it is undoing exactly what was done.
+ *
+ * **The card balance is the provider's number, not ours.** A reversal returns the withdrawn
+ * value TO the card at Swerv, so debiting `virtual_cards.balance` to settle a PulsePay debt
+ * would leave our balance disagreeing with Swerv's — and making it agree would mean
+ * withdrawing from the card again, which is the operation that just reversed. The card
+ * balance is not a fund PulsePay can spend; it is a figure PulsePay mirrors.
+ *
+ * So there is one funding source and no ordering to get wrong.
  *
  * ## Why the ORIGINAL rate, not today's
  *
@@ -55,6 +67,17 @@ import { runningBalance } from "../money";
 
 /** Where a debt came from. Named, so a ledger line can always explain itself. */
 export type ObligationSource = "WITHDRAWAL_REVERSAL";
+
+/**
+ * Where a recovery instalment was taken from.
+ *
+ * A union of one, and that is the honest shape rather than an oversight. PulsePay has
+ * decided against a per-user USD wallet, so the naira wallet is the only balance a recovery
+ * can draw on — see the module docblock. Kept as a named type, and stored as text on
+ * `card_obligation_recoveries.source`, because provenance is worth recording explicitly and
+ * a second source could be added later without a migration.
+ */
+export type RecoverySource = "NGN_WALLET";
 
 /** The ledger type every obligation recovery debit is written as. */
 export const OBLIGATION_RECOVERY_TYPE = "card_reversal_recovery";
@@ -85,7 +108,7 @@ export interface ObligationRecoveryResult {
   /** True when the debt is fully settled and no restriction remains from it. */
   settled: boolean;
   /** Which balances the recovery drew on, in order. */
-  drawnFrom: Array<"USD_WALLET" | "NGN_WALLET">;
+  drawnFrom: RecoverySource[];
 }
 
 /**
@@ -182,9 +205,9 @@ export async function recoverObligations(userId: string): Promise<{
   recoveredNgn: number;
   outstandingNgn: number;
   settledIds: number[];
-  drawnFrom: Array<"USD_WALLET" | "NGN_WALLET">;
+  drawnFrom: RecoverySource[];
 }> {
-  const empty = { recoveredNgn: 0, outstandingNgn: 0, settledIds: [], drawnFrom: [] as Array<"USD_WALLET" | "NGN_WALLET"> };
+  const empty = { recoveredNgn: 0, outstandingNgn: 0, settledIds: [], drawnFrom: [] as RecoverySource[] };
   try {
     const owed = await db
       .select()
@@ -195,7 +218,7 @@ export async function recoverObligations(userId: string): Promise<{
 
     let recovered = 0;
     const settledIds: number[] = [];
-    const drawnFrom = new Set<"USD_WALLET" | "NGN_WALLET">();
+    const drawnFrom = new Set<RecoverySource>();
 
     for (const obligation of owed) {
       const outstanding = parseFloat(String(obligation.outstandingNgn));
@@ -205,27 +228,13 @@ export async function recoverObligations(userId: string): Promise<{
         continue;
       }
 
-      /*
-       * USD first, because a reversed USD withdrawal is a USD debt and the specified
-       * order is USD then NGN. `usdRecoverySource` returns null today — see its docblock
-       * — so this contributes nothing until a USD wallet exists, at which point it starts
-       * working without a change here.
-       */
+      // The naira wallet is the only source — see the module docblock.
       let remaining = outstanding;
-      const fromUsd = await recoverFromUsd({ obligation, maxNgn: remaining });
-      if (fromUsd > 0) {
-        remaining = round2(remaining - fromUsd);
-        recovered += fromUsd;
-        drawnFrom.add("USD_WALLET");
-      }
-
-      if (remaining > 0) {
-        const fromNgn = await recoverFromNgn({ obligation, maxNgn: remaining });
-        if (fromNgn > 0) {
-          remaining = round2(remaining - fromNgn);
-          recovered += fromNgn;
-          drawnFrom.add("NGN_WALLET");
-        }
+      const fromNgn = await recoverFromNgn({ obligation, maxNgn: remaining });
+      if (fromNgn > 0) {
+        remaining = round2(remaining - fromNgn);
+        recovered += fromNgn;
+        drawnFrom.add("NGN_WALLET");
       }
 
       if (remaining <= 0) settledIds.push(obligation.id);
@@ -262,59 +271,12 @@ export async function recoverObligations(userId: string): Promise<{
 }
 
 /**
- * The customer's USD balance available for recovery, or null when there is none.
+ * Draw down the naira wallet — the only funding source for a recovery.
  *
- * ## Why this returns null today
- *
- * PulsePay has no per-user USD wallet. `wallets.user_id` carries a UNIQUE constraint, so a
- * customer has exactly one wallet row, and every writer creates it as NGN. The USD
- * balances that DO exist belong to individual cards (`virtual_cards.balance`), and a card
- * balance is deliberately NOT used here: a reversal has just returned the withdrawn value
- * TO the card, so taking it straight back off the card would undo the reversal we were
- * told to honour and leave the provider and PulsePay disagreeing about the card again.
- *
- * So the USD step is a real step with nothing to draw on yet. It is kept because the
- * specified recovery order is USD-then-NGN, and the day a USD wallet exists this is the one
- * function that has to change.
+ * See the module docblock for why there is no USD source: PulsePay has decided against a
+ * per-user USD wallet, and a card balance is the provider's figure rather than a fund
+ * PulsePay can spend.
  */
-async function usdRecoverySource(_userId: string): Promise<{ walletId: number; balanceUsd: number } | null> {
-  return null;
-}
-
-/** Draw down the USD balance, converting at the obligation's locked rate. */
-async function recoverFromUsd(args: {
-  obligation: typeof cardObligations.$inferSelect;
-  maxNgn: number;
-}): Promise<number> {
-  const source = await usdRecoverySource(args.obligation.userId);
-  if (!source) return 0;
-
-  const rate = parseFloat(String(args.obligation.fxBaseRate ?? "0"));
-  if (!(rate > 0)) {
-    // Without the original rate there is no defensible conversion, and guessing one would
-    // be an FX trade against the customer. Leave it to the NGN path.
-    console.error(
-      `[CardObligation] #${args.obligation.id} has no stored rate — skipping USD recovery`,
-    );
-    return 0;
-  }
-
-  const wantUsd = round4(args.maxNgn / rate);
-  const takeUsd = Math.min(wantUsd, source.balanceUsd);
-  if (!(takeUsd > 0)) return 0;
-  const takeNgn = round2(takeUsd * rate);
-
-  return applyRecovery({
-    obligation: args.obligation,
-    source: "USD_WALLET",
-    walletId: source.walletId,
-    amountNgn: takeNgn,
-    amountUsd: takeUsd,
-    fxRate: rate,
-  });
-}
-
-/** Draw down the naira wallet. */
 async function recoverFromNgn(args: {
   obligation: typeof cardObligations.$inferSelect;
   maxNgn: number;
@@ -334,8 +296,6 @@ async function recoverFromNgn(args: {
     source: "NGN_WALLET",
     walletId: wallet.id,
     amountNgn: take,
-    amountUsd: null,
-    fxRate: null,
   });
 }
 
@@ -353,11 +313,9 @@ async function recoverFromNgn(args: {
  */
 async function applyRecovery(args: {
   obligation: typeof cardObligations.$inferSelect;
-  source: "USD_WALLET" | "NGN_WALLET";
+  source: RecoverySource;
   walletId: number;
   amountNgn: number;
-  amountUsd: number | null;
-  fxRate: number | null;
 }): Promise<number> {
   const { obligation, amountNgn } = args;
   try {
@@ -425,8 +383,6 @@ async function applyRecovery(args: {
         userId: obligation.userId,
         source: args.source,
         amountNgn: amountNgn.toFixed(2),
-        amountUsd: args.amountUsd === null ? null : String(args.amountUsd),
-        fxRate: args.fxRate === null ? null : String(args.fxRate),
         transactionId: ledgerRow?.id ?? null,
       });
 
@@ -680,7 +636,4 @@ export async function allOutstandingObligations(limit = 200) {
 
 function round2(n: number): number {
   return parseFloat(n.toFixed(2));
-}
-function round4(n: number): number {
-  return parseFloat(n.toFixed(4));
 }

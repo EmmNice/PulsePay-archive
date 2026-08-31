@@ -452,12 +452,27 @@ export async function runSwervMigrations(): Promise<void> {
       user_id varchar NOT NULL,
       source text NOT NULL,
       amount_ngn numeric(14,2) NOT NULL,
-      amount_usd numeric(14,4),
-      fx_rate numeric(14,4),
       transaction_id integer,
       created_at timestamp NOT NULL DEFAULT now()
     )
   `);
+  /*
+   * Drop the two columns that existed for a USD funding source PulsePay has decided not to
+   * build: USD stays on the card, inside the Cards section, and the NGN wallet plus the
+   * internal ledger are the source of truth for PulsePay-side money movement. Naira-only
+   * recovery can never write either column.
+   *
+   * Safe to drop rather than leave: they are provably empty. The only writer is a card
+   * withdrawal reversal, and Swerv is not routed for issuance
+   * (`PROVIDER_CARD_ISSUING_USD` defaults to `allawee`), so no reversal has occurred. Kept
+   * as IF EXISTS so this is idempotent for databases created after the change.
+   */
+  await pool.query(
+    `ALTER TABLE card_obligation_recoveries DROP COLUMN IF EXISTS amount_usd`,
+  );
+  await pool.query(
+    `ALTER TABLE card_obligation_recoveries DROP COLUMN IF EXISTS fx_rate`,
+  );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS card_obligation_recoveries_obligation_idx
        ON card_obligation_recoveries (obligation_id)`,
