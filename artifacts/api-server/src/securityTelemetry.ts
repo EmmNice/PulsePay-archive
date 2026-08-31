@@ -806,6 +806,59 @@ const NEVER_EMAIL: ReadonlySet<SecurityEventType> = new Set([
   "client_error",
 ]);
 
+/** Severities in order, so a threshold can be compared numerically. */
+const SEVERITY_RANK: Record<Severity, number> = { low: 0, medium: 1, high: 2, critical: 3 };
+
+/**
+ * The lowest severity that may reach the email channel.
+ *
+ * ## Why the default moved from `high` to `critical`
+ *
+ * Every high or critical event emailed the operator's personal inbox. In practice that
+ * inbox became the security console: `kyc_upgrade_stuck_pending` and
+ * `webhook_secret_missing` are both `high`, both describe conditions that persist for days,
+ * and both were arriving repeatedly — the reported complaint was receiving them at all,
+ * when the admin panel is where they belong.
+ *
+ * The two throttles already in place are not enough, and cannot be. Coalescing lives in a
+ * per-process `Map`, so N replicas send N emails per window; and the severity map is one
+ * `options.severity` override away from being bypassed at any call site. Both are
+ * mitigations for volume. Neither addresses the actual question, which is whether an email
+ * is the right channel for this class of event at all.
+ *
+ * It is not. An email is a push into somebody's day, so it should be reserved for the
+ * things where a delay until somebody next opens the console is itself the problem — a
+ * break-glass admin reset, a quarantined inbound credit, an account-number collision. Those
+ * are `critical`. A stuck KYC upgrade and an unset webhook secret are real and need doing,
+ * but they need a queue, not an interruption, and they now have one: the Security tab shows
+ * unacknowledged counts and every event is recorded exactly as before.
+ *
+ * ## Configurable, because this is an operational judgement
+ *
+ * `SECURITY_ALERT_EMAIL_MIN_SEVERITY` accepts a severity name, or `none` to disable
+ * security email entirely. An unrecognised value falls back to the default rather than to
+ * `none`: a typo in an environment variable must not silently switch off the alert channel.
+ */
+export function securityEmailThreshold(
+  raw: string | undefined = process.env.SECURITY_ALERT_EMAIL_MIN_SEVERITY,
+): Severity | "none" {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (value === "none" || value === "off" || value === "disabled") return "none";
+  if (value === "low" || value === "medium" || value === "high" || value === "critical") {
+    return value;
+  }
+  return "critical";
+}
+
+/** Whether an event at this severity is allowed to send an email. */
+export function emailWorthy(
+  severity: Severity,
+  threshold: Severity | "none" = securityEmailThreshold(),
+): boolean {
+  if (threshold === "none") return false;
+  return SEVERITY_RANK[severity] >= SEVERITY_RANK[threshold];
+}
+
 async function sendCriticalAlert(type: SecurityEventType, severity: Severity, options: {
   userId?: string | null;
   ipAddress?: string | null;
@@ -814,6 +867,13 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
 }) {
   // First, and unconditionally — see NEVER_EMAIL above.
   if (NEVER_EMAIL.has(type)) return;
+
+  /*
+   * Second: the severity threshold. Checked here, alongside NEVER_EMAIL, for the reason
+   * that comment gives — the database record is written by `logSecurityEvent` before this
+   * function is reached, so nothing about rationing the email can affect the event log.
+   */
+  if (!emailWorthy(severity)) return;
 
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
@@ -902,7 +962,9 @@ export async function logSecurityEvent(
     console.error("[SecurityTelemetry] Failed to log event:", err);
   }
 
-  // Prominent console output for critical / high events
+  // Prominent console output for critical / high events. Independent of the email
+  // decision below: the deploy log is free, always available, and is where an operator
+  // looks when something is wrong right now.
   if (severity === "critical" || severity === "high") {
     console.error(
       `[SECURITY ${severity.toUpperCase()}] ${type}` +
@@ -910,7 +972,19 @@ export async function logSecurityEvent(
       ` | User: ${options.userId ?? "?"}` +
       ` | ${options.details ?? ""}`
     );
-    // Non-blocking email alert to admin
+  }
+
+  /*
+   * The email decision is asked separately, and only of the threshold.
+   *
+   * It used to be nested inside the console branch above, which quietly meant
+   * `SECURITY_ALERT_EMAIL_MIN_SEVERITY` could only ever be tightened. Setting it to
+   * `medium` would have looked like it worked and done nothing at all, because a medium
+   * event never reached the call. A configuration knob that silently ignores half its
+   * range is worse than no knob.
+   */
+  if (emailWorthy(severity)) {
+    // Non-blocking — telemetry must never crash the app.
     sendCriticalAlert(type, severity, options).catch(() => {});
   }
 }

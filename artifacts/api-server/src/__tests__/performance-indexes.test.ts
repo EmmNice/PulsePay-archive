@@ -57,7 +57,8 @@ const DDL = `
     id serial PRIMARY KEY, user_id varchar, created_at timestamp DEFAULT now()
   );
   CREATE TABLE security_events (
-    id serial PRIMARY KEY, type text, severity text, created_at timestamp DEFAULT now()
+    id serial PRIMARY KEY, type text, severity text, created_at timestamp DEFAULT now(),
+    acknowledged_at timestamp, acknowledged_by varchar, acknowledged_note text
   );
   CREATE TABLE platform_revenue (
     id serial PRIMARY KEY, type text, created_at timestamp DEFAULT now()

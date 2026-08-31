@@ -77,6 +77,9 @@ beforeAll(async () => {
       ip_address text,
       endpoint text,
       details text,
+      acknowledged_at timestamp,
+      acknowledged_by varchar,
+      acknowledged_note text,
       created_at timestamptz DEFAULT now()
     );
   `);

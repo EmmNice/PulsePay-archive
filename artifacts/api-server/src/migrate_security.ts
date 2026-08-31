@@ -162,6 +162,35 @@ export async function runMigrations() {
         received_at timestamp NOT NULL DEFAULT now()
       )`,
       "CREATE INDEX IF NOT EXISTS idx_card_webhook_events_card ON card_webhook_events(card_id)",
+      // ── Security event acknowledgement ──────────────────────────────────────
+      /*
+       * Who has looked at a security event, and when.
+       *
+       * The console showed the newest hundred events and nothing else. With no way to mark
+       * one as seen, there was no such thing as an unread event, so the panel could not tell
+       * an operator that anything needed attention — and email was doing that job instead.
+       * That is why high-severity alerts were being posted to a personal inbox: the panel
+       * was a log viewer, not a queue.
+       *
+       * Nullable, with no backfill. Every event that already exists is unacknowledged, which
+       * is the truthful starting state: nobody has acknowledged them, because until now they
+       * could not.
+       */
+      "ALTER TABLE security_events ADD COLUMN IF NOT EXISTS acknowledged_at timestamp",
+      "ALTER TABLE security_events ADD COLUMN IF NOT EXISTS acknowledged_by varchar",
+      "ALTER TABLE security_events ADD COLUMN IF NOT EXISTS acknowledged_note text",
+      /*
+       * Serves the unacknowledged count that drives the tab badge, and the default
+       * "outstanding only" view.
+       *
+       * Partial, on `acknowledged_at IS NULL`. The whole point of the query is to find the
+       * rows that have not been dealt with, and in steady state that is a small minority of
+       * the fastest-growing table in the system — so indexing only those rows keeps the index
+       * proportional to the backlog rather than to the history.
+       */
+      `CREATE INDEX IF NOT EXISTS security_events_unacked_idx
+         ON security_events (severity, created_at DESC)
+         WHERE acknowledged_at IS NULL`,
     ];
     for (const cmd of cmds) {
       await client.query(cmd);

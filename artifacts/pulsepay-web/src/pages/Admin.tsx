@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import { SupportCenter } from "@/components/admin/SupportCenter";
+import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -2009,11 +2010,21 @@ export default function Admin() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: securityEventsData, isLoading: securityEventsLoading } = useQuery<any[]>({
-    queryKey: ["/api/admin/security-events"],
-    enabled: tab === "security",
-    staleTime: 30 * 1000,
-    refetchInterval: tab === "security" ? 30000 : false,
+  /*
+   * Only the outstanding COUNT is fetched here. The list itself moved into
+   * `SecurityEventLog`, which owns its own filter, pagination and selection state.
+   *
+   * Deliberately NOT gated on `tab === "security"`, unlike every other query in this file.
+   * The point of the badge is to tell an operator that something needs attention while they
+   * are looking at a different tab — which is the job the emailed alerts were doing. A count
+   * that only loads once you are already on the page cannot do it.
+   */
+  const { data: securitySummary } = useQuery<SecurityEventSummary>({
+    queryKey: ["/api/admin/security-events/summary"],
+    queryFn: async () =>
+      (await apiRequest("GET", `${API_BASE}/api/admin/security-events/summary`)).json(),
+    staleTime: 60 * 1000,
+    refetchInterval: 60_000,
   });
 
   const [verifyResult, setVerifyResult] = useState<any>(null);
@@ -2884,7 +2895,16 @@ export default function Admin() {
     { key: "notifications", label: "Notifications", icon: Bell },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
-    ...(isSuperAdmin ? [{ key: "security" as const, label: "Security", icon: ShieldCheck }] : []),
+    ...(isSuperAdmin
+      ? [{
+          key: "security" as const,
+          label: "Security",
+          icon: ShieldCheck,
+          // Unacknowledged high/critical only. See the summary endpoint for why `low` is
+          // excluded: a badge that is permanently on is a badge nobody reads.
+          count: securitySummary?.needsAttention || undefined,
+        }]
+      : []),
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
     // Super-admin only: the gender probe talks to the provider and the credential
     // generator produces a secret. Neither belongs on a general admin's screen.
@@ -4426,44 +4446,8 @@ export default function Admin() {
               )}
             </div>
 
-            {/* Security Events Log */}
-            <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
-              <h3 className="font-semibold flex items-center gap-2"><Shield className="w-4 h-4 text-orange-500" />Security Event Log</h3>
-              {securityEventsLoading ? (
-                <div className="space-y-2">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-12 rounded-xl" />)}</div>
-              ) : !(securityEventsData ?? []).length ? (
-                <div className="text-center py-10 text-muted-foreground">
-                  <Shield className="w-10 h-10 mx-auto mb-2 opacity-30" />
-                  <p className="text-sm">No security events logged yet.</p>
-                </div>
-              ) : (
-                <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-1">
-                  {(securityEventsData ?? []).map((ev: any) => {
-                    const severityColor =
-                      ev.severity === "critical" ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400" :
-                      ev.severity === "high" ? "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400" :
-                      ev.severity === "medium" ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400" :
-                      "bg-muted text-muted-foreground";
-                    return (
-                      <div key={ev.id} className="bg-background border border-border/40 rounded-xl px-3 py-2.5 flex items-start gap-3" data-testid={`security-event-${ev.id}`}>
-                        <span className={`text-micro font-bold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${severityColor}`}>{ev.severity}</span>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-mono font-semibold">{ev.type}</span>
-                            {ev.endpoint && <span className="text-micro text-muted-foreground">{ev.endpoint}</span>}
-                          </div>
-                          <p className="text-micro text-muted-foreground mt-0.5 truncate">
-                            {ev.ipAddress && <>{ev.ipAddress} · </>}
-                            {ev.details ?? "No details"}
-                          </p>
-                        </div>
-                        <p className="text-micro text-muted-foreground shrink-0 whitespace-nowrap">{formatDate(ev.createdAt, "MMM d HH:mm")}</p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            {/* The queue that replaces the emailed alerts — see SecurityEventLog.tsx */}
+            <SecurityEventLog active={tab === "security"} />
           </div>
         )}
 

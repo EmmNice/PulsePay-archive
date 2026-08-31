@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, or, sql, gte, lte, lt, isNull, gt, ne, inArray, notInArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
   canTransition,
@@ -14635,20 +14635,153 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Security Events (Admin monitoring) ───────────────────────────────────────
 
-  // GET /api/admin/security-events — paginated security event log
+  /**
+   * GET /api/admin/security-events — the security queue.
+   *
+   * ## Why this grew
+   *
+   * It returned a bare array of the newest hundred rows, with `limit`/`offset` accepted but
+   * no total, so the console could not paginate and could not say how much it was not
+   * showing. There was no acknowledgement, so there was no such thing as an outstanding
+   * event — which is precisely why high-severity alerts were being pushed to a personal
+   * email inbox instead. Replacing that inbox means this has to answer "what still needs
+   * attention", not just "what happened recently".
+   *
+   * Filters: `severity`, `type`, `state` (`open` | `acknowledged` | `all`), `since` (ISO).
+   */
   app.get("/api/admin/security-events", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      const limit = Math.min(parseInt(String(req.query.limit ?? "100")), 500);
-      const offset = parseInt(String(req.query.offset ?? "0"));
-      const severity = req.query.severity as string | undefined;
-      const type = req.query.type as string | undefined;
+      const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "100")) || 100, 1), 500);
+      const offset = Math.max(parseInt(String(req.query.offset ?? "0")) || 0, 0);
+      const severity = typeof req.query.severity === "string" ? req.query.severity.trim() : "";
+      const type = typeof req.query.type === "string" ? req.query.type.trim() : "";
+      const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
+      const since = typeof req.query.since === "string" ? new Date(req.query.since) : null;
 
-      let query = db.select().from(securityEvents).$dynamic();
-      if (severity) query = query.where(eq(securityEvents.severity, severity));
-      if (type) query = query.where(eq(securityEvents.type, type));
+      /*
+       * ── Collected into one array, then ANDed ──────────────────────────────────
+       *
+       * The previous version called `.where()` twice on a `$dynamic()` builder. Drizzle
+       * REPLACES the where clause on each call rather than combining them, so asking for
+       * `?severity=critical&type=fraud_block` silently filtered by type alone and returned
+       * critical-looking results that were not filtered by severity at all. A filter that
+       * quietly does nothing is worse than one that errors, because the operator believes
+       * the narrower list they are reading.
+       */
+      const filters = [
+        severity ? eq(securityEvents.severity, severity) : undefined,
+        type ? eq(securityEvents.type, type) : undefined,
+        state === "open" ? isNull(securityEvents.acknowledgedAt) : undefined,
+        state === "acknowledged" ? isNotNull(securityEvents.acknowledgedAt) : undefined,
+        since && !Number.isNaN(since.getTime()) ? gte(securityEvents.createdAt, since) : undefined,
+      ].filter((f): f is NonNullable<typeof f> => f !== undefined);
+      const where = filters.length ? and(...filters) : undefined;
 
-      const rows = await query.orderBy(desc(securityEvents.createdAt)).limit(limit).offset(offset);
-      res.json(rows);
+      const [rows, totalRow] = await Promise.all([
+        db
+          .select()
+          .from(securityEvents)
+          .where(where)
+          .orderBy(desc(securityEvents.createdAt))
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(securityEvents)
+          .where(where),
+      ]);
+
+      const total = Number(totalRow[0]?.n ?? 0);
+      res.json({
+        events: rows,
+        total,
+        limit,
+        offset,
+        hasMore: offset + rows.length < total,
+      });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * GET /api/admin/security-events/summary — what still needs attention.
+   *
+   * Separate from the list so the tab badge can poll something cheap while a different tab
+   * is open, and so it stays correct regardless of which filters the list is showing.
+   */
+  app.get("/api/admin/security-events/summary", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const rows = await db
+        .select({ severity: securityEvents.severity, n: sql<number>`count(*)::int` })
+        .from(securityEvents)
+        .where(isNull(securityEvents.acknowledgedAt))
+        .groupBy(securityEvents.severity);
+
+      const bySeverity: Record<string, number> = {};
+      for (const row of rows) bySeverity[String(row.severity)] = Number(row.n);
+
+      res.json({
+        bySeverity,
+        /*
+         * The badge counts high and critical only.
+         *
+         * `low` is dominated by events that are recorded for forensics and require no
+         * response — `admin_session_ip_drift` fires on nearly every request from a mobile
+         * network, and `client_error` is raised from an unauthenticated endpoint. Counting
+         * those would put a permanent four-figure number on the tab, which is the same
+         * failure as the flooded inbox: a signal always on is a signal ignored.
+         */
+        needsAttention: Number(bySeverity.high ?? 0) + Number(bySeverity.critical ?? 0),
+        total: rows.reduce((sum, row) => sum + Number(row.n), 0),
+      });
+    } catch (e: any) { internalError(res, e); }
+  });
+
+  /**
+   * POST /api/admin/security-events/acknowledge — mark events as dealt with.
+   *
+   * Takes a list of ids rather than one id in the path. These events arrive in bursts of
+   * the same thing — a provider retrying a webhook we cannot authenticate, an hourly cron
+   * re-reporting the same stuck upgrade — so acknowledging one at a time would make working
+   * through a backlog its own chore, and a queue nobody clears is the log we started with.
+   *
+   * Already-acknowledged rows are left ALONE rather than overwritten, so the record keeps
+   * whoever first dealt with it and when. Re-acknowledging is therefore harmless, which
+   * matters because the obvious client behaviour is "acknowledge everything on screen".
+   */
+  app.post("/api/admin/security-events/acknowledge", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const adminId = getUserId(req);
+      const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const ids = [
+        ...new Set(
+          raw
+            .map((v: unknown) => parseInt(String(v), 10))
+            .filter((n: number) => Number.isSafeInteger(n) && n > 0),
+        ),
+      ] as number[];
+      if (!ids.length) {
+        res.status(400).json({ message: "ids must be a non-empty array of event ids" });
+        return;
+      }
+      // Bounded so one request cannot ask for an unbounded UPDATE.
+      if (ids.length > 500) {
+        res.status(400).json({ message: "Acknowledge at most 500 events per request" });
+        return;
+      }
+
+      const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+
+      const updated = await db
+        .update(securityEvents)
+        .set({
+          acknowledgedAt: new Date(),
+          acknowledgedBy: adminId,
+          acknowledgedNote: note || null,
+        })
+        .where(and(inArray(securityEvents.id, ids), isNull(securityEvents.acknowledgedAt)))
+        .returning({ id: securityEvents.id });
+
+      res.json({ acknowledged: updated.length, ids: updated.map((r) => r.id) });
     } catch (e: any) { internalError(res, e); }
   });
 

@@ -1467,6 +1467,19 @@ export const securityEvents = pgTable("security_events", {
   endpoint: text("endpoint"),
   details: text("details"),
   createdAt: timestamp("created_at").defaultNow(),
+  /**
+   * When an administrator marked this event as dealt with, and who.
+   *
+   * Added because the panel had no concept of an unread event, so it could not tell anyone
+   * that something needed attention — and a personal email inbox was doing that job
+   * instead. An event log you cannot work through is a log; a queue is what replaces email.
+   *
+   * `acknowledgedNote` is optional and free text: "known, chasing 9PSB" is worth more to
+   * the next person than the fact that somebody clicked a button.
+   */
+  acknowledgedAt: timestamp("acknowledged_at"),
+  acknowledgedBy: varchar("acknowledged_by"),
+  acknowledgedNote: text("acknowledged_note"),
 }, (t) => ({
   /**
    * The fastest-growing table in the system — `logSecurityEvent` writes to it from the

@@ -235,6 +235,9 @@ beforeAll(async () => {
       ip_address text,
       details text,
       endpoint text,
+      acknowledged_at timestamp,
+      acknowledged_by varchar,
+      acknowledged_note text,
       created_at timestamp DEFAULT now()
     );
     CREATE TABLE platform_revenue (
