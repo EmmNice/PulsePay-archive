@@ -780,13 +780,28 @@ export async function cardEligibilityFor(
   const record = await getProviderCustomer(userId, provider);
 
   if (!record?.customerId) {
+    /*
+     * Make "try again shortly" true.
+     *
+     * The message promised the wait would resolve itself, and nothing was retrying — the
+     * registration is enqueued when a tier is APPROVED, so a customer whose approval
+     * predated this system, or whose enqueue was lost, waited forever on a screen that
+     * said it was in progress. That is the worst kind of error message: it tells the
+     * customer to do nothing, and doing nothing never helps.
+     *
+     * Checking eligibility now enqueues the registration if it is missing. The outbox is
+     * idempotent on `(user_id, provider, tier)`, so a customer refreshing the screen
+     * cannot queue duplicates, and `enqueueAllApprovedTiers` never throws. Opening the
+     * create-card screen is therefore the retry.
+     */
+    void enqueueAllApprovedTiers(userId, "eligibility_check_self_heal").catch(() => {});
     return {
       ...base,
       eligible: false,
       code: "ISSUER_CUSTOMER_MISSING",
       message:
-        "We're still setting up your card profile. This usually takes a few minutes — " +
-        "please try again shortly.",
+        "We're setting up your card profile now. This usually takes a couple of minutes — " +
+        "check back shortly and you'll be able to create your card.",
     };
   }
 

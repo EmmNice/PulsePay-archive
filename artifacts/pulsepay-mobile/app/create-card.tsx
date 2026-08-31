@@ -150,9 +150,9 @@ export default function CreateCardScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View>
-          <Text style={[styles.h2, { color: colors.foreground }]}>Create Virtual Card</Text>
+          <Text style={[styles.h2, { color: colors.foreground }]}>New virtual card</Text>
           <Text style={[styles.sub, { color: colors.mutedForeground }]}>
-            Choose your card currency type.
+            Choose the currency you want to spend in.
           </Text>
         </View>
 
@@ -216,26 +216,47 @@ export default function CreateCardScreen() {
             { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 },
           ]}
         >
-          <View style={styles.feeRow}>
-            <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>
-              One-off issuance fee
+          <View style={[styles.feeHead, { borderBottomColor: colors.border }]}>
+            <Text style={[styles.feeHeadText, { color: colors.mutedForeground }]}>
+              {currency === 'USD' ? 'PRICING · USD' : 'PRICING · NGN'}
             </Text>
+          </View>
+          <View style={styles.feeRow}>
+            <View style={styles.feeLabelWrap}>
+              <Text style={[styles.feeLabel, { color: colors.foreground }]}>Card creation</Text>
+              <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>One-off</Text>
+            </View>
             <Text style={[styles.feeValue, { color: colors.foreground }]}>
               {pricingQ.isLoading
                 ? '…'
                 : !issuance
                   ? 'Unavailable'
-                  : currency === 'USD'
-                    ? `${issuance.priced} (≈ ${naira(issuance.amountNgn)})`
-                    : naira(issuance.amountNgn)}
+                  : /*
+                     * A USD card is priced in dollars, full stop.
+                     *
+                     * This showed `$3 (≈ ₦4,950.00)`. The naira figure moves with the rate,
+                     * so it dates the moment it is rendered, and it made a two-word row wrap
+                     * onto three lines. The customer sees the naira cost at the point they
+                     * actually pay it — funding and withdrawal, where a live quote belongs.
+                     */
+                    issuance.priced}
             </Text>
           </View>
           <View style={[styles.feeDivider, { backgroundColor: colors.border }]} />
           <View style={styles.feeRow}>
-            <Text style={[styles.feeLabel, { color: colors.mutedForeground }]}>
-              Maintenance
-              {maintenance?.everyDays ? ` (every ${maintenance.everyDays} days)` : ''}
-            </Text>
+            {/*
+              The cadence sits UNDER the label, not inside it.
+
+              "Maintenance (every 30 days)" plus "$1.50 (≈ ₦2,475.00)" on one row wrapped
+              onto three lines on a 360pt screen — the exact mess in the reported screenshot.
+              A label column and a value column, each with one job, cannot do that.
+            */}
+            <View style={styles.feeLabelWrap}>
+              <Text style={[styles.feeLabel, { color: colors.foreground }]}>Maintenance</Text>
+              <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>
+                {maintenance?.everyDays ? `Every ${maintenance.everyDays} days` : 'Recurring'}
+              </Text>
+            </View>
             <Text style={[styles.feeValue, { color: colors.foreground }]}>
               {pricingQ.isLoading
                 ? '…'
@@ -243,9 +264,7 @@ export default function CreateCardScreen() {
                   ? 'Unavailable'
                   : maintenance.amountNgn === 0
                     ? 'Free'
-                    : currency === 'USD'
-                      ? `${maintenance.priced} (≈ ${naira(maintenance.amountNgn)})`
-                      : naira(maintenance.amountNgn)}
+                    : maintenance.priced}
             </Text>
           </View>
         </View>
@@ -259,15 +278,31 @@ export default function CreateCardScreen() {
         <View
           style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}
         >
+          {/*
+            Four things were removed from this paragraph, each for its own reason.
+
+            The card partner. Customers do not need the issuer's name or its existence to
+            decide whether to create a card, and naming a supplier on a product screen is
+            noise at best.
+
+            The live NGN/USD rate and the FX spread. A rate belongs where a conversion is
+            actually happening — funding and withdrawal, both of which quote it — not on a
+            screen that moves no money. Shown here it is a number the customer cannot act on
+            and which is stale by the time they use the card.
+
+            "The first 30 days are free." PulsePay does not sell that. Billing starts the
+            day the card is issued.
+
+            The suspension and termination schedule. True, and not what somebody deciding
+            between two card types needs in the same breath as the price; it belongs with
+            the fee when the fee is actually due.
+          */}
           <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
             {currency === 'USD'
-              ? `USD cards are issued by our licensed card partner and funded from your wallet at the current NGN/USD rate` +
-                (pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString('en-NG')}/$1)` : '') +
-                ` plus our FX spread.` +
-                (maintenance?.freeForFirstDays && pricing?.nonPayment?.warningAfterDays && pricing?.nonPayment?.terminatedAfterDays
-                  ? ` The first ${maintenance.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.`
-                  : '')
-              : 'NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee.'}
+              ? `Spend in dollars anywhere online. Fund it from your naira wallet at any time — you'll see the exact rate before you confirm.${
+                  maintenance?.everyDays ? ` Maintenance is charged every ${maintenance.everyDays} days from the day your card is created.` : ''
+                }`
+              : 'Spend in naira with no conversion. No recurring maintenance fee.'}
           </Text>
         </View>
 
@@ -364,6 +399,8 @@ const styles = StyleSheet.create({
   tileHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
 
   feeCard: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  feeHead: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  feeHeadText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5, letterSpacing: 0.8 },
   feeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -373,11 +410,18 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
   },
   feeDivider: { height: StyleSheet.hairlineWidth },
-  feeLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
-  feeValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5, textAlign: 'right' },
+  feeLabelWrap: { flex: 1, gap: 1 },
+  feeLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  feeSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  /*
+   * `Outfit_700Bold` and a tabular feel, because this is the number the customer is
+   * deciding on. It was the same weight and size as its own label, which is why the price
+   * read as a footnote rather than as the point of the row.
+   */
+  feeValue: { fontFamily: 'Outfit_700Bold', fontSize: 17, textAlign: 'right' },
 
   explain: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
-  explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
+  explainText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 19 },
 
   notice: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, flex: 1, lineHeight: 18 },

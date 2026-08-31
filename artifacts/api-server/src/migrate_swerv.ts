@@ -35,6 +35,7 @@
  */
 import { pool } from "./db.js";
 import { FAILURE_SETTING_SEEDS } from "./cards/failurePolicy.js";
+import { CARD_PRICING_SETTING_SEEDS } from "./cards/fees.js";
 
 /** Columns added to `card_webhook_events` for raw-event audit and outcome tracking. */
 export const WEBHOOK_EVENT_COLUMNS: Array<{ name: string; type: string; comment: string }> = [
@@ -328,7 +329,7 @@ export async function runSwervMigrations(): Promise<void> {
     `SELECT 1 FROM information_schema.tables WHERE table_name = 'card_settings'`,
   );
   if (settingsTable.length > 0) {
-    for (const s of FAILURE_SETTING_SEEDS) {
+    for (const s of [...FAILURE_SETTING_SEEDS, ...CARD_PRICING_SETTING_SEEDS]) {
       await pool.query(
         `INSERT INTO card_settings (key, value, description)
          VALUES ($1, $2, $3)

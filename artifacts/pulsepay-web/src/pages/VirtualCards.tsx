@@ -803,7 +803,7 @@ export default function VirtualCards() {
   const { data: pricing, isLoading: pricingLoading, isError: pricingError } = useQuery<{
     ngnPerUsd: number;
     issuance: Record<"USD" | "NGN", { amountNgn: number; priced: string }>;
-    maintenance: Record<"USD" | "NGN", { amountNgn: number; priced: string; everyDays: number | null; freeForFirstDays: number | null }>;
+    maintenance: Record<"USD" | "NGN", { amountNgn: number; priced: string; everyDays: number | null }>;
     nonPayment: { warningAfterDays: number; terminatedAfterDays: number };
   }>({
     queryKey: ["/api/cards/pricing"],
@@ -2571,45 +2571,76 @@ export default function VirtualCards() {
             shown before the customer commits — the button is disabled until it
             has loaded, so nobody is ever charged a figure they were not shown.
           */}
-          <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/50">
-            <div className="flex items-center justify-between px-4 py-3.5">
-              <span className="text-sm text-muted-foreground">One-off issuance fee</span>
-              <span className="font-semibold text-sm" data-testid="text-issuance-fee">
+          <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/50 overflow-hidden">
+            <div className="px-4 pt-3 pb-2.5">
+              <p className="text-micro font-bold tracking-wider text-muted-foreground">
+                PRICING · {newCurrency}
+              </p>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Card creation</p>
+                <p className="text-xs text-muted-foreground">One-off</p>
+              </div>
+              <span className="text-lg font-bold tabular-nums whitespace-nowrap" data-testid="text-issuance-fee">
                 {pricingLoading
                   ? "…"
                   : issuanceFeeNgn === null
                     ? "Unavailable"
                     : newCurrency === "USD"
-                      ? <>{issuancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
+                      ? issuancePriced
                       : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </span>
             </div>
-            <div className="flex items-center justify-between px-4 py-3.5">
-              <span className="text-sm text-muted-foreground">
-                Maintenance{maintenanceEveryDays ? ` (every ${maintenanceEveryDays} days)` : ""}
-              </span>
-              <span className="font-semibold text-sm">
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              {/*
+                The cadence sits UNDER the label, and the dollar price stands alone.
+
+                "Maintenance (every 30 days)" beside "$1.50 (≈ ₦2,475.00)" wrapped onto three
+                lines on a narrow screen. And the naira figure moves with the rate, so it is
+                stale the moment it renders — the customer sees the naira cost where they
+                actually pay it, at funding and withdrawal, both of which quote it live.
+              */}
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Maintenance</p>
+                <p className="text-xs text-muted-foreground">
+                  {maintenanceEveryDays ? `Every ${maintenanceEveryDays} days` : "Recurring"}
+                </p>
+              </div>
+              <span className="text-lg font-bold tabular-nums whitespace-nowrap">
                 {pricingLoading
                   ? "…"
                   : maintenanceFeeNgn === null
                     ? "Unavailable"
                     : maintenanceFeeNgn === 0
                       ? "Free"
-                      : newCurrency === "USD"
-                        ? <>{maintenancePriced} <span className="text-xs font-normal text-muted-foreground">(≈ ₦{maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})</span></>
-                        : `₦${maintenanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                      : maintenancePriced}
               </span>
             </div>
           </div>
 
+          {/*
+            Four things came out of this paragraph, each for its own reason.
+
+            The card partner. Its existence is PulsePay's arrangement; the customer's
+            relationship is with PulsePay, and naming a supplier on a product screen is noise.
+
+            The live NGN/USD rate and the FX spread. A rate belongs where a conversion is
+            happening — funding and withdrawal both quote it — not on a screen that moves no
+            money and where it is stale by the time the card is used.
+
+            "The first N days are free." PulsePay does not sell that; billing starts the day
+            the card is issued. The field it read no longer exists.
+
+            The suspension and termination schedule. True, and not what somebody choosing
+            between two card types needs beside the price.
+          */}
           <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-xs text-muted-foreground leading-relaxed">
             {newCurrency === "USD"
-              /* Issuer not named: which licensed partner issues the card is our
-                 arrangement, and the customer's relationship is with PulsePay. */
-              ? `USD cards are issued by our licensed card partner and funded from your wallet at the current NGN/USD rate${pricing?.ngnPerUsd ? ` (₦${pricing.ngnPerUsd.toLocaleString("en-NG")}/$1)` : ""} plus our FX spread.${
-                  pricing ? ` The first ${pricing.maintenance.USD.freeForFirstDays} days are free; after that, an unpaid maintenance fee suspends the card after ${pricing.nonPayment.warningAfterDays} days and terminates it after ${pricing.nonPayment.terminatedAfterDays}.` : ""
+              ? `Spend in dollars anywhere online. Fund it from your naira wallet at any time — you'll see the exact rate before you confirm.${
+                  maintenanceEveryDays ? ` Maintenance is charged every ${maintenanceEveryDays} days from the day your card is created.` : ""
                 }`
-              : "NGN cards are funded directly from your wallet in Naira with no FX conversion, and carry no recurring maintenance fee."}
+              : "Spend in naira with no conversion. No recurring maintenance fee."}
           </div>
 
           {pricingError && (

@@ -104,6 +104,27 @@ aws-credentials*
 .db-transfer/
 
 
+# ─── ⚠️ THIS FILE ONLY APPLIES IN NO-VCS MODE ────────────────────────────────
+#
+# The EAS CLI archives a git project WITH GIT, and git honours `.gitignore` only. So for
+# the whole of this file's existence every rule below was inert: the archive stayed at
+# 199 MB with 203 MB of tracked marketing assets inside it, and the size reduction this
+# file was written for never happened.
+#
+# `EAS_NO_VCS=1` switches the CLI to its file-copy archiver, which does read this file.
+# Measured: **199 MB → 3.4 MB.** The `build:android` / `build:ios` scripts in
+# artifacts/pulsepay-mobile/package.json set it, and `easignore.test.ts` asserts they do.
+# Run builds through those scripts, not a bare `eas build`.
+#
+# That flip also changes the SECURITY position, which is why the rules above matter more
+# than they used to. Under git archiving, `.env`, `uploads/` and `*.pem` were excluded
+# because they are untracked — `.gitignore` was quietly doing the protecting. In no-VCS
+# mode nothing is untracked: the archiver walks the working directory, and this file is the
+# only thing between a customer's KYC documents or a live KYC_ENCRYPTION_KEY and Expo's
+# build servers. `easignore.test.ts` matches real paths against these rules for that reason
+# — a textual check that the file "contains uploads/" cannot tell you whether the pattern
+# actually matches `uploads/passport.jpg`.
+
 # ─── EAS-specific: things the ANDROID BUILD does not need ────────────────────
 
 # Marketing videos and audio, ~150 MB. Nothing in artifacts/pulsepay-mobile

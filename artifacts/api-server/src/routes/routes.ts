@@ -7942,7 +7942,14 @@ export async function registerRoutes(
    */
   app.get("/api/cards/pricing", isAuthenticated, async (_req: any, res) => {
     try {
-      const [usdIssuance, ngnIssuance, maintenance, rate] = await Promise.all([
+      /*
+       * Prices come from `cardPricing`, so an admin edit moves this endpoint, the charge
+       * and the ledger note together. `amountNgn` is still returned for the NGN card
+       * (which is priced in naira natively) and for internal use, but the USD card is
+       * quoted to the customer in dollars only — see the note on `freeForFirstDays` below.
+       */
+      const [pricing, usdIssuance, ngnIssuance, maintenance, rate] = await Promise.all([
+        cardFees.cardPricing(db),
         cardFees.issuanceFeeNgn(db, "USD"),
         cardFees.issuanceFeeNgn(db, "NGN"),
         cardFees.maintenanceFeeNgn(db),
@@ -7951,18 +7958,26 @@ export async function registerRoutes(
       res.json({
         ngnPerUsd: rate,
         issuance: {
-          USD: { amountNgn: usdIssuance, priced: `$${cardFees.CARD_ISSUANCE_FEE_USD}` },
-          NGN: { amountNgn: ngnIssuance, priced: `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}` },
+          USD: { amountNgn: usdIssuance, priced: cardFees.formatUsdPrice(pricing.issuanceUsd) },
+          NGN: { amountNgn: ngnIssuance, priced: `₦${pricing.issuanceNgn.toLocaleString("en-NG")}` },
         },
         maintenance: {
           // Only USD cards are billed, so NGN is reported as free rather than omitted.
           USD: {
             amountNgn: maintenance,
-            priced: `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}`,
+            priced: cardFees.formatUsdPrice(pricing.maintenanceUsd),
             everyDays: cardFees.MAINTENANCE_CYCLE_DAYS,
-            freeForFirstDays: cardFees.MAINTENANCE_CYCLE_DAYS,
+            /*
+             * `freeForFirstDays` is GONE, not set to 0.
+             *
+             * It reported the cycle length as a free period, and both clients advertised
+             * "the first 30 days are free" — a product PulsePay does not sell. Billing
+             * starts the day the card is issued; the fee simply falls due at the end of
+             * each cycle. Removing the field rather than zeroing it means a client still
+             * reading it fails its build instead of quietly rendering "0 days free".
+             */
           },
-          NGN: { amountNgn: 0, priced: "Free", everyDays: null, freeForFirstDays: null },
+          NGN: { amountNgn: 0, priced: "Free", everyDays: null },
         },
         nonPayment: {
           warningAfterDays: cardFees.NSF_FINAL_WARNING_DAY,
@@ -8244,10 +8259,11 @@ export async function registerRoutes(
        * recoverable and visible on the statement.
        */
       const feeWallet = await getOrCreateWallet(userId);
+      const issuancePricing = await cardFees.cardPricing(db);
       const issuanceFee = await cardFees.issuanceFeeNgn(db, normalizedCurrency);
       const feeLabel = normalizedCurrency === "NGN"
-        ? `₦${cardFees.CARD_ISSUANCE_FEE_NGN.toLocaleString("en-NG")}`
-        : `$${cardFees.CARD_ISSUANCE_FEE_USD}`;
+        ? `₦${issuancePricing.issuanceNgn.toLocaleString("en-NG")}`
+        : cardFees.formatUsdPrice(issuancePricing.issuanceUsd);
 
       let feeCharged = false;
       if (issuanceFee > 0) {
@@ -8349,7 +8365,7 @@ export async function registerRoutes(
         await db.insert(cardTransactions).values({
           cardId: card.cardId,
           userId,
-          amount: normalizedCurrency === "USD" ? (-cardFees.CARD_ISSUANCE_FEE_USD).toFixed(2) : (-issuanceFee).toFixed(2),
+          amount: normalizedCurrency === "USD" ? (-issuancePricing.issuanceUsd).toFixed(2) : (-issuanceFee).toFixed(2),
           currency: normalizedCurrency,
           type: "FEE",
           status: "SUCCESS",
@@ -10902,11 +10918,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       card: typeof virtualCards.$inferSelect;
       walletId: number;
       feeNgn: number;
+      /**
+       * The operator's price in USD, passed in rather than read from a constant.
+       *
+       * The naira debit and the dollar figure on the statement have to be the same price.
+       * Reading a compiled constant here while `feeNgn` came from the operator's setting is
+       * how a customer gets debited ₦3,300 for a fee the ledger calls $1.50.
+       */
+      feeUsd: number;
       dueAt: Date;
       now: Date;
       restoreFromNsfFreeze: boolean;
     }): Promise<"charged" | "nsf" | "already"> {
-      const { card, walletId, feeNgn, dueAt, now, restoreFromNsfFreeze } = opts;
+      const { card, walletId, feeNgn, feeUsd, dueAt, now, restoreFromNsfFreeze } = opts;
       try {
         return await db.transaction(async (tx) => {
           const [claimed] = await tx
@@ -10946,14 +10970,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             amount: feeNgn.toFixed(2),
             type: "card_maintenance_fee",
             status: "completed",
-            note: `Card maintenance fee ($${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)}) — ···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`,
+            note: `Card maintenance fee (${cardFees.formatUsdPrice(feeUsd)}) — ···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`,
             ...runningBalance(debited.balance, feeNgn.toFixed(2), "DEBIT"),
           });
 
           await tx.insert(cardTransactions).values({
             cardId: card.cardId,
             userId: card.userId,
-            amount: (-cardFees.CARD_MAINTENANCE_FEE_USD).toFixed(2),
+            amount: (-feeUsd).toFixed(2),
             currency: "USD",
             type: "FEE",
             status: "SUCCESS",
@@ -10987,7 +11011,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
         // One rate read per run rather than per card, and from the same
         // operator-controlled setting that card funding uses.
+        // Both figures from the same read, so the naira debited and the dollars on the
+        // statement are the same operator-set price.
+        const maintPricing = await cardFees.cardPricing(db);
         const feeNgn = await cardFees.maintenanceFeeNgn(db);
+        const feeUsd = maintPricing.maintenanceUsd;
 
         for (const card of allCards) {
           try {
@@ -11018,6 +11046,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               card,
               walletId: wallet.id,
               feeNgn,
+              feeUsd,
               dueAt,
               now,
               restoreFromNsfFreeze: card.status === "frozen" && (card.nsfDay ?? 0) > 0,
@@ -11027,7 +11056,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
             if (outcome === "charged") {
               console.log(
-                `[CardMaint] Charged $${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toFixed(2)}) for card ${card.cardId}` +
+                `[CardMaint] Charged ${cardFees.formatUsdPrice(feeUsd)} (₦${feeNgn.toFixed(2)}) for card ${card.cardId}` +
                   (card.status === "frozen" ? " — card reinstated after arrears settled" : ""),
               );
               continue;
@@ -11047,7 +11076,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             if (stageDay <= announcedDay && stage !== "terminate") continue;
 
             const remaining = cardFees.daysUntilTermination(daysOverdue);
-            const feeLabel = `$${cardFees.CARD_MAINTENANCE_FEE_USD.toFixed(2)} (₦${feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})`;
+            const feeLabel = `${cardFees.formatUsdPrice(feeUsd)} (₦${feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})`;
 
             if (stage === "notice") {
               await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));

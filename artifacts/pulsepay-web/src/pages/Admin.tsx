@@ -4935,6 +4935,91 @@ export default function Admin() {
                 </div>
 
                 {/*
+                  Card prices. Same `card_settings` table, PATCH route and server-side
+                  validation as the FX keys above.
+
+                  Editable because a price is a commercial decision, not a code constant.
+                  These were compiled in, so dropping the USD card from $3 to $2 meant a
+                  deploy — and the figure was read from the constant in five separate places
+                  (the pricing endpoint, the creation charge, the card-side ledger row, the
+                  maintenance cron and its statement note), so a partial change would have
+                  shown the customer one price and debited another.
+                */}
+                <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
+                  <div className="p-5 border-b border-border/60">
+                    <h3 className="font-bold">Card Pricing</h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      What customers pay to create and keep a card. USD prices are converted to naira at
+                      the wholesale rate above when charged. Set any to 0 to make it free.
+                    </p>
+                  </div>
+                  <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {[
+                      {
+                        key: "card_issuance_fee_usd",
+                        label: "USD Card Creation ($)",
+                        placeholder: "3",
+                        step: "0.01",
+                        hint: "One-off, charged when the card is created.",
+                      },
+                      {
+                        key: "card_issuance_fee_ngn",
+                        label: "NGN Card Creation (₦)",
+                        placeholder: "2000",
+                        step: "1",
+                        hint: "Priced in naira directly, so the FX rate does not move it.",
+                      },
+                      {
+                        key: "card_maintenance_fee_usd",
+                        label: "Maintenance ($ / 30 days)",
+                        placeholder: "1.50",
+                        step: "0.01",
+                        hint: "Charged every 30 days from the day the card is created. USD cards only.",
+                      },
+                    ].map((f) => {
+                      const saved = fxSetting(f.key);
+                      const dirty = fxDraft[f.key] !== undefined && fxDraft[f.key] !== (saved?.value ?? "");
+                      return (
+                        <div key={f.key}>
+                          <label className="text-micro font-bold text-muted-foreground uppercase">{f.label}</label>
+                          <div className="flex gap-2 mt-1">
+                            <input
+                              type="number"
+                              step={f.step}
+                              value={fxValue(f.key)}
+                              placeholder={f.placeholder}
+                              onChange={(e) => setFxDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+                              className="flex-1 h-9 rounded-lg border border-input bg-background px-3 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
+                              data-testid={`fx-input-${f.key}`}
+                            />
+                            <button
+                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
+                              className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
+                              data-testid={`fx-save-${f.key}`}
+                            >
+                              Save
+                            </button>
+                          </div>
+                          <p className="text-micro text-muted-foreground mt-1">{f.hint}</p>
+                          {!saved && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Not configured — set it in the database or redeploy to seed it.
+                            </p>
+                          )}
+                          {saved?.updatedBy && (
+                            <p className="text-micro text-muted-foreground mt-1">
+                              Last changed by {saved.updatedBy}
+                              {saved.updatedAt ? ` · ${format(new Date(saved.updatedAt), "MMM d, h:mm a")}` : ""}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/*
                   Declined-transaction handling. Same `card_settings` table, same PATCH
                   route and same server-side validation as the FX keys above — this panel
                   is separate only because the settings answer a different question.

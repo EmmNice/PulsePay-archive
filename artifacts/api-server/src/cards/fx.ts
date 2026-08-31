@@ -19,6 +19,7 @@
  */
 import { sql } from "drizzle-orm";
 import { validateFailureSetting } from "./failurePolicy.js";
+import { validateCardPricingSetting } from "./fees.js";
 import { cardSettings } from "@workspace/db";
 
 /** Used when there is no operator setting and no env override. */
@@ -34,6 +35,15 @@ export const FALLBACK_MARKUP_RATE = 0.015;
  * than accepting any string — see `validateFxSetting`.
  */
 export const FX_SETTING_KEYS = [
+  /*
+   * Card prices. Operator-set so reducing the USD card from $3 to $2 is an admin edit
+   * rather than a deploy. They live in the same table and the same whitelist as the FX
+   * keys, inheriting the super-admin gate, the audit log and the validation gate without a
+   * second mechanism.
+   */
+  "card_issuance_fee_usd",
+  "card_issuance_fee_ngn",
+  "card_maintenance_fee_usd",
   /*
    * Card failure/protection settings.
    *
@@ -348,6 +358,9 @@ export function validateFxSetting(key: string, value: unknown): { ok: boolean; e
   if (typeof value === "string") {
     const delegated = validateFailureSetting(key, value.trim());
     if (delegated) return delegated;
+    // Card prices, same delegation. Returns null for a key it does not own.
+    const priced = validateCardPricingSetting(key, value.trim());
+    if (priced) return priced;
   }
 
   const raw = String(value ?? "").trim();

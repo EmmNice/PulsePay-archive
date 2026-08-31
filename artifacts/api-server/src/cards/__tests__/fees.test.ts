@@ -21,7 +21,7 @@
  * implementation got wrong in a way no unit test would have caught.
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
@@ -63,11 +63,11 @@ afterAll(async () => {
 
 describe("prices match the spec", () => {
   it("charges $3 to issue a USD card", () => {
-    expect(fees.CARD_ISSUANCE_FEE_USD).toBe(3);
+    expect(fees.DEFAULT_CARD_ISSUANCE_FEE_USD).toBe(3);
   });
 
   it("charges ₦2,000 to issue an NGN card", () => {
-    expect(fees.CARD_ISSUANCE_FEE_NGN).toBe(2_000);
+    expect(fees.DEFAULT_CARD_ISSUANCE_FEE_NGN).toBe(2_000);
   });
 
   it("charges $1.50 per maintenance cycle", () => {
@@ -76,7 +76,7 @@ describe("prices match the spec", () => {
     // This is PulsePay's price to the customer, not the provider's cost to PulsePay —
     // Swerv bills its own monthly figure per active card, and the margin between the
     // two is a business matter that deliberately does not live in fees.ts.
-    expect(fees.CARD_MAINTENANCE_FEE_USD).toBe(1.5);
+    expect(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD).toBe(1.5);
   });
 
   it("bills on 30-day cycles", () => {
@@ -161,7 +161,7 @@ describe("issuance pricing", () => {
 describe("billing cycles", () => {
   const now = new Date("2026-06-01T12:00:00Z");
 
-  it("charges nothing during the free first 30 days", () => {
+  it("charges nothing until the first 30-day cycle has elapsed", () => {
     for (const age of [0, 1, 15, 29]) {
       const info = fees.cycleInfo(new Date(now.getTime() - age * DAY), now);
       expect(info.isBillable).toBe(false);
@@ -277,5 +277,206 @@ describe("stage encoding prevents repeated warnings", () => {
     for (const { stage } of fees.NSF_SCHEDULE) {
       expect(fees.nsfDayForStage(stage)).toBeGreaterThan(0);
     }
+  });
+});
+
+
+// ── Prices are the operator's, not the code's ────────────────────────────────
+
+/**
+ * The requirement is "build it so we can change the card fee — reduce $3 to $2 in admin —
+ * and make sure it's working". "Working" means every figure moves together: what the
+ * customer is quoted, what their wallet is debited, and what the statement says. These
+ * tests assert the price flows all the way through, because the failure mode of a
+ * half-migrated price is a customer shown $2 and charged $3.
+ */
+describe("card prices come from card_settings", () => {
+  async function setPrice(key: string, value: string) {
+    await client.query(
+      `INSERT INTO card_settings (key, value) VALUES ('${key}', '${value}')
+       ON CONFLICT (key) DO UPDATE SET value = '${value}'`,
+    );
+  }
+  async function clearPrices() {
+    await client.query(
+      `DELETE FROM card_settings WHERE key LIKE 'card_issuance%' OR key LIKE 'card_maintenance%'`,
+    );
+  }
+
+  beforeEach(clearPrices);
+
+  it("falls back to the compiled defaults when nothing is set", async () => {
+    const pricing = await fees.cardPricing(testDb);
+    expect(pricing.issuanceUsd).toBe(fees.DEFAULT_CARD_ISSUANCE_FEE_USD);
+    expect(pricing.issuanceNgn).toBe(fees.DEFAULT_CARD_ISSUANCE_FEE_NGN);
+    expect(pricing.maintenanceUsd).toBe(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD);
+    // And says they are defaults, so an operator can tell a price has never been set
+    // apart from one deliberately set to the same figure.
+    expect(pricing.source).toEqual({
+      issuanceUsd: "default",
+      issuanceNgn: "default",
+      maintenanceUsd: "default",
+    });
+  });
+
+  it("reduces the USD card from $3 to $2 when an admin sets it", async () => {
+    // The exact scenario asked for.
+    await setPrice("card_issuance_fee_usd", "2");
+    const pricing = await fees.cardPricing(testDb);
+    expect(pricing.issuanceUsd).toBe(2);
+    expect(pricing.source.issuanceUsd).toBe("operator");
+  });
+
+  it("moves the naira actually charged, not just the quoted dollars", async () => {
+    /*
+     * The load-bearing one. `issuanceFeeNgn` is what debits the wallet, and it read a
+     * compiled constant — so an admin dropping the price would have changed the label and
+     * not the charge.
+     */
+    await setPrice("fx_base_rate", "1000");
+    await setPrice("card_issuance_fee_usd", "3");
+    expect(await fees.issuanceFeeNgn(testDb, "USD")).toBe(3000);
+
+    await setPrice("card_issuance_fee_usd", "2");
+    expect(await fees.issuanceFeeNgn(testDb, "USD")).toBe(2000);
+  });
+
+  it("prices an NGN card in naira, so the FX rate does not move it", async () => {
+    await setPrice("fx_base_rate", "1000");
+    await setPrice("card_issuance_fee_ngn", "1500");
+    expect(await fees.issuanceFeeNgn(testDb, "NGN")).toBe(1500);
+    await setPrice("fx_base_rate", "2000");
+    expect(await fees.issuanceFeeNgn(testDb, "NGN")).toBe(1500);
+  });
+
+  it("moves the maintenance charge too", async () => {
+    await setPrice("fx_base_rate", "1000");
+    await setPrice("card_maintenance_fee_usd", "1.5");
+    expect(await fees.maintenanceFeeNgn(testDb)).toBe(1500);
+    await setPrice("card_maintenance_fee_usd", "0.75");
+    expect(await fees.maintenanceFeeNgn(testDb)).toBe(750);
+  });
+
+  it("accepts zero, which is how an operator makes a card free", async () => {
+    await setPrice("card_issuance_fee_usd", "0");
+    const pricing = await fees.cardPricing(testDb);
+    expect(pricing.issuanceUsd).toBe(0);
+    expect(pricing.source.issuanceUsd).toBe("operator");
+    expect(await fees.issuanceFeeNgn(testDb, "USD")).toBe(0);
+  });
+
+  it.each(["-1", "abc", "", "  "])("ignores %o and uses the default", async (value) => {
+    await setPrice("card_issuance_fee_usd", value);
+    const pricing = await fees.cardPricing(testDb);
+    expect(pricing.issuanceUsd).toBe(fees.DEFAULT_CARD_ISSUANCE_FEE_USD);
+    expect(pricing.source.issuanceUsd).toBe("default");
+  });
+
+  it("ignores a price past the slipped-decimal ceiling rather than charging it", async () => {
+    // "30" typed where "3" was meant. Numerically valid, commercially absurd.
+    await setPrice("card_issuance_fee_usd", String(fees.MAX_CARD_ISSUANCE_FEE_USD + 1));
+    const pricing = await fees.cardPricing(testDb);
+    expect(pricing.issuanceUsd).toBe(fees.DEFAULT_CARD_ISSUANCE_FEE_USD);
+  });
+
+  it("never throws when the settings table cannot be read", async () => {
+    const broken = {
+      select: () => ({ from: () => ({ where: async () => { throw new Error("no table"); } }) }),
+    } as any;
+    const pricing = await fees.cardPricing(broken);
+    expect(pricing.issuanceUsd).toBe(fees.DEFAULT_CARD_ISSUANCE_FEE_USD);
+    expect(pricing.source.issuanceUsd).toBe("default");
+  });
+});
+
+describe("what the admin panel may save as a price", () => {
+  it.each([
+    ["card_issuance_fee_usd", "2"],
+    ["card_issuance_fee_usd", "0"],
+    ["card_issuance_fee_ngn", "1500"],
+    ["card_maintenance_fee_usd", "1.50"],
+  ])("accepts %s = %o", (key, value) => {
+    expect(fees.validateCardPricingSetting(key, value)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["card_issuance_fee_usd", "-1"],
+    ["card_issuance_fee_usd", "abc"],
+    ["card_issuance_fee_usd", "500"],
+    ["card_maintenance_fee_usd", "999"],
+    ["card_issuance_fee_ngn", "-5"],
+  ])("rejects %s = %o with a reason", (key, value) => {
+    const r = fees.validateCardPricingSetting(key, value);
+    expect(r?.ok).toBe(false);
+    expect(r?.error).toBeTruthy();
+  });
+
+  it("returns null for a key it does not own, so the caller carries on", () => {
+    expect(fees.validateCardPricingSetting("fx_base_rate", "1650")).toBeNull();
+  });
+
+  it("is reachable through the admin route's single validation gate", async () => {
+    // The route calls validateFxSetting. If that delegation is dropped, these settings
+    // become unvalidated and a negative price would be accepted.
+    const { validateFxSetting, isFxSettingKey } = await import("../fx.js");
+    for (const seed of fees.CARD_PRICING_SETTING_SEEDS) {
+      expect(isFxSettingKey(seed.key), `${seed.key} must be whitelisted`).toBe(true);
+      expect(validateFxSetting(seed.key, seed.value).ok).toBe(true);
+    }
+    expect(validateFxSetting("card_issuance_fee_usd", "-1").ok).toBe(false);
+    expect(validateFxSetting("card_issuance_fee_usd", "500").ok).toBe(false);
+  });
+
+  it("seeds a row for every price, or the admin panel cannot edit it", () => {
+    // The Save button is disabled until a row exists, so an unseeded price is invisible.
+    expect(fees.CARD_PRICING_SETTING_SEEDS.map((s) => s.key).sort()).toEqual([
+      "card_issuance_fee_ngn",
+      "card_issuance_fee_usd",
+      "card_maintenance_fee_usd",
+    ]);
+    for (const seed of fees.CARD_PRICING_SETTING_SEEDS) {
+      expect(fees.validateCardPricingSetting(seed.key, seed.value)).toEqual({ ok: true });
+    }
+  });
+});
+
+describe("formatting a price for the customer", () => {
+  it("shows a whole dollar amount without decimals", () => {
+    // "$3", not "$3.00". The screenshot's fee table read as a spreadsheet.
+    expect(fees.formatUsdPrice(3)).toBe("$3");
+    expect(fees.formatUsdPrice(2)).toBe("$2");
+  });
+
+  it("keeps the cents when there are cents", () => {
+    expect(fees.formatUsdPrice(1.5)).toBe("$1.50");
+    expect(fees.formatUsdPrice(0.75)).toBe("$0.75");
+  });
+
+  it("shows a free card as $0", () => {
+    expect(fees.formatUsdPrice(0)).toBe("$0");
+  });
+});
+
+describe("there is no free period", () => {
+  it("bills from the day the card is created, one cycle at a time", () => {
+    /*
+     * The clock starts at issuance. A fee falls due at the END of each 30-day cycle, the
+     * way any monthly charge does — that is NOT a free month, and the create-card screen
+     * used to advertise it as one.
+     */
+    const created = new Date("2026-01-01T00:00:00Z");
+    expect(fees.cycleInfo(created, new Date("2026-01-15T00:00:00Z")).cycle).toBe(0);
+    expect(fees.cycleInfo(created, new Date("2026-01-31T00:00:00Z")).cycle).toBe(1);
+    expect(fees.cycleInfo(created, new Date("2026-03-02T00:00:00Z")).cycle).toBe(2);
+  });
+
+  it("does not report a free-period length anywhere", async () => {
+    // `freeForFirstDays` was removed rather than zeroed, so a client still reading it
+    // fails its build instead of quietly rendering "0 days free".
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const routes = readFileSync(join(__dirname, "..", "..", "routes", "routes.ts"), "utf8");
+    const code = routes.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    expect(code).not.toContain("freeForFirstDays:");
   });
 });

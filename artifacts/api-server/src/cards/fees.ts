@@ -34,35 +34,67 @@
  * daily run does not re-send the same warning.
  */
 
+import { sql } from "drizzle-orm";
+import { cardSettings } from "@workspace/db";
 import { getFxConfig } from "./fx.js";
 
 // ── Pricing ─────────────────────────────────────────────────────────────────
 
-/**
- * One-off fee to issue a USD card, in USD.
+/*
+ * ── Prices are OPERATOR-SET, not compiled in ─────────────────────────────────
  *
- * $3.00, confirmed as the customer-facing price (2026-08-31). This is PulsePay's
- * price to the customer, NOT the provider's cost to PulsePay — Swerv charges its own
- * issuance fee, and the margin between them is a business matter that does not belong
- * in this file.
+ * The three constants below are DEFAULTS, used when the operator has not set a price or
+ * when the settings table cannot be read. The live figure comes from `card_settings`
+ * through `cardPricing()`, so changing a card from $3 to $2 is an admin edit rather than
+ * a deploy.
+ *
+ * Every reader must go through `cardPricing()`. Importing the constants and pricing off
+ * them is the bug this replaces: the pricing endpoint, the creation charge, the
+ * maintenance cron and the ledger note each read the constant directly, so an operator
+ * who changed the price would have found the customer charged one figure and told
+ * another — the two disagreeing in whichever places were missed.
  */
-export const CARD_ISSUANCE_FEE_USD = 3;
-/** One-off fee to issue an NGN card, in NGN. Priced directly, not converted. */
-export const CARD_ISSUANCE_FEE_NGN = 2_000;
-/**
- * Recurring fee per 30-day cycle for a USD card, in USD.
- *
- * $1.50 per active card, confirmed 2026-08-31. Was $0.50. Charged in naira at the
- * configured FX rate — see `maintenanceFeeNgn` — so a rate change moves the naira
- * figure without this constant changing.
- *
- * "Active" here follows `MAINTENANCE_ELIGIBLE_STATUSES` below: a frozen card still
- * attracts the fee, because the issuer is still holding it open, while a terminated
- * one does not.
- */
-export const CARD_MAINTENANCE_FEE_USD = 1.5;
 
-/** Length of a billing cycle, and of the initial free period. */
+/**
+ * Default one-off fee to issue a USD card, in USD.
+ *
+ * PulsePay's price to the customer, NOT the provider's cost to PulsePay — the issuer
+ * charges its own issuance fee and the margin between them is a business matter that does
+ * not belong in this file.
+ */
+export const DEFAULT_CARD_ISSUANCE_FEE_USD = 3;
+/** Default one-off fee to issue an NGN card, in NGN. Priced directly, not converted. */
+export const DEFAULT_CARD_ISSUANCE_FEE_NGN = 2_000;
+/**
+ * Default recurring fee per 30-day cycle for a USD card, in USD.
+ *
+ * Charged in naira at the configured FX rate — see `maintenanceFeeNgn` — so a rate change
+ * moves the naira figure without the price changing.
+ *
+ * "Active" follows `MAINTENANCE_ELIGIBLE_STATUSES` below: a frozen card still attracts the
+ * fee, because the issuer is still holding it open, while a terminated one does not.
+ */
+export const DEFAULT_CARD_MAINTENANCE_FEE_USD = 1.5;
+
+/**
+ * A ceiling on each configurable price.
+ *
+ * Not a business rule — a guard against a slipped decimal. `30` typed where `3` was meant
+ * would otherwise be accepted, because it is numerically valid. Same reasoning as the
+ * failed-transaction fee's bound.
+ */
+export const MAX_CARD_ISSUANCE_FEE_USD = 50;
+export const MAX_CARD_ISSUANCE_FEE_NGN = 100_000;
+export const MAX_CARD_MAINTENANCE_FEE_USD = 20;
+
+/**
+ * Length of a billing cycle, in days.
+ *
+ * The clock starts the day the card is issued. There is NO free period: the first cycle
+ * begins at issuance and its fee falls due when that cycle ends. An earlier version of
+ * this file described 30 days as "free" and the clients advertised it that way, which
+ * described a product PulsePay does not sell.
+ */
 export const MAINTENANCE_CYCLE_DAYS = 30;
 
 // ── Non-payment schedule, in real days after the fee fell due ───────────────
@@ -112,13 +144,21 @@ export function daysUntilTermination(daysOverdue: number): number {
 // ── Billing cycle arithmetic ────────────────────────────────────────────────
 
 export interface CycleInfo {
-  /** 0 while the card is still inside its free first 30 days. */
+  /**
+   * How many complete 30-day cycles the card has lived through.
+   *
+   * 0 during the FIRST cycle — which is not a free period. Billing starts the day the
+   * card is issued; a fee simply falls due at the END of each cycle, the way a monthly
+   * charge does. Cycle 0 means "the first month is still running", not "this month is
+   * free", and describing it as free is what put a claim on the create-card screen that
+   * PulsePay does not offer.
+   */
   cycle: number;
   /** When the current cycle's fee fell due. */
   dueAt: Date;
   /** Whole days since the fee fell due. */
   daysOverdue: number;
-  /** False while the card is still in the free period. */
+  /** True once at least one full cycle has elapsed and a fee is therefore owed. */
   isBillable: boolean;
 }
 
@@ -181,9 +221,139 @@ export function toNgn(amount: number): number {
   return parseFloat(amount.toFixed(2));
 }
 
-/** The recurring maintenance fee in NGN, at the current operator rate. */
+/** Settings keys the operator sets card prices with. */
+export const CARD_PRICING_SETTING_KEYS = [
+  "card_issuance_fee_usd",
+  "card_issuance_fee_ngn",
+  "card_maintenance_fee_usd",
+] as const;
+
+export interface CardPricing {
+  /** One-off USD card issuance fee, in USD. */
+  issuanceUsd: number;
+  /** One-off NGN card issuance fee, in NGN. Priced directly, never converted. */
+  issuanceNgn: number;
+  /** Recurring USD card fee per cycle, in USD. */
+  maintenanceUsd: number;
+  /** Where each figure came from. Diagnostic — never a default presented as a price. */
+  source: {
+    issuanceUsd: "operator" | "default";
+    issuanceNgn: "operator" | "default";
+    maintenanceUsd: "operator" | "default";
+  };
+}
+
+/**
+ * The operator's card prices. Never throws.
+ *
+ * One query for all three keys, and the SINGLE place any card price is read. A price the
+ * customer is shown and the price they are charged must come from the same call, or an
+ * admin edit moves one and not the other.
+ *
+ * A missing or unparseable setting falls back to the compiled default rather than
+ * refusing: a card price that cannot be read must not take card creation down, and
+ * `source` says which figures are defaults so an operator can tell.
+ */
+export async function cardPricing(exec: Executor): Promise<CardPricing> {
+  let rows: Array<{ key: string; value: string }> = [];
+  try {
+    rows = await exec
+      .select({ key: cardSettings.key, value: cardSettings.value })
+      .from(cardSettings)
+      .where(
+        sql`${cardSettings.key} IN (${sql.join(
+          CARD_PRICING_SETTING_KEYS.map((k) => sql`${k}`),
+          sql`, `,
+        )})`,
+      );
+  } catch {
+    rows = [];
+  }
+
+  const read = (key: string, max: number): number | null => {
+    const raw = rows.find((r) => r.key === key)?.value?.trim();
+    if (!raw) return null;
+    const n = Number(raw);
+    // Zero is legal — it is how an operator makes a card free — but a negative price or
+    // one past the slipped-decimal ceiling is not.
+    if (!Number.isFinite(n) || n < 0 || n > max) return null;
+    return n;
+  };
+
+  const issuanceUsd = read("card_issuance_fee_usd", MAX_CARD_ISSUANCE_FEE_USD);
+  const issuanceNgn = read("card_issuance_fee_ngn", MAX_CARD_ISSUANCE_FEE_NGN);
+  const maintenanceUsd = read("card_maintenance_fee_usd", MAX_CARD_MAINTENANCE_FEE_USD);
+
+  return {
+    issuanceUsd: issuanceUsd ?? DEFAULT_CARD_ISSUANCE_FEE_USD,
+    issuanceNgn: issuanceNgn ?? DEFAULT_CARD_ISSUANCE_FEE_NGN,
+    maintenanceUsd: maintenanceUsd ?? DEFAULT_CARD_MAINTENANCE_FEE_USD,
+    source: {
+      issuanceUsd: issuanceUsd !== null ? "operator" : "default",
+      issuanceNgn: issuanceNgn !== null ? "operator" : "default",
+      maintenanceUsd: maintenanceUsd !== null ? "operator" : "default",
+    },
+  };
+}
+
+/** Format a USD price the way the customer sees it. `$3` and `$1.50`, never `$3.00`. */
+export function formatUsdPrice(amount: number): string {
+  return Number.isInteger(amount) ? `$${amount}` : `$${amount.toFixed(2)}`;
+}
+
+/** Validate a card price for the admin route. Returns null for a key it does not own. */
+export function validateCardPricingSetting(
+  key: string,
+  value: string,
+): { ok: boolean; error?: string } | null {
+  const bounds: Record<string, { max: number; label: string; unit: string }> = {
+    card_issuance_fee_usd: { max: MAX_CARD_ISSUANCE_FEE_USD, label: "USD card issuance fee", unit: "$" },
+    card_issuance_fee_ngn: { max: MAX_CARD_ISSUANCE_FEE_NGN, label: "NGN card issuance fee", unit: "₦" },
+    card_maintenance_fee_usd: { max: MAX_CARD_MAINTENANCE_FEE_USD, label: "card maintenance fee", unit: "$" },
+  };
+  const bound = bounds[key];
+  if (!bound) return null;
+
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) {
+    return { ok: false, error: `The ${bound.label} must be a number of 0 or more (0 makes it free).` };
+  }
+  if (n > bound.max) {
+    return {
+      ok: false,
+      error: `The ${bound.label} cannot exceed ${bound.unit}${bound.max.toLocaleString("en-NG")}. Did you mean ${bound.unit}${(n / 10).toLocaleString("en-NG")}?`,
+    };
+  }
+  return { ok: true };
+}
+
+/** Seed rows, so the admin panel has something to edit. */
+export const CARD_PRICING_SETTING_SEEDS: ReadonlyArray<{
+  key: string;
+  value: string;
+  description: string;
+}> = [
+  {
+    key: "card_issuance_fee_usd",
+    value: String(DEFAULT_CARD_ISSUANCE_FEE_USD),
+    description: "One-off fee (USD) charged to the customer to issue a USD virtual card.",
+  },
+  {
+    key: "card_issuance_fee_ngn",
+    value: String(DEFAULT_CARD_ISSUANCE_FEE_NGN),
+    description: "One-off fee (NGN) charged to the customer to issue an NGN virtual card.",
+  },
+  {
+    key: "card_maintenance_fee_usd",
+    value: String(DEFAULT_CARD_MAINTENANCE_FEE_USD),
+    description: "Recurring fee (USD) per 30-day cycle for an active USD virtual card.",
+  },
+];
+
+/** The recurring maintenance fee in NGN, at the operator's price and rate. */
 export async function maintenanceFeeNgn(exec: Executor): Promise<number> {
-  return toNgn(CARD_MAINTENANCE_FEE_USD * (await ngnPerUsd(exec)));
+  const [pricing, rate] = await Promise.all([cardPricing(exec), ngnPerUsd(exec)]);
+  return toNgn(pricing.maintenanceUsd * rate);
 }
 
 /**
@@ -193,8 +363,9 @@ export async function maintenanceFeeNgn(exec: Executor): Promise<number> {
  * figure, so its price does not move when the FX rate does.
  */
 export async function issuanceFeeNgn(exec: Executor, currency: "USD" | "NGN"): Promise<number> {
-  if (currency === "NGN") return CARD_ISSUANCE_FEE_NGN;
-  return toNgn(CARD_ISSUANCE_FEE_USD * (await ngnPerUsd(exec)));
+  const pricing = await cardPricing(exec);
+  if (currency === "NGN") return toNgn(pricing.issuanceNgn);
+  return toNgn(pricing.issuanceUsd * (await ngnPerUsd(exec)));
 }
 
 /** Only USD cards carry a recurring maintenance fee. */
