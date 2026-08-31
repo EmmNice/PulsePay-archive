@@ -12,6 +12,21 @@ gap is in Allawee's own request/response contract and applies to whichever
 currency Allawee issues, so it must still be fixed before any real Allawee
 card can be created.
 
+**Scope update, 2026-08-31:** Swerv (Swervpay) is now implemented as a USD card
+issuer — see `docs/swerv-card-integration.md`. That integration was written
+against Swerv's published OpenAPI document precisely to avoid repeating what this
+document records, and its adapter is verified by tests that encrypt with the
+provider's own documented scheme rather than assuming it.
+
+This does not close the gap below, and it does not retire Allawee. Routing is
+per-currency configuration (`PROVIDER_CARD_ISSUING_USD`), so both issuers can be
+configured at once and existing Allawee cards continue to be addressed at Allawee
+— cards now record their issuer in `virtual_cards.provider` rather than having it
+re-derived from currency, so a routing change no longer retargets cards that
+already exist. If Allawee is to keep issuing anything, the five items below still
+have to be resolved. If it is not, the decision to retire it should be recorded
+here explicitly rather than left implicit in a routing variable.
+
 ## Why this was invisible
 
 Every card in the database is a `MOCK-USD-…` / `MOCK-NGN-…` card left over from

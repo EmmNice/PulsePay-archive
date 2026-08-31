@@ -28,6 +28,10 @@ import type { IPaymentProvider, ProviderName } from "../payment/types/IPaymentPr
 import type { CustomerDTO } from "../payment/types/dtos.js";
 import { PaymentProviderFactory } from "../payment/PaymentProviderFactory.js";
 import { providerConfigured } from "../payment/config/ProviderCapabilities.js";
+import {
+  getProviderCustomerId,
+  saveProviderCustomer,
+} from "../payment/providerCustomers.js";
 import { cardProviderNameFor } from "./provider-routing.js";
 
 export type CardCurrency = "USD" | "NGN";
@@ -118,4 +122,80 @@ export function terminateCardCustomerCards(
   currency: CardCurrency = defaultCardIssuerCurrency(),
 ): Promise<void> {
   return cardIssuerFor(currency).terminateCustomerCards(customerId);
+}
+
+/**
+ * Get this user's customer id at the issuer for a currency, registering them if
+ * they do not have one yet.
+ *
+ * ## Why this replaces the inline pre-registration
+ *
+ * `POST /api/cards/create` used to do this by hand, against one vendor:
+ *
+ *   if (cardIssuingConfigured() && !CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
+ *     const customer = await registerCardCustomer(...);
+ *     await db.update(users).set({ allaweeCustomerId: customer.customerId, ... });
+ *   }
+ *
+ * Two problems once a second issuer exists. The obvious one is the column name:
+ * a Swerv customer id in `allawee_customer_id` is found by the Allawee webhook's
+ * owner lookup and treated as an Allawee customer. The subtler one is the
+ * *condition* — `!user.allaweeCustomerId` is false for any user who already has an
+ * Allawee id, so a user who has used a card before would never be registered at
+ * the new issuer, and their first Swerv card would fail with "no Swerv customer
+ * id" and no obvious cause.
+ *
+ * Keying the question on (user, provider) fixes both. Identity is resolved for the
+ * issuer that is actually about to be called.
+ *
+ * ## Idempotency
+ *
+ * `saveProviderCustomer` upserts on the `(user_id, provider)` unique index, so two
+ * concurrent card creations cannot produce two rows. They could still produce two
+ * *provider* customers if both miss the read — the second write simply wins. That
+ * is the same exposure the previous code had, and it is bounded: an orphaned
+ * customer record at the issuer costs nothing, whereas holding a lock across a
+ * provider round-trip inside a card-creation request would be worse.
+ */
+export async function ensureCardCustomer(args: {
+  userId: string;
+  profile: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    bvn: string;
+    dateOfBirth: string;
+    phone: string;
+  };
+  currency?: CardCurrency;
+}): Promise<{ customerId: string; provider: ProviderName; created: boolean }> {
+  const currency = args.currency ?? defaultCardIssuerCurrency();
+  const provider = cardProviderNameFor(currency);
+
+  const existing = await getProviderCustomerId(args.userId, provider);
+  if (existing) return { customerId: existing, provider, created: false };
+
+  const customer = await registerCardCustomer(args.profile, currency);
+
+  await saveProviderCustomer({
+    userId: args.userId,
+    provider,
+    customerId: customer.customerId,
+    status: customer.status,
+  });
+
+  return { customerId: customer.customerId, provider, created: true };
+}
+
+/**
+ * This user's existing customer id at a currency's issuer, or null.
+ *
+ * Exposed so callers can ask "is this user registered with the issuer?" without
+ * naming a vendor or a column.
+ */
+export function cardCustomerIdFor(
+  userId: string,
+  currency: CardCurrency = defaultCardIssuerCurrency(),
+): Promise<string | null> {
+  return getProviderCustomerId(userId, cardProviderNameFor(currency));
 }

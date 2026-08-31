@@ -42,20 +42,52 @@ vi.mock("../../db", () => ({
 
 /** What the stubbed issuer does for the withdrawal call, per test. */
 const issuer = {
-  shouldFail: false as false | "error",
-  /** Fixed so the naira arithmetic in assertions is exact. */
-  rate: 1650,
+  shouldFail: false as false | "error" | "timeout",
+  /**
+   * Whether this issuer settles on the call or by a later webhook.
+   *
+   * Defaults to `CONFIRMED` — the Allawee-shaped issuer this suite was written against,
+   * whose response carries the updated card. The Swerv-shaped `PENDING_CONFIRMATION` case
+   * has its own describe block below.
+   */
+  settlement: "CONFIRMED" as "CONFIRMED" | "PENDING_CONFIRMATION",
 };
+
+/*
+ * The FX figures every assertion below is built from.
+ *
+ * `card_settings` is emptied in beforeEach, so `getFxConfig` resolves to the compiled
+ * fallbacks — base 1650, markup 0.015. The markup is now applied on the way OUT as the
+ * configured conversion fee (it previously was not), so a withdrawal credits
+ * `usd × base` MINUS that fee. Stated here once rather than recomputed per test.
+ */
+const FX_BASE = 1650;
+const FX_MARKUP = 0.015;
+function expectedNgn(amountUsd: number): number {
+  const gross = Math.round(amountUsd * FX_BASE * 100) / 100;
+  const fee = Math.round(gross * FX_MARKUP * 100) / 100;
+  return Math.round((gross - fee) * 100) / 100;
+}
 
 const providerCalls: string[] = [];
 
 vi.mock("../../card_provider_adapter", () => ({
-  async withdrawFromCard(params: { cardId: string; currency: string; amount: number; fxBaseRate: number }) {
+  /*
+   * Instructs the issuer and reports WHEN the withdrawal settles — nothing else.
+   *
+   * It used to compute `amount x fxBaseRate` and hand back the naira figure, which put a
+   * second FX calculation in the provider shim, a place with no access to the configured
+   * conversion fee. `cards/fx.ts` is now the only module that converts.
+   *
+   * The settlement mode is what the real shim reads off the adapter's
+   * `withdrawalSettlement` declaration. Returning it here rather than having the card
+   * service branch on a provider name is the seam under test.
+   */
+  async withdrawFromCard(params: { cardId: string; currency: string; amount: number }) {
     providerCalls.push(`withdraw ${params.cardId} ${params.amount}`);
+    if (issuer.shouldFail === "timeout") throw new Error("socket hang up");
     if (issuer.shouldFail) throw new Error("Allawee 503 Service Unavailable");
-    const amountNgn =
-      params.currency === "USD" ? Math.round(params.amount * issuer.rate * 100) / 100 : params.amount;
-    return { amountNgn };
+    return { settlement: issuer.settlement, providerRef: null };
   },
 }));
 
@@ -133,6 +165,8 @@ beforeAll(async () => {
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
+      -- virtual_cards.provider: the issuer that holds this card.
+      provider text,
       updated_at timestamp DEFAULT now()
     );
     CREATE TABLE card_transactions (
@@ -164,14 +198,83 @@ beforeAll(async () => {
       updated_at timestamp,
       updated_by text
     );
+    CREATE TABLE card_withdrawals (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text,
+      amount numeric(14,4) NOT NULL,
+      currency text NOT NULL,
+      provider_settled_amount numeric(14,4),
+      status text NOT NULL DEFAULT 'PENDING',
+      fx_base_rate numeric(14,4),
+      fx_markup_rate numeric(10,6),
+      gross_ngn numeric(14,2),
+      fee_ngn numeric(14,2),
+      net_ngn numeric(14,2) NOT NULL,
+      provider_ref text,
+      card_transaction_id integer,
+      wallet_transaction_id integer,
+      failure_reason text,
+      confirmed_at timestamp,
+      failed_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    -- The partial unique index IS the "one withdrawal in flight per card" rule. It is
+    -- created here because the guarantee under test is the database's, not the code's.
+    CREATE UNIQUE INDEX card_withdrawals_one_pending_per_card_idx
+      ON card_withdrawals (card_id) WHERE status = 'PENDING';
+    CREATE UNIQUE INDEX card_withdrawals_provider_ref_idx
+      ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL;
+    /*
+     * A reversal no longer claws the naira back directly — it raises a recoverable debt.
+     * The UNIQUE on (source, source_ref) is what makes "posted exactly once" a database
+     * guarantee, so it belongs in this fixture rather than being assumed.
+     */
+    CREATE TABLE card_obligations (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      source_ref text NOT NULL,
+      card_id text,
+      provider text,
+      provider_ref text,
+      reason text NOT NULL,
+      amount_usd numeric(14,4),
+      amount_ngn numeric(14,2) NOT NULL,
+      fx_base_rate numeric(14,4),
+      recovered_ngn numeric(14,2) NOT NULL DEFAULT '0.00',
+      outstanding_ngn numeric(14,2) NOT NULL,
+      status text NOT NULL DEFAULT 'OUTSTANDING',
+      written_off_by text,
+      settled_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_obligations_source_idx
+      ON card_obligations (source, source_ref);
+    CREATE TABLE card_obligation_recoveries (
+      id serial PRIMARY KEY,
+      obligation_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      amount_ngn numeric(14,2) NOT NULL,
+      amount_usd numeric(14,4),
+      fx_rate numeric(14,4),
+      transaction_id integer,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
   `);
 });
 
 beforeEach(async () => {
   providerCalls.length = 0;
   issuer.shouldFail = false;
-  issuer.rate = 1650;
+  issuer.settlement = "CONFIRMED";
   await client.exec(`
+    DELETE FROM card_obligation_recoveries; DELETE FROM card_obligations;
+    DELETE FROM card_withdrawals;
     DELETE FROM card_transactions; DELETE FROM transactions;
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
     DELETE FROM card_settings;
@@ -219,7 +322,7 @@ describe("the race this closes", () => {
     // The card lost its balance exactly once.
     expect(await cardBalance()).toBe(0);
     // The wallet was credited exactly once — not twice.
-    expect(await walletBalance()).toBe(16500);
+    expect(await walletBalance()).toBe(expectedNgn(10));
   });
 
   it("never credits the wallet before the card debit is committed", async () => {
@@ -266,9 +369,64 @@ describe("the race this closes", () => {
     const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("expected success");
-    expect(result.amountNgn).toBe(4950); // 3 * 1650
+    expect(result.amountNgn).toBe(expectedNgn(3));
     expect(parseFloat(result.card.balance)).toBe(7);
-    expect(await walletBalance()).toBe(4950);
+    // The wallet is credited the SAME figure the caller was returned. One
+    // calculation, one number — the property the central FX module exists to give.
+    expect(await walletBalance()).toBe(expectedNgn(3));
+  });
+
+  it("applies the configured FX conversion fee on the way out", async () => {
+    /*
+     * The behaviour change. Withdrawal previously converted at the wholesale rate with
+     * NO fee, so $3 credited the full ₦4,950. The configured conversion fee is now
+     * applied in both directions, so the customer receives ₦4,875.75 and the platform
+     * earns ₦74.25 — visible as a separate figure rather than hidden in the rate.
+     */
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+
+    expect(result.fx).toBeDefined();
+    expect(result.fx!.grossNgn).toBe(4950);
+    expect(result.fx!.feeNgn).toBe(74.25);
+    expect(result.fx!.amountNgn).toBe(4875.75);
+    // gross - fee, exactly.
+    expect(result.fx!.grossNgn - result.fx!.feeNgn).toBeCloseTo(result.fx!.amountNgn, 2);
+    // And the rate the customer actually got is reported, not just the headline one.
+    expect(result.fx!.baseRate).toBe(FX_BASE);
+    expect(result.fx!.effectiveRate).toBeLessThan(FX_BASE);
+  });
+
+  it("records the FX snapshot on the withdrawal row", async () => {
+    // Without a stored rate, every past conversion silently re-prices itself whenever
+    // an operator changes the rate, and FX revenue cannot be reconciled against the
+    // conversions that produced it.
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    const rows: any = await client.query(
+      `SELECT * FROM card_transactions WHERE card_id = '${CARD}' AND type = 'DEBIT'`,
+    );
+    expect(rows.rows.length).toBe(1);
+    expect(parseFloat(rows.rows[0].fx_base_rate)).toBe(FX_BASE);
+    expect(parseFloat(rows.rows[0].fx_spread_ngn)).toBe(74.25);
+    expect(parseFloat(rows.rows[0].source_amount_ngn)).toBe(4875.75);
+  });
+
+  it("charges no conversion fee on an NGN card, because no currency is crossed", async () => {
+    await client.query(
+      `UPDATE virtual_cards SET currency = 'NGN', balance = '5000.00' WHERE card_id = '${CARD}'`,
+    );
+    const result = await withdrawal.withdrawFromCard({
+      userId: USER,
+      cardId: CARD,
+      amount: 2000,
+      declaredCurrency: "NGN",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.amountNgn).toBe(2000);
+    expect(result.fx).toBeUndefined();
+    expect(await walletBalance()).toBe(2000);
   });
 
   it("records exactly one card_transactions row per successful withdrawal, none for a failed one", async () => {
@@ -287,5 +445,526 @@ describe("the race this closes", () => {
     // concern from the one this bug was about.
     // 10 (start) - 2 (first, succeeds) = 8 - 2 (second debit) + 2 (reversed) = 8
     expect(await cardBalance()).toBe(8);
+  });
+});
+
+// ── The issuer that settles by webhook ───────────────────────────────────────
+
+/**
+ * An issuer whose successful call means "accepted", not "settled".
+ *
+ * This is Swerv: `POST /cards/{id}/withdraw` answers `{ message }`, which cannot carry the
+ * stronger meaning. Everything in this block is about the gap between those two, and the
+ * rule that governs it — the customer's wallet is credited on confirmation, never on the
+ * request.
+ */
+describe("an issuer that confirms asynchronously", () => {
+  beforeEach(() => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+  });
+
+  async function withdrawals(): Promise<any[]> {
+    const r: any = await client.query(`SELECT * FROM card_withdrawals ORDER BY id`);
+    return r.rows;
+  }
+
+  it("does NOT credit the wallet when the call succeeds", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.pending).toBe(true);
+    // The money the customer WILL get, quoted and stored now.
+    expect(result.amountNgn).toBe(expectedNgn(3));
+    // But not yet received. This is the whole point of the change.
+    expect(await walletBalance()).toBe(0);
+    // The card balance IS taken — that debit is the hold.
+    expect(await cardBalance()).toBe(7);
+  });
+
+  it("records the withdrawal as PENDING with the rate locked in", async () => {
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    const [row] = await withdrawals();
+
+    expect(row.status).toBe("PENDING");
+    expect(parseFloat(row.amount)).toBe(3);
+    expect(parseFloat(row.fx_base_rate)).toBe(FX_BASE);
+    expect(parseFloat(row.gross_ngn)).toBe(4950);
+    expect(parseFloat(row.fee_ngn)).toBe(74.25);
+    expect(parseFloat(row.net_ngn)).toBe(4875.75);
+    expect(row.confirmed_at).toBeNull();
+  });
+
+  it("leaves the card ledger row PENDING until the issuer confirms", async () => {
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    const r: any = await client.query(`SELECT * FROM card_transactions WHERE card_id = '${CARD}'`);
+    expect(r.rows.length).toBe(1);
+    expect(r.rows[0].status).toBe("PENDING");
+    expect(r.rows[0].type).toBe("DEBIT");
+  });
+
+  it("credits the wallet on confirmation, and settles both ledger rows", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    const confirmed = await withdrawal.confirmWithdrawal({
+      withdrawalId: result.withdrawalId,
+      providerRef: "swerv-ref-1",
+    });
+
+    expect(confirmed.ok).toBe(true);
+    expect(confirmed.amountNgn).toBe(expectedNgn(3));
+    expect(await walletBalance()).toBe(expectedNgn(3));
+
+    const [row] = await withdrawals();
+    expect(row.status).toBe("CONFIRMED");
+    expect(row.provider_ref).toBe("swerv-ref-1");
+    expect(row.confirmed_at).not.toBeNull();
+    // The wallet credit is linked, so the two ledgers can be walked in either direction.
+    expect(row.wallet_transaction_id).not.toBeNull();
+
+    const ct: any = await client.query(`SELECT * FROM card_transactions WHERE card_id = '${CARD}'`);
+    expect(ct.rows[0].status).toBe("SUCCESS");
+    expect(ct.rows[0].provider_ref).toBe("swerv-ref-1");
+  });
+
+  it("credits once when the confirmation is delivered twice", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    const first = await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" });
+    const second = await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" });
+
+    expect(first.alreadyConfirmed).toBeUndefined();
+    expect(second.alreadyConfirmed).toBe(true);
+    expect(await walletBalance()).toBe(expectedNgn(3));
+    const r: any = await client.query(
+      `SELECT * FROM transactions WHERE type = 'card_withdrawal'`,
+    );
+    expect(r.rows.length).toBe(1);
+  });
+
+  it("credits once when two confirmations race", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    await Promise.all([
+      withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" }),
+      withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" }),
+    ]);
+
+    expect(await walletBalance()).toBe(expectedNgn(3));
+  });
+
+  it("honours the rate quoted at authorisation, not the rate at confirmation", async () => {
+    // The operator moves the rate while the withdrawal is in flight. The customer was
+    // shown a figure and must be paid that figure — otherwise the number on the
+    // confirmation screen was a guess.
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    await client.query(
+      `INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '900')`,
+    );
+
+    await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" });
+    expect(await walletBalance()).toBe(expectedNgn(3));
+  });
+
+  it("refuses a second withdrawal while one is still in flight", async () => {
+    const first = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    expect(first.ok).toBe(true);
+
+    const second = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 2 });
+    expect(second.ok).toBe(false);
+    expect((second as any).failure.code).toBe("WITHDRAWAL_ALREADY_PENDING");
+    // The refused attempt took nothing.
+    expect(await cardBalance()).toBe(7);
+    expect((await withdrawals()).length).toBe(1);
+  });
+
+  it("refuses the second of two concurrent withdrawals, because the index decides", async () => {
+    // The pre-flight check races; the partial unique index does not. This asserts the
+    // database is what enforces it, which is why the index is created in this suite's DDL.
+    const [a, b] = await Promise.all([
+      withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 }),
+      withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 2 }),
+    ]);
+    const ok = [a, b].filter((r) => r.ok);
+    const refused = [a, b].filter((r) => !r.ok);
+
+    expect(ok.length).toBe(1);
+    expect(refused.length).toBe(1);
+    expect((refused[0] as any).failure.code).toBe("WITHDRAWAL_ALREADY_PENDING");
+    const rows = await withdrawals();
+    expect(rows.filter((r) => r.status === "PENDING").length).toBe(1);
+  });
+
+  it("allows a new withdrawal once the previous one has confirmed", async () => {
+    const first = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!first.ok) throw new Error("expected success");
+    await withdrawal.confirmWithdrawal({ withdrawalId: first.withdrawalId, providerRef: "r1" });
+
+    const second = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 2 });
+    expect(second.ok).toBe(true);
+  });
+
+  it("releases the hold and credits nothing when the issuer refuses the pending withdrawal", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    await withdrawal.failWithdrawal({
+      withdrawalId: result.withdrawalId,
+      reason: "Insufficient card balance at issuer",
+    });
+
+    expect(await cardBalance()).toBe(10);
+    expect(await walletBalance()).toBe(0);
+    const [row] = await withdrawals();
+    expect(row.status).toBe("FAILED");
+    expect(row.failure_reason).toContain("Insufficient");
+
+    const ct: any = await client.query(`SELECT * FROM card_transactions WHERE card_id = '${CARD}'`);
+    expect(ct.rows[0].status).toBe("FAILED");
+  });
+
+  it("releases the hold once when a failure is reported twice", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    await withdrawal.failWithdrawal({ withdrawalId: result.withdrawalId, reason: "refused" });
+    await withdrawal.failWithdrawal({ withdrawalId: result.withdrawalId, reason: "refused" });
+
+    // Not 13. A second release would invent value on the card.
+    expect(await cardBalance()).toBe(10);
+  });
+
+  /*
+   * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance "net of
+   * any configured withdrawal fee". So the settling event's amount can be SMALLER than the
+   * amount that left the card, and a strict equality match would reject every real
+   * settlement the moment Swerv configures a fee — every withdrawal would time out into
+   * NEEDS_REVIEW and it would look like a Swerv outage rather than an assumption of ours.
+   */
+  describe("matching a settlement whose amount is net of the provider's fee", () => {
+    it("confirms when the provider settled less than left the card", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+
+      // $10 left the card; Swerv returned $9.50 after its own withdrawal fee.
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 9.5 });
+      expect(match.matched).toBe(true);
+      if (!match.matched) throw new Error("expected a match");
+      expect(match.providerFeeNgnEquivalent).toBeCloseTo(0.5, 4);
+    });
+
+    it("pays the customer the quote for what left THEIR card, not the net figure", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+
+      await withdrawal.confirmWithdrawal({
+        withdrawalId: result.withdrawalId,
+        providerRef: "txn_1",
+        providerSettledAmount: 9.5,
+      });
+
+      // The customer authorised $10 leaving their card and is paid for $10. Swerv's
+      // withdrawal fee is our cost, exactly like their decline fee.
+      expect(await walletBalance()).toBe(expectedNgn(10));
+    });
+
+    it("records what the provider actually settled, so the spread is reconcilable", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+      await withdrawal.confirmWithdrawal({
+        withdrawalId: result.withdrawalId,
+        providerRef: "txn_1",
+        providerSettledAmount: 9.5,
+      });
+
+      const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+      expect(parseFloat(r.rows[0].amount)).toBe(10);
+      expect(parseFloat(r.rows[0].provider_settled_amount)).toBe(9.5);
+    });
+
+    it("confirms on an exact match, with no implied provider fee", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 10 });
+      if (!match.matched) throw new Error("expected a match");
+      expect(match.providerFeeNgnEquivalent).toBe(0);
+    });
+
+    it("refuses to confirm when MORE came back than went out", async () => {
+      // Inexplicable, so it is not a confirmation. Escalating is right; paying out on an
+      // event we cannot account for is not.
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+      if (!result.ok) throw new Error("expected success");
+
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 30 });
+      expect(match.matched).toBe(false);
+      if (match.matched) throw new Error("expected no match");
+      expect(match.reason).toBe("AMOUNT_EXCEEDS_EXPECTED");
+      expect(await walletBalance()).toBe(0);
+    });
+
+    it("reports NO_PENDING when there is nothing in flight", async () => {
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 3 });
+      expect(match.matched).toBe(false);
+      if (match.matched) throw new Error("expected no match");
+      expect(match.reason).toBe("NO_PENDING");
+    });
+  });
+
+  it("will not confirm a withdrawal that has already failed", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+    await withdrawal.failWithdrawal({ withdrawalId: result.withdrawalId, reason: "refused" });
+
+    const confirmed = await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId });
+    expect(confirmed.alreadyConfirmed).toBe(true);
+    // The customer is not paid for a withdrawal the issuer refused.
+    expect(await walletBalance()).toBe(0);
+  });
+});
+
+// ── The outcome we cannot interpret ──────────────────────────────────────────
+
+describe("an indeterminate issuer failure", () => {
+  it("keeps the hold rather than handing back a balance that may already be gone", async () => {
+    /*
+     * The asymmetry this encodes: releasing the hold on a withdrawal the issuer actually
+     * executed lets the same dollars be withdrawn twice, which creates money. Retaining it
+     * on a withdrawal that never happened leaves the customer temporarily short of a
+     * balance they own, which is recoverable. So a timeout keeps the hold.
+     */
+    issuer.shouldFail = "timeout";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 4 });
+
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("ISSUER_INDETERMINATE");
+    // NOT 10. The hold stays.
+    expect(await cardBalance()).toBe(6);
+    expect(await walletBalance()).toBe(0);
+
+    const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+    expect(r.rows[0].status).toBe("NEEDS_REVIEW");
+  });
+
+  it("tells the customer not to retry", async () => {
+    issuer.shouldFail = "timeout";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 4 });
+    expect((result as any).failure.message).toMatch(/do not retry/i);
+  });
+
+  it("distinguishes a refusal from a timeout, and only the refusal releases the hold", async () => {
+    issuer.shouldFail = "error";
+    const refused = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 4 });
+    expect((refused as any).failure.code).toBe("ISSUER_REFUSED");
+    expect(await cardBalance()).toBe(10);
+  });
+
+  it("surfaces a parked withdrawal to the operator", async () => {
+    issuer.shouldFail = "timeout";
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 4 });
+    const review = await withdrawal.withdrawalsNeedingReview();
+    expect(review.length).toBe(1);
+    expect(review[0].cardId).toBe(CARD);
+  });
+});
+
+// ── The sweeper ──────────────────────────────────────────────────────────────
+
+describe("withdrawals the issuer never confirms", () => {
+  it("escalates them for review without releasing the hold", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    // Age it past the review threshold.
+    await client.query(
+      `UPDATE card_withdrawals SET created_at = now() - interval '3 hours' WHERE id = ${result.withdrawalId}`,
+    );
+
+    const escalated = await withdrawal.sweepStalePendingWithdrawals();
+    expect(escalated).toEqual([result.withdrawalId]);
+
+    const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+    expect(r.rows[0].status).toBe("NEEDS_REVIEW");
+    // The sweeper is not allowed to decide the withdrawal failed — silence is not
+    // evidence that money did not move.
+    expect(await cardBalance()).toBe(7);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("leaves a recent pending withdrawal alone", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    expect(await withdrawal.sweepStalePendingWithdrawals()).toEqual([]);
+  });
+});
+
+// ── A confirmed withdrawal the issuer takes back ─────────────────────────────
+
+describe("a reversal of a confirmed withdrawal", () => {
+  async function confirmedWithdrawal(amount: number) {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount });
+    if (!result.ok) throw new Error("expected success");
+    await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "ref-x" });
+    return result.withdrawalId;
+  }
+
+  it("returns the value to the card and claws the naira back", async () => {
+    const id = await confirmedWithdrawal(3);
+    expect(await walletBalance()).toBe(expectedNgn(3));
+
+    const result = await withdrawal.reverseConfirmedWithdrawal({
+      withdrawalId: id,
+      reason: "Reversed by issuer",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.shortfallNgn).toBeUndefined();
+
+    expect(await cardBalance()).toBe(10);
+    expect(await walletBalance()).toBe(0);
+
+    const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+    expect(r.rows[0].status).toBe("REVERSED");
+  });
+
+  it("writes a compensating entry rather than editing the original", async () => {
+    const id = await confirmedWithdrawal(3);
+    await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: id, reason: "Reversed by issuer" });
+
+    // The original credit is still there, exactly as it was recorded.
+    const credit: any = await client.query(`SELECT * FROM transactions WHERE type = 'card_withdrawal'`);
+    expect(credit.rows.length).toBe(1);
+    expect(parseFloat(credit.rows[0].amount)).toBe(expectedNgn(3));
+
+    // And the recovery is its own row, in the opposite direction, naming the obligation
+    // so the debit can always answer "why".
+    const rev: any = await client.query(
+      `SELECT * FROM transactions WHERE type = 'card_reversal_recovery'`,
+    );
+    expect(rev.rows.length).toBe(1);
+    expect(parseFloat(rev.rows[0].amount)).toBe(expectedNgn(3));
+    expect(String(rev.rows[0].note)).toContain("obligation #");
+
+    // Same on the card ledger: a REVERSAL row, not a mutated DEBIT.
+    const ct: any = await client.query(`SELECT * FROM card_transactions ORDER BY id`);
+    expect(ct.rows.map((r: any) => r.type)).toEqual(["DEBIT", "REVERSAL"]);
+    expect(ct.rows[0].status).toBe("SUCCESS");
+  });
+
+  it("reverses once when the reversal is delivered twice", async () => {
+    const id = await confirmedWithdrawal(3);
+    await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: id, reason: "r" });
+    await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: id, reason: "r" });
+
+    expect(await cardBalance()).toBe(10);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("recovers what it can and keeps the rest outstanding when the proceeds are spent", async () => {
+    const id = await confirmedWithdrawal(3);
+    // The customer spent most of the proceeds before the issuer reversed.
+    await client.query(`UPDATE wallets SET balance = '100.00' WHERE user_id = '${USER}'`);
+
+    const result = await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: id, reason: "r" });
+    expect(result.ok).toBe(true);
+    // Partial, not all-or-nothing: recover what is there, keep the remainder recoverable.
+    expect(result.shortfallNgn).toBe(expectedNgn(3) - 100);
+
+    // The card is made whole regardless — that value genuinely came back.
+    expect(await cardBalance()).toBe(10);
+    // The wallet is drained to zero but NEVER forced negative. No overdraft is invented.
+    expect(await walletBalance()).toBe(0);
+
+    // And the debt is an explicit, visible row rather than an absorbed loss.
+    const obligations: any = await client.query(`SELECT * FROM card_obligations`);
+    expect(obligations.rows).toHaveLength(1);
+    expect(obligations.rows[0].status).toBe("OUTSTANDING");
+    expect(parseFloat(obligations.rows[0].amount_ngn)).toBe(expectedNgn(3));
+    expect(parseFloat(obligations.rows[0].recovered_ngn)).toBe(100);
+    expect(parseFloat(obligations.rows[0].outstanding_ngn)).toBe(expectedNgn(3) - 100);
+  });
+
+  it("does not reverse a withdrawal that was never confirmed", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    if (!result.ok) throw new Error("expected success");
+
+    await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: result.withdrawalId, reason: "r" });
+    const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+    // Still pending — a reversal cannot apply to something not yet settled.
+    expect(r.rows[0].status).toBe("PENDING");
+    expect(await cardBalance()).toBe(7);
+  });
+});
+
+// ── Validation ───────────────────────────────────────────────────────────────
+
+describe("what the server refuses before touching any balance", () => {
+  it.each([0, -5, NaN, Infinity])("refuses an amount of %s", async (amount) => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("INVALID_AMOUNT");
+    expect(await cardBalance()).toBe(10);
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("refuses more than two decimal places rather than rounding them away", async () => {
+    // Swerv is instructed in minor units, so $1.005 has no representation on the wire and
+    // would silently become a different amount than the card was debited.
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1.005 });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("INVALID_AMOUNT");
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("accepts exactly two decimal places", async () => {
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1.25 });
+    expect(result.ok).toBe(true);
+  });
+
+  it("refuses a frozen card", async () => {
+    // A withdrawal is exactly how somebody would move a balance out of reach of fee
+    // recovery, so a card frozen for arrears must not permit one either.
+    await client.query(`UPDATE virtual_cards SET status = 'frozen' WHERE card_id = '${CARD}'`);
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("CARD_FROZEN");
+    expect(await cardBalance()).toBe(10);
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("refuses a card mid-freeze, because an unconfirmed freeze is not permission", async () => {
+    await client.query(`UPDATE virtual_cards SET status = 'freeze_pending' WHERE card_id = '${CARD}'`);
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("CARD_FROZEN");
+  });
+
+  it("refuses a withdrawal whose fee would consume the whole proceeds", async () => {
+    // A markup of 100% leaves nothing. Taking the card balance and crediting ₦0 is
+    // internally consistent and indefensible to the customer.
+    await client.query(`INSERT INTO card_settings (key, value) VALUES ('fx_markup_rate', '1')`);
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("PROCEEDS_TOO_SMALL");
+    expect(await cardBalance()).toBe(10);
+  });
+
+  it("refuses a currency the caller named wrongly", async () => {
+    const result = await withdrawal.withdrawFromCard({
+      userId: USER,
+      cardId: CARD,
+      amount: 50,
+      declaredCurrency: "NGN",
+    });
+    expect(result.ok).toBe(false);
+    expect((result as any).failure.code).toBe("CURRENCY_MISMATCH");
+    expect(providerCalls).toEqual([]);
   });
 });

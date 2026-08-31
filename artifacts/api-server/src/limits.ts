@@ -161,6 +161,9 @@ export const PLATFORM_FEE_TYPES = [
   "vault_break_penalty",
   "card_maintenance_fee",
   "card_issuance_fee",
+  "card_failed_txn_fee",
+  "card_fee_recovery",
+  "card_reversal_recovery",
   "kyc_lookup_fee",
 ] as const;
 

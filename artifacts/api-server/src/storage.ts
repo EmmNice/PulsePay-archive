@@ -38,6 +38,8 @@ import {
 } from "@workspace/db";
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
+import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
+import { assertNotUnderRecoveryRestriction, recoverObligations } from "./cards/obligations";
 import {
   classifyVirtualAccountConflict,
   VirtualAccountConflictError,
@@ -291,6 +293,30 @@ export class DatabaseStorage implements IStorage {
     opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
   ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
+
+    /*
+     * BINDING financial-recovery check, at the chokepoint every wallet debit passes through.
+     *
+     * A customer who owes a reversed withdrawal must not move the balance out of reach of
+     * recovery. The route middleware refuses those attempts with a clear message, but the
+     * middleware is per-route and this is per-debit: a route added later without the
+     * middleware is still covered here. The same pre-flight/binding split
+     * `enforceKycLimits`/`assertSpendWithinLimits` already uses.
+     *
+     * Run BEFORE the transaction rather than inside it, and this is not a stylistic choice.
+     * In Postgres a failed statement poisons the entire transaction, so a query against a
+     * table that does not exist yet — an environment where the migration has not run — would
+     * abort the debit itself rather than failing open as intended. Outside the transaction it
+     * can fail harmlessly. The cost is that a debt raised in the microseconds between this
+     * check and the debit is missed once; the restriction catches it on the next attempt,
+     * which is the right trade for a guard protecting PulsePay's position rather than the
+     * customer's balance.
+     *
+     * Keyed on the wallet, not a passed user id: most callers do not pass one, and a guard
+     * that only ran for those who opted in would not be binding.
+     */
+    await assertNotUnderRecoveryRestriction(db, { walletId, type });
+
     return await db.transaction(async (tx) => {
       /*
        * BINDING daily-limit check, in the same transaction as the debit.
@@ -313,6 +339,8 @@ export class DatabaseStorage implements IStorage {
           amount,
         });
       }
+
+
       // Lock the row to prevent race conditions / double-spend
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
@@ -408,7 +436,54 @@ export class DatabaseStorage implements IStorage {
       }).returning();
       return { wallet: updated, transaction: record };
     };
-    return opts?.tx ? await run(opts.tx) : await db.transaction(run);
+    const result = opts?.tx ? await run(opts.tx) : await db.transaction(run);
+
+    /*
+     * Outstanding card fees are recovered the moment the customer funds their wallet.
+     *
+     * Hooked here because this is the one chokepoint every wallet credit passes through —
+     * the 9PSB inbound webhook, both Flutterwave funding paths and the admin manual
+     * credit all arrive at this function, so a single hook covers them without four
+     * call-site edits that could drift apart.
+     *
+     * AFTER the transaction commits, not inside it. Recovery takes its own row locks on
+     * the same wallet, so running it inside this transaction would either deadlock or
+     * couple an unrelated failure to the credit — and the credit is the part the customer
+     * is waiting on.
+     *
+     * Filtered to funding-ish types: a refund of our own fee, a referral bonus or a
+     * reversal should not be immediately swallowed by arrears recovery, because the
+     * customer did not choose to put that money in. `card_funding` appears in both
+     * directions in the ledger, which is safe here because this is the credit path.
+     *
+     * Fire-and-forget and self-contained: `recoverOutstandingCardFees` never throws, and
+     * a recovery problem must not turn a completed top-up into an error the customer sees.
+     *
+     * Skipped entirely when the caller supplied its own transaction. In that case
+     * `run` has returned but the enlisting caller has NOT committed yet, so "after the
+     * transaction commits" is not something this function can honour — and firing
+     * recovery here would reintroduce the very deadlock the paragraph above rules out.
+     * A caller that credits inside its own transaction and wants recovery must call
+     * `recoverOutstandingCardFees` itself once it has committed.
+     */
+    if (isCustomerFundingType(type) && !opts?.tx) {
+      const creditedUserId = result.wallet?.userId;
+      if (creditedUserId) {
+        void recoverOutstandingCardFees(creditedUserId).catch(() => {});
+        /*
+         * Reversal obligations are recovered from the same trigger.
+         *
+         * "Incoming funds should remain allowed and can be applied toward the outstanding
+         * balance" — so money arriving is exactly the event that settles a debt, and it is
+         * also what lifts the recovery restriction. Separate from the fee recovery above
+         * because the two draw on different sources in a different order; both are
+         * self-contained and neither throws.
+         */
+        void recoverObligations(creditedUserId).catch(() => {});
+      }
+    }
+
+    return result;
   }
 
 
@@ -1157,6 +1232,16 @@ export class DatabaseStorage implements IStorage {
     balance?: number;
     nameOnCard?: string;
     status?: string;
+    /**
+     * The issuer that holds this card. Recorded at issuance and never changed.
+     *
+     * Without it the issuer is re-derived from `currency` on every later call, so
+     * changing `PROVIDER_CARD_ISSUING_USD` would retroactively re-address every
+     * existing USD card at the new provider — sending an Allawee card id to Swerv,
+     * taking a 404, and marking a perfectly live card FAILED. Callers should always
+     * pass it; null is tolerated only for rows predating the column.
+     */
+    provider?: string;
   }): Promise<VirtualCard> {
     const [card] = await db.insert(virtualCards).values({
       userId: params.userId,
@@ -1170,6 +1255,7 @@ export class DatabaseStorage implements IStorage {
       balance: (params.balance ?? 0).toFixed(2),
       nameOnCard: params.nameOnCard,
       status: params.status ?? "active",
+      provider: params.provider,
     }).returning();
     return card;
   }

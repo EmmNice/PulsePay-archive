@@ -46,16 +46,27 @@ const FATAL_PATTERNS = [
   /ReferenceError/,
 ];
 
+const PORT = 20000 + (process.pid % 20000);
+
 const child = spawn(process.execPath, [entry], {
   cwd: here,
   env: {
     ...process.env,
     NODE_ENV: "production",
-    // Unreachable on purpose: proves boot without needing a database.
-    DATABASE_URL: "postgres://verify:verify@127.0.0.1:1/verify",
+    /*
+     * A BLACKHOLE address, not a closed port. 192.0.2.0/24 is TEST-NET-1 (RFC 5737) and is
+     * not routable, so the TCP connect hangs rather than being refused.
+     *
+     * That difference is what makes the `/api/health` probe below meaningful. Against a
+     * closed port every migration failed in microseconds and the process exited before the
+     * probe could connect, so the check silently never ran. Hanging holds the process in
+     * the state we actually want to inspect — listening, mid-boot, routes not yet
+     * registered — which is exactly the state the platform's healthcheck arrives in.
+     */
+    DATABASE_URL: "postgres://verify:verify@192.0.2.1:5432/verify",
     // A concrete high port: index.ts validates PORT and rejects 0, so "let the OS
     // choose" is not available here.
-    PORT: String(20000 + (process.pid % 20000)),
+    PORT: String(PORT),
     // Keep the check quiet and side-effect free.
     RESEND_API_KEY: "",
     TERMII_API_KEY: "",
@@ -81,9 +92,62 @@ function finish(code, message) {
   process.exit(code);
 }
 
+/**
+ * Prove `/api/health` answers while the app is still booting.
+ *
+ * This is the check that would have caught two failed production deploys. `index.ts` starts
+ * listening immediately and the ~24 migrations run behind it, so for the whole of boot the
+ * process accepts connections. If the healthcheck route is registered inside
+ * `registerRoutes` — which runs at the END of boot — then a probe arriving during boot gets
+ * a bare Express **404**, and the platform fails the deploy while nothing is actually wrong.
+ * The build passes, the tests pass, the log says "Server listening".
+ *
+ * There is no database here, so boot never COMPLETES and this cannot wait for readiness.
+ * What it can do is assert the route exists. The assertion is therefore deliberately narrow:
+ *
+ *   · **404 → fail.** That is the bug, unambiguously: listening, but no health route.
+ *   · anything else → pass. 503 (booting) and 200 (ready) are both correct, and a closed
+ *     connection just means the process exited first, which the existing checks cover.
+ *
+ * Narrow on purpose. A stricter assertion would go flaky against a process that is racing
+ * to exit because its database is unreachable, and a flaky gate gets disabled.
+ */
+async function probeHealth() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/api/health`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.status === 404) {
+      const body = await res.text().catch(() => "");
+      finish(
+        1,
+        `/api/health answered 404 while booting — the healthcheck route is not registered ` +
+          `until after the migrations, so the platform will fail the deploy. Register it ` +
+          `above the boot IIFE in app.ts. Body: ${body.slice(0, 200)}`,
+      );
+      return;
+    }
+    console.log(`  /api/health answered ${res.status} during boot (not 404) ✓`);
+  } catch (err) {
+    /*
+     * Connection refused/reset, or a timeout. Reported rather than swallowed, because a
+     * TIMEOUT here is itself a finding: it means the probe reached the socket and nothing
+     * answered, which is what happened while the healthcheck sat behind the
+     * Postgres-backed rate limiter. Not fatal — this check must not go flaky against a
+     * process that is racing to exit because it has no database — but it should be visible.
+     */
+    console.log(`  /api/health probe did not complete (${err?.name ?? "error"}) — not asserted`);
+  }
+  finish(0);
+}
+
 function inspect(chunk) {
   output += chunk;
-  if (output.includes(SUCCESS)) finish(0);
+  if (output.includes(SUCCESS) && !settled) {
+    // Listening, so the socket is accepting. Probe before declaring success.
+    void probeHealth();
+    return;
+  }
   for (const p of FATAL_PATTERNS) {
     if (p.test(output)) {
       finish(1, `matched ${p} before the server started listening`);

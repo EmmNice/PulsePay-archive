@@ -29,6 +29,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  VerifiedKycProfile,
   MerchantTokenDTO,
   WebhookEventDTO,
   HealthCheckDTO,
@@ -55,12 +56,22 @@ export type { HealthCheckDTO };
  *                 above. Allawee's own integration has separately never worked
  *                 even for USD (docs/allawee-integration-gap.md); that gap is
  *                 unrelated to and unaffected by the currency-provider split.
+ *   swerv       — virtual USD cards. Added 2026-08-31 as the intended
+ *                 replacement for Allawee on USD, integrated against Swerv's
+ *                 published OpenAPI document rather than assumed shapes. Card
+ *                 issuance, retrieval, freeze/unfreeze/terminate, transaction
+ *                 retrieval and webhooks are implemented; every banking method
+ *                 throws UnsupportedOperationError even though Swerv's API
+ *                 offers payouts and wallets, because 9PSB owns banking here.
+ *                 Card fund/withdraw transport exists but is gated behind
+ *                 SWERV_ALLOW_MONEY_MOVEMENT (default off) pending PulsePay's
+ *                 ledger and fee rules. See docs/swerv-card-integration.md.
  *   flutterwave — FALLBACK, scoped to ATM/debit-card wallet funding and bills.
  *   mock        — tests only.
  *
  * Monnify and Paystack were removed entirely on 2026-08-12.
  */
-export type ProviderName = "psb" | "allawee" | "flutterwave" | "mock";
+export type ProviderName = "psb" | "allawee" | "swerv" | "flutterwave" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */
@@ -208,6 +219,44 @@ export interface IPaymentProvider {
 
   withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
 
+  /**
+   * Push a card PIN to the issuer, for issuers that hold one.
+   *
+   * Optional because a card PIN is genuinely not a universal capability: some issuers hold
+   * the PIN, some have no PIN concept for the product, and PulsePay additionally keeps its
+   * own PIN for the checks it performs itself. An adapter that cannot do this omits the
+   * method rather than throwing, and `cardPinCurrencies` below is how the card service
+   * knows which it is BEFORE telling a customer their PIN was set.
+   *
+   * Never log the PIN, never store it, never echo it.
+   */
+  setCardPin?(cardId: string, pin: string): Promise<void>;
+
+  /**
+   * Card currencies for which this issuer accepts a PIN.
+   *
+   * Needed because support is per-product, not per-issuer: Swerv documents
+   * `PATCH /cards/{id}/pin` for NGN Verve cards only. Without this the card service would
+   * have to attempt the call and interpret a failure, which cannot distinguish "this
+   * product has no PIN" from "the issuer was briefly unreachable" — and those must produce
+   * different answers for the customer.
+   */
+  readonly cardPinCurrencies?: readonly string[];
+
+  /**
+   * When a withdrawal from this issuer is actually settled.
+   *
+   * `"SYNCHRONOUS"` — a successful `withdrawFromVirtualCard` means the funds have moved.
+   * `"CONFIRMED_BY_WEBHOOK"` — the call only ACCEPTS the withdrawal; settlement arrives
+   * later as a webhook, and the customer must not be credited until it does.
+   *
+   * Declared here rather than branched on provider name inside the card service, so the
+   * one module that knows a given API's semantics is that API's own adapter. Omitting it
+   * means `"SYNCHRONOUS"`, which is the historical behaviour and true of every adapter
+   * that does not set it.
+   */
+  readonly withdrawalSettlement?: "SYNCHRONOUS" | "CONFIRMED_BY_WEBHOOK";
+
   getCardTransactions(cardId: string): Promise<CardTransactionDTO[]>;
 
   // ── Customer Management ────────────────────────────────────────────────────
@@ -231,6 +280,28 @@ export interface IPaymentProvider {
   }): Promise<CustomerDTO>;
 
   getCustomer(customerId: string): Promise<CustomerDTO>;
+
+  /**
+   * Submit KYC that PulsePay has already verified, for an existing customer.
+   *
+   * Called by `cards/kycSync.ts` after each PulsePay KYC tier is approved, so that a
+   * customer is already verified at the issuer before they ask for a card. The
+   * `profile` carries only PulsePay-verified fields (see `VerifiedKycProfile`), so an
+   * adapter may forward it as approved information.
+   *
+   * The adapter decides which provider calls that requires — one endpoint or several,
+   * and which of the provider's own KYC tiers `profile.tier` satisfies. That mapping
+   * is provider-specific and must not leak into the caller.
+   *
+   * Return the customer as the provider now sees it, including `cardEligible` where
+   * the provider's answer allows that to be determined. Adapters whose provider has
+   * no customer-KYC concept throw `UnsupportedOperationError`, which the sync treats
+   * as "nothing to do" rather than as a failure to retry.
+   */
+  submitCustomerKyc(params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO>;
 
   terminateCustomerCards(customerId: string): Promise<void>;
 

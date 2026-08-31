@@ -11,6 +11,7 @@
 
 import { PaymentProviderFactory } from "./payment/PaymentProviderFactory";
 import { paymentConfig } from "./payment/config/PaymentConfig";
+import type { ProviderName } from "./payment/types/IPaymentProvider";
 import { cardProviderNameFor } from "./cards/provider-routing";
 import type { MerchantTokenDTO } from "./payment/types/dtos";
 
@@ -60,20 +61,51 @@ export interface CardProviderResult {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /**
- * Resolve the issuer for a currency.
+ * Resolve the issuer for a card.
  *
- * USD → Allawee. NGN → 9PSB once `NGN_CARDS_VIA_9PSB=true` is set (which
- * requires 9PSB's card methods to actually be implemented first — they all
- * throw `UnsupportedOperationError` today), Allawee otherwise. See
- * `cards/provider-routing.ts` for the full rationale.
+ * ## Prefer the card's recorded issuer; fall back to currency routing
  *
- * Every function below that touches an existing card MUST resolve the
- * provider from THAT CARD'S OWN currency, not assume Allawee — a card created
- * before a routing flip and one created after it can sit side by side with
- * different issuers, and freezing/funding/terminating the wrong one is a
- * silent no-op at best and a wrong-provider API call at worst.
+ * `issuedBy` is `virtual_cards.provider` — the issuer that actually created this
+ * card, written at issuance and never changed. When it is present it WINS, and
+ * that is the whole point of the column.
+ *
+ * Currency routing alone was correct only while each currency had one issuer for
+ * all time. It does not: USD issuance is moving from Allawee to Swerv. Under pure
+ * currency routing, flipping `PROVIDER_CARD_ISSUING_USD` would retroactively
+ * re-address every USD card ever issued — so freezing a legacy Allawee card would
+ * send its Allawee card id to Swerv, take a 404, and mark the card FAILED while it
+ * remained perfectly spendable at Allawee. A customer pressing "freeze" on a card
+ * they believe is compromised, and being told it worked, is the exact failure
+ * `cards/status.ts` exists to prevent.
+ *
+ * The fallback covers rows written before the column existed. It is the old
+ * behaviour, unchanged, so nothing regresses — but a card issued from now on never
+ * relies on it.
+ *
+ * An unrecognised stored value falls back too, loudly, rather than throwing: a
+ * typo in the column must not make an existing card unmanageable.
  */
-function getCardProvider(currency: "USD" | "NGN") {
+function getCardProvider(currency: "USD" | "NGN", issuedBy?: string | null) {
+  if (issuedBy) {
+    const name = issuedBy.trim().toLowerCase();
+    /*
+     * Checked against the REGISTERED providers, not the known names.
+     *
+     * `KNOWN_PROVIDER_NAMES` is documented in ProviderCapabilities as "for tests and
+     * diagnostics — not for business logic", and it includes `mock`, which the
+     * factory does not register. Validating against it would let a row recording
+     * `provider = 'mock'` pass the check and then throw out of `getProvider`,
+     * defeating the loud-fallback behaviour below. The factory's own registry is the
+     * set of names that can actually be resolved.
+     */
+    if (PaymentProviderFactory.listProviders().includes(name as ProviderName)) {
+      return PaymentProviderFactory.getProvider(name as ProviderName);
+    }
+    console.warn(
+      `[CardProvider] card records issuer "${issuedBy}", which is not a registered ` +
+        `provider — falling back to ${currency} routing`,
+    );
+  }
   return PaymentProviderFactory.getProvider(cardProviderNameFor(currency));
 }
 
@@ -103,13 +135,29 @@ export async function createCard(params: {
   };
 }
 
-export async function freezeCard(cardId: string, currency: "USD" | "NGN"): Promise<{ status: string }> {
-  const result = await getCardProvider(currency).freezeVirtualCard(cardId);
+/*
+ * `issuedBy` on each of the functions below is `virtual_cards.provider`.
+ *
+ * Optional so every existing call site keeps compiling and keeps its old
+ * behaviour, but callers that hold the card row SHOULD pass it — see
+ * `getCardProvider` for what currency-only resolution costs once a currency
+ * changes issuer.
+ */
+export async function freezeCard(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<{ status: string }> {
+  const result = await getCardProvider(currency, issuedBy).freezeVirtualCard(cardId);
   return { status: result.status };
 }
 
-export async function unfreezeCard(cardId: string, currency: "USD" | "NGN"): Promise<{ status: string }> {
-  const result = await getCardProvider(currency).unfreezeVirtualCard(cardId);
+export async function unfreezeCard(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<{ status: string }> {
+  const result = await getCardProvider(currency, issuedBy).unfreezeVirtualCard(cardId);
   return { status: result.status };
 }
 
@@ -121,17 +169,64 @@ export async function unfreezeCard(cardId: string, currency: "USD" | "NGN"): Pro
  * instead of hitting the provider. Returns null when the issuer has nothing to
  * say — callers must degrade rather than fabricate.
  */
-export async function getCard(cardId: string, currency: "USD" | "NGN"): Promise<{ cvv?: string; status?: string } | null> {
+export async function getCard(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<IssuerCardRead | null> {
   try {
-    const card = await getCardProvider(currency).getVirtualCard(cardId);
-    return (card as { cvv?: string; status?: string }) ?? null;
+    const card = await getCardProvider(currency, issuedBy).getVirtualCard(cardId);
+    if (!card) return null;
+    /*
+     * Returned field by field, not cast.
+     *
+     * This used to `return card as { cvv?, status? }`, which narrowed the TYPE while
+     * returning the whole `VirtualCardDTO` — and for an issuer that decrypts card
+     * details on read, that object contains a full PAN. The signature said a PAN was
+     * impossible, so the first caller to log or serialise the whole result would have
+     * logged one while believing it could not. Constructing the result explicitly
+     * makes the declared type true at runtime.
+     */
+    return {
+      status: card.status,
+      cvv: card.cvv,
+      fullCardNumber: card.fullCardNumber,
+      maskedNumber: card.maskedNumber,
+      expiryMonth: card.expiryMonth,
+      expiryYear: card.expiryYear,
+      balance: card.balance,
+      cardType: card.cardType,
+    };
   } catch {
     return null;
   }
 }
 
-export async function terminateCard(cardId: string, currency: "USD" | "NGN"): Promise<void> {
-  await getCardProvider(currency).terminateVirtualCard(cardId);
+/**
+ * What a caller may read back from the issuer for one card.
+ *
+ * `cvv` and `fullCardNumber` are DELIBERATELY part of this type: `/reveal` needs the
+ * CVV (never stored, PCI DSS) and the async-issuance backfill needs the PAN. Because
+ * they are declared, a reviewer can see that anything logging this object whole logs
+ * card credentials — which is the property the previous cast concealed.
+ */
+export interface IssuerCardRead {
+  status?: string;
+  cvv?: string;
+  fullCardNumber?: string;
+  maskedNumber?: string;
+  expiryMonth?: string;
+  expiryYear?: string;
+  balance?: number;
+  cardType?: string;
+}
+
+export async function terminateCard(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<void> {
+  await getCardProvider(currency, issuedBy).terminateVirtualCard(cardId);
 }
 
 /**
@@ -150,11 +245,20 @@ export async function terminateCard(cardId: string, currency: "USD" | "NGN"): Pr
 export async function fundCardUsdAtIssuer(params: {
   cardId: string;
   amountUsd: number;
+  /** `virtual_cards.provider` — the issuer that holds this card. */
+  issuedBy?: string | null;
 }): Promise<void> {
-  // USD is not currency-routed — see getCardProvider — Allawee issues every
-  // USD card regardless of the NGN_CARDS_VIA_9PSB flag, so this can call it
-  // directly rather than resolving through the same helper as NGN calls.
-  await getCardProvider("USD").fundVirtualCard(params.cardId, params.amountUsd);
+  /*
+   * USD *is* currency-routed, and the issuer for this card is whoever created it.
+   *
+   * This used to call `getCardProvider("USD")` with a comment asserting that
+   * "Allawee issues every USD card regardless" — true when Allawee was the only
+   * USD issuer, false now that `PROVIDER_CARD_ISSUING_USD` exists. Left as it was,
+   * flipping that variable would send a legacy Allawee card's id to the new issuer
+   * and fund nothing, while the wallet debit was refunded and the failure recorded
+   * against the wrong vendor.
+   */
+  await getCardProvider("USD", params.issuedBy).fundVirtualCard(params.cardId, params.amountUsd);
 }
 
 /**
@@ -186,38 +290,120 @@ export async function fundCardNgn(params: {
  * The rate is passed in rather than read here, because `cards/fx.ts` is the only
  * module that reads it.
  */
+/**
+ * Tell the issuer to release funds from the card. No FX, no arithmetic.
+ *
+ * This used to compute `amount × fxBaseRate` itself and return the naira figure, which
+ * put a second FX calculation in the provider shim — a place with no access to the
+ * configured conversion fee and no reason to know about naira at all. `cards/fx.ts` is
+ * the single rate authority, so the caller quotes there and this function does exactly
+ * one thing: instruct the issuer.
+ *
+ * NGN cards make no provider call, unchanged: nothing in either issuer's documented API
+ * describes releasing funds from an NGN card, and this does not invent one.
+ */
 export async function withdrawFromCard(params: {
   cardId: string;
   currency: string;
   amount: number;
-  fxBaseRate: number;
-}): Promise<{ amountNgn: number }> {
-  const amountNgn =
-    params.currency === "USD"
-      ? parseFloat((params.amount * params.fxBaseRate).toFixed(2))
-      : params.amount;
-
-  if (params.currency === "USD") {
-    await getCardProvider("USD").withdrawFromVirtualCard(params.cardId, params.amount);
+  /** `virtual_cards.provider` — the issuer that holds this card. */
+  issuedBy?: string | null;
+}): Promise<CardWithdrawalOutcome> {
+  if (params.currency !== "USD") {
+    /*
+     * NGN makes no provider call, so there is nothing to confirm and nothing that could
+     * arrive later. The movement is settled by definition the moment PulsePay's own
+     * ledger records it.
+     */
+    return { settlement: "CONFIRMED", providerRef: null };
   }
 
-  return { amountNgn };
+  const provider = getCardProvider("USD", params.issuedBy);
+  await provider.withdrawFromVirtualCard(params.cardId, params.amount);
+
+  /*
+   * The provider declares when its withdrawals settle; this shim does not guess.
+   *
+   * An adapter that says nothing means `SYNCHRONOUS`, which is the historical behaviour
+   * and true of Allawee — whose API returns the updated card, so a 200 genuinely does
+   * mean the funds moved. Swerv declares `CONFIRMED_BY_WEBHOOK` because its response
+   * cannot carry that meaning.
+   */
+  return {
+    settlement:
+      provider.withdrawalSettlement === "CONFIRMED_BY_WEBHOOK" ? "PENDING_CONFIRMATION" : "CONFIRMED",
+    providerRef: null,
+  };
 }
 
-export async function getCardTransactions(cardId: string, currency: "USD" | "NGN"): Promise<any[]> {
-  return getCardProvider(currency).getCardTransactions(cardId);
+/**
+ * Push a card PIN to the issuer that holds the card, when that issuer holds one.
+ *
+ * Returns which of three things happened, because the customer must be told the truth and
+ * the three answers are different:
+ *
+ *   · `SET` — the issuer accepted it. The PIN works at a terminal.
+ *   · `NOT_SUPPORTED` — this issuer has no PIN for this product. PulsePay's own card PIN
+ *     still applies to PulsePay's own checks, but no terminal will validate it. Saying
+ *     "PIN set" without qualification here would be a lie the customer only discovers at
+ *     an ATM.
+ *   · it throws — the issuer was reachable and refused, or unreachable. The caller must
+ *     NOT record a PIN as set, because it is not.
+ *
+ * The capability is declared by the adapter rather than discovered by attempting the call,
+ * since a failed attempt cannot tell "no PIN on this product" apart from "briefly
+ * unreachable".
+ */
+export async function setCardPin(params: {
+  cardId: string;
+  currency: string;
+  pin: string;
+  issuedBy?: string | null;
+}): Promise<"SET" | "NOT_SUPPORTED"> {
+  const provider = getCardProvider(params.currency === "USD" ? "USD" : "NGN", params.issuedBy);
+  const supported = provider.cardPinCurrencies;
+  if (!provider.setCardPin || !supported || !supported.includes(params.currency)) {
+    return "NOT_SUPPORTED";
+  }
+  await provider.setCardPin(params.cardId, params.pin);
+  return "SET";
+}
+
+/** What a withdrawal instruction actually achieved at the issuer. */
+export interface CardWithdrawalOutcome {
+  /**
+   * `CONFIRMED` — the funds have moved and the customer may be credited now.
+   * `PENDING_CONFIRMATION` — the instruction was accepted. Crediting the customer on
+   * this would be crediting them for money that may not have moved.
+   */
+  settlement: "CONFIRMED" | "PENDING_CONFIRMATION";
+  /** The issuer's reference, when its response carries one. Swerv's does not. */
+  providerRef: string | null;
+}
+
+export async function getCardTransactions(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<any[]> {
+  return getCardProvider(currency, issuedBy).getCardTransactions(cardId);
 }
 
 // ── Merchant Token Management ─────────────────────────────────────────────────
 
-export async function getMerchantTokens(cardId: string, currency: "USD" | "NGN"): Promise<MerchantTokenDTO[]> {
-  return getCardProvider(currency).listMerchantTokens(cardId);
+export async function getMerchantTokens(
+  cardId: string,
+  currency: "USD" | "NGN",
+  issuedBy?: string | null,
+): Promise<MerchantTokenDTO[]> {
+  return getCardProvider(currency, issuedBy).listMerchantTokens(cardId);
 }
 
 export async function revokeMerchantToken(
   cardId: string,
   tokenId: string,
   currency: "USD" | "NGN",
+  issuedBy?: string | null,
 ): Promise<{ success: boolean; merchantName: string }> {
-  return getCardProvider(currency).revokeMerchantToken(cardId, tokenId);
+  return getCardProvider(currency, issuedBy).revokeMerchantToken(cardId, tokenId);
 }

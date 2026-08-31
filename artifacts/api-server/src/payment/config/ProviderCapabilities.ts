@@ -103,7 +103,13 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
  * Kept as a runtime array because `ProviderName` is a compile-time type and this
  * module validates strings that arrive at runtime from the environment.
  */
-const KNOWN_PROVIDERS: readonly ProviderName[] = ["psb", "allawee", "flutterwave", "mock"];
+const KNOWN_PROVIDERS: readonly ProviderName[] = [
+  "psb",
+  "allawee",
+  "swerv",
+  "flutterwave",
+  "mock",
+];
 
 function isKnownProvider(value: string): value is ProviderName {
   return (KNOWN_PROVIDERS as readonly string[]).includes(value);
@@ -246,6 +252,8 @@ export function providerConfigured(name: ProviderName): boolean {
       return paymentConfig.flutterwave.enabled;
     case "allawee":
       return paymentConfig.allawee.enabled;
+    case "swerv":
+      return paymentConfig.swerv.enabled;
     case "mock":
       // The test double needs no credentials.
       return true;

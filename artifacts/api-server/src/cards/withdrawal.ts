@@ -1,89 +1,187 @@
 /**
- * Moving value from a card back to the wallet.
+ * Moving value from a card back to the customer's main naira wallet.
  *
- * ## The bug this replaces
+ * ```
+ *   USD virtual card → issuer withdrawal → PulsePay FX → customer's main NGN wallet
+ * ```
  *
- * The route used to credit the wallet BEFORE the card's balance was atomically
- * checked and debited:
+ * There is no second wallet, no withdrawal balance and no bank transfer anywhere in this
+ * flow. The proceeds land in the wallet the customer already has.
  *
- *   1. `if (parseFloat(card.balance) < amount)` — a plain read, no lock
- *   2. `storage.creditWallet(...)` — commits unconditionally
- *   3. an atomic `UPDATE virtual_cards ... WHERE balance >= amount` — the ONLY
- *      concurrency-safe check in the whole handler, running last
+ * ## Authorise, then confirm
  *
- * A comment sitting directly above step 3 correctly explained why step 1 cannot
- * be trusted under concurrency — two withdrawals racing against a card with
- * enough balance for only one both pass the stale read — but the fix that
- * comment described only protected the card's own balance from going negative.
- * It said nothing about the wallet credit that had already committed in step 2
- * by the time step 3 discovered there was not enough to take. Whichever request
- * lost the race threw, was caught, and returned a plain 500 — with its wallet
- * credit already applied and never reversed.
+ * A withdrawal is two events, not one:
  *
- * Two withdrawal requests against a card with balance for one could therefore
- * credit the wallet twice while debiting the card once: money created from
- * nothing, on the customer's own account, with no error message hinting that
- * anything had gone wrong on the successful half of the race.
+ *   1. **Authorisation** — validate, take the card balance atomically (that debit IS the
+ *      hold), record a PENDING withdrawal, instruct the issuer.
+ *   2. **Confirmation** — the issuer tells us the funds actually moved, and only then is
+ *      the naira credited to the wallet.
  *
- * ## The fix
+ * The two used to be one step: the wallet was credited as soon as the issuer call
+ * returned without throwing. For Allawee that is defensible, because its response carries
+ * the updated card. For Swerv it is not: `POST /cards/{id}/withdraw` answers with
+ * `{ message }` and nothing else, which cannot distinguish "settled" from "accepted". So
+ * whether the credit may happen immediately is a property of the ISSUER, declared by the
+ * adapter as `withdrawalSettlement` and read here as a capability — this module never
+ * branches on a provider's name.
  *
- * The atomic card debit is now the FIRST money-moving step, exactly the
- * guarantee `storage.debitWallet` / `storage.creditWallet` already give every
- * other route in this file. Everything after it — the issuer call, the wallet
- * credit — only runs once the card's balance has actually, atomically, been
- * taken. A failure at either later step reverses the card debit rather than
- * leaving an unbalanced ledger.
+ * ## Why an indeterminate failure does NOT release the hold
+ *
+ * Three outcomes, three different responses:
+ *
+ *   · the issuer **refuses** — the funds definitely did not move, so release the hold and
+ *     put the card balance back.
+ *   · the issuer **confirms** — credit the wallet.
+ *   · the call **times out, aborts or resets** — we do not know. Releasing the hold here
+ *     would hand the customer back a balance the issuer may already have taken, letting
+ *     the same dollars be withdrawn twice. So the withdrawal goes to `NEEDS_REVIEW` with
+ *     the hold intact, and a human or the reconciler resolves it.
+ *
+ * Refusing to guess in the third case is the whole point. The customer is temporarily
+ * short of a balance they own, which is recoverable; the alternative creates money.
+ *
+ * ## One in-flight withdrawal per card, enforced by the database
+ *
+ * `card_withdrawals_one_pending_per_card_idx` is a partial unique index, and it is
+ * load-bearing rather than hygiene. Swerv's withdraw call returns no reference, so the
+ * only way to match the confirming webhook back to a withdrawal is card plus amount —
+ * which is ambiguous the instant two withdrawals on one card are in flight together. The
+ * index makes that state unreachable instead of resolving it by guesswork.
+ *
+ * ## The conversion
+ *
+ * Quoted once at authorisation through `cards/fx.ts`, the same module the funding path and
+ * the customer-facing preview use, and stored on the withdrawal row. Confirmation honours
+ * the stored quote rather than re-reading the rate, so a customer who was shown a figure
+ * is paid that figure even if an operator changes the rate mid-flight. The customer
+ * supplies none of these numbers and cannot influence them.
  */
-import { and, eq, sql } from "drizzle-orm";
-import { cardTransactions, virtualCards } from "@workspace/db";
+import { and, asc, eq, lt, sql } from "drizzle-orm";
+import { cardTransactions, cardWithdrawals, transactions, virtualCards, wallets } from "@workspace/db";
 
 import * as cardAdapter from "../card_provider_adapter";
 import { db } from "../db";
 import { recordProviderFailure } from "../providerDiag";
 import { storage } from "../storage";
 import * as cardFx from "./fx";
+import { raiseAndRecoverObligation } from "./obligations";
 
 export type WithdrawFailure =
   | { code: "CARD_NOT_FOUND" }
   | { code: "CARD_TERMINATED" }
+  | { code: "CARD_FROZEN"; message: string }
   | { code: "CURRENCY_MISMATCH"; message: string; cardCurrency: string }
+  | { code: "INVALID_AMOUNT"; message: string }
+  | { code: "PROCEEDS_TOO_SMALL"; message: string }
+  | { code: "WITHDRAWAL_ALREADY_PENDING"; message: string }
   | { code: "INSUFFICIENT_CARD_BALANCE" }
   | { code: "ISSUER_REFUSED"; message: string }
-  | { code: "ISSUER_REFUSED_REVERSAL_FAILED"; message: string }
+  | { code: "ISSUER_INDETERMINATE"; message: string }
   | { code: "CREDIT_FAILED"; message: string };
 
 export type WithdrawResult =
-  | { ok: true; card: typeof virtualCards.$inferSelect; amountNgn: number }
+  | {
+      ok: true;
+      card: typeof virtualCards.$inferSelect;
+      /** The withdrawal row, so the caller can report its state. */
+      withdrawalId: number;
+      /**
+       * True when the money has NOT yet reached the wallet and the issuer still has to
+       * confirm. The route reports this to the customer as pending rather than done.
+       */
+      pending: boolean;
+      /** Naira credited, or that WILL be credited on confirmation. */
+      amountNgn: number;
+      /** The realised conversion, for USD cards — one calculation, from UI to ledger. */
+      fx?: cardFx.UsdToNgnQuote;
+    }
   | { ok: false; failure: WithdrawFailure };
 
+/** Statuses a withdrawal can hold. Mirrors the column comment in the schema. */
+export type WithdrawalStatus =
+  | "PENDING"
+  | "CONFIRMED"
+  | "FAILED"
+  | "REVERSED"
+  | "NEEDS_REVIEW";
+
 /**
- * Take `amount` off a card and put the naira equivalent onto the customer's
- * wallet.
+ * An issuer error we cannot interpret as "did not happen".
  *
- * The card row returned on success is the one the atomic debit produced, so the
- * caller never has to re-read it to know the post-withdrawal balance.
+ * Same list `cards/lifecycle.ts` uses to decide a transition is `UNKNOWN` rather than
+ * `FAILED`, for the same reason: these are transport failures, and a transport failure
+ * says nothing about whether the request was executed on the far side.
+ */
+function isIndeterminate(err: unknown): boolean {
+  const name = (err as { name?: string })?.name ?? "";
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /timeout|timed out|aborted|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|network/i.test(
+    message,
+  );
+}
+
+/** A withdrawal is 1:1 and fee-free unless a currency is actually crossed. */
+function nonCrossingQuote(amount: number, baseRate: number): cardFx.UsdToNgnQuote {
+  return {
+    amountUsd: 0,
+    grossNgn: amount,
+    feeNgn: 0,
+    amountNgn: amount,
+    baseRate,
+    markupRate: 0,
+    effectiveRate: 1,
+  };
+}
+
+/**
+ * Authorise a withdrawal: validate it, hold the card balance, instruct the issuer.
+ *
+ * Returns `pending: true` when the issuer settles asynchronously — in that case nothing
+ * has been credited and `confirmWithdrawal` does that later.
  */
 export async function withdrawFromCard(params: {
   userId: string;
   cardId: string;
   amount: number;
   /**
-   * The currency the CALLER believes it named, when it used a currency-specific
-   * field (`amountUsd` / `amountNgn`) rather than a bare `amount`.
+   * The currency the CALLER believes it named, when it used a currency-specific field
+   * (`amountUsd` / `amountNgn`) rather than a bare `amount`.
    *
-   * The route accepts `req.body.amountUsd ?? req.body.amountNgn ?? req.body.amount`
-   * and passes whichever it found as a plain number. This function then debits it
-   * against the card's own balance, in the card's own currency — so
-   * `{ "amountNgn": 50 }` sent to a USD card debited FIFTY DOLLARS, and the wallet
-   * was credited about ₦82,000 for a request that said fifty naira. Which field
-   * name the client happened to use silently changed the unit.
-   *
-   * Naming the currency lets us refuse the mismatch instead of guessing. A bare
-   * `amount` is still interpreted as the card's currency, as before.
+   * The amount is debited against the card's own balance in the card's own currency, so
+   * `{ "amountNgn": 50 }` sent to a USD card debited FIFTY DOLLARS and credited about
+   * ₦82,000 for a request that said fifty naira. Which field name the client happened to
+   * use silently chose the unit. Naming the currency lets us refuse the mismatch instead
+   * of guessing; a bare `amount` still means the card's currency.
    */
   declaredCurrency?: "USD" | "NGN";
 }): Promise<WithdrawResult> {
   const { userId, cardId, amount, declaredCurrency } = params;
+
+  // ── Validation, all of it server-side ────────────────────────────────────
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      ok: false,
+      failure: { code: "INVALID_AMOUNT", message: "Enter an amount greater than zero." },
+    };
+  }
+  /*
+   * More than two decimal places is refused, not rounded.
+   *
+   * Swerv is instructed in minor units, so $1.005 has no representation on the wire and
+   * would silently become $1.00 or $1.01 — a discrepancy between what the card was
+   * debited locally and what the issuer was told, which is exactly the kind of drift
+   * that only surfaces at reconciliation.
+   */
+  if (Math.round(amount * 100) !== parseFloat((amount * 100).toFixed(6))) {
+    return {
+      ok: false,
+      failure: {
+        code: "INVALID_AMOUNT",
+        message: "Amounts can have at most two decimal places.",
+      },
+    };
+  }
 
   const [card] = await db
     .select()
@@ -91,6 +189,28 @@ export async function withdrawFromCard(params: {
     .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
   if (!card) return { ok: false, failure: { code: "CARD_NOT_FOUND" } };
   if (card.status === "terminated") return { ok: false, failure: { code: "CARD_TERMINATED" } };
+
+  /*
+   * A frozen card cannot be withdrawn from.
+   *
+   * The funding path already refuses a frozen card and this did not, which meant a card
+   * frozen for suspected fraud — or for unpaid fees, where a withdrawal is precisely how
+   * somebody would move the balance out of reach of recovery — could still be emptied.
+   * The pending states are included: a freeze we have asked the issuer for but not yet
+   * confirmed is not permission to move money.
+   */
+  if (card.status !== "active") {
+    return {
+      ok: false,
+      failure: {
+        code: "CARD_FROZEN",
+        message:
+          card.status === "frozen"
+            ? "This card is frozen. Unfreeze it before withdrawing."
+            : "This card is being updated. Try again in a moment.",
+      },
+    };
+  }
 
   const currency = card.currency ?? "USD";
 
@@ -105,55 +225,196 @@ export async function withdrawFromCard(params: {
     };
   }
 
-  // Atomic. The condition is repeated inside the UPDATE because the read above is
-  // not safe under concurrency — see the module docblock.
-  const debited = await db.transaction(async (tx) => {
-    const [u] = await tx
-      .update(virtualCards)
-      .set({ balance: sql`${virtualCards.balance} - ${amount.toFixed(2)}::numeric`, updatedAt: new Date() })
-      .where(sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`)
-      .returning();
-    if (!u) return null;
-    await tx.insert(cardTransactions).values({
-      cardId: card.cardId,
-      userId,
-      amount: String(amount),
-      currency,
-      type: "DEBIT",
-      status: "SUCCESS",
-      description: "Withdraw to wallet",
-    });
-    return u;
-  });
-  if (!debited) return { ok: false, failure: { code: "INSUFFICIENT_CARD_BALANCE" } };
+  /*
+   * Refuse a second withdrawal while one is in flight.
+   *
+   * Checked here to give a clear error, and enforced again by a partial unique index
+   * inside the transaction below — because this read races and the index does not. See
+   * the module docblock for why concurrent withdrawals on one card cannot be correlated.
+   */
+  const inFlight = await pendingWithdrawalForCard(cardId);
+  if (inFlight) {
+    return {
+      ok: false,
+      failure: {
+        code: "WITHDRAWAL_ALREADY_PENDING",
+        message:
+          "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another.",
+      },
+    };
+  }
 
-  const fxBase = (await cardFx.getFxConfig(db)).baseRate;
-  let amountNgn: number;
+  // ── The conversion, quoted once ──────────────────────────────────────────
+  const fxConfig = await cardFx.getFxConfig(db);
+  const quote =
+    currency === "USD"
+      ? cardFx.quoteUsdToNgn(fxConfig, amount)
+      : nonCrossingQuote(amount, fxConfig.baseRate);
+
+  /*
+   * Refuse a withdrawal whose fee would consume the whole proceeds.
+   *
+   * `quoteUsdToNgn` floors the payout at zero rather than returning a negative, so
+   * without this check a tiny withdrawal would take the card balance and credit ₦0 —
+   * technically consistent and indefensible to the customer.
+   */
+  if (!(quote.amountNgn > 0)) {
+    return {
+      ok: false,
+      failure: {
+        code: "PROCEEDS_TOO_SMALL",
+        message: "This amount is too small to withdraw — the conversion fee would consume it.",
+      },
+    };
+  }
+
+  // ── Authorise: hold the card balance and record the intent, atomically ───
+  let authorised: { card: typeof virtualCards.$inferSelect; cardTxnId: number | null; withdrawalId: number } | null;
   try {
-    ({ amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase }));
-  } catch (issuerErr: any) {
-    // The card was debited locally but the issuer refused. Put the balance back.
-    try {
-      await db
+    authorised = await db.transaction(async (tx) => {
+      /*
+       * The guarded debit. The balance check and the debit are one statement, so two
+       * withdrawals racing a card that can only cover one cannot both pass — and this
+       * debit is the hold: the balance is unavailable for anything else from here until
+       * the withdrawal resolves. There is no separate `pending_balance` concept in this
+       * schema, and inventing one would put the authority for "how much may be spent" in
+       * two places.
+       */
+      const [held] = await tx
         .update(virtualCards)
-        .set({ balance: sql`${virtualCards.balance} + ${amount.toFixed(2)}::numeric`, updatedAt: new Date() })
-        .where(eq(virtualCards.cardId, cardId));
-    } catch (reversalErr: any) {
-      console.error(
-        `[CardWithdraw] CRITICAL: issuer withdrawal failed AND card balance reversal failed for user ${userId}, card ${cardId}, amount ${amount}:`,
-        reversalErr?.message,
-      );
-      recordProviderFailure("card-withdraw", "reverseAfterIssuerFailure", reversalErr);
+        .set({
+          balance: sql`${virtualCards.balance} - ${amount.toFixed(2)}::numeric`,
+          updatedAt: new Date(),
+        })
+        .where(
+          sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`,
+        )
+        .returning();
+      if (!held) return null;
+
+      /*
+       * The card-side ledger row, PENDING.
+       *
+       * `card_transactions.status` already permitted PENDING and nothing used it; a
+       * withdrawal awaiting settlement is exactly what it is for. The FX snapshot goes on
+       * at authorisation rather than afterwards, so the row is never briefly missing the
+       * rate it was created under.
+       */
+      const [cardTxn] = await tx
+        .insert(cardTransactions)
+        .values({
+          cardId: card.cardId,
+          userId,
+          amount: String(amount),
+          currency,
+          type: "DEBIT",
+          status: "PENDING",
+          description: "Withdraw to wallet",
+          sourceAmountNgn: quote.amountNgn.toFixed(2),
+          fxRate: quote.effectiveRate.toFixed(4),
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          fxSpreadNgn: quote.feeNgn.toFixed(2),
+        })
+        .returning({ id: cardTransactions.id });
+
+      const [withdrawal] = await tx
+        .insert(cardWithdrawals)
+        .values({
+          cardId: card.cardId,
+          userId,
+          provider: (card as { provider?: string | null }).provider ?? null,
+          amount: String(amount),
+          currency,
+          status: "PENDING",
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          grossNgn: quote.grossNgn.toFixed(2),
+          feeNgn: quote.feeNgn.toFixed(2),
+          netNgn: quote.amountNgn.toFixed(2),
+          cardTransactionId: cardTxn?.id ?? null,
+        })
+        .returning({ id: cardWithdrawals.id });
+
+      return { card: held, cardTxnId: cardTxn?.id ?? null, withdrawalId: withdrawal.id };
+    });
+  } catch (err) {
+    // The partial unique index is the authority on "one at a time"; the read above is
+    // only a courtesy. Postgres wraps as 23505 and Drizzle nests the driver error.
+    if (isUniqueViolation(err)) {
       return {
         ok: false,
         failure: {
-          code: "ISSUER_REFUSED_REVERSAL_FAILED",
+          code: "WITHDRAWAL_ALREADY_PENDING",
           message:
-            "Your withdrawal could not complete and the card balance could not be restored. Our team has been alerted — please contact support.",
+            "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another.",
         },
       };
     }
-    recordProviderFailure("allawee", "withdrawFromVirtualCard", issuerErr);
+    throw err;
+  }
+  if (!authorised) return { ok: false, failure: { code: "INSUFFICIENT_CARD_BALANCE" } };
+
+  const { withdrawalId } = authorised;
+  let heldCard = authorised.card;
+
+  // ── Instruct the issuer ──────────────────────────────────────────────────
+  let outcome: cardAdapter.CardWithdrawalOutcome;
+  try {
+    outcome = await cardAdapter.withdrawFromCard({
+      cardId,
+      currency,
+      amount,
+      // The issuer that holds THIS card. Resolving by currency instead would send a
+      // legacy card's id to whichever provider the currency routes to today.
+      issuedBy: (card as { provider?: string | null }).provider ?? null,
+    });
+  } catch (issuerErr: any) {
+    if (isIndeterminate(issuerErr)) {
+      /*
+       * We do not know whether the issuer executed this. Keep the hold.
+       *
+       * See the module docblock: releasing it could let the same balance be withdrawn
+       * twice. The customer is short of a balance they own until this is resolved, which
+       * is recoverable; the alternative is not.
+       */
+      await markNeedsReview(withdrawalId, issuerErr?.message ?? "indeterminate issuer error");
+      recordProviderFailure("card-withdraw", "withdrawFromCard.indeterminate", issuerErr);
+      console.error(
+        `[CardWithdraw] INDETERMINATE for user ${userId}, card ${cardId}, ${currency} ${amount} ` +
+          `(withdrawal ${withdrawalId}): ${issuerErr?.message}. Hold retained pending review.`,
+      );
+      return {
+        ok: false,
+        failure: {
+          code: "ISSUER_INDETERMINATE",
+          message:
+            "We could not confirm this withdrawal with the card issuer. It is under review and your balance will be corrected automatically — please do not retry.",
+        },
+      };
+    }
+
+    // A definite refusal: the funds did not move, so give the balance back.
+    const released = await releaseHold(withdrawalId, issuerErr?.message ?? "issuer refused");
+    recordProviderFailure(
+      (card as { provider?: string | null }).provider ?? "card-withdraw",
+      "withdrawFromVirtualCard",
+      issuerErr,
+    );
+    if (!released) {
+      console.error(
+        `[CardWithdraw] CRITICAL: issuer refused AND the hold could not be released for ` +
+          `user ${userId}, card ${cardId}, ${currency} ${amount} (withdrawal ${withdrawalId}).`,
+      );
+      return {
+        ok: false,
+        failure: {
+          code: "ISSUER_INDETERMINATE",
+          message:
+            "Your withdrawal could not complete and your card balance could not be restored automatically. Our team has been alerted — please contact support.",
+        },
+      };
+    }
     return {
       ok: false,
       failure: {
@@ -163,34 +424,539 @@ export async function withdrawFromCard(params: {
     };
   }
 
-  let wallet = await storage.getWallet(userId);
-  if (!wallet) wallet = await storage.createWallet(userId);
-  const last4 = card.maskedNumber?.slice(-4) ?? "????";
-  try {
-    await storage.creditWallet(wallet.id, amountNgn, `Withdraw from ${currency} card ···${last4}`, "card_withdrawal");
-  } catch (creditErr: any) {
-    /*
-     * The worst branch: the issuer has already released the funds (irreversible)
-     * and the card has been debited, but the wallet credit itself failed — a
-     * database error, not a business rejection, since `creditWallet` on a plain
-     * credit with no cap has no rejection path. Logged loudly and distinctly, the
-     * same way the funding path's equivalent unrecoverable branch is, so it is
-     * findable without reading provider logs.
-     */
-    console.error(
-      `[CardWithdraw] CRITICAL: issuer withdrawal succeeded but wallet credit failed for user ${userId}, card ${cardId}, ₦${amountNgn}:`,
-      creditErr?.message,
-    );
-    recordProviderFailure("card-withdraw", "creditWalletAfterIssuerSuccess", creditErr);
+  // ── Settled synchronously? Then confirm now. Otherwise wait. ─────────────
+  if (outcome.settlement === "CONFIRMED") {
+    const confirmed = await confirmWithdrawal({
+      withdrawalId,
+      providerRef: outcome.providerRef,
+    });
+    if (!confirmed.ok) {
+      return {
+        ok: false,
+        failure: {
+          code: "CREDIT_FAILED",
+          message:
+            "Your card was debited but the wallet credit did not complete. Our team has been alerted — please contact support.",
+        },
+      };
+    }
+    const [fresh] = await db
+      .select()
+      .from(virtualCards)
+      .where(eq(virtualCards.cardId, cardId));
+    heldCard = fresh ?? heldCard;
     return {
-      ok: false,
-      failure: {
-        code: "CREDIT_FAILED",
-        message:
-          "Your card was debited but the wallet credit did not complete. Our team has been alerted — please contact support.",
-      },
+      ok: true,
+      card: heldCard,
+      withdrawalId,
+      pending: false,
+      amountNgn: quote.amountNgn,
+      fx: currency === "USD" ? quote : undefined,
     };
   }
 
-  return { ok: true, card: debited, amountNgn };
+  console.log(
+    `[CardWithdraw] withdrawal ${withdrawalId} authorised for user ${userId}, card ${cardId}, ` +
+      `${currency} ${amount} — awaiting issuer confirmation before crediting ₦${quote.amountNgn}`,
+  );
+  return {
+    ok: true,
+    card: heldCard,
+    withdrawalId,
+    pending: true,
+    amountNgn: quote.amountNgn,
+    fx: currency === "USD" ? quote : undefined,
+  };
+}
+
+/**
+ * Credit the customer, because the issuer has confirmed the funds moved.
+ *
+ * The claim is the conditional UPDATE from `PENDING`: exactly one caller can win it, so a
+ * redelivered webhook, a reconciler and a synchronous confirmation racing each other
+ * produce one credit. The naira comes from the row's stored quote, not from a fresh rate
+ * read — the customer is paid what they were told.
+ *
+ * Idempotent, and safe to call for a withdrawal that has already been confirmed.
+ */
+export async function confirmWithdrawal(args: {
+  withdrawalId: number;
+  providerRef?: string | null;
+  /**
+   * What the provider's settling event reported, when it differs from what left the card.
+   *
+   * Swerv settles net of its own withdrawal fee, so this is recorded for reconciliation.
+   * It deliberately does NOT change what the customer is paid: they are paid the quote
+   * locked against the amount that left their card.
+   */
+  providerSettledAmount?: number | null;
+}): Promise<{ ok: boolean; alreadyConfirmed?: boolean; amountNgn?: number }> {
+  try {
+    /*
+     * Resolve the wallet BEFORE opening the transaction.
+     *
+     * `getWallet`/`createWallet` use the module-level `db`, not the transaction handle, so
+     * calling them from inside the transaction below issues a query on a different
+     * connection while this one holds locks — which works by luck on a pool and deadlocks
+     * outright on a single connection. The wallet is needed either way, and reading it
+     * first costs nothing: the claim inside the transaction is still the only thing that
+     * decides whether the credit happens.
+     */
+    const [target] = await db
+      .select({ userId: cardWithdrawals.userId, status: cardWithdrawals.status })
+      .from(cardWithdrawals)
+      .where(eq(cardWithdrawals.id, args.withdrawalId));
+    if (!target) return { ok: true, alreadyConfirmed: true };
+    if (target.status !== "PENDING") return { ok: true, alreadyConfirmed: true };
+
+    let wallet = await storage.getWallet(target.userId);
+    if (!wallet) wallet = await storage.createWallet(target.userId);
+    const walletId = wallet.id;
+
+    const result = await db.transaction(async (tx) => {
+      // 1. Claim it. Also the idempotency guard — a second delivery sees no row.
+      const [claimed] = await tx
+        .update(cardWithdrawals)
+        .set({
+          status: "CONFIRMED",
+          providerRef: args.providerRef ?? undefined,
+          providerSettledAmount:
+            args.providerSettledAmount === null || args.providerSettledAmount === undefined
+              ? undefined
+              : String(args.providerSettledAmount),
+          confirmedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(eq(cardWithdrawals.id, args.withdrawalId), eq(cardWithdrawals.status, "PENDING")),
+        )
+        .returning();
+      if (!claimed) return { claimed: false as const };
+
+      const netNgn = parseFloat(String(claimed.netNgn));
+      if (!(netNgn > 0)) throw new Error(`withdrawal ${claimed.id} has no payable amount`);
+
+      // 2. The wallet credit. Enlisted in this transaction so the confirmation and the
+      //    money are one atomic fact — never a row marked CONFIRMED without the credit.
+      const credited = await storage.creditWallet(
+        walletId,
+        netNgn,
+        `Withdraw from ${claimed.currency} card ···${claimed.cardId.slice(-4)}`,
+        "card_withdrawal",
+        { tx, gatewayReference: args.providerRef ?? undefined },
+      );
+
+      // 3. Settle the card-side row and link the wallet transaction both ways.
+      if (claimed.cardTransactionId !== null) {
+        await tx
+          .update(cardTransactions)
+          .set({ status: "SUCCESS", providerRef: args.providerRef ?? undefined })
+          .where(eq(cardTransactions.id, claimed.cardTransactionId));
+      }
+      await tx
+        .update(cardWithdrawals)
+        .set({ walletTransactionId: credited.transaction.id })
+        .where(eq(cardWithdrawals.id, claimed.id));
+
+      return { claimed: true as const, row: claimed, netNgn };
+    });
+
+    if (!result.claimed) return { ok: true, alreadyConfirmed: true };
+
+    /*
+     * The platform earned the conversion fee. Recorded through the same revenue path the
+     * funding spread uses, so both directions of one conversion reconcile together, and
+     * outside the transaction because revenue recording must never fail a completed
+     * withdrawal.
+     */
+    const feeNgn = parseFloat(String(result.row.feeNgn ?? "0"));
+    if (feeNgn > 0) {
+      try {
+        await storage.recordRevenue(
+          "card_fx_spread",
+          feeNgn,
+          String(result.row.cardId),
+          `USD card withdrawal FX fee — $${result.row.amount} at ₦${result.row.fxBaseRate} for user ${result.row.userId}`,
+        );
+      } catch {
+        /* Best effort. */
+      }
+    }
+
+    console.log(
+      `[CardWithdraw] withdrawal ${result.row.id} confirmed — credited ₦${result.netNgn} to ` +
+        `${result.row.userId}${args.providerRef ? ` (ref ${args.providerRef})` : ""}`,
+    );
+    return { ok: true, amountNgn: result.netNgn };
+  } catch (err) {
+    /*
+     * The issuer has released the funds but we could not credit the wallet. The row stays
+     * PENDING because the transaction rolled the claim back with it, so the reconciler
+     * and a redelivered webhook will both try again — which is the correct outcome for a
+     * transient database failure, and the reason the claim is inside the transaction
+     * rather than before it.
+     */
+    console.error(
+      `[CardWithdraw] CRITICAL: could not credit the wallet for confirmed withdrawal ` +
+        `${args.withdrawalId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    recordProviderFailure("card-withdraw", "confirmWithdrawal", err);
+    return { ok: false };
+  }
+}
+
+/**
+ * The issuer refused a pending withdrawal. Release the hold.
+ *
+ * Only ever called where the failure is definite. An indeterminate outcome goes to
+ * `markNeedsReview` instead — see the module docblock.
+ */
+export async function failWithdrawal(args: {
+  withdrawalId: number;
+  reason: string;
+}): Promise<boolean> {
+  return releaseHold(args.withdrawalId, args.reason);
+}
+
+/**
+ * Undo a withdrawal the issuer previously confirmed and has now reversed.
+ *
+ * A compensating entry, never an edit: the original confirmation stays exactly as it was
+ * recorded, and this adds the movement that cancels it. The card gets its balance back and
+ * the wallet is debited by the naira that was credited — at the ORIGINAL stored rate, so a
+ * rate change between the credit and the reversal cannot leave the customer up or down.
+ *
+ * When the wallet can no longer cover it the reversal is still recorded and the shortfall
+ * is escalated rather than silently written off or forced into an overdraft. There is
+ * deliberately no automatic clawback from a future credit here: that is a real decision
+ * about customer money and it needs an explicit policy rather than an inference from this
+ * module.
+ */
+export async function reverseConfirmedWithdrawal(args: {
+  withdrawalId: number;
+  reason: string;
+  providerRef?: string | null;
+}): Promise<{ ok: boolean; shortfallNgn?: number }> {
+  try {
+    const reversed = await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(cardWithdrawals)
+        .set({
+          status: "REVERSED",
+          failureReason: args.reason.slice(0, 500),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(eq(cardWithdrawals.id, args.withdrawalId), eq(cardWithdrawals.status, "CONFIRMED")),
+        )
+        .returning();
+      if (!claimed) return { ok: true as const, claimed: null };
+
+      const amount = parseFloat(String(claimed.amount));
+      const netNgn = parseFloat(String(claimed.netNgn));
+
+      // The card gets its value back.
+      await tx
+        .update(virtualCards)
+        .set({
+          balance: sql`${virtualCards.balance} + ${amount.toFixed(2)}::numeric`,
+          updatedAt: new Date(),
+        })
+        .where(eq(virtualCards.cardId, claimed.cardId));
+
+      await tx.insert(cardTransactions).values({
+        cardId: claimed.cardId,
+        userId: claimed.userId,
+        amount: String(amount),
+        currency: claimed.currency,
+        type: "REVERSAL",
+        status: "SUCCESS",
+        description: `Withdrawal reversed by issuer — ${args.reason}`.slice(0, 255),
+        providerRef: args.providerRef ?? claimed.providerRef,
+      });
+
+      return { ok: true, claimed, amount, netNgn };
+    });
+
+    if (!("claimed" in reversed) || !reversed.claimed) return { ok: true };
+    const { claimed, netNgn } = reversed;
+
+    /*
+     * The naira is recovered through the obligation ledger, not by a best-effort debit
+     * here.
+     *
+     * A reversal can land days after the credit, by which time the money may be spent. An
+     * unguarded clawback would either fail silently — leaving PulsePay short with nothing
+     * recording the debt — or need an overdraft nobody designed. So the reversal raises an
+     * explicit, recoverable obligation: recovered in full now if the funds are there,
+     * partially if not, and the remainder stays visible and recoverable against future
+     * credits while the recovery restriction stops the balance walking away.
+     *
+     * Raised OUTSIDE the transaction above, and after it commits, because recovery takes
+     * its own locks on the same wallet — the same reason `storage.creditWallet` defers its
+     * recovery hook.
+     */
+    const obligation = await raiseAndRecoverObligation({
+      userId: claimed.userId,
+      source: "WITHDRAWAL_REVERSAL",
+      sourceRef: String(claimed.id),
+      reason: `Card withdrawal reversed by issuer — card ···${claimed.cardId.slice(-4)}: ${args.reason}`,
+      amountNgn: netNgn,
+      amountUsd: parseFloat(String(claimed.amount)),
+      // The rate the original credit used. Recovery honours it rather than today's rate,
+      // so a provider's reversal cannot become an FX trade against the customer.
+      fxBaseRate: claimed.fxBaseRate ? parseFloat(String(claimed.fxBaseRate)) : null,
+      cardId: claimed.cardId,
+      provider: claimed.provider,
+      providerRef: args.providerRef ?? claimed.providerRef,
+    });
+
+    if (obligation.outstandingNgn > 0) {
+      console.error(
+        `[CardWithdraw] withdrawal ${claimed.id} reversed; ₦${obligation.recoveredNgn.toFixed(2)} ` +
+          `recovered and ₦${obligation.outstandingNgn.toFixed(2)} outstanding as obligation ` +
+          `#${obligation.obligationId}. ${claimed.userId} is under the recovery restriction.`,
+      );
+      recordProviderFailure("card-withdraw", "reverseConfirmedWithdrawal.outstanding", {
+        message: `withdrawal ${claimed.id}: ₦${obligation.outstandingNgn} outstanding`,
+      });
+      return { ok: true, shortfallNgn: obligation.outstandingNgn };
+    }
+
+    console.warn(
+      `[CardWithdraw] withdrawal ${claimed.id} reversed — ₦${netNgn} recovered in full and ` +
+        `${claimed.currency} ${reversed.amount} returned to card ${claimed.cardId}`,
+    );
+    return { ok: true };
+  } catch (err) {
+    console.error(
+      `[CardWithdraw] could not reverse withdrawal ${args.withdrawalId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { ok: false };
+  }
+}
+
+// ── Correlation, for the webhook ─────────────────────────────────────────────
+
+/** The single in-flight withdrawal for a card, if there is one. */
+export async function pendingWithdrawalForCard(cardId: string) {
+  const [row] = await db
+    .select()
+    .from(cardWithdrawals)
+    .where(and(eq(cardWithdrawals.cardId, cardId), eq(cardWithdrawals.status, "PENDING")))
+    .orderBy(asc(cardWithdrawals.createdAt))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * The confirmed withdrawal a provider reference belongs to, for a reversal.
+ *
+ * Keyed on the reference rather than the card, because a reversal arrives after the
+ * withdrawal has been confirmed and there is no longer a pending row to match against.
+ */
+export async function findConfirmedWithdrawalByProviderRef(provider: string, providerRef: string) {
+  const [row] = await db
+    .select()
+    .from(cardWithdrawals)
+    .where(
+      and(
+        eq(cardWithdrawals.provider, provider),
+        eq(cardWithdrawals.providerRef, providerRef),
+        eq(cardWithdrawals.status, "CONFIRMED"),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/** The outcome of trying to line a settling provider event up with a pending withdrawal. */
+export type WithdrawalMatch =
+  | { matched: true; row: NonNullable<Awaited<ReturnType<typeof pendingWithdrawalForCard>>>; providerFeeNgnEquivalent: number }
+  | { matched: false; reason: "NO_PENDING" | "AMOUNT_EXCEEDS_EXPECTED" };
+
+/**
+ * Match a settling provider event to the withdrawal it settles.
+ *
+ * ## What identifies the withdrawal
+ *
+ * The **event's category** and the **card**, not the amount. Swerv's withdraw call returns
+ * no reference of its own, so there is nothing to correlate on at authorisation time; what
+ * makes card-plus-category sufficient is that only one withdrawal per card may be in
+ * flight at once, which a partial unique index enforces. The caller has already
+ * established the category is `WITHDRAW`, which is what distinguishes a settlement from
+ * ordinary card spend — an unrelated purchase is also a DEBIT of an arbitrary amount.
+ *
+ * ## Why the amount is corroboration and not the key
+ *
+ * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance **net of
+ * any configured withdrawal fee**. So the settling event's amount can legitimately be
+ * SMALLER than the amount that left the card, and a strict equality check would reject
+ * every real settlement the moment Swerv configures a withdrawal fee — leaving every
+ * withdrawal to time out into `NEEDS_REVIEW`. That failure would be total and would look
+ * like a Swerv outage rather than an arithmetic assumption.
+ *
+ * So the amount is read as evidence, and the two directions are treated differently:
+ *
+ *   · reported ≤ expected — consistent with a provider fee deducted en route. Confirmed,
+ *     and the shortfall is recorded as the provider's fee so the spread is reconcilable.
+ *   · reported > expected — inexplicable. More money came back than left the card, which
+ *     means this event is not what we think it is. NOT confirmed; it escalates instead.
+ *
+ * The customer is paid the quote locked against what left THEIR card, in both cases.
+ * Swerv's withdrawal fee is our cost of doing business, exactly like their decline fee.
+ */
+export async function matchPendingWithdrawal(args: {
+  cardId: string;
+  amount: number;
+  /** Rounding tolerance in the card's currency. */
+  tolerance?: number;
+}): Promise<WithdrawalMatch> {
+  const row = await pendingWithdrawalForCard(args.cardId);
+  if (!row) return { matched: false, reason: "NO_PENDING" };
+
+  const expected = parseFloat(String(row.amount));
+  const tolerance = args.tolerance ?? 0.01;
+  const reported = Number.isFinite(args.amount) ? args.amount : expected;
+
+  if (reported > expected + tolerance) {
+    console.error(
+      `[CardWithdraw] a WITHDRAW settlement for card ${args.cardId} reported ${reported} but ` +
+        `the pending withdrawal only took ${expected} from the card. More cannot come back ` +
+        `than went out — not confirming, leaving withdrawal ${row.id} for review.`,
+    );
+    return { matched: false, reason: "AMOUNT_EXCEEDS_EXPECTED" };
+  }
+
+  const providerFee = parseFloat(Math.max(0, expected - reported).toFixed(4));
+  if (providerFee > tolerance) {
+    console.log(
+      `[CardWithdraw] withdrawal ${row.id}: card was debited ${expected} and the provider ` +
+        `settled ${reported} — a provider withdrawal fee of ${providerFee}. The customer is ` +
+        `paid the quote for ${expected}, as authorised.`,
+    );
+  }
+  return { matched: true, row, providerFeeNgnEquivalent: providerFee };
+}
+
+// ── Reconciliation ───────────────────────────────────────────────────────────
+
+/**
+ * How long a withdrawal may stay pending before it is escalated.
+ *
+ * Not a release: the sweeper never decides on its own that a withdrawal failed, because it
+ * cannot know that and the cost of being wrong is money created or destroyed. It moves the
+ * row to `NEEDS_REVIEW` so it stops looking like something still expected to settle, and
+ * so it appears in the operator's queue.
+ */
+export const PENDING_WITHDRAWAL_REVIEW_AFTER_MINUTES = 60;
+
+/** Escalate withdrawals the issuer never confirmed. Returns the rows escalated. */
+export async function sweepStalePendingWithdrawals(): Promise<number[]> {
+  const cutoff = new Date(Date.now() - PENDING_WITHDRAWAL_REVIEW_AFTER_MINUTES * 60_000);
+  const stale = await db
+    .update(cardWithdrawals)
+    .set({
+      status: "NEEDS_REVIEW",
+      failureReason: `No issuer confirmation within ${PENDING_WITHDRAWAL_REVIEW_AFTER_MINUTES} minutes`,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(cardWithdrawals.status, "PENDING"), lt(cardWithdrawals.createdAt, cutoff)))
+    .returning({ id: cardWithdrawals.id, cardId: cardWithdrawals.cardId });
+
+  for (const row of stale) {
+    console.error(
+      `[CardWithdraw] withdrawal ${row.id} on card ${row.cardId} was never confirmed by the ` +
+        `issuer and needs review. The card hold is deliberately retained.`,
+    );
+  }
+  return stale.map((r) => r.id);
+}
+
+/** Withdrawals an operator needs to look at. */
+export async function withdrawalsNeedingReview(limit = 100) {
+  return db
+    .select()
+    .from(cardWithdrawals)
+    .where(eq(cardWithdrawals.status, "NEEDS_REVIEW"))
+    .orderBy(asc(cardWithdrawals.createdAt))
+    .limit(limit);
+}
+
+// ── Internals ────────────────────────────────────────────────────────────────
+
+/**
+ * Put the card balance back and mark the withdrawal failed, atomically.
+ *
+ * The claim on `PENDING` is what makes this safe to call from more than one place: a
+ * webhook-reported failure and a synchronous refusal for the same withdrawal release the
+ * hold once.
+ */
+async function releaseHold(withdrawalId: number, reason: string): Promise<boolean> {
+  try {
+    return await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(cardWithdrawals)
+        .set({
+          status: "FAILED",
+          failureReason: reason.slice(0, 500),
+          failedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(cardWithdrawals.id, withdrawalId), eq(cardWithdrawals.status, "PENDING")))
+        .returning();
+      if (!claimed) return true; // Already resolved; nothing to release.
+
+      const amount = parseFloat(String(claimed.amount));
+      await tx
+        .update(virtualCards)
+        .set({
+          balance: sql`${virtualCards.balance} + ${amount.toFixed(2)}::numeric`,
+          updatedAt: new Date(),
+        })
+        .where(eq(virtualCards.cardId, claimed.cardId));
+
+      if (claimed.cardTransactionId !== null) {
+        await tx
+          .update(cardTransactions)
+          .set({ status: "FAILED", description: `Withdrawal failed — ${reason}`.slice(0, 255) })
+          .where(eq(cardTransactions.id, claimed.cardTransactionId));
+      }
+      return true;
+    });
+  } catch (err) {
+    console.error(
+      `[CardWithdraw] could not release the hold for withdrawal ${withdrawalId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    recordProviderFailure("card-withdraw", "releaseHold", err);
+    return false;
+  }
+}
+
+/** Park a withdrawal we cannot resolve. The hold stays. */
+async function markNeedsReview(withdrawalId: number, reason: string): Promise<void> {
+  try {
+    await db
+      .update(cardWithdrawals)
+      .set({
+        status: "NEEDS_REVIEW",
+        failureReason: reason.slice(0, 500),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(cardWithdrawals.id, withdrawalId), eq(cardWithdrawals.status, "PENDING")));
+  } catch (err) {
+    console.error(
+      `[CardWithdraw] could not park withdrawal ${withdrawalId} for review: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/** Drizzle wraps driver errors, so the pg code is on the cause rather than the error. */
+function isUniqueViolation(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  const causeCode = (err as { cause?: { code?: string } })?.cause?.code;
+  return code === "23505" || causeCode === "23505";
 }

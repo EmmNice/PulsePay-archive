@@ -34,6 +34,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  VerifiedKycProfile,
   MerchantTokenDTO,
   WebhookEventDTO,
   HealthCheckDTO,
@@ -452,6 +453,41 @@ export class AllaweeAdapter implements IPaymentProvider {
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "verifyCustomerAddress");
     }
+  }
+
+  /**
+   * Forward PulsePay-verified KYC to Allawee.
+   *
+   * Allawee's only documented post-creation KYC call is the address/document
+   * verification, so that is the one this maps onto — and only when PulsePay actually
+   * has a verified structured address to send. Anything else would be inventing a
+   * request shape, which is precisely what `docs/allawee-integration-gap.md` records
+   * going wrong here before: every field of `POST /customers` was rejected as unknown
+   * because the body had been guessed rather than read off the contract.
+   *
+   * With no address to send there is nothing this provider can be told, so it throws
+   * `UnsupportedOperationError` — which the KYC sync records as "nothing to do"
+   * rather than retrying forever.
+   */
+  async submitCustomerKyc(params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO> {
+    const { address } = params.profile;
+    if (!address) {
+      throw new UnsupportedOperationError(
+        PROVIDER,
+        "submitCustomerKyc without an address (Allawee documents no other post-creation KYC call)",
+      );
+    }
+    return this.verifyCustomerAddress({
+      customerId: params.customerId,
+      address: address.street,
+      city: address.city,
+      state: address.state,
+      country: address.country,
+      documentType: params.profile.documentType,
+    });
   }
 
   async getCustomer(customerId: string): Promise<CustomerDTO> {

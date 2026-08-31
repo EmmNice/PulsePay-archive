@@ -8,6 +8,7 @@ const {
   getFxConfig,
   quoteNgnToUsd,
   usdToNgnAtBase,
+  quoteUsdToNgn,
   checkFundingLimits,
   validateFxSetting,
   isFxSettingKey,
@@ -456,5 +457,110 @@ describe("USD card funding takes the money before it funds the card", () => {
     expect(codeOnly).not.toMatch(/1650\s*\*/);
     // The rate is obtained through the one authority.
     expect(codeOnly).toMatch(/cardFx\.getFxConfig/);
+  });
+});
+
+
+/**
+ * USD → NGN, the withdrawal direction.
+ *
+ * The pricing rules require that BOTH directions use the admin-configured rate and the
+ * admin-configured conversion fee. Withdrawal previously used the wholesale rate with no
+ * fee at all, so these tests pin a deliberate behaviour change as well as the arithmetic.
+ */
+describe("quoteUsdToNgn", () => {
+  const config = (baseRate: number, markupRate: number) => ({
+    baseRate,
+    markupRate,
+    effectiveRate: baseRate * (1 + markupRate),
+    isActive: true,
+    minFundNgn: null,
+    maxFundNgn: null,
+    source: "operator" as const,
+    updatedAt: null,
+    updatedBy: null,
+  });
+
+  it("converts at the configured rate, then deducts the configured fee", () => {
+    // The worked example from the pricing rules: $10 at ₦1,700 is ₦17,000 gross, and
+    // the configured fee comes off that.
+    const q = quoteUsdToNgn(config(1700, 0.015), 10);
+    expect(q.grossNgn).toBe(17_000);
+    expect(q.feeNgn).toBe(255);
+    expect(q.amountNgn).toBe(16_745);
+  });
+
+  it("shows the fee separately rather than hiding it in the rate", () => {
+    // Folding the fee into the rate would mean the customer could not be shown what
+    // they were charged, and the naira it earned could not be reconciled against the
+    // conversion that produced it.
+    const q = quoteUsdToNgn(config(1650, 0.015), 3);
+    expect(q.grossNgn).toBe(4_950);
+    expect(q.feeNgn).toBe(74.25);
+    expect(q.amountNgn).toBe(4_875.75);
+    expect(q.grossNgn - q.feeNgn).toBeCloseTo(q.amountNgn, 2);
+  });
+
+  it("reports the rate the customer actually received", () => {
+    const q = quoteUsdToNgn(config(1700, 0.015), 10);
+    // Below the headline rate, because the fee has been taken off.
+    expect(q.effectiveRate).toBeLessThan(1700);
+    expect(q.effectiveRate).toBeCloseTo(q.amountNgn / q.amountUsd, 4);
+  });
+
+  it("charges nothing extra when the configured markup is zero", () => {
+    const q = quoteUsdToNgn(config(1700, 0), 10);
+    expect(q.feeNgn).toBe(0);
+    expect(q.amountNgn).toBe(17_000);
+    expect(q.effectiveRate).toBe(1700);
+  });
+
+  it("follows the operator's rate, with no second rate anywhere", () => {
+    // The admin panel is the only place a rate is set. Changing it changes both
+    // directions, and nothing else can override it.
+    expect(quoteUsdToNgn(config(1500, 0), 10).amountNgn).toBe(15_000);
+    expect(quoteUsdToNgn(config(2000, 0), 10).amountNgn).toBe(20_000);
+  });
+
+  it("never returns a negative amount, however the markup is misconfigured", () => {
+    // A markup above 100% is a configuration error. The safe reading is "no proceeds",
+    // not "the customer owes us money".
+    const q = quoteUsdToNgn(config(1700, 2), 10);
+    expect(q.amountNgn).toBe(0);
+    expect(q.amountNgn).toBeGreaterThanOrEqual(0);
+  });
+
+  it("handles a zero amount without dividing by zero", () => {
+    const q = quoteUsdToNgn(config(1700, 0.015), 0);
+    expect(q.amountNgn).toBe(0);
+    expect(Number.isFinite(q.effectiveRate)).toBe(true);
+  });
+
+  it("rounds to whole kobo in both the fee and the proceeds", () => {
+    const q = quoteUsdToNgn(config(1663.33, 0.0175), 7.77);
+    for (const value of [q.grossNgn, q.feeNgn, q.amountNgn]) {
+      expect(Number(value.toFixed(2))).toBe(value);
+    }
+  });
+});
+
+describe("usdToNgnAtBase stays fee-free, for reversals", () => {
+  it("returns the wholesale figure, unlike the customer-facing quote", () => {
+    // A reversal must undo a conversion at the rate it originally happened at. Applying
+    // the current fee to a reversal would make it a small unintended FX trade — the
+    // exact defect the fx snapshot columns were added to prevent.
+    const config = {
+      baseRate: 1700,
+      markupRate: 0.015,
+      effectiveRate: 1700 * 1.015,
+      isActive: true,
+      minFundNgn: null,
+      maxFundNgn: null,
+      source: "operator" as const,
+      updatedAt: null,
+      updatedBy: null,
+    };
+    expect(usdToNgnAtBase(config, 10)).toBe(17_000);
+    expect(quoteUsdToNgn(config, 10).amountNgn).toBeLessThan(usdToNgnAtBase(config, 10));
   });
 });

@@ -38,12 +38,29 @@ import { getFxConfig } from "./fx.js";
 
 // ── Pricing ─────────────────────────────────────────────────────────────────
 
-/** One-off fee to issue a USD card, in USD. */
+/**
+ * One-off fee to issue a USD card, in USD.
+ *
+ * $3.00, confirmed as the customer-facing price (2026-08-31). This is PulsePay's
+ * price to the customer, NOT the provider's cost to PulsePay — Swerv charges its own
+ * issuance fee, and the margin between them is a business matter that does not belong
+ * in this file.
+ */
 export const CARD_ISSUANCE_FEE_USD = 3;
 /** One-off fee to issue an NGN card, in NGN. Priced directly, not converted. */
 export const CARD_ISSUANCE_FEE_NGN = 2_000;
-/** Recurring fee per 30-day cycle for a USD card, in USD. */
-export const CARD_MAINTENANCE_FEE_USD = 0.5;
+/**
+ * Recurring fee per 30-day cycle for a USD card, in USD.
+ *
+ * $1.50 per active card, confirmed 2026-08-31. Was $0.50. Charged in naira at the
+ * configured FX rate — see `maintenanceFeeNgn` — so a rate change moves the naira
+ * figure without this constant changing.
+ *
+ * "Active" here follows `MAINTENANCE_ELIGIBLE_STATUSES` below: a frozen card still
+ * attracts the fee, because the issuer is still holding it open, while a terminated
+ * one does not.
+ */
+export const CARD_MAINTENANCE_FEE_USD = 1.5;
 
 /** Length of a billing cycle, and of the initial free period. */
 export const MAINTENANCE_CYCLE_DAYS = 30;

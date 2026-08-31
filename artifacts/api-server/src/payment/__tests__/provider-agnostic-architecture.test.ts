@@ -333,8 +333,33 @@ describe("core logic does not compare provider names", () => {
     expect(code).not.toMatch(/allawee\.createCustomer\(/);
     expect(code).not.toMatch(/allawee\.verifyCustomerAddress\(/);
     expect(code).not.toMatch(/allawee\.getCustomer\(/);
-    expect(code).toContain("cardIssuer.registerCardCustomer(");
-    expect(code).toContain("cardIssuer.cardIssuingConfigured()");
+
+    /*
+     * This used to assert `cardIssuer.registerCardCustomer(` and
+     * `cardIssuer.cardIssuingConfigured()` — the specific calls that replaced the
+     * vendor-named ones. That pinned the MECHANISM rather than the property, and the
+     * mechanism has since improved: customer registration moved out of the request
+     * path entirely into the durable KYC sync (`cards/kycSync.ts`), so routes no
+     * longer calls the issuer to register anybody at all.
+     *
+     * What must stay true is the property: when this layer needs the issuer, it goes
+     * through a capability seam rather than naming a vendor. Both seams are accepted,
+     * because "routes does not call the issuer directly" is a stronger result than
+     * "routes calls it through cardIssuer".
+     */
+    expect(code).toMatch(/\b(cardIssuer|cardKycSync)\./);
+    expect(code).toContain("cardIssuer.cardIssuingConfigured(");
+  });
+
+  it("the KYC sync reaches the issuer by capability and never names a vendor", () => {
+    const code = codeOnly(read("cards/kycSync.ts"));
+    // It resolves the issuer through the same seam every other card path uses.
+    expect(code).toContain("cardIssuerFor(");
+    expect(code).toContain("cardIssuingConfigured(");
+    // And it must not hardcode one. A vendor name here would mean a second issuer
+    // silently never received KYC.
+    expect(code).not.toMatch(/"allawee"/);
+    expect(code).not.toMatch(/"swerv"/);
   });
 
   it("card routing returns any registered provider, not a two-vendor union", () => {
@@ -348,8 +373,11 @@ describe("core logic does not compare provider names", () => {
 describe("provider names are validated against the closed union", () => {
   it("knows exactly the providers the factory can resolve", () => {
     // Kept closed deliberately: a bad name should fail the build, not a payment.
+    // `swerv` was added 2026-08-31 as the USD card issuer. Updating this list is
+    // the intended cost of adding a provider — it forces the addition to be
+    // deliberate and reviewed rather than incidental.
     expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(
-      ["allawee", "flutterwave", "mock", "psb"].sort(),
+      ["allawee", "flutterwave", "mock", "psb", "swerv"].sort(),
     );
   });
 

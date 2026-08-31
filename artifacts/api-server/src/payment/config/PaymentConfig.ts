@@ -105,6 +105,101 @@ export const paymentConfig = Object.freeze({
     get effectiveMock() { return this.mockCardsAllowed; },
   },
 
+  // ── Swerv / Swervpay (USD virtual cards) ───────────────────────────────────
+  //
+  // Scoped to card issuance and card management. Swerv's API also offers
+  // payouts, wallets, collections, bills and BVN lookup, and the adapter
+  // deliberately refuses all of them: 9PSB owns banking in this platform, and
+  // widening a card provider into money movement by accident is exactly the kind
+  // of scope creep the ProviderName doc warns about.
+  swerv: {
+    get businessId() { return process.env.SWERV_BUSINESS_ID ?? ""; },
+    get secretKey()  { return process.env.SWERV_SECRET_KEY ?? ""; },
+    /**
+     * API base URL, including the `/api/v1` prefix Swerv's spec declares.
+     *
+     * Defaults to the SANDBOX host. That direction is deliberate: an incomplete
+     * configuration should reach the sandbox and fail visibly, never issue a real
+     * card against production credentials. Production must be set explicitly.
+     */
+    get baseUrl() {
+      return process.env.SWERV_BASE_URL ?? "https://sandbox.swervpay.co/api/v1";
+    },
+    /** True once the base URL points at the production host. */
+    get isLive() {
+      return /(^|\/\/)api\.swervpay\.co/.test(this.baseUrl);
+    },
+    get enabled() { return !!(this.businessId && this.secretKey); },
+
+    /**
+     * Shared secret compared against the `X-SWERV-SECRET` header on standard
+     * webhook deliveries. Generated when the webhook is created in Swerv's
+     * dashboard.
+     */
+    get webhookSecret() { return process.env.SWERV_WEBHOOK_SECRET ?? ""; },
+    /**
+     * HMAC signing key for the one confidential event
+     * (`card.contactless.activation`), which is signed rather than
+     * shared-secret authenticated. Separate variable because it is a different
+     * key with a different verification procedure.
+     */
+    get webhookSigningKey() { return process.env.SWERV_WEBHOOK_SIGNING_KEY ?? ""; },
+    /** True when webhooks cannot be authenticated and must therefore be rejected. */
+    get webhookUnverifiable() { return !this.webhookSecret; },
+
+    /**
+     * Scheme and product tier used for new USD cards.
+     *
+     * Swerv's Create Card page constrains the combinations:
+     *   USD + VISA       → DEFAULT | LITE | COOPERATE
+     *   USD + MASTERCARD → LITE only
+     * VISA/DEFAULT is the default because it is the only USD combination that
+     * needs no extra identity payload (LITE additionally requires a phone number
+     * and a document; COOPERATE requires company data PulsePay does not hold for
+     * individual customers). `SwervAdapter` validates the pairing before sending.
+     */
+    get usdCardIssuer() {
+      const v = (process.env.SWERV_USD_CARD_ISSUER ?? "VISA").toUpperCase();
+      return v === "MASTERCARD" ? "MASTERCARD" : "VISA";
+    },
+    get usdCardType() {
+      const v = (process.env.SWERV_USD_CARD_TYPE ?? "DEFAULT").toUpperCase();
+      return v === "LITE" || v === "COOPERATE" ? v : "DEFAULT";
+    },
+
+    /**
+     * Whether the adapter may call Swerv's fund/withdraw endpoints.
+     *
+     * **Now defaults ON.** The gate existed because PulsePay's ledger, FX and fee
+     * rules for a Swerv card were undefined, and moving customer money under
+     * unapproved assumptions was the wrong risk to take. Those rules arrived on
+     * 2026-08-31: $3 issuance, $1.50 monthly maintenance, top-up and withdrawal fees
+     * from the existing configuration, and all NGN↔USD conversion through the central
+     * admin-configured FX system in `cards/fx.ts`. With the rules defined and
+     * implemented, refusing to fund a card is no longer the safe option — it is just
+     * a broken card.
+     *
+     * The flag stays so money movement can be switched off without a deploy: pointing
+     * a currency at a new issuer, or an FX misconfiguration, are both situations where
+     * an operator wants funding stopped in seconds.
+     *
+     * Note what this does NOT control: the FX calculation. That lives entirely in
+     * `cards/fx.ts` and reads the admin panel, so this flag cannot change a rate or a
+     * fee — only whether the issuer is called at all.
+     */
+    get moneyMovementAllowed() {
+      return (process.env.SWERV_ALLOW_MONEY_MOVEMENT ?? "true") !== "false";
+    },
+
+    /** Per-request abort timeout, ms. Falls back to the shared payment timeout. */
+    get requestTimeoutMs() {
+      const raw = process.env.SWERV_REQUEST_TIMEOUT_MS;
+      const parsed = raw ? parseInt(raw, 10) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      return parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
+    },
+  },
+
   // ── Shared ─────────────────────────────────────────────────────────────────
   shared: {
     /**
@@ -151,7 +246,7 @@ export const paymentConfig = Object.freeze({
 
 /** Log provider readiness on startup — call once from server/index.ts. */
 export function logPaymentProviderStatus(): void {
-  const { psb, flutterwave, allawee } = paymentConfig;
+  const { psb, flutterwave, allawee, swerv } = paymentConfig;
   console.log(
     `[PaymentConfig] 9PSB WAAS (primary): ${psb.enabled ? "✅ configured" : "❌ disabled"}`,
   );
@@ -168,4 +263,44 @@ export function logPaymentProviderStatus(): void {
   console.log(
     `[PaymentConfig] Allawee (virtual cards): ${allawee.enabled ? (allawee.isLive ? "LIVE" : "sandbox/test") : "❌ disabled"} (effectiveMock=${allawee.effectiveMock})`,
   );
+  console.log(
+    `[PaymentConfig] Swerv (USD virtual cards): ${
+      swerv.enabled ? (swerv.isLive ? "LIVE" : "sandbox") : "❌ disabled"
+    } (${swerv.usdCardIssuer}/${swerv.usdCardType}, amountUnit=${
+      process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major"
+    })`,
+  );
+  if (swerv.enabled && swerv.webhookUnverifiable) {
+    console.warn(
+      "[PaymentConfig] ⚠ SWERV_WEBHOOK_SECRET is not set — Swerv webhooks will be REJECTED.",
+    );
+  }
+  if (swerv.enabled && swerv.moneyMovementAllowed) {
+    console.warn(
+      "[PaymentConfig] ⚠ SWERV_ALLOW_MONEY_MOVEMENT=true — Swerv card fund/withdraw calls are ENABLED. " +
+        "Confirm the ledger and fee rules for Swerv are defined before leaving this on.",
+    );
+  }
+  /*
+   * Swerv is issuing cards that cannot be funded.
+   *
+   * Issuance is deliberately NOT gated on money movement — the whole point of this
+   * integration is that card infrastructure can be exercised before the ledger rules
+   * exist. But that combination charges a customer an issuance fee for a card with no
+   * way to put money on it, which is fine in sandbox and not fine in production. Warned
+   * loudly rather than blocked, because blocking it would defeat the sandbox work; the
+   * rollout order in docs/swerv-card-integration.md is what keeps it out of production.
+   */
+  const usdCardsAtSwerv = (process.env.PROVIDER_CARD_ISSUING_USD ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .includes("swerv");
+  if (usdCardsAtSwerv && !swerv.moneyMovementAllowed) {
+    const how = swerv.isLive ? "🚨 PRODUCTION" : "sandbox";
+    console.warn(
+      `[PaymentConfig] ⚠ ${how}: USD cards are routed to Swerv while SWERV_ALLOW_MONEY_MOVEMENT ` +
+        "is off — cards can be issued (and issuance fees charged) but NOT funded. " +
+        "Intended for sandbox testing only.",
+    );
+  }
 }

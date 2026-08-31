@@ -316,6 +316,64 @@ export interface CustomerDTO {
   lastName: string;
   email: string;
   status: CustomerStatus;
+  /**
+   * Whether the PROVIDER considers this customer ready to be issued a card.
+   *
+   * Deliberately separate from `status`. A provider can accept a KYC submission —
+   * leaving the customer `APPROVED` — while still not permitting card issuance,
+   * and PulsePay's card eligibility must depend on the provider's answer to the
+   * card question rather than on our having successfully submitted something.
+   * Only the adapter can decide this, because only it knows the provider's own
+   * vocabulary. `undefined` means "not yet known".
+   */
+  cardEligible?: boolean;
+  /** Provider-reported KYC tier, verbatim, when the provider has tiers. */
+  providerTier?: string;
+}
+
+/**
+ * KYC that PulsePay has ALREADY VERIFIED, ready to forward to a card issuer.
+ *
+ * The contract of this type is the important part: **every field present has been
+ * verified by PulsePay's own KYC system.** It is assembled by
+ * `cards/kycSync.buildVerifiedProfile`, which omits — or refuses outright — anything
+ * it cannot show was verified. An adapter receiving this may therefore present it to
+ * a provider as approved information, which is exactly what an adapter must not do
+ * with unchecked input.
+ *
+ * `tier` is the PulsePay tier that was approved, so an adapter can decide how much of
+ * the provider's own KYC ladder that satisfies.
+ */
+export interface VerifiedKycProfile {
+  /** The PulsePay KYC tier that was approved (1, 2 or 3). */
+  tier: number;
+  firstName: string;
+  lastName: string;
+  middleName?: string;
+  email: string;
+  phone: string;
+  /** `YYYY-MM-DD`. */
+  dateOfBirth?: string;
+  /** `"male" | "female"` — sourced from the verified identity record, not self-declared. */
+  gender?: string;
+  placeOfBirth?: string;
+  /** ISO-3166 alpha-2. */
+  country?: string;
+  /** Present only when the BVN was verified. */
+  bvn?: string;
+  /** `NIN | DRIVERS_LICENSE | VOTERS_CARD | PASSPORT` — present from Tier 2 up. */
+  documentType?: string;
+  /** Present from Tier 2 up. */
+  documentNumber?: string;
+  /** Present only when the structured address columns are populated. */
+  address?: {
+    street: string;
+    city: string;
+    state: string;
+    lga?: string;
+    postalCode?: string;
+    country: string;
+  };
 }
 
 // ── Merchant Tokens (subscriptions stored on card) ───────────────────────────

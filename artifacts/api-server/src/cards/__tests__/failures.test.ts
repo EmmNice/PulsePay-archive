@@ -1,0 +1,707 @@
+/**
+ * Recording failures, charging the fee, counting towards the freeze, and recovering
+ * arrears when the customer funds their wallet.
+ *
+ * Runs against real Postgres (PGlite) because the guarantees under test ARE database
+ * constraints: `UNIQUE (provider, provider_event_key)` is what stops a redelivered webhook
+ * charging twice, and the conditional `recovered_at IS NULL` update is what stops two
+ * concurrent credits recovering the same fee twice. Asserting those against a fake would
+ * test the fake.
+ */
+
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+const schema = await import("@workspace/db");
+
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+
+vi.mock("../../db", () => ({
+  get db() {
+    return testDb;
+  },
+  pool: {},
+}));
+
+/** The lifecycle state machine is exercised in its own suite. */
+const transitions: Array<{ cardId: string; action: string; reason?: string }> = [];
+let transitionShouldFail = false;
+vi.mock("../lifecycle", () => ({
+  async transition(req: { cardId: string; action: string; reason?: string }) {
+    transitions.push({ cardId: req.cardId, action: req.action, reason: req.reason });
+    if (transitionShouldFail) throw new Error("provider refused");
+    // Reflect the freeze locally so the recovery tests see a frozen card.
+    const status = req.action === "FREEZE" ? "frozen" : "active";
+    await client.exec(
+      `UPDATE virtual_cards SET status = '${status}', freeze_reason = ${
+        req.action === "FREEZE" ? `'${req.reason}'` : "NULL"
+      } WHERE card_id = '${req.cardId}'`,
+    );
+    return { cardId: req.cardId, status };
+  },
+}));
+
+const securityEvents: string[] = [];
+vi.mock("../../securityTelemetry", () => ({
+  async logSecurityEvent(type: string) {
+    securityEvents.push(type);
+  },
+  getClientIp: () => "127.0.0.1",
+}));
+
+const failures = await import("../failures.js");
+const recovery = await import("../feeRecovery.js");
+
+const USER = "user-1";
+const CARD = "card_swerv_1";
+/** fx_base_rate is left unset, so getFxConfig falls back to 1650. $1.00 → ₦1,650. */
+const FEE_NGN = 1650;
+
+async function resetDb() {
+  await client.exec(`
+    DROP TABLE IF EXISTS card_failures;
+    DROP TABLE IF EXISTS transactions;
+    DROP TABLE IF EXISTS card_settings;
+    DROP TABLE IF EXISTS virtual_cards;
+    DROP TABLE IF EXISTS wallets;
+    DROP TABLE IF EXISTS users;
+
+    CREATE TABLE users (id varchar PRIMARY KEY);
+    CREATE TABLE wallets (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      balance numeric(10,2) NOT NULL DEFAULT '0.00',
+      currency text DEFAULT 'NGN'
+    );
+    CREATE TABLE virtual_cards (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      card_id text NOT NULL UNIQUE,
+      masked_number text,
+      currency text DEFAULT 'USD',
+      balance numeric(10,2) NOT NULL DEFAULT '0.00',
+      status text NOT NULL DEFAULT 'active',
+      freeze_reason text,
+      nsf_day integer NOT NULL DEFAULT 0,
+      provider text,
+      updated_at timestamp
+    );
+    CREATE TABLE card_settings (
+      id serial PRIMARY KEY, key text NOT NULL UNIQUE, value text NOT NULL,
+      description text, updated_at timestamp, updated_by text
+    );
+    CREATE TABLE transactions (
+      id serial PRIMARY KEY,
+      wallet_transaction_reference uuid NOT NULL DEFAULT gen_random_uuid(),
+      gateway_transaction_reference text,
+      from_wallet_id integer,
+      to_wallet_id integer,
+      amount numeric(10,2) NOT NULL,
+      available_balance_before numeric(12,2),
+      available_balance_after numeric(12,2),
+      type text NOT NULL,
+      direction text,
+      status text NOT NULL DEFAULT 'completed',
+      note text,
+      created_at timestamp DEFAULT now(),
+      assigned_admin_id text,
+      transfer_note text
+    );
+    -- The UNIQUE index below is the idempotency guarantee under test.
+    CREATE TABLE card_failures (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      provider_event_key text NOT NULL,
+      provider_reference text,
+      provider_reason text,
+      category text NOT NULL,
+      billability text NOT NULL,
+      counts_towards_protection boolean NOT NULL DEFAULT false,
+      amount numeric(14,4),
+      currency text,
+      merchant_name text,
+      provider_charge_amount numeric(14,4),
+      customer_fee_usd numeric(10,2),
+      fee_transaction_id integer,
+      outstanding_fee_ngn numeric(14,2),
+      recovered_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_failures_provider_event_idx
+      ON card_failures (provider, provider_event_key);
+
+    INSERT INTO users (id) VALUES ('${USER}');
+    INSERT INTO wallets (user_id, balance) VALUES ('${USER}', '50000.00');
+    INSERT INTO virtual_cards (user_id, card_id, masked_number, currency, balance, status, provider)
+      VALUES ('${USER}', '${CARD}', '•••• 4242', 'USD', '10.00', 'active', 'swerv');
+  `);
+}
+
+async function rows(sql: string): Promise<Record<string, unknown>[]> {
+  return (await client.query(sql)).rows as Record<string, unknown>[];
+}
+async function walletBalance(): Promise<number> {
+  const [w] = await rows(`SELECT balance FROM wallets WHERE user_id = '${USER}'`);
+  return parseFloat(String(w.balance));
+}
+
+/** A billable insufficient-funds decline — the one that counts. */
+function billableNsf(key: string) {
+  return {
+    cardId: CARD,
+    provider: "swerv",
+    providerEventKey: key,
+    providerReason: "Insufficient funds",
+    amount: 12.5,
+    currency: "USD",
+    merchantName: "Google Inc",
+    providerCharges: 0.5,
+  };
+}
+
+beforeAll(resetDb);
+beforeEach(async () => {
+  await resetDb();
+  transitions.length = 0;
+  securityEvents.length = 0;
+  transitionShouldFail = false;
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+// ── Recording and the fee ────────────────────────────────────────────────────
+
+describe("recording a failure", () => {
+  it("records the classification and charges the fee when Swerv confirms billability", async () => {
+    const result = await failures.recordCardFailure(billableNsf("ref_1"));
+
+    expect(result).not.toBeNull();
+    expect(result!.recorded).toBe(true);
+    expect(result!.category).toBe("INSUFFICIENT_FUNDS");
+    expect(result!.billability).toBe("BILLABLE");
+    expect(result!.feeChargedUsd).toBe(1);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+
+    const [row] = await rows("SELECT * FROM card_failures");
+    expect(row.category).toBe("INSUFFICIENT_FUNDS");
+    expect(row.counts_towards_protection).toBe(true);
+    expect(parseFloat(String(row.customer_fee_usd))).toBe(1);
+    expect(row.outstanding_fee_ngn).toBeNull();
+  });
+
+  it("writes a ledger row for the fee", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    const [txn] = await rows(`SELECT * FROM transactions WHERE type = 'card_failed_txn_fee'`);
+    expect(parseFloat(String(txn.amount))).toBe(FEE_NGN);
+    expect(txn.direction).toBe("DEBIT");
+    expect(String(txn.note)).toContain("$1.00");
+  });
+
+  it("does NOT charge when Swerv gave no charge evidence", async () => {
+    // The central rule: a webhook marked failed is not confirmation of a charge.
+    const result = await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerCharges: null,
+    });
+
+    expect(result!.billability).toBe("UNKNOWN");
+    expect(result!.feeChargedUsd).toBeNull();
+    expect(await walletBalance()).toBe(50000);
+  });
+
+  it("does NOT charge for a timeout, even with a reported charge", async () => {
+    const result = await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Request timed out",
+      providerCharges: 0.5,
+    });
+    expect(result!.category).toBe("TIMEOUT");
+    expect(result!.billability).toBe("NOT_BILLABLE");
+    expect(await walletBalance()).toBe(50000);
+  });
+
+  it("does NOT count a non-insufficient-funds failure towards the freeze", async () => {
+    const result = await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Invalid card details",
+    });
+    expect(result!.counted).toBe(false);
+    const [row] = await rows("SELECT * FROM card_failures");
+    expect(row.counts_towards_protection).toBe(false);
+  });
+
+  it("returns null for a card PulsePay has never seen", async () => {
+    expect(await failures.recordCardFailure(billableNsf("ref_1"))).not.toBeNull();
+    expect(
+      await failures.recordCardFailure({ ...billableNsf("ref_2"), cardId: "card_unknown" }),
+    ).toBeNull();
+  });
+
+  it("gives the customer a message matching the real reason", async () => {
+    const fraud = await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Suspected fraud",
+    });
+    expect(fraud!.customerMessage.toLowerCase()).not.toContain("balance");
+    expect(fraud!.customerMessage.toLowerCase()).toMatch(/security|precaution/);
+  });
+});
+
+describe("idempotency", () => {
+  it("charges the fee once for a redelivered webhook", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    const second = await failures.recordCardFailure(billableNsf("ref_1"));
+
+    expect(second!.recorded).toBe(false);
+    expect(second!.feeChargedUsd).toBeNull();
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(1);
+    expect(await rows(`SELECT * FROM transactions WHERE type = 'card_failed_txn_fee'`)).toHaveLength(1);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("charges once when two deliveries race, because the index decides", async () => {
+    await Promise.all([
+      failures.recordCardFailure(billableNsf("ref_1")),
+      failures.recordCardFailure(billableNsf("ref_1")),
+    ]);
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(1);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("treats distinct references as distinct failures", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    await failures.recordCardFailure(billableNsf("ref_2"));
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(2);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN * 2);
+  });
+});
+
+describe("arrears when the wallet cannot cover the fee", () => {
+  beforeEach(async () => {
+    await client.exec(`UPDATE wallets SET balance = '100.00' WHERE user_id = '${USER}'`);
+  });
+
+  it("records the fee as outstanding rather than overdrawing the wallet", async () => {
+    const result = await failures.recordCardFailure(billableNsf("ref_1"));
+
+    expect(result!.feeChargedUsd).toBeNull();
+    expect(result!.outstandingNgn).toBe(FEE_NGN);
+    expect(await walletBalance()).toBe(100);
+
+    const [row] = await rows("SELECT * FROM card_failures");
+    expect(parseFloat(String(row.outstanding_fee_ngn))).toBe(FEE_NGN);
+    expect(row.recovered_at).toBeNull();
+  });
+
+  it("reports the total owed", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    await failures.recordCardFailure(billableNsf("ref_2"));
+    expect(await failures.outstandingFailureFeesNgn(USER)).toBe(FEE_NGN * 2);
+  });
+});
+
+// ── Billability promotion (the reconciliation path) ──────────────────────────
+
+describe("promoting an unknown failure once Swerv confirms the charge", () => {
+  it("charges the fee only when the confirmation arrives", async () => {
+    await failures.recordCardFailure({ ...billableNsf("ref_1"), providerCharges: null });
+    expect(await walletBalance()).toBe(50000);
+
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "ref_1",
+      chargeAmount: 0.5,
+    });
+
+    expect(promoted.promoted).toBe(true);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+    const [row] = await rows("SELECT * FROM card_failures");
+    expect(row.billability).toBe("BILLABLE");
+    expect(row.counts_towards_protection).toBe(true);
+  });
+
+  it("promotes when the charge event names the reference rather than the transaction id", async () => {
+    /*
+     * Swerv confirmed `transaction_id` identifies a `card.transaction`, but documents the
+     * `card.charges` event — the one that confirms a decline was billable — with only a
+     * `reference`. Which of the two links a charge to its transaction is therefore not
+     * established, so both are recorded on the failure and the promotion matches on either.
+     *
+     * Getting this wrong would be quiet and one-directional: a decline fee Swerv charged us
+     * would never promote, and the customer would never be billed for a failure the
+     * provider confirmed.
+     */
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+    expect(await walletBalance()).toBe(50000);
+
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      // The charge event only knew the reference.
+      providerEventKey: "swerv_ref_1",
+      chargeAmount: 0.5,
+    });
+
+    expect(promoted.promoted).toBe(true);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("promotes when the charge event names the transaction id", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "swerv_txn_1",
+      chargeAmount: 0.5,
+    });
+
+    expect(promoted.promoted).toBe(true);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("promotes once even though both identifiers would match", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+    await failures.confirmFailureBillable({ provider: "swerv", providerEventKey: "swerv_txn_1" });
+    await failures.confirmFailureBillable({ provider: "swerv", providerEventKey: "swerv_ref_1" });
+    // One fee, not two.
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("does not promote another provider's failure sharing an identifier", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("shared_id"),
+      providerReference: "shared_id",
+      providerCharges: null,
+    });
+    const promoted = await failures.confirmFailureBillable({
+      provider: "allawee",
+      providerEventKey: "shared_id",
+    });
+    expect(promoted.promoted).toBe(false);
+    expect(await walletBalance()).toBe(50000);
+  });
+
+  it("promotes once, so two charge events apply one fee", async () => {
+    await failures.recordCardFailure({ ...billableNsf("ref_1"), providerCharges: null });
+    await failures.confirmFailureBillable({ provider: "swerv", providerEventKey: "ref_1" });
+    const second = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "ref_1",
+    });
+
+    expect(second.promoted).toBe(false);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("does nothing for an already-billable failure", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "ref_1",
+    });
+    expect(promoted.promoted).toBe(false);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("does nothing for an unknown reference", async () => {
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "never_seen",
+    });
+    expect(promoted.promoted).toBe(false);
+  });
+});
+
+// ── The threshold freeze ─────────────────────────────────────────────────────
+
+describe("the repeated-failure freeze", () => {
+  it("freezes on the third eligible billable failure, not before", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    expect(transitions).toHaveLength(0);
+    await failures.recordCardFailure(billableNsf("ref_2"));
+    expect(transitions).toHaveLength(0);
+
+    const third = await failures.recordCardFailure(billableNsf("ref_3"));
+
+    expect(third!.frozen).toBe(true);
+    expect(transitions).toEqual([
+      { cardId: CARD, action: "FREEZE", reason: "REPEATED_FAILED_TRANSACTIONS" },
+    ]);
+  });
+
+  it("does not freeze for three UNCONFIRMED failures", async () => {
+    // The requirement, stated directly: do not freeze a card merely because it has three
+    // unrelated or unconfirmed failures.
+    for (const key of ["ref_1", "ref_2", "ref_3"]) {
+      await failures.recordCardFailure({ ...billableNsf(key), providerCharges: null });
+    }
+    expect(transitions).toHaveLength(0);
+  });
+
+  it("does not freeze for three unrelated technical errors", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Request timed out",
+    });
+    await failures.recordCardFailure({
+      ...billableNsf("ref_2"),
+      providerReason: "Invalid card details",
+    });
+    await failures.recordCardFailure({
+      ...billableNsf("ref_3"),
+      providerReason: "Unsupported merchant",
+    });
+    expect(transitions).toHaveLength(0);
+  });
+
+  it("uses the configured threshold", async () => {
+    await client.exec(
+      `INSERT INTO card_settings (key, value) VALUES ('card_failure_protection_threshold', '2')`,
+    );
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    const second = await failures.recordCardFailure(billableNsf("ref_2"));
+    expect(second!.frozen).toBe(true);
+  });
+
+  it("ignores failures older than the configured window", async () => {
+    await failures.recordCardFailure(billableNsf("ref_1"));
+    await failures.recordCardFailure(billableNsf("ref_2"));
+    // Age the first two out of the window.
+    await client.exec(`UPDATE card_failures SET created_at = now() - interval '48 hours'`);
+
+    const third = await failures.recordCardFailure(billableNsf("ref_3"));
+
+    expect(third!.frozen).toBe(false);
+    expect(transitions).toHaveLength(0);
+  });
+
+  it("can be disabled entirely with an empty category list", async () => {
+    await client.exec(
+      `INSERT INTO card_settings (key, value) VALUES ('card_failure_protection_categories', 'none')`,
+    );
+    for (const key of ["ref_1", "ref_2", "ref_3", "ref_4"]) {
+      await failures.recordCardFailure(billableNsf(key));
+    }
+    expect(transitions).toHaveLength(0);
+  });
+
+  it("still records the failure when the freeze itself fails", async () => {
+    transitionShouldFail = true;
+    for (const key of ["ref_1", "ref_2"]) await failures.recordCardFailure(billableNsf(key));
+    const third = await failures.recordCardFailure(billableNsf("ref_3"));
+
+    expect(third!.frozen).toBe(false);
+    expect(third!.recorded).toBe(true);
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(3);
+  });
+});
+
+describe("fraud goes straight to security review", () => {
+  it("freezes immediately with the fraud reason, on the first occurrence", async () => {
+    const result = await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Suspected fraud",
+      providerCharges: null,
+    });
+
+    expect(result!.securityReview).toBe(true);
+    expect(result!.counted).toBe(false);
+    expect(transitions).toEqual([{ cardId: CARD, action: "FREEZE", reason: "FRAUD_ENGINE" }]);
+    expect(securityEvents).toContain("card_fraud_decline");
+  });
+
+  it("never charges the customer for a fraud decline", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("ref_1"),
+      providerReason: "Suspected fraud",
+      providerCharges: 0.5,
+    });
+    expect(await walletBalance()).toBe(50000);
+  });
+});
+
+// ── Fee recovery on funding ─────────────────────────────────────────────────
+
+describe("recovering arrears when the customer funds their wallet", () => {
+  beforeEach(async () => {
+    // Two unpaid fees and a card frozen for them.
+    await client.exec(`UPDATE wallets SET balance = '0.00' WHERE user_id = '${USER}'`);
+    await client.exec(`
+      INSERT INTO card_failures
+        (card_id, user_id, provider, provider_event_key, category, billability,
+         counts_towards_protection, customer_fee_usd, outstanding_fee_ngn)
+      VALUES
+        ('${CARD}', '${USER}', 'swerv', 'ref_a', 'INSUFFICIENT_FUNDS', 'BILLABLE', true, '1.00', '${FEE_NGN}'),
+        ('${CARD}', '${USER}', 'swerv', 'ref_b', 'INSUFFICIENT_FUNDS', 'BILLABLE', true, '1.00', '${FEE_NGN}');
+      UPDATE virtual_cards SET status = 'frozen', freeze_reason = 'REPEATED_FAILED_TRANSACTIONS'
+        WHERE card_id = '${CARD}';
+    `);
+  });
+
+  it("recovers everything owed and restores the card", async () => {
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+
+    const result = await recovery.recoverOutstandingCardFees(USER);
+
+    expect(result.recoveredNgn).toBe(FEE_NGN * 2);
+    expect(result.remainingNgn).toBe(0);
+    expect(result.settledCount).toBe(2);
+    expect(result.restoredCardIds).toEqual([CARD]);
+    expect(await walletBalance()).toBe(10000 - FEE_NGN * 2);
+
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD}'`);
+    expect(card.status).toBe("active");
+    expect(transitions).toContainEqual({ cardId: CARD, action: "UNFREEZE", reason: undefined });
+  });
+
+  it("writes a distinct ledger type so the collection is visible separately", async () => {
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+    await recovery.recoverOutstandingCardFees(USER);
+
+    const txns = await rows(`SELECT * FROM transactions WHERE type = 'card_fee_recovery'`);
+    expect(txns).toHaveLength(2);
+    expect(txns[0].direction).toBe("DEBIT");
+  });
+
+  it("recovers partially when the wallet covers only some of the debt", async () => {
+    // Partial progress is better than all-or-nothing.
+    await client.exec(`UPDATE wallets SET balance = '${FEE_NGN}.00' WHERE user_id = '${USER}'`);
+
+    const result = await recovery.recoverOutstandingCardFees(USER);
+
+    expect(result.settledCount).toBe(1);
+    expect(result.remainingNgn).toBe(FEE_NGN);
+    expect(await walletBalance()).toBe(0);
+    // Still frozen — the debt is not cleared.
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD}'`);
+    expect(card.status).toBe("frozen");
+  });
+
+  it("recovers nothing and stays frozen when the wallet is empty", async () => {
+    const result = await recovery.recoverOutstandingCardFees(USER);
+    expect(result.recoveredNgn).toBe(0);
+    expect(result.restoredCardIds).toEqual([]);
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD}'`);
+    expect(card.status).toBe("frozen");
+  });
+
+  it("recovers each fee once when two credits race", async () => {
+    // The conditional `recovered_at IS NULL` update is the claim.
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+
+    await Promise.all([
+      recovery.recoverOutstandingCardFees(USER),
+      recovery.recoverOutstandingCardFees(USER),
+    ]);
+
+    expect(await walletBalance()).toBe(10000 - FEE_NGN * 2);
+    expect(
+      await rows(`SELECT * FROM transactions WHERE type = 'card_fee_recovery'`),
+    ).toHaveLength(2);
+  });
+
+  it("is a no-op when nothing is owed", async () => {
+    await client.exec(`DELETE FROM card_failures`);
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+    const result = await recovery.recoverOutstandingCardFees(USER);
+    expect(result.recoveredNgn).toBe(0);
+    expect(await walletBalance()).toBe(10000);
+  });
+
+  it("never throws, so a recovery problem cannot fail a completed top-up", async () => {
+    await client.exec(`DROP TABLE card_failures`);
+    await expect(recovery.recoverOutstandingCardFees(USER)).resolves.toMatchObject({
+      recoveredNgn: 0,
+    });
+  });
+});
+
+describe("a security freeze is NOT cleared by paying", () => {
+  it.each(["FRAUD_ENGINE", "ADMIN_RISK", "DEVICE_COMPROMISE", "PIN_LOCKOUT", "ISSUER"])(
+    "leaves a card frozen for %s alone, however much is paid",
+    async (reason) => {
+      // Paying a fee must never be a route around a security hold.
+      await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+      await client.exec(`
+        INSERT INTO card_failures
+          (card_id, user_id, provider, provider_event_key, category, billability,
+           counts_towards_protection, customer_fee_usd, outstanding_fee_ngn)
+        VALUES ('${CARD}', '${USER}', 'swerv', 'ref_z', 'INSUFFICIENT_FUNDS', 'BILLABLE', true, '1.00', '${FEE_NGN}');
+        UPDATE virtual_cards SET status = 'frozen', freeze_reason = '${reason}' WHERE card_id = '${CARD}';
+      `);
+
+      const result = await recovery.recoverOutstandingCardFees(USER);
+
+      // The debt IS collected — the customer owes it either way.
+      expect(result.recoveredNgn).toBe(FEE_NGN);
+      // But the card stays frozen.
+      expect(result.restoredCardIds).toEqual([]);
+      const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD}'`);
+      expect(card.status).toBe("frozen");
+      expect(transitions.filter((t) => t.action === "UNFREEZE")).toHaveLength(0);
+    },
+  );
+
+  it("does not unfreeze a customer's own freeze", async () => {
+    // Theirs to lift; silently unfreezing would override a deliberate choice.
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+    await client.exec(
+      `UPDATE virtual_cards SET status = 'frozen', freeze_reason = 'CUSTOMER' WHERE card_id = '${CARD}'`,
+    );
+    const result = await recovery.recoverOutstandingCardFees(USER);
+    expect(result.restoredCardIds).toEqual([]);
+  });
+
+  it("does clear an NSF freeze, which is arrears", async () => {
+    await client.exec(`UPDATE wallets SET balance = '10000.00' WHERE user_id = '${USER}'`);
+    await client.exec(
+      `UPDATE virtual_cards SET status = 'frozen', freeze_reason = 'NSF', nsf_day = 7 WHERE card_id = '${CARD}'`,
+    );
+    await client.exec(`DELETE FROM card_failures`);
+
+    const result = await recovery.recoverOutstandingCardFees(USER);
+
+    expect(result.restoredCardIds).toEqual([CARD]);
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD}'`);
+    expect(card.status).toBe("active");
+    // The NSF counter is reset so the cron does not resume the schedule mid-way.
+    expect(Number(card.nsf_day)).toBe(0);
+  });
+});
+
+describe("which credits trigger recovery", () => {
+  it.each(["funding", "card_funding", "credit", "topup"])("treats %o as funding", (type) => {
+    expect(recovery.isCustomerFundingType(type)).toBe(true);
+  });
+
+  it.each([
+    "card_issuance_refund",
+    "reversal",
+    "bill_refund",
+    "card_withdrawal",
+    "referral_bonus",
+    null,
+    undefined,
+  ])("does not treat %o as funding", (type) => {
+    // A refund of our own fee or a referral bonus should not be immediately swallowed by
+    // arrears recovery — the customer did not choose to put that money in.
+    expect(recovery.isCustomerFundingType(type as string)).toBe(false);
+  });
+});

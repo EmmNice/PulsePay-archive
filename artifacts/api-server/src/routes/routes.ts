@@ -68,6 +68,7 @@ import {
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
+import { PaymentError } from "../payment/types/errors";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import { timingReport, timingTotals } from "../requestTiming";
@@ -84,6 +85,7 @@ import { timingReport, timingTotals } from "../requestTiming";
 const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
+import { handleSwervWebhook } from "../webhooks/swervWebhook";
 import {
   getInboundWebhookProvider,
   listInboundWebhookProviders,
@@ -122,6 +124,7 @@ import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
+import * as cardKycSync from "../cards/kycSync";
 import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -272,6 +275,8 @@ import * as cardFees from "../cards/fees";
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
+import * as cardObligations from "../cards/obligations";
+import { enforceRecoveryRestriction } from "../cards/obligations";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
 import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
@@ -526,19 +531,18 @@ export async function registerRoutes(
    * repository is not a secret worth protecting at the cost of being unable to diagnose a
    * deploy. Nothing else is exposed: no env values, no config, no versions of anything.
    */
-  app.get("/api/health", (_req, res) =>
-    res.json({
-      status: "ok",
-      commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? "unknown",
-      branch: process.env.RAILWAY_GIT_BRANCH ?? "unknown",
-      /*
-       * When this process started. A timestamp that has not moved after a deploy is the
-       * clearest possible evidence that the deploy did not take effect.
-       */
-      startedAt: PROCESS_STARTED_AT,
-      uptimeSeconds: Math.round(process.uptime()),
-    }),
-  );
+  /*
+   * `/api/health` is NOT registered here any more — it lives in `app.ts`, above the boot
+   * IIFE.
+   *
+   * It had to move. `registerRoutes` runs after ~24 migrations, and `index.ts` starts
+   * listening without waiting for any of it, so a healthcheck arriving during boot hit a
+   * bare Express 404 and the platform failed the deploy while the migrations were still
+   * running. A liveness/readiness probe cannot be the last thing to become available.
+   *
+   * Registering it here as well would be dead code: Express matches the first handler
+   * registered, so this one would never run.
+   */
 
   /**
    * GET /api/diag/readiness — which integrations are configured, and what is
@@ -1255,7 +1259,7 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -1344,7 +1348,7 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
@@ -1434,7 +1438,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -2515,7 +2519,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -2655,6 +2659,19 @@ export async function registerRoutes(
       } catch (e: any) {
         console.error(`[AdminKycOverride] applyComplianceRisk failed for ${userId}:`, e?.message);
       }
+
+      /*
+       * An override can jump several tiers at once, so every tier the user now holds is
+       * queued rather than just the one named.
+       *
+       * Note what the sync will do with this: it rebuilds the payload from the
+       * `users` columns and refuses to send anything PulsePay cannot show was
+       * verified. So an administrator raising a tier by fiat does NOT cause unverified
+       * data to be presented to the issuer as approved — the row is recorded as
+       * `skipped` with the reason instead. That is the intended behaviour, and it is
+       * why the override is safe to hook at all.
+       */
+      cardKycSync.enqueueAllApprovedTiers(userId, "admin_kyc_override").catch(() => {});
 
       res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
@@ -4563,6 +4580,18 @@ export async function registerRoutes(
           ));
       });
 
+      /*
+       * Tier 1 reached through the OTP identity flow — same sync as the direct Tier 1
+       * route. Hooked at both because they are two independent ways to be granted
+       * Tier 1, and a customer verified through OTP should reach the card issuer no
+       * differently from one verified synchronously.
+       */
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 1,
+        reason: "tier1_identity_verified_otp",
+      }).catch(() => {});
+
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
       let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
@@ -5000,44 +5029,33 @@ export async function registerRoutes(
           await recordProvisioningFailure(userId, err);
         }
 
-        /*
-         * Step 3b: Pre-register the Allawee customer (card readiness).
-         *
-         * Gated on the card adapter's fabrication predicate as well as key
-         * presence: when cards are invented locally there is no upstream card
-         * for this registration to enable, so sending the customer's BVN to the
-         * provider would be an unnecessary disclosure of exactly the data KYC is
-         * strictest about.
-         */
-        if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED) {
-          try {
-            const customer = await cardIssuer.registerCardCustomer({
-              firstName: user.firstName || "",
-              lastName: user.lastName || "",
-              email: user.email || "",
-              bvn,
-              dateOfBirth,
-              phone,
-            });
-            await db.update(users).set({
-              allaweeCustomerId: customer.customerId,
-              allaweeStatus: "PENDING",
-              updatedAt: new Date(),
-            }).where(eq(users.id, userId));
-            console.log(`[KYC Tier1] Card-issuer customer pre-registered: ${customer.customerId} for user ${userId}`);
-          } catch (err: any) {
-            recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
-            // Scrubbed, like the line above it. A rejected KYC call echoes the
-            // request back, so the raw message can carry the BVN, date of birth
-            // and phone number the customer just submitted. recordProviderFailure
-            // scrubs before storing; this log did not.
-            console.warn(
-              `[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`,
-              scrubProviderMessage(String(err?.message ?? "")),
-            );
-          }
-        }
       });
+
+      /*
+       * Step 3b: queue the card issuer's copy of this now-verified Tier 1 identity.
+       *
+       * This replaces an inline `registerCardCustomer` call that lived inside the
+       * `setImmediate` above. Two things were wrong with that. Its failure handling
+       * was a `console.warn` and a comment saying "will retry at Tier 2", so a
+       * provider outage left the customer unregistered with nothing recording that it
+       * had been attempted and no retry until they happened to reach the next tier.
+       * And it wrote the vendor-named `users.allawee_*` columns directly, so it could
+       * only ever register with one issuer.
+       *
+       * `enqueueCardKycSync` writes a durable row instead: retried with backoff,
+       * visible to an operator, idempotent per (user, provider, tier), and pointed at
+       * whichever issuer is configured. It never throws, so a Tier 1 approval the
+       * customer has legitimately earned cannot fail because of a card provider.
+       *
+       * The fabrication check is gone deliberately — the sync itself refuses to run
+       * when the issuer is unconfigured and records the row as `skipped`, which is
+       * more informative than never creating it.
+       */
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 1,
+        reason: "tier1_identity_verified",
+      }).catch(() => {});
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
@@ -5315,35 +5333,26 @@ export async function registerRoutes(
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
 
-      // ── Ensure Allawee customer exists (retry if Tier 1 pre-reg failed) ──
-      // This guarantees card creation is instant — no extra wait for the user.
-      setImmediate(async () => {
-        try {
-          if (cardIssuer.cardIssuingConfigured() && !user.allaweeCustomerId) {
-            // Fetch BVN + DOB from DB (encrypted at Tier 1)
-            const [freshUser] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
-            const bvnPlain = freshUser?.bvnEncrypted ? decryptPii(freshUser.bvnEncrypted) : "";
-            const dob      = freshUser?.dateOfBirth ?? "";
-            const phone    = freshUser?.phone ?? "";
-            const customer = await cardIssuer.registerCardCustomer({
-              firstName: user.firstName || "",
-              lastName:  user.lastName  || "",
-              email:     user.email     || "",
-              bvn: bvnPlain,
-              dateOfBirth: dob,
-              phone,
-            });
-            await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Card-issuer customer confirmed: ${customer.customerId} for user ${userId}`);
-          } else if (user.allaweeCustomerId) {
-            // Customer already exists — just mark as VERIFIED
-            await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Allawee customer already pre-registered: ${user.allaweeCustomerId}`);
-          }
-        } catch (err: any) {
-          console.warn(`[KYC Tier2] Allawee customer ensure failed for ${userId}:`, err.message);
-        }
-      });
+      /*
+       * Queue the issuer's copy of the now-verified Tier 2 KYC.
+       *
+       * Tier 2 is the identity-document tier, and Swerv confirmed on 2026-08-31 that
+       * Full KYC is required for a USD card — so this is the sync that makes a
+       * customer card-eligible. Both tiers are enqueued because a customer whose
+       * Tier 1 sync never ran (provider outage, or Tier 1 predating this mechanism)
+       * still needs the customer record created before Tier 2 can be attached; the
+       * unique index makes re-queueing Tier 1 a no-op when it already succeeded.
+       *
+       * This replaces a `setImmediate` block that registered the customer inline and
+       * swallowed failures with a `console.warn` — see the equivalent note on the
+       * Tier 1 path.
+       */
+      cardKycSync.enqueueCardKycSync({ userId, tier: 1, reason: "tier2_backfill" }).catch(() => {});
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 2,
+        reason: "tier2_document_verified",
+      }).catch(() => {});
 
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
@@ -5675,6 +5684,17 @@ export async function registerRoutes(
         if (user.phone) {
           sendSms(user.phone, smsKycApproved(3)).catch(() => {});
         }
+        /*
+         * Tier 3 is address verification, reviewed by a human. Queue it so the issuer
+         * receives the verified address too — for Swerv that fills in the address
+         * fields of the same full-KYC picture rather than reaching a further tier.
+         */
+        cardKycSync.enqueueCardKycSync({
+          userId,
+          tier: 3,
+          reason: "tier3_address_approved",
+        }).catch(() => {});
+
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
         if (!reason) { res.status(400).json({ message: "Rejection reason is required" }); return; }
@@ -5697,6 +5717,37 @@ export async function registerRoutes(
       console.error("[Admin KYC Review] Error:", e);
       internalError(res, e, "Review failed");
     }
+  });
+
+  /*
+   * POST /api/webhooks/swerv — Swerv card events.
+   *
+   * Registered here, ahead of the generic `/api/webhooks/:provider` handler
+   * further down this file, because Express matches in registration order and the
+   * generic handler would otherwise swallow it.
+   *
+   * The handler is a thin delegate: authentication, idempotency and event
+   * processing all live in `webhooks/swervWebhook.ts` so that none of Swerv's
+   * semantics leak into this file. That is the same boundary the architecture
+   * requirement asks for on the outbound side — card service → adapter → API — and
+   * it applies just as much to the inbound direction.
+   */
+  app.post("/api/webhooks/swerv", async (req: any, res) => {
+    try {
+      await handleSwervWebhook(req, res);
+    } catch (e: any) {
+      // handleSwervWebhook records its own failures and answers 2xx; reaching here
+      // means it threw before it could, so answer explicitly rather than hanging
+      // the delivery until Swerv times out.
+      console.error("[Swerv Webhook] handler threw:", e?.message ?? e);
+      if (!res.headersSent) res.status(200).json({ ok: true, result: "handler_error" });
+    }
+  });
+
+  /** Liveness probe for the Swerv webhook URL, matching the pattern used by the
+   *  other providers' `/ping` endpoints. Returns no configuration detail. */
+  app.get("/api/webhooks/swerv/ping", (_req, res) => {
+    res.json({ ok: true, provider: "swerv" });
   });
 
   // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
@@ -6830,7 +6881,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -7219,7 +7270,7 @@ export async function registerRoutes(
   // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -7758,7 +7809,13 @@ export async function registerRoutes(
       let cvvVal: string | null = null;
       try {
         // Live cards only: ask the issuer. Mock cards have no issuer to ask.
-        const live = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+        // Read from the issuer that holds THIS card (virtual_cards.provider), not
+        // whichever provider the currency happens to route to right now.
+        const live = await cardAdapter.getCard(
+          cardId,
+          (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+          (card as any).provider ?? null,
+        );
         cvvVal = (live as any)?.cvv ?? null;
       } catch {
         cvvVal = null;
@@ -7942,24 +7999,42 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/cards/eligibility — can this customer create a card, and if not, why?
+   *
+   * Exists so the clients can explain the state instead of only discovering it when a
+   * creation attempt is refused. Both clients already gate the create button on
+   * `kycTier >= 2`; that check is local and cannot see whether the card issuer has
+   * cleared the customer, so a customer could be shown an enabled button and then be
+   * told to wait.
+   *
+   * Returns the reason code and a customer-safe message — never the issuer's own
+   * wording, which can echo submitted KYC data back.
+   */
+  app.get("/api/cards/eligibility", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const currency = (req.query.currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, currency);
+      res.json({ currency, ...eligibility });
+    } catch (e: any) {
+      internalError(res, e, "Could not check card eligibility");
+    }
+  });
+
   app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
 
-      // KYC Bypass Protection (Item 16): NIN verification (Tier 2) required for USD virtual cards
-      if ((user?.kycTier ?? 0) < 2) {
-        logSecurityEvent("kyc_bypass_attempt", {
-          userId,
-          endpoint: "/api/cards/create",
-          severity: "medium",
-          details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
-        });
-        { res.status(403).json({
-          message: "Tier 2 verification (NIN) is required before creating a virtual card. Complete your KYC from Profile → KYC Verification.",
-          code: "KYC_TIER_REQUIRED",
-        }); return; }
-      }
+      /*
+       * The Tier 2 check that used to sit here has moved below, into
+       * `cardKycSync.cardEligibilityFor`, which asks the same question plus the one
+       * this route could not: whether the card ISSUER has cleared the customer. It is
+       * one check rather than two so the `kyc_bypass_attempt` security event is
+       * recorded exactly once, and so the tier threshold has a single definition
+       * shared with `GET /api/cards/eligibility` and the KYC sync.
+       */
 
       // Check global card system toggle
       const [cardToggle] = await db.select().from(cardSettings).where(eq(cardSettings.key, "is_card_system_enabled"));
@@ -7970,6 +8045,46 @@ export async function registerRoutes(
       const { currency = "USD" } = req.body;
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
+
+      /*
+       * The ISSUER must also be ready, not just PulsePay.
+       *
+       * The tier check above proves PulsePay verified this customer. It says nothing
+       * about whether the card issuer has been told, or whether the issuer accepted
+       * what it was told — and Swerv confirmed on 2026-08-31 that Full KYC is required
+       * for a USD card. Issuing against an issuer that has not cleared the customer
+       * means charging the issuance fee and then failing at the provider, which is the
+       * failure this eligibility gate exists to prevent.
+       *
+       * KYC is synchronised proactively at each tier approval (see cards/kycSync.ts),
+       * so for a customer who verified any meaningful time ago this is already
+       * satisfied and the check costs one indexed read.
+       *
+       * `ISSUER_KYC_PENDING` is deliberately not a rejection: it means the issuer has
+       * not answered yet, and the customer should be told to wait rather than told
+       * something is wrong with their documents.
+       */
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, normalizedCurrency);
+      if (!eligibility.eligible) {
+        // Only a real KYC-tier shortfall is a bypass attempt worth recording; the
+        // issuer-readiness states are ordinary waiting, and logging them as security
+        // events would bury the signal the fraud tooling actually wants.
+        if (eligibility.code === "KYC_TIER_REQUIRED") {
+          logSecurityEvent("kyc_bypass_attempt", {
+            userId,
+            endpoint: "/api/cards/create",
+            severity: "medium",
+            details: `Attempted card creation with kycTier=${eligibility.kycTier}`,
+          });
+        }
+        res.status(403).json({
+          code: eligibility.code,
+          message: eligibility.message,
+          kycTier: eligibility.kycTier,
+          requiredTier: eligibility.requiredTier,
+        });
+        return;
+      }
 
       /*
        * Per-currency live-card limit.
@@ -8010,18 +8125,40 @@ export async function registerRoutes(
        * precondition must reach it too — the two decisions have to agree or
        * creation fails at a step that had no reason to run.
        */
-      if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
+      /*
+       * Resolved per (user, ISSUER) rather than per user.
+       *
+       * This condition used to be `!user.allaweeCustomerId`, which asks "does this
+       * user have an Allawee id?" — the wrong question the moment a currency can
+       * be routed to a different issuer. A user who already held an Allawee card
+       * would satisfy it and be skipped, so their first card at a new issuer would
+       * fail with "no customer id at this provider" and nothing would explain why.
+       *
+       * `ensureCardCustomer` asks the right question and records the answer in
+       * `provider_customers`, keyed by the issuer actually about to be called. For
+       * Allawee it also dual-writes the legacy `users.allawee_*` columns, so the
+       * KYC routes and the Allawee webhook's owner lookup keep working unchanged.
+       */
+      if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
-          const customer = await cardIssuer.registerCardCustomer({
-            firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
-            bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+          const ensured = await cardIssuer.ensureCardCustomer({
+            userId,
+            currency: normalizedCurrency,
+            profile: {
+              firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
+              bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+            },
           });
-          await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-          // Refresh user object
-          (user as any).allaweeCustomerId = customer.customerId;
-          console.log(`[Cards] Card-issuer customer created on-demand before card: ${customer.customerId}`);
+          // Keep the in-memory user object consistent for the rest of this request
+          // on the Allawee path, where other code still reads this field.
+          if (ensured.provider === "allawee") (user as any).allaweeCustomerId = ensured.customerId;
+          if (ensured.created) {
+            console.log(
+              `[Cards] Card-issuer customer created on-demand before card at ${ensured.provider}: ${ensured.customerId}`,
+            );
+          }
         } catch (err: any) {
           /*
            * The customer keeps the generic sentence — a provider's rejection
@@ -8031,9 +8168,13 @@ export async function registerRoutes(
            * registration and there was previously no way to tell the two apart
            * without server logs.
            */
-          recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
+          recordProviderFailure(
+            cardIssuer.cardIssuerName(normalizedCurrency),
+            err?.operation ?? "POST /customers",
+            err,
+          );
           console.error(
-            `[Cards] Allawee customer creation failed — cannot create card:`,
+            `[Cards] Card-issuer customer registration failed at ${cardIssuer.cardIssuerName(normalizedCurrency)} — cannot create card:`,
             err?.status ?? "",
             err?.message,
             err?.detail ?? "",
@@ -8143,6 +8284,17 @@ export async function registerRoutes(
           balance: card.balance,
           nameOnCard,
           status: card.status,
+          /*
+           * Pin the card to the issuer that just created it.
+           *
+           * Fabricated cards deliberately record no provider: they exist at no
+           * issuer, which is exactly what `lifecycle.isProviderBackedCard`
+           * already assumes from their MOCK-/PENDING- prefix. Writing "allawee"
+           * on one would assert a relationship that does not exist.
+           */
+          provider: cardAdapter.CARDS_ARE_FABRICATED
+            ? undefined
+            : cardIssuer.cardIssuerName(normalizedCurrency),
         } as any);
       } catch (persistErr) {
         await refundIssuanceFee("card record could not be saved");
@@ -8177,6 +8329,31 @@ export async function registerRoutes(
       if (e instanceof AllaweeError) {
         recordProviderFailure("allawee", e.operation, e);
         console.error(`[Cards] Issuer refused card creation:`, e.status, e.message, e.detail ?? "");
+        res.status(502).json({
+          code: "ISSUER_REJECTED",
+          message: "The card issuer could not create this card right now. Please try again later or contact support.",
+        });
+        return;
+      }
+      /*
+       * Every other issuer reports failure as a `PaymentError`.
+       *
+       * This branch used to test only `AllaweeError`, so an issuer that maps its
+       * failures through the unified hierarchy — which the adapter contract
+       * requires, and which Swerv's adapter does — produced an unclassified 500
+       * with no `recordProviderFailure` entry. That is precisely the blindness
+       * docs/allawee-integration-gap.md was written about: a provider refusing
+       * every card while the diagnostics showed nothing.
+       *
+       * The customer still gets the generic sentence. A provider's rejection reason
+       * is not theirs to act on and can echo their own data back at them.
+       */
+      if (e instanceof PaymentError) {
+        recordProviderFailure(e.provider, "POST /cards", e);
+        console.error(
+          `[Cards] Issuer refused card creation [${e.code}] via ${e.provider}:`,
+          e.message,
+        );
         res.status(502).json({
           code: "ISSUER_REJECTED",
           message: "The card issuer could not create this card right now. Please try again later or contact support.",
@@ -8497,7 +8674,7 @@ export async function registerRoutes(
   // instrument usable anywhere, so it carries the same PIN requirement as a
   // transfer. It previously had none — a stolen session could drain a wallet
   // onto a USD card without ever knowing the customer's PIN.
-  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -8621,7 +8798,12 @@ export async function registerRoutes(
       );
 
       try {
-        await cardAdapter.fundCardUsdAtIssuer({ cardId, amountUsd: quote.amountUsd });
+        await cardAdapter.fundCardUsdAtIssuer({
+          cardId,
+          amountUsd: quote.amountUsd,
+          // The issuer that holds this card, not whoever the currency routes to now.
+          issuedBy: (card as any).provider ?? null,
+        });
       } catch (issuerErr: any) {
         /*
          * The issuer refused after we took the money. Put it back.
@@ -8734,7 +8916,156 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), async (req: any, res) => {
+  /**
+   * What the customer owes, and why.
+   *
+   * The restriction has to be explainable. A customer whose transfers are refused needs to
+   * see the amount, the reason and how to clear it — otherwise the only signal is a 403 on
+   * an action that worked yesterday, which reads as a bug or an accusation. Deliberately
+   * available WHILE restricted: seeing the debt is one of the things the restriction must
+   * never block.
+   */
+  app.get("/api/cards/recovery", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [outstanding, obligations] = await Promise.all([
+        cardObligations.outstandingNgnFor(userId),
+        cardObligations.outstandingObligationsFor(userId),
+      ]);
+
+      res.json({
+        restricted: outstanding > 0,
+        outstandingNgn: outstanding,
+        /** What the customer can do about it. One answer, not a support-ticket prompt. */
+        resolution: outstanding > 0 ? "ADD_FUNDS" : null,
+        obligations: obligations.map((o) => ({
+          id: o.id,
+          reason: o.reason,
+          amountNgn: parseFloat(String(o.amountNgn)),
+          recoveredNgn: parseFloat(String(o.recoveredNgn)),
+          outstandingNgn: parseFloat(String(o.outstandingNgn)),
+          createdAt: o.createdAt,
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * The naira value of a card withdrawal, for the fraud engine.
+   *
+   * `enforceFraudControls` scores amounts in naira and reads `body.amount ?? body.amountNgn`
+   * by default, which on this route is undefined — a USD withdrawal would be scored as
+   * `NaN` and pass through unscored however large it was. This converts through the same
+   * FX authority everything else uses, so a $500 card drain is seen as ₦800,000-odd rather
+   * than as nothing.
+   *
+   * Returns `NaN` on a bad amount, which the middleware treats as "not scoreable" and
+   * lets through — the route's own validation is what rejects it, with a message.
+   */
+  const cardWithdrawalAmountNgn = async (req: any): Promise<number> => {
+    const raw = req.body?.amountUsd ?? req.body?.amountNgn ?? req.body?.amount;
+    const amount = parseFloat(String(raw));
+    if (!Number.isFinite(amount) || amount <= 0) return NaN;
+    // A bare `amount` or an explicit `amountNgn` is already naira.
+    if (req.body?.amountUsd === undefined) return amount;
+    try {
+      const fxConfig = await cardFx.getFxConfig(db);
+      return cardFx.quoteUsdToNgn(fxConfig, amount).grossNgn;
+    } catch {
+      // Never let a rate-read problem be the reason an unscored withdrawal proceeds:
+      // returning the raw dollars still gives the engine a positive number to score.
+      return amount;
+    }
+  };
+
+  /**
+   * Show the customer what a withdrawal would pay them, before they commit.
+   *
+   * Read-only, and quoted through the same `cards/fx.ts` call the withdrawal itself uses,
+   * so the preview and the ledger cannot disagree by construction. The rate is the
+   * admin-configured one; the customer supplies only the amount.
+   *
+   * Deliberately NOT idempotency-keyed or rate-limited as a financial action: it moves no
+   * money. It does require authentication and card ownership, because the card's balance
+   * and its currency are the customer's information.
+   */
+  app.get("/api/cards/:cardId/withdraw/preview", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const { cardId } = req.params;
+      const amount = parseFloat(String(req.query.amount ?? req.query.amountUsd ?? ""));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ code: "INVALID_AMOUNT", message: "Enter an amount greater than zero." });
+        return;
+      }
+
+      const [card] = await db
+        .select({ cardId: virtualCards.cardId, currency: virtualCards.currency, balance: virtualCards.balance })
+        .from(virtualCards)
+        .where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
+      if (!card) { res.status(404).json({ message: "Card not found" }); return; }
+
+      const currency = card.currency ?? "USD";
+      const fxConfig = await cardFx.getFxConfig(db);
+      const quote = currency === "USD" ? cardFx.quoteUsdToNgn(fxConfig, amount) : null;
+
+      res.json({
+        currency,
+        amount,
+        cardBalance: parseFloat(String(card.balance)),
+        sufficientBalance: parseFloat(String(card.balance)) >= amount,
+        // A withdrawal already in flight is why a valid-looking request may be refused,
+        // so the preview says so rather than letting the customer find out on submit.
+        withdrawalPending: (await cardWithdrawal.pendingWithdrawalForCard(cardId)) !== null,
+        conversion: quote
+          ? {
+              amountUsd: quote.amountUsd,
+              /** Naira the dollars are worth before the fee. */
+              grossNgn: quote.grossNgn,
+              /** The conversion fee, shown separately rather than buried in the rate. */
+              feeNgn: quote.feeNgn,
+              /** What the customer actually receives. */
+              amountNgn: quote.amountNgn,
+              baseRate: quote.baseRate,
+              effectiveRate: quote.effectiveRate,
+            }
+          : { amountNgn: amount, grossNgn: amount, feeNgn: 0, baseRate: 1, effectiveRate: 1 },
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * Withdraw from a card back to the customer's main naira wallet.
+   *
+   * ## On the policy middlewares
+   *
+   * `enforceKycLimits` is here for its tier and account-status gate — an unverified,
+   * locked or held account cannot move money — and NOT for its spend ceilings. It reads
+   * `body.amount ?? body.amountNgn`, so this route's `amountUsd` leaves the amount
+   * unresolved and the ceiling checks skip themselves while the tier gate still runs.
+   *
+   * That is the CORRECT behaviour and is load-bearing, not an oversight to tidy up: a
+   * withdrawal credits the customer's wallet, and a daily transaction limit is a promise
+   * about how much they may send OUT. Charging an inbound movement against that allowance
+   * would shrink the customer's own send limit because they moved their own money between
+   * their own pockets. If someone later teaches this middleware to read `amountUsd`, that
+   * is what will silently start happening.
+   *
+   * `enforceFraudControls` DOES get the amount, converted to naira, because the velocity
+   * of a card being drained is exactly the signal it exists to see.
+   *
+   * Not added here: `requirePinForDebit`. There is no `card_withdraw` scope in
+   * `TXN_BIOMETRIC_SCOPES`/`WEBAUTHN_SCOPES`, and inventing one without the matching
+   * client changes would silently downgrade every customer to typing a PIN. The value
+   * lands in the customer's own wallet and sending it anywhere else is already PIN-gated,
+   * so this is defence in depth rather than the primary control — worth doing as its own
+   * coordinated change.
+   */
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -8773,11 +9104,28 @@ export async function registerRoutes(
           case "CARD_TERMINATED":
             res.status(400).json({ message: "Card is terminated" });
             return;
+          case "CARD_FROZEN":
+            res.status(400).json({ code: "CARD_FROZEN", message: result.failure.message });
+            return;
           case "CURRENCY_MISMATCH":
             res.status(400).json({
               code: "CURRENCY_MISMATCH",
               message: result.failure.message,
               cardCurrency: result.failure.cardCurrency,
+            });
+            return;
+          case "INVALID_AMOUNT":
+            res.status(400).json({ code: "INVALID_AMOUNT", message: result.failure.message });
+            return;
+          case "PROCEEDS_TOO_SMALL":
+            res.status(400).json({ code: "PROCEEDS_TOO_SMALL", message: result.failure.message });
+            return;
+          case "WITHDRAWAL_ALREADY_PENDING":
+            // 409, not 400: the request is well-formed and may succeed once the
+            // in-flight withdrawal settles.
+            res.status(409).json({
+              code: "WITHDRAWAL_ALREADY_PENDING",
+              message: result.failure.message,
             });
             return;
           case "INSUFFICIENT_CARD_BALANCE":
@@ -8786,15 +9134,45 @@ export async function registerRoutes(
           case "ISSUER_REFUSED":
             res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });
             return;
-          case "ISSUER_REFUSED_REVERSAL_FAILED":
-            res.status(500).json({ code: "WITHDRAWAL_FAILED_REVERSAL_FAILED", message: result.failure.message });
+          case "ISSUER_INDETERMINATE":
+            // 502 rather than 500: the failure is the issuer's, and the body tells the
+            // customer explicitly not to retry — a retry would be refused by the
+            // one-pending-per-card rule anyway, but saying so is kinder than a bare error.
+            res.status(502).json({
+              code: "WITHDRAWAL_UNDER_REVIEW",
+              message: result.failure.message,
+              retryable: false,
+            });
             return;
           case "CREDIT_FAILED":
             res.status(500).json({ code: "WITHDRAWAL_CREDIT_FAILED", message: result.failure.message });
             return;
         }
       }
-      res.json({ card: toSafeCard(result.card), amountNgn: result.amountNgn });
+      /*
+       * `pending` is the part the client must not ignore.
+       *
+       * When the issuer confirms asynchronously the naira has NOT arrived yet, so the UI
+       * has to say "on its way" rather than "done". `amountNgn` is what will be credited,
+       * at the rate quoted and stored now.
+       */
+      res.json({
+        card: toSafeCard(result.card),
+        amountNgn: result.amountNgn,
+        pending: result.pending,
+        status: result.pending ? "PENDING_CONFIRMATION" : "COMPLETED",
+        withdrawalId: result.withdrawalId,
+        conversion: result.fx
+          ? {
+              amountUsd: result.fx.amountUsd,
+              grossNgn: result.fx.grossNgn,
+              feeNgn: result.fx.feeNgn,
+              amountNgn: result.fx.amountNgn,
+              baseRate: result.fx.baseRate,
+              effectiveRate: result.fx.effectiveRate,
+            }
+          : undefined,
+      });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -9180,12 +9558,47 @@ export async function registerRoutes(
         return;
       }
 
+      /*
+       * The issuer FIRST, then our own store.
+       *
+       * If the issuer holds the PIN it is the thing a terminal actually validates, so a PIN
+       * recorded locally after the issuer refused would tell the customer their PIN was set
+       * and let them discover otherwise at an ATM. Pushing first means the only way to end
+       * up with a stored PIN is for the authoritative side to have accepted it.
+       *
+       * `NOT_SUPPORTED` is a success with a caveat, not a failure: Swerv documents a card
+       * PIN for NGN Verve cards only, so a USD card has no issuer-side PIN. PulsePay's own
+       * card PIN still governs PulsePay's own checks, and the response says which of the two
+       * the customer just set rather than blurring them.
+       */
+      let providerPin: "SET" | "NOT_SUPPORTED";
+      try {
+        providerPin = await cardAdapter.setCardPin({
+          cardId,
+          currency: card.currency ?? "USD",
+          pin,
+          issuedBy: (card as { provider?: string | null }).provider ?? null,
+        });
+      } catch (issuerErr: any) {
+        // Never include the PIN, or anything derived from it, in a log or a response.
+        console.error(
+          `[CardPin] issuer refused a PIN change for card ${cardId}:`,
+          issuerErr?.message,
+        );
+        recordProviderFailure("card-pin", "setCardPin", issuerErr);
+        res.status(502).json({
+          code: "CARD_PIN_ISSUER_REFUSED",
+          message: "Your card issuer could not set this PIN right now. Your existing PIN is unchanged.",
+        });
+        return;
+      }
+
       const hash = await bcrypt.hash(pin, 12);
       await db.update(virtualCards)
         .set({ cardPinHash: hash, cardPinAttempts: 0 })
         .where(eq(virtualCards.cardId, cardId));
 
-      logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
+      logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId} (issuer: ${providerPin})` });
       /*
        * Weak PINs are reported, not refused.
        *
@@ -9197,6 +9610,13 @@ export async function registerRoutes(
       res.json({
         success: true,
         message: "Card PIN set successfully.",
+        /*
+         * Which PIN the customer just set. `SET` means the issuer holds it and a terminal
+         * will validate it; `NOT_SUPPORTED` means it is PulsePay's card PIN only. The
+         * client should word the confirmation differently for each, because promising ATM
+         * behaviour PulsePay cannot deliver is worse than saying nothing.
+         */
+        issuerPin: providerPin,
         weakPinWarning: describePinWeakness(pin),
       });
     } catch (e: any) {
@@ -9381,7 +9801,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
-      const tokens = await cardAdapter.getMerchantTokens(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const tokens = await cardAdapter.getMerchantTokens(
+        cardId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
       res.json(tokens);
     } catch (e: any) { internalError(res, e); }
   });
@@ -9399,7 +9823,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
       if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const result = await cardAdapter.revokeMerchantToken(
+        cardId,
+        tokenId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
 
       // PCI DSS / CBN Security audit event — log masked merchant identity, never card credentials
       logSecurityEvent("card_token_revoked", {
@@ -9431,7 +9860,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
       if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const result = await cardAdapter.revokeMerchantToken(
+        cardId,
+        tokenId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
 
       // Security event: admin override with both admin ID and user ID
       logSecurityEvent("card_token_revoked", {
@@ -9703,7 +10137,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * refusing a customer their own money back while they are locked out would be a
    * restriction working against the person it protects.
    */
-  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -10362,6 +10796,44 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     void runSweep("boot");
     setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
     console.log("[VaultSweep] Started — checking every hour");
+  })();
+
+  /*
+   * ── Stale card-withdrawal sweeper ─────────────────────────────────────────
+   *
+   * A withdrawal waiting on an issuer webhook that never arrives would otherwise sit
+   * PENDING forever: the customer's card balance held, no naira credited, and nothing
+   * telling anybody. This escalates those to NEEDS_REVIEW so they surface in the operator
+   * queue and stop occupying the one-pending-per-card slot silently.
+   *
+   * It deliberately does NOT decide the withdrawal failed and release the hold. Silence
+   * from an issuer is not evidence that money did not move, and handing the balance back
+   * on a withdrawal Swerv actually executed would let the same dollars be spent twice.
+   * Resolution needs the issuer's transaction list or a human — not a timer's guess.
+   */
+  (function startCardWithdrawalSweeper() {
+    let running = false;
+    async function sweep(trigger: string): Promise<void> {
+      if (running) return;
+      running = true;
+      try {
+        const escalated = await cardWithdrawal.sweepStalePendingWithdrawals();
+        if (escalated.length > 0) {
+          console.error(
+            `[CardWithdrawSweep] ${trigger}: ${escalated.length} withdrawal(s) never confirmed ` +
+              `by the issuer and now need review: ${escalated.join(", ")}`,
+          );
+        }
+      } catch (err: any) {
+        console.error(`[CardWithdrawSweep] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+    // On boot too: a restart is one of the ways a confirmation gets lost.
+    void sweep("boot");
+    setInterval(() => void sweep("periodic"), 15 * 60 * 1000);
+    console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
   })();
 
   // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──
@@ -15240,7 +15712,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         koboToNumber(sumKobo(recentTxs.filter((t) => types.includes(t.type)).map((t) => t.amount)));
       const totalInflows30d = sumOfTypes(["funding", "topup"]);
       const totalOutflows30d = sumOfTypes(["transfer_out", "withdrawal"]);
-      const cardFees30d = sumOfTypes(["card_maintenance_fee"]);
+      // Every card charge, not just maintenance. `card_issuance_fee` was missing, which
+      // understated card revenue by the whole issuance line. `card_fee_recovery` is the
+      // deferred collection of a `card_failed_txn_fee` the wallet could not cover — the
+      // arrears path writes no ledger row when it defers, so counting both is not a
+      // double count.
+      const cardFees30d = sumOfTypes([
+        "card_maintenance_fee",
+        "card_issuance_fee",
+        "card_failed_txn_fee",
+        "card_fee_recovery",
+      ]);
 
       // Total wallet balances by currency
       const userWallets = await db.select({ balance: wallets.balance, currency: wallets.currency }).from(wallets);

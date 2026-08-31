@@ -47,6 +47,10 @@ const COMPLIANCE_LABELS: Record<ProviderName, ComplianceProvider> = {
   psb: "PSB",
   flutterwave: "FLUTTERWAVE",
   allawee: "CARD_PROVIDER",
+  // Swerv is a card issuer, so it takes the role label rather than its own name —
+  // exactly the case the doc above describes. Audit history for the card-issuer
+  // role therefore stays in one vocabulary across a change of issuer.
+  swerv: "CARD_PROVIDER",
   mock: "SYSTEM",
 };
 

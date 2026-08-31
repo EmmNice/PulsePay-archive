@@ -426,11 +426,474 @@ export const virtualCards = pgTable("virtual_cards", {
   archivedAt: timestamp("archived_at"),
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
+  /**
+   * The issuer that actually holds this card: `allawee` | `swerv` | `psb`.
+   *
+   * Set at issuance and never changed afterwards. Before this column existed the
+   * issuer was re-derived from `currency` on every call
+   * (`cardProviderNameFor(card.currency)`), which is correct only while a currency
+   * has one issuer for all time. It does not: USD issuance is moving from Allawee
+   * to Swerv. Under the old scheme, flipping `PROVIDER_CARD_ISSUING_USD` would
+   * retroactively re-address every USD card ever issued — so freezing a legacy
+   * Allawee card would send its Allawee card id to Swerv, take a 404, and mark the
+   * card FAILED while leaving it perfectly spendable at Allawee.
+   *
+   * NULL means "issued before this column existed" and callers should fall back to
+   * resolving by currency. Fabricated `MOCK-`/`PENDING-` cards are deliberately
+   * left NULL: they exist at no issuer, which is exactly what
+   * `lifecycle.isProviderBackedCard` already assumes.
+   */
+  provider: text("provider"),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (t) => ({
   /** GET /api/cards — one query per card screen, previously a full scan. */
   byUser: index("virtual_cards_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /** Reconciliation and admin views that sweep one issuer's estate. */
+  byProvider: index("virtual_cards_provider_idx").on(t.provider),
 }));
+
+/**
+ * A PulsePay user's identity at a card issuer.
+ *
+ * ## Why this is a table and not more columns on `users`
+ *
+ * Issuer identity used to live in two vendor-named columns, `users
+ * .allawee_customer_id` and `users.allawee_status`, read from roughly ten places
+ * including the Allawee webhook's `WHERE allaweeCustomerId = ...` owner lookup.
+ * With one issuer that was merely ugly. With two it is wrong: a Swerv customer id
+ * written into `allawee_customer_id` would be found by the Allawee handler and
+ * treated as an Allawee customer, and a user with an identity at both issuers has
+ * nowhere to put the second.
+ *
+ * The legacy columns remain the storage for Allawee specifically — see
+ * `payment/providerCustomers.ts`, which dual-writes them — so no existing reader
+ * changes. New providers use this table only.
+ *
+ * ## PulsePay user ids stay primary
+ *
+ * `users.id` is the only identifier PulsePay reasons about internally. A provider
+ * customer id is a foreign identifier, looked up when we need to address that
+ * provider. Hence the key order: (user_id, provider) → provider_customer_id.
+ *
+ * No FK to `users`: this is written from adapter and webhook paths that must not
+ * fail on a race with account deletion, and an orphaned row is inert.
+ */
+export const providerCustomers = pgTable("provider_customers", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** `allawee` | `swerv` | `psb` — matches ProviderName. */
+  provider: text("provider").notNull(),
+  /** The id this user has at that provider. */
+  providerCustomerId: text("provider_customer_id").notNull(),
+  /** Provider-reported status, verbatim. Null when never reported. */
+  status: text("status"),
+  /** Provider-reported KYC tier, verbatim. Null when the provider has no tiers. */
+  tier: text("tier"),
+  /**
+   * The highest PulsePay KYC tier successfully synchronised to this provider.
+   *
+   * PulsePay's own view of what the provider has been told, as distinct from
+   * `status`/`tier`, which are the provider's verbatim answers. Both are needed:
+   * card eligibility requires that we sent Tier 2 *and* that the provider then
+   * reported the customer usable, and conflating the two would let "we submitted
+   * it" pass for "they accepted it".
+   */
+  syncedKycTier: integer("synced_kyc_tier"),
+  /**
+   * Whether the provider considers this customer ready to be issued a card.
+   *
+   * Derived from the provider's own status/tier by the adapter, never assumed from
+   * a successful submission. Null means "not yet known".
+   */
+  cardEligible: boolean("card_eligible"),
+  /** When the provider last told us something about this customer. */
+  lastSyncedAt: timestamp("last_synced_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * One identity per user per provider. This is also the concurrency control:
+   * `saveProviderCustomer` upserts through `ON CONFLICT (user_id, provider)`, so
+   * two simultaneous card creations for the same user cannot create two customers.
+   */
+  uniqueUserProvider: uniqueIndex("provider_customers_user_provider_idx").on(t.userId, t.provider),
+  /** Reverse lookup for webhooks, which know the provider's id and not ours. */
+  byProviderCustomer: index("provider_customers_provider_customer_idx").on(
+    t.provider,
+    t.providerCustomerId,
+  ),
+}));
+export type ProviderCustomer = typeof providerCustomers.$inferSelect;
+
+/**
+ * Outbox for synchronising APPROVED KYC tiers to a card provider.
+ *
+ * ## Why an outbox and not a direct call
+ *
+ * The requirement is that a customer's KYC is already prepared and verified at the
+ * card provider *before* they ask for a card, so issuance never starts KYC from
+ * zero. That means the sync is triggered by a tier approval — inside the same
+ * request (or webhook) that grants the tier — and must not be able to fail that
+ * approval. Two prior attempts at this in `routes.ts` were bare `setImmediate`
+ * blocks whose errors were `console.warn`ed, so a provider outage silently left the
+ * customer unregistered with no record that it had ever been tried.
+ *
+ * A row here is durable, retryable and observable: `attempts`, `nextAttemptAt` and
+ * `lastError` mirror the push-notification outbox, and `status` is what an operator
+ * queries to answer "which customers are not ready at the provider, and why".
+ *
+ * ## Idempotency
+ *
+ * `UNIQUE (user_id, provider, tier)` is the guarantee. A tier is approved once, and
+ * the tier-approval paths can fire more than once for the same user — the 9PSB
+ * webhook and the hourly reconciler both funnel through `applyAccountUpgrade`, and a
+ * redelivered webhook re-runs it. Enqueueing is therefore an upsert that does
+ * nothing when a row already exists, so at most one sync per (user, provider, tier)
+ * is ever performed however many times approval is observed.
+ *
+ * ## What is deliberately NOT stored here
+ *
+ * No KYC data. The row records *that* tier N should be synced for this user, not
+ * what was in it. The payload is rebuilt from the authoritative `users` columns at
+ * send time, with PII decrypted only at that moment — so this table can never
+ * become a second copy of a BVN, and a stale row cannot send stale identity.
+ */
+export const cardKycSync = pgTable("card_kyc_sync", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** `swerv` | `allawee` — matches ProviderName. */
+  provider: text("provider").notNull(),
+  /** The PulsePay KYC tier that was approved and is being synced (1, 2 or 3). */
+  tier: integer("tier").notNull(),
+  /**
+   * `pending` → due for an attempt
+   * `synced`  → the provider accepted it
+   * `failed`  → retrying; see attempts/nextAttemptAt
+   * `abandoned` → gave up after the attempt budget; needs an operator
+   * `skipped` → deliberately not sent (e.g. provider not configured)
+   */
+  status: text("status").default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+  /** Last failure reason. Never contains KYC data — see the module that writes it. */
+  lastError: text("last_error"),
+  /** What the provider was asked to do, for audit: e.g. `create_customer`, `submit_kyc_tier_2`. */
+  operation: text("operation"),
+  syncedAt: timestamp("synced_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /** One sync per user per provider per tier — the idempotency guarantee. */
+  uniqueUserProviderTier: uniqueIndex("card_kyc_sync_user_provider_tier_idx").on(
+    t.userId,
+    t.provider,
+    t.tier,
+  ),
+  /** The worker's query: everything due, oldest first. */
+  dueIdx: index("card_kyc_sync_due_idx").on(t.status, t.nextAttemptAt),
+}));
+export type CardKycSync = typeof cardKycSync.$inferSelect;
+
+/**
+ * One failed or declined card authorisation, classified.
+ *
+ * ## Why this is a table and not a `card_transactions` row
+ *
+ * A declined authorisation moved no money, so it is not a ledger entry — but it does
+ * carry consequences (a possible fee, a possible freeze) that have to be decided once
+ * and auditable afterwards. Keeping it separate means the card ledger stays a record of
+ * money and this stays a record of attempts, and neither has to be filtered out of the
+ * other.
+ *
+ * ## The three columns that matter
+ *
+ * `category` is PulsePay's own classification of the provider's reason, so a fraud
+ * decline is never reported to a customer as an empty balance.
+ *
+ * `billability` is `BILLABLE | NOT_BILLABLE | UNKNOWN` and is **evidence-based**. Swerv
+ * publishes a fee for failed transactions, but that does not mean every failure carries
+ * one — so this is set from what Swerv actually reported (a charge on the transaction,
+ * or a `card.charges` event), never inferred from a status. `UNKNOWN` means no fee was
+ * charged and none is asserted; a later `card.charges` event promotes the row to
+ * `BILLABLE`, which is the reconciliation path.
+ *
+ * `countsTowardsProtection` records whether this failure contributed to the freeze
+ * counter — stored rather than recomputed, because the eligible categories are
+ * operator-configurable and a later configuration change must not retroactively rewrite
+ * why a card was frozen.
+ *
+ * ## Idempotency
+ *
+ * `UNIQUE (provider, provider_event_key)` where the key is Swerv's own transaction
+ * reference. A redelivered webhook cannot charge the fee twice, count the failure twice
+ * or freeze the card twice, because it cannot insert a second row.
+ */
+export const cardFailures = pgTable("card_failures", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  provider: text("provider").notNull(),
+  /**
+   * The provider's unique transaction identifier — the idempotency key.
+   *
+   * For Swerv this is `transaction_id`, confirmed 2026-08-31 as the unique transaction id.
+   */
+  providerEventKey: text("provider_event_key").notNull(),
+  /**
+   * The provider's `reference`, kept alongside the key rather than instead of it.
+   *
+   * Swerv confirmed `transaction_id` identifies a `card.transaction`, and that `reference`
+   * is "retained for reconciliation" — but the `card.charges` event that CONFIRMS a
+   * decline was billable is documented with only a `reference`. Which of the two links a
+   * charge back to its transaction is therefore not established, so both are stored and
+   * `confirmFailureBillable` matches on either. Recording both costs a column; guessing
+   * wrong would mean a decline fee we were charged never promotes, and the customer is
+   * never billed for a failure Swerv confirmed.
+   */
+  providerReference: text("provider_reference"),
+  /** The provider's own reason text, verbatim, for audit and for improving the mapping. */
+  providerReason: text("provider_reason"),
+  /** INSUFFICIENT_FUNDS | INVALID_DETAILS | EXPIRED_CARD | UNSUPPORTED_MERCHANT | TIMEOUT | LIMIT_EXCEEDED | FRAUD | OTHER */
+  category: text("category").notNull(),
+  /** BILLABLE | NOT_BILLABLE | UNKNOWN */
+  billability: text("billability").notNull(),
+  /** Whether this failure contributed to the freeze counter, as decided at the time. */
+  countsTowardsProtection: boolean("counts_towards_protection").default(false).notNull(),
+  /** The attempted amount, for context. Not a ledger figure. */
+  amount: numeric("amount", { precision: 14, scale: 4 }),
+  currency: text("currency"),
+  merchantName: text("merchant_name"),
+  /** Provider-reported charge on this transaction, when it reported one. */
+  providerChargeAmount: numeric("provider_charge_amount", { precision: 14, scale: 4 }),
+  /** The customer fee actually charged, in USD. Null when nothing was charged. */
+  customerFeeUsd: numeric("customer_fee_usd", { precision: 10, scale: 2 }),
+  /** The wallet transaction that collected the fee, when it was collected immediately. */
+  feeTransactionId: integer("fee_transaction_id"),
+  /**
+   * Outstanding customer fee in NGN, when it could not be collected at the time.
+   *
+   * This is the arrears the recovery path settles when the customer next funds their
+   * wallet. Null or 0 means nothing is owed for this failure.
+   */
+  outstandingFeeNgn: numeric("outstanding_fee_ngn", { precision: 14, scale: 2 }),
+  /** When the outstanding amount was recovered. Null while still owed. */
+  recoveredAt: timestamp("recovered_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /** The idempotency guarantee — a redelivered webhook cannot create a second row. */
+  uniqueProviderEvent: uniqueIndex("card_failures_provider_event_idx").on(
+    t.provider,
+    t.providerEventKey,
+  ),
+  /** The counter query: eligible failures for one card inside the window. */
+  byCardWindow: index("card_failures_card_created_idx").on(t.cardId, t.createdAt.desc()),
+  /** The recovery query: who owes what. */
+  byOutstanding: index("card_failures_outstanding_idx").on(t.userId, t.recoveredAt),
+  /** The promotion lookup, when a charge event names the reference rather than the id. */
+  byProviderReference: index("card_failures_provider_reference_idx").on(
+    t.provider,
+    t.providerReference,
+  ),
+}));
+export type CardFailure = typeof cardFailures.$inferSelect;
+
+/**
+ * A card withdrawal in flight, from the moment it is authorised to the moment the
+ * provider confirms it.
+ *
+ * ## Why this table exists
+ *
+ * A withdrawal used to be a single synchronous act: debit the card, call the issuer,
+ * credit the wallet. That is only correct for an issuer whose HTTP 200 means "settled".
+ * Swerv's does not — the withdrawal is confirmed by a later `card.transaction` webhook —
+ * so between the call and the confirmation there is a real state that nothing in the
+ * schema could hold. Crediting the customer's wallet in that gap would be crediting them
+ * for money that had not moved.
+ *
+ * So: the card-balance debit is taken at authorisation and IS the hold, this row records
+ * what is owed to the customer if the provider confirms, and the wallet credit happens
+ * only against a confirmed row.
+ *
+ * ## Why the FX quote is stored here rather than recomputed
+ *
+ * The rate is quoted once, at authorisation, from the admin-configured rate — and honoured
+ * at confirmation. Recomputing at confirmation would mean the customer is told one figure
+ * and paid another whenever an operator changed the rate mid-flight. The customer never
+ * supplies or influences any of these numbers; they are a snapshot of `cards/fx.ts`.
+ */
+export const cardWithdrawals = pgTable("card_withdrawals", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** The issuer that holds the card, so a legacy card is confirmed by its own provider. */
+  provider: text("provider"),
+  /** Amount taken off the card, in the CARD's currency. */
+  amount: numeric("amount", { precision: 14, scale: 4 }).notNull(),
+  currency: text("currency").notNull(),
+  /**
+   * The amount the provider's settling event actually reported.
+   *
+   * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance "net of
+   * any configured withdrawal fee", so this can legitimately be LESS than `amount`. The
+   * difference is Swerv's fee — our cost, not the customer's — and storing the reported
+   * figure is what makes that spread reconcilable instead of an unexplained gap between
+   * the card debit and the business credit.
+   */
+  providerSettledAmount: numeric("provider_settled_amount", { precision: 14, scale: 4 }),
+  /**
+   * PENDING — authorised, card debited, awaiting the provider.
+   * CONFIRMED — provider confirmed; the wallet has been credited.
+   * FAILED — provider refused; the hold has been released.
+   * REVERSED — provider reversed a previously confirmed withdrawal.
+   * NEEDS_REVIEW — indeterminate. The hold is deliberately NOT released, because the
+   *   money may have moved, and releasing it would let the same balance be spent twice.
+   */
+  status: text("status").default("PENDING").notNull(),
+  // ── The conversion, locked at authorisation ──────────────────────────────
+  /** Wholesale NGN per unit of card currency. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  fxMarkupRate: numeric("fx_markup_rate", { precision: 10, scale: 6 }),
+  /** Naira the amount is worth before the conversion fee. */
+  grossNgn: numeric("gross_ngn", { precision: 14, scale: 2 }),
+  /** The conversion fee, deducted from the proceeds rather than hidden in the rate. */
+  feeNgn: numeric("fee_ngn", { precision: 14, scale: 2 }),
+  /** What the customer receives on confirmation: gross − fee. */
+  netNgn: numeric("net_ngn", { precision: 14, scale: 2 }).notNull(),
+  // ── Correlation and outcome ──────────────────────────────────────────────
+  /** The provider's reference for the settling transaction. Known only on confirmation. */
+  providerRef: text("provider_ref"),
+  /** The PENDING `card_transactions` row this withdrawal owns. */
+  cardTransactionId: integer("card_transaction_id"),
+  /** The wallet credit, written only once the provider has confirmed. */
+  walletTransactionId: integer("wallet_transaction_id"),
+  /** Verbatim provider reason on failure, for audit. */
+  failureReason: text("failure_reason"),
+  confirmedAt: timestamp("confirmed_at"),
+  failedAt: timestamp("failed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * At most one in-flight withdrawal per card.
+   *
+   * Load-bearing, not hygiene. Swerv's withdraw call returns no reference of its own, so
+   * the ONLY way to correlate the confirming webhook back to a withdrawal is card plus
+   * amount. That correlation is ambiguous the moment two withdrawals on one card are in
+   * flight at once. This index makes the ambiguity impossible rather than handling it
+   * wrongly, and it is also what makes "no conflicting pending withdrawal" a database
+   * guarantee instead of a check that races.
+   */
+  onePendingPerCard: uniqueIndex("card_withdrawals_one_pending_per_card_idx")
+    .on(t.cardId)
+    .where(sql`status = 'PENDING'`),
+  /** One provider reference confirms one withdrawal, so a redelivery cannot confirm two. */
+  uniqueProviderRef: uniqueIndex("card_withdrawals_provider_ref_idx")
+    .on(t.provider, t.providerRef)
+    .where(sql`provider_ref IS NOT NULL`),
+  /** The reconciler's query: what has been pending too long. */
+  byStatusCreated: index("card_withdrawals_status_created_idx").on(t.status, t.createdAt),
+  byUser: index("card_withdrawals_user_idx").on(t.userId, t.createdAt.desc()),
+}));
+export type CardWithdrawal = typeof cardWithdrawals.$inferSelect;
+
+/**
+ * A recoverable debt a customer owes PulsePay, and how much of it is still owed.
+ *
+ * ## Why this exists rather than a straight clawback
+ *
+ * When a provider reverses a withdrawal it already confirmed, the naira has been in the
+ * customer's wallet for hours or days and may well be spent. The three tempting responses
+ * are all wrong: forcing the wallet negative invents an overdraft product nobody designed,
+ * writing the loss off silently creates money, and refusing to record the reversal at all
+ * leaves the ledger disagreeing with the provider.
+ *
+ * So the debt becomes a first-class row. It is recovered immediately if the funds are
+ * there, partially if only some are, and the remainder stays visible and recoverable
+ * against future credits. Nothing is ever manufactured.
+ *
+ * ## Why it is denominated twice
+ *
+ * A reversed USD withdrawal is a USD event, but what the customer actually received was
+ * naira at a rate locked at authorisation. Recovering at today's rate instead would turn a
+ * provider's mistake into an FX trade against the customer, so `amountNgn` and
+ * `fxBaseRate` pin what was really credited and recovery uses that. `amountUsd` is kept
+ * because it is the figure the provider will reconcile against.
+ */
+export const cardObligations = pgTable("card_obligations", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** WITHDRAWAL_REVERSAL today. A named source rather than a free-text note. */
+  source: text("source").notNull(),
+  /**
+   * The row this debt came from — `card_withdrawals.id` for a reversal.
+   *
+   * Combined with `source` it is UNIQUE, which is what makes "posted to the ledger exactly
+   * once" a database guarantee rather than a convention: a redelivered reversal webhook
+   * cannot create a second obligation for the same withdrawal.
+   */
+  sourceRef: text("source_ref").notNull(),
+  cardId: text("card_id"),
+  provider: text("provider"),
+  /** The provider's reference for the reversing event, for reconciliation. */
+  providerRef: text("provider_ref"),
+  /** Human-readable reason. Never null — no debit happens without one. */
+  reason: text("reason").notNull(),
+  // ── What is owed ─────────────────────────────────────────────────────────
+  /** The reversed amount in the card's currency, as the provider sees it. */
+  amountUsd: numeric("amount_usd", { precision: 14, scale: 4 }),
+  /** The naira actually credited to the customer — the authoritative debt. */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** The rate the original credit used. Recovery honours it; see the docblock. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  // ── What has been recovered ──────────────────────────────────────────────
+  recoveredNgn: numeric("recovered_ngn", { precision: 14, scale: 2 }).default("0.00").notNull(),
+  /**
+   * Still owed, in naira. Maintained alongside `recoveredNgn` rather than derived on read
+   * so the restriction check is one indexed predicate rather than an arithmetic scan.
+   */
+  outstandingNgn: numeric("outstanding_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** OUTSTANDING | SETTLED | WRITTEN_OFF */
+  status: text("status").default("OUTSTANDING").notNull(),
+  /** Set by an admin who forgives the debt. Requires a reason; never automatic. */
+  writtenOffBy: text("written_off_by"),
+  settledAt: timestamp("settled_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /** One obligation per source event. The "exactly once" guarantee. */
+  uniqueSource: uniqueIndex("card_obligations_source_idx").on(t.source, t.sourceRef),
+  /** The restriction check and the recovery sweep: what does this user still owe? */
+  byUserStatus: index("card_obligations_user_status_idx").on(t.userId, t.status),
+}));
+export type CardObligation = typeof cardObligations.$inferSelect;
+
+/**
+ * Every movement made against an obligation, so a debit can always answer "why".
+ *
+ * Separate from the obligation row because one debt can be recovered in several
+ * instalments as money arrives, and "never debit a wallet without recording exactly why"
+ * means each of those instalments needs its own auditable line — not a running total that
+ * overwrites the previous answer.
+ */
+export const cardObligationRecoveries = pgTable("card_obligation_recoveries", {
+  id: serial("id").primaryKey(),
+  obligationId: integer("obligation_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** USD_WALLET | NGN_WALLET — which balance this instalment came from. */
+  source: text("source").notNull(),
+  /** Naira taken. For a USD source this is the naira equivalent at `fxRate`. */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** The USD taken, when the source was a USD balance. */
+  amountUsd: numeric("amount_usd", { precision: 14, scale: 4 }),
+  /** The rate used to convert, when a currency was crossed. */
+  fxRate: numeric("fx_rate", { precision: 14, scale: 4 }),
+  /** The wallet ledger row this recovery wrote. The audit trail's other end. */
+  transactionId: integer("transaction_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  byObligation: index("card_obligation_recoveries_obligation_idx").on(t.obligationId),
+}));
+export type CardObligationRecovery = typeof cardObligationRecoveries.$inferSelect;
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
