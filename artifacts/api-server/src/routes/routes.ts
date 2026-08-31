@@ -124,6 +124,7 @@ import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
+import * as cardKycSync from "../cards/kycSync";
 import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
@@ -2658,6 +2659,19 @@ export async function registerRoutes(
         console.error(`[AdminKycOverride] applyComplianceRisk failed for ${userId}:`, e?.message);
       }
 
+      /*
+       * An override can jump several tiers at once, so every tier the user now holds is
+       * queued rather than just the one named.
+       *
+       * Note what the sync will do with this: it rebuilds the payload from the
+       * `users` columns and refuses to send anything PulsePay cannot show was
+       * verified. So an administrator raising a tier by fiat does NOT cause unverified
+       * data to be presented to the issuer as approved — the row is recorded as
+       * `skipped` with the reason instead. That is the intended behaviour, and it is
+       * why the override is safe to hook at all.
+       */
+      cardKycSync.enqueueAllApprovedTiers(userId, "admin_kyc_override").catch(() => {});
+
       res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
     } catch (e: any) {
       internalError(res, e);
@@ -4565,6 +4579,18 @@ export async function registerRoutes(
           ));
       });
 
+      /*
+       * Tier 1 reached through the OTP identity flow — same sync as the direct Tier 1
+       * route. Hooked at both because they are two independent ways to be granted
+       * Tier 1, and a customer verified through OTP should reach the card issuer no
+       * differently from one verified synchronously.
+       */
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 1,
+        reason: "tier1_identity_verified_otp",
+      }).catch(() => {});
+
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
       let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
@@ -5002,44 +5028,33 @@ export async function registerRoutes(
           await recordProvisioningFailure(userId, err);
         }
 
-        /*
-         * Step 3b: Pre-register the Allawee customer (card readiness).
-         *
-         * Gated on the card adapter's fabrication predicate as well as key
-         * presence: when cards are invented locally there is no upstream card
-         * for this registration to enable, so sending the customer's BVN to the
-         * provider would be an unnecessary disclosure of exactly the data KYC is
-         * strictest about.
-         */
-        if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED) {
-          try {
-            const customer = await cardIssuer.registerCardCustomer({
-              firstName: user.firstName || "",
-              lastName: user.lastName || "",
-              email: user.email || "",
-              bvn,
-              dateOfBirth,
-              phone,
-            });
-            await db.update(users).set({
-              allaweeCustomerId: customer.customerId,
-              allaweeStatus: "PENDING",
-              updatedAt: new Date(),
-            }).where(eq(users.id, userId));
-            console.log(`[KYC Tier1] Card-issuer customer pre-registered: ${customer.customerId} for user ${userId}`);
-          } catch (err: any) {
-            recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
-            // Scrubbed, like the line above it. A rejected KYC call echoes the
-            // request back, so the raw message can carry the BVN, date of birth
-            // and phone number the customer just submitted. recordProviderFailure
-            // scrubs before storing; this log did not.
-            console.warn(
-              `[KYC Tier1] Allawee pre-registration failed for ${userId} (will retry at Tier 2):`,
-              scrubProviderMessage(String(err?.message ?? "")),
-            );
-          }
-        }
       });
+
+      /*
+       * Step 3b: queue the card issuer's copy of this now-verified Tier 1 identity.
+       *
+       * This replaces an inline `registerCardCustomer` call that lived inside the
+       * `setImmediate` above. Two things were wrong with that. Its failure handling
+       * was a `console.warn` and a comment saying "will retry at Tier 2", so a
+       * provider outage left the customer unregistered with nothing recording that it
+       * had been attempted and no retry until they happened to reach the next tier.
+       * And it wrote the vendor-named `users.allawee_*` columns directly, so it could
+       * only ever register with one issuer.
+       *
+       * `enqueueCardKycSync` writes a durable row instead: retried with backoff,
+       * visible to an operator, idempotent per (user, provider, tier), and pointed at
+       * whichever issuer is configured. It never throws, so a Tier 1 approval the
+       * customer has legitimately earned cannot fail because of a card provider.
+       *
+       * The fabrication check is gone deliberately — the sync itself refuses to run
+       * when the issuer is unconfigured and records the row as `skipped`, which is
+       * more informative than never creating it.
+       */
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 1,
+        reason: "tier1_identity_verified",
+      }).catch(() => {});
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
@@ -5317,35 +5332,26 @@ export async function registerRoutes(
         sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
 
-      // ── Ensure Allawee customer exists (retry if Tier 1 pre-reg failed) ──
-      // This guarantees card creation is instant — no extra wait for the user.
-      setImmediate(async () => {
-        try {
-          if (cardIssuer.cardIssuingConfigured() && !user.allaweeCustomerId) {
-            // Fetch BVN + DOB from DB (encrypted at Tier 1)
-            const [freshUser] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
-            const bvnPlain = freshUser?.bvnEncrypted ? decryptPii(freshUser.bvnEncrypted) : "";
-            const dob      = freshUser?.dateOfBirth ?? "";
-            const phone    = freshUser?.phone ?? "";
-            const customer = await cardIssuer.registerCardCustomer({
-              firstName: user.firstName || "",
-              lastName:  user.lastName  || "",
-              email:     user.email     || "",
-              bvn: bvnPlain,
-              dateOfBirth: dob,
-              phone,
-            });
-            await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Card-issuer customer confirmed: ${customer.customerId} for user ${userId}`);
-          } else if (user.allaweeCustomerId) {
-            // Customer already exists — just mark as VERIFIED
-            await db.update(users).set({ allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-            console.log(`[KYC Tier2] Allawee customer already pre-registered: ${user.allaweeCustomerId}`);
-          }
-        } catch (err: any) {
-          console.warn(`[KYC Tier2] Allawee customer ensure failed for ${userId}:`, err.message);
-        }
-      });
+      /*
+       * Queue the issuer's copy of the now-verified Tier 2 KYC.
+       *
+       * Tier 2 is the identity-document tier, and Swerv confirmed on 2026-08-31 that
+       * Full KYC is required for a USD card — so this is the sync that makes a
+       * customer card-eligible. Both tiers are enqueued because a customer whose
+       * Tier 1 sync never ran (provider outage, or Tier 1 predating this mechanism)
+       * still needs the customer record created before Tier 2 can be attached; the
+       * unique index makes re-queueing Tier 1 a no-op when it already succeeded.
+       *
+       * This replaces a `setImmediate` block that registered the customer inline and
+       * swallowed failures with a `console.warn` — see the equivalent note on the
+       * Tier 1 path.
+       */
+      cardKycSync.enqueueCardKycSync({ userId, tier: 1, reason: "tier2_backfill" }).catch(() => {});
+      cardKycSync.enqueueCardKycSync({
+        userId,
+        tier: 2,
+        reason: "tier2_document_verified",
+      }).catch(() => {});
 
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
@@ -5677,6 +5683,17 @@ export async function registerRoutes(
         if (user.phone) {
           sendSms(user.phone, smsKycApproved(3)).catch(() => {});
         }
+        /*
+         * Tier 3 is address verification, reviewed by a human. Queue it so the issuer
+         * receives the verified address too — for Swerv that fills in the address
+         * fields of the same full-KYC picture rather than reaching a further tier.
+         */
+        cardKycSync.enqueueCardKycSync({
+          userId,
+          tier: 3,
+          reason: "tier3_address_approved",
+        }).catch(() => {});
+
         res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
       } else {
         if (!reason) { res.status(400).json({ message: "Rejection reason is required" }); return; }
@@ -7981,24 +7998,42 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/cards/eligibility — can this customer create a card, and if not, why?
+   *
+   * Exists so the clients can explain the state instead of only discovering it when a
+   * creation attempt is refused. Both clients already gate the create button on
+   * `kycTier >= 2`; that check is local and cannot see whether the card issuer has
+   * cleared the customer, so a customer could be shown an enabled button and then be
+   * told to wait.
+   *
+   * Returns the reason code and a customer-safe message — never the issuer's own
+   * wording, which can echo submitted KYC data back.
+   */
+  app.get("/api/cards/eligibility", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const currency = (req.query.currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, currency);
+      res.json({ currency, ...eligibility });
+    } catch (e: any) {
+      internalError(res, e, "Could not check card eligibility");
+    }
+  });
+
   app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
 
-      // KYC Bypass Protection (Item 16): NIN verification (Tier 2) required for USD virtual cards
-      if ((user?.kycTier ?? 0) < 2) {
-        logSecurityEvent("kyc_bypass_attempt", {
-          userId,
-          endpoint: "/api/cards/create",
-          severity: "medium",
-          details: `Attempted card creation with kycTier=${user?.kycTier ?? 0} (minimum Tier 2 required)`,
-        });
-        { res.status(403).json({
-          message: "Tier 2 verification (NIN) is required before creating a virtual card. Complete your KYC from Profile → KYC Verification.",
-          code: "KYC_TIER_REQUIRED",
-        }); return; }
-      }
+      /*
+       * The Tier 2 check that used to sit here has moved below, into
+       * `cardKycSync.cardEligibilityFor`, which asks the same question plus the one
+       * this route could not: whether the card ISSUER has cleared the customer. It is
+       * one check rather than two so the `kyc_bypass_attempt` security event is
+       * recorded exactly once, and so the tier threshold has a single definition
+       * shared with `GET /api/cards/eligibility` and the KYC sync.
+       */
 
       // Check global card system toggle
       const [cardToggle] = await db.select().from(cardSettings).where(eq(cardSettings.key, "is_card_system_enabled"));
@@ -8009,6 +8044,46 @@ export async function registerRoutes(
       const { currency = "USD" } = req.body;
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
+
+      /*
+       * The ISSUER must also be ready, not just PulsePay.
+       *
+       * The tier check above proves PulsePay verified this customer. It says nothing
+       * about whether the card issuer has been told, or whether the issuer accepted
+       * what it was told — and Swerv confirmed on 2026-08-31 that Full KYC is required
+       * for a USD card. Issuing against an issuer that has not cleared the customer
+       * means charging the issuance fee and then failing at the provider, which is the
+       * failure this eligibility gate exists to prevent.
+       *
+       * KYC is synchronised proactively at each tier approval (see cards/kycSync.ts),
+       * so for a customer who verified any meaningful time ago this is already
+       * satisfied and the check costs one indexed read.
+       *
+       * `ISSUER_KYC_PENDING` is deliberately not a rejection: it means the issuer has
+       * not answered yet, and the customer should be told to wait rather than told
+       * something is wrong with their documents.
+       */
+      const eligibility = await cardKycSync.cardEligibilityFor(userId, normalizedCurrency);
+      if (!eligibility.eligible) {
+        // Only a real KYC-tier shortfall is a bypass attempt worth recording; the
+        // issuer-readiness states are ordinary waiting, and logging them as security
+        // events would bury the signal the fraud tooling actually wants.
+        if (eligibility.code === "KYC_TIER_REQUIRED") {
+          logSecurityEvent("kyc_bypass_attempt", {
+            userId,
+            endpoint: "/api/cards/create",
+            severity: "medium",
+            details: `Attempted card creation with kycTier=${eligibility.kycTier}`,
+          });
+        }
+        res.status(403).json({
+          code: eligibility.code,
+          message: eligibility.message,
+          kycTier: eligibility.kycTier,
+          requiredTier: eligibility.requiredTier,
+        });
+        return;
+      }
 
       /*
        * Per-currency live-card limit.

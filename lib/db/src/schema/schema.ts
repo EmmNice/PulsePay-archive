@@ -489,6 +489,25 @@ export const providerCustomers = pgTable("provider_customers", {
   status: text("status"),
   /** Provider-reported KYC tier, verbatim. Null when the provider has no tiers. */
   tier: text("tier"),
+  /**
+   * The highest PulsePay KYC tier successfully synchronised to this provider.
+   *
+   * PulsePay's own view of what the provider has been told, as distinct from
+   * `status`/`tier`, which are the provider's verbatim answers. Both are needed:
+   * card eligibility requires that we sent Tier 2 *and* that the provider then
+   * reported the customer usable, and conflating the two would let "we submitted
+   * it" pass for "they accepted it".
+   */
+  syncedKycTier: integer("synced_kyc_tier"),
+  /**
+   * Whether the provider considers this customer ready to be issued a card.
+   *
+   * Derived from the provider's own status/tier by the adapter, never assumed from
+   * a successful submission. Null means "not yet known".
+   */
+  cardEligible: boolean("card_eligible"),
+  /** When the provider last told us something about this customer. */
+  lastSyncedAt: timestamp("last_synced_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (t) => ({
@@ -505,6 +524,75 @@ export const providerCustomers = pgTable("provider_customers", {
   ),
 }));
 export type ProviderCustomer = typeof providerCustomers.$inferSelect;
+
+/**
+ * Outbox for synchronising APPROVED KYC tiers to a card provider.
+ *
+ * ## Why an outbox and not a direct call
+ *
+ * The requirement is that a customer's KYC is already prepared and verified at the
+ * card provider *before* they ask for a card, so issuance never starts KYC from
+ * zero. That means the sync is triggered by a tier approval — inside the same
+ * request (or webhook) that grants the tier — and must not be able to fail that
+ * approval. Two prior attempts at this in `routes.ts` were bare `setImmediate`
+ * blocks whose errors were `console.warn`ed, so a provider outage silently left the
+ * customer unregistered with no record that it had ever been tried.
+ *
+ * A row here is durable, retryable and observable: `attempts`, `nextAttemptAt` and
+ * `lastError` mirror the push-notification outbox, and `status` is what an operator
+ * queries to answer "which customers are not ready at the provider, and why".
+ *
+ * ## Idempotency
+ *
+ * `UNIQUE (user_id, provider, tier)` is the guarantee. A tier is approved once, and
+ * the tier-approval paths can fire more than once for the same user — the 9PSB
+ * webhook and the hourly reconciler both funnel through `applyAccountUpgrade`, and a
+ * redelivered webhook re-runs it. Enqueueing is therefore an upsert that does
+ * nothing when a row already exists, so at most one sync per (user, provider, tier)
+ * is ever performed however many times approval is observed.
+ *
+ * ## What is deliberately NOT stored here
+ *
+ * No KYC data. The row records *that* tier N should be synced for this user, not
+ * what was in it. The payload is rebuilt from the authoritative `users` columns at
+ * send time, with PII decrypted only at that moment — so this table can never
+ * become a second copy of a BVN, and a stale row cannot send stale identity.
+ */
+export const cardKycSync = pgTable("card_kyc_sync", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** `swerv` | `allawee` — matches ProviderName. */
+  provider: text("provider").notNull(),
+  /** The PulsePay KYC tier that was approved and is being synced (1, 2 or 3). */
+  tier: integer("tier").notNull(),
+  /**
+   * `pending` → due for an attempt
+   * `synced`  → the provider accepted it
+   * `failed`  → retrying; see attempts/nextAttemptAt
+   * `abandoned` → gave up after the attempt budget; needs an operator
+   * `skipped` → deliberately not sent (e.g. provider not configured)
+   */
+  status: text("status").default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+  /** Last failure reason. Never contains KYC data — see the module that writes it. */
+  lastError: text("last_error"),
+  /** What the provider was asked to do, for audit: e.g. `create_customer`, `submit_kyc_tier_2`. */
+  operation: text("operation"),
+  syncedAt: timestamp("synced_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /** One sync per user per provider per tier — the idempotency guarantee. */
+  uniqueUserProviderTier: uniqueIndex("card_kyc_sync_user_provider_tier_idx").on(
+    t.userId,
+    t.provider,
+    t.tier,
+  ),
+  /** The worker's query: everything due, oldest first. */
+  dueIdx: index("card_kyc_sync_due_idx").on(t.status, t.nextAttemptAt),
+}));
+export type CardKycSync = typeof cardKycSync.$inferSelect;
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {

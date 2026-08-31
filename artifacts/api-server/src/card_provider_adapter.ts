@@ -290,27 +290,31 @@ export async function fundCardNgn(params: {
  * The rate is passed in rather than read here, because `cards/fx.ts` is the only
  * module that reads it.
  */
+/**
+ * Tell the issuer to release funds from the card. No FX, no arithmetic.
+ *
+ * This used to compute `amount × fxBaseRate` itself and return the naira figure, which
+ * put a second FX calculation in the provider shim — a place with no access to the
+ * configured conversion fee and no reason to know about naira at all. `cards/fx.ts` is
+ * the single rate authority, so the caller quotes there and this function does exactly
+ * one thing: instruct the issuer.
+ *
+ * NGN cards make no provider call, unchanged: nothing in either issuer's documented API
+ * describes releasing funds from an NGN card, and this does not invent one.
+ */
 export async function withdrawFromCard(params: {
   cardId: string;
   currency: string;
   amount: number;
-  fxBaseRate: number;
   /** `virtual_cards.provider` — the issuer that holds this card. */
   issuedBy?: string | null;
-}): Promise<{ amountNgn: number }> {
-  const amountNgn =
-    params.currency === "USD"
-      ? parseFloat((params.amount * params.fxBaseRate).toFixed(2))
-      : params.amount;
-
+}): Promise<void> {
   if (params.currency === "USD") {
     await getCardProvider("USD", params.issuedBy).withdrawFromVirtualCard(
       params.cardId,
       params.amount,
     );
   }
-
-  return { amountNgn };
 }
 
 export async function getCardTransactions(

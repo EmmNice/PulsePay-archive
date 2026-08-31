@@ -74,6 +74,11 @@ import { reconcileCard } from "../cards/lifecycle.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
 import { PaymentError } from "../payment/types/errors.js";
+import { PaymentProviderFactory } from "../payment/PaymentProviderFactory.js";
+import {
+  findUserByProviderCustomerId,
+  saveProviderCustomer,
+} from "../payment/providerCustomers.js";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry.js";
 
 const PROVIDER = "swerv";
@@ -367,6 +372,11 @@ export async function processSwervEvent(
       return { status: "ignored", note: "contactless activation code intentionally not stored" };
 
     default:
+      // Customer/KYC events share one handler: Swerv documents a `customer` webhook
+      // family, and any of them can change whether the customer is card-eligible.
+      if (eventName.startsWith("customer.")) {
+        return handleCustomerEvent(eventName, envelope);
+      }
       console.log(`[Swerv Webhook] no handler for ${eventName}`);
       return { status: "ignored", note: `unhandled event ${eventName}` };
   }
@@ -415,6 +425,60 @@ async function handleCardStateEvent(
   return {
     status: "processed",
     note: `reconciled: ${outcome.result} → ${outcome.localStatus}${backfilled}`,
+  };
+}
+
+/**
+ * `customer.*` — the issuer changed its mind about a customer.
+ *
+ * These events are what make proactive KYC synchronisation complete: PulsePay pushes
+ * verified KYC up at each tier approval, and Swerv pushes its verdict back here. Until
+ * that verdict arrives a customer is `ISSUER_KYC_PENDING` and cannot create a card, so
+ * handling these is what actually opens the gate.
+ *
+ * The customer is re-read from the provider rather than trusted from the payload, for
+ * the same reason the card state events reconcile: the event says something changed,
+ * and the provider's own record is the authority on what it changed to. That also means
+ * a forged or replayed event cannot mark somebody card-eligible — the answer comes from
+ * an authenticated API call, not from the request body.
+ */
+async function handleCustomerEvent(
+  eventName: string,
+  envelope: SwervWebhookEnvelope,
+): Promise<ProcessOutcome> {
+  const data = (envelope.data ?? {}) as { id?: string; customer_id?: string };
+  const providerCustomerId = data.customer_id ?? data.id;
+  if (!providerCustomerId) {
+    return { status: "ignored", note: "customer event carried no customer id" };
+  }
+
+  const userId = await findUserByProviderCustomerId(PROVIDER, providerCustomerId);
+  if (!userId) {
+    // May belong to another environment sharing the Swerv business, or to a customer
+    // created outside PulsePay. Worth recording, not worth failing.
+    console.warn(`[Swerv Webhook] ${eventName} for unknown customer ${providerCustomerId}`);
+    return { status: "ignored", note: `customer ${providerCustomerId} is not mapped to a user` };
+  }
+
+  const issuer = PaymentProviderFactory.getProvider(PROVIDER);
+  const customer = await issuer.getCustomer(providerCustomerId);
+
+  await saveProviderCustomer({
+    userId,
+    provider: PROVIDER,
+    customerId: customer.customerId,
+    status: customer.status,
+    tier: customer.providerTier ?? null,
+    cardEligible: customer.cardEligible ?? null,
+  });
+
+  console.log(
+    `[Swerv Webhook] ${eventName} → user ${userId} customer status ${customer.status}, ` +
+      `cardEligible=${customer.cardEligible ?? "unknown"}`,
+  );
+  return {
+    status: "processed",
+    note: `${eventName}: status ${customer.status}, cardEligible ${customer.cardEligible ?? "unknown"}`,
   };
 }
 

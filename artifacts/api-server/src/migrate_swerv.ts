@@ -186,5 +186,81 @@ export async function runSwervMigrations(): Promise<void> {
     );
   }
 
-  console.log("[Swerv migration] provider_customers, virtual_cards.provider and card_webhook_events audit columns are in place.");
+  // ── 4. provider_customers KYC readiness columns ────────────────────────────
+  //
+  // PulsePay's view of what the provider has been told (`synced_kyc_tier`) is kept
+  // separate from the provider's own verdict (`card_eligible`, derived from their
+  // status). Conflating them would let "we submitted Tier 2" pass for "the provider
+  // accepted it", which is the difference between a card request that works and one
+  // that fails at the issuer.
+  for (const col of [
+    { name: "synced_kyc_tier", type: "integer", comment: "Highest PulsePay KYC tier successfully synchronised to this provider." },
+    { name: "card_eligible", type: "boolean", comment: "Whether the provider considers this customer ready for card issuance. Derived from their reported status, never assumed from a successful submission." },
+    { name: "last_synced_at", type: "timestamp", comment: "When the provider last reported something about this customer." },
+  ]) {
+    await pool.query(
+      `ALTER TABLE provider_customers ADD COLUMN IF NOT EXISTS ${col.name} ${col.type}`,
+    );
+    try {
+      await pool.query(
+        `COMMENT ON COLUMN provider_customers.${col.name} IS '${col.comment.replace(/'/g, "''")}'`,
+      );
+    } catch (err) {
+      console.warn(
+        `[Swerv migration] could not comment provider_customers.${col.name}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  // ── 5. card_kyc_sync outbox ────────────────────────────────────────────────
+  //
+  // The UNIQUE index is the idempotency guarantee, not an optimisation: a tier is
+  // approved once, but the paths that observe approval can fire repeatedly (the 9PSB
+  // webhook and the hourly reconciler share one funnel, and a redelivered webhook
+  // re-runs it). Enqueue is an upsert that does nothing on conflict, so at most one
+  // sync per (user, provider, tier) is ever performed.
+  //
+  // No FK to users(id): rows are written from webhook and request paths that must not
+  // fail on a race with account deletion, and an orphan is inert.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_kyc_sync (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      tier integer NOT NULL,
+      status text NOT NULL DEFAULT 'pending',
+      attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamp NOT NULL DEFAULT now(),
+      last_error text,
+      operation text,
+      synced_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_kyc_sync_user_provider_tier_idx
+       ON card_kyc_sync (user_id, provider, tier)`,
+  );
+  // The worker's query: everything due, oldest first.
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_kyc_sync_due_idx
+       ON card_kyc_sync (status, next_attempt_at)`,
+  );
+  try {
+    await pool.query(
+      `COMMENT ON TABLE card_kyc_sync IS ` +
+        `'Outbox for synchronising APPROVED PulsePay KYC tiers to a card provider. ` +
+        `Stores no KYC data — the payload is rebuilt from the authoritative users columns ` +
+        `at send time so this table can never become a second copy of a BVN.'`,
+    );
+  } catch {
+    // Cosmetic only; never allowed to fail the migration.
+  }
+
+  console.log(
+    "[Swerv migration] provider_customers (+KYC readiness), virtual_cards.provider, " +
+      "card_webhook_events audit columns and card_kyc_sync are in place.",
+  );
 }

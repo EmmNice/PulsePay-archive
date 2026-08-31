@@ -1,0 +1,653 @@
+/**
+ * Proactive KYC synchronisation to the card issuer.
+ *
+ * ## What must be true
+ *
+ * The whole point is that a customer is already verified at the issuer before they ask
+ * for a card. Three properties make that safe rather than merely convenient, and they
+ * are what these tests pin:
+ *
+ * 1. **Nothing unverified is ever presented as verified.** The sharpest case is a
+ *    sandbox `SIMULATED` identity: that customer has `kycTier = 1` and a BVN nobody
+ *    checked. Forwarding it would tell the issuer we had verified an identity we had
+ *    not. It must be refused, and refused *distinguishably* — not as a provider fault.
+ * 2. **A tier approval can never be broken by the card provider.** Enqueue is called
+ *    from inside the request and webhook paths that grant tiers, so it cannot throw.
+ * 3. **At most one sync per tier**, however many times approval is observed — the 9PSB
+ *    webhook and the hourly reconciler share a funnel, and redelivery re-runs it.
+ *
+ * Runs against real Postgres (PGlite) because the idempotency guarantee IS the
+ * `UNIQUE (user_id, provider, tier)` index; asserting it against a fake would be
+ * testing the fake.
+ */
+
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+const schema = await import("@workspace/db");
+
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+
+vi.mock("../../db", () => ({
+  get db() {
+    return testDb;
+  },
+  pool: {},
+}));
+
+/** Real AES is exercised in kyc's own tests; this proves only that decryption ran. */
+vi.mock("../../kyc", () => ({
+  decryptPii: (ciphertext: string) => {
+    if (ciphertext === "CORRUPT") throw new Error("bad decrypt");
+    return ciphertext.replace(/^enc:/, "");
+  },
+  encryptPii: (plain: string) => `enc:${plain}`,
+}));
+
+/** The issuer, stubbed at the seam `cards/issuer.ts` exposes. */
+const issuer = {
+  configured: true,
+  createCustomer: vi.fn(),
+  submitCustomerKyc: vi.fn(),
+  getCustomer: vi.fn(),
+};
+
+vi.mock("../issuer", () => ({
+  cardIssuerFor: () => issuer,
+  cardIssuerName: () => "swerv",
+  cardIssuingConfigured: () => issuer.configured,
+  defaultCardIssuerCurrency: () => "USD",
+}));
+
+const kycSync = await import("../kycSync.js");
+
+const USER = "user-1";
+
+async function resetDb() {
+  await client.exec(`
+    DROP TABLE IF EXISTS card_kyc_sync;
+    DROP TABLE IF EXISTS provider_customers;
+    DROP TABLE IF EXISTS users;
+
+    CREATE TABLE users (
+      id varchar PRIMARY KEY,
+      first_name varchar,
+      last_name varchar,
+      middle_name varchar,
+      email varchar,
+      phone varchar,
+      kyc_tier integer NOT NULL DEFAULT 0,
+      bvn_verified boolean NOT NULL DEFAULT false,
+      nin_verified boolean NOT NULL DEFAULT false,
+      date_of_birth varchar,
+      gender varchar,
+      place_of_birth varchar,
+      street_address text,
+      city varchar,
+      state varchar,
+      lga varchar,
+      address text,
+      bvn_encrypted text,
+      nin_encrypted text,
+      kyc_id_type text,
+      kyc_id_number_encrypted text,
+      identity_status varchar,
+      kyc_status varchar,
+      allawee_customer_id varchar,
+      allawee_status varchar,
+      updated_at timestamp
+    );
+
+    CREATE TABLE provider_customers (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      provider_customer_id text NOT NULL,
+      status text,
+      tier text,
+      synced_kyc_tier integer,
+      card_eligible boolean,
+      last_synced_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX provider_customers_user_provider_idx
+      ON provider_customers (user_id, provider);
+
+    -- The UNIQUE index below is the idempotency guarantee under test.
+    CREATE TABLE card_kyc_sync (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      tier integer NOT NULL,
+      status text NOT NULL DEFAULT 'pending',
+      attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamp NOT NULL DEFAULT now(),
+      last_error text,
+      operation text,
+      synced_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_kyc_sync_user_provider_tier_idx
+      ON card_kyc_sync (user_id, provider, tier);
+  `);
+}
+
+/** A fully Tier-2-verified customer, as PulsePay would have recorded one. */
+async function seedUser(over: Record<string, string | number | boolean | null> = {}) {
+  const row: Record<string, string | number | boolean | null> = {
+    id: USER,
+    first_name: "Jane",
+    last_name: "Doe",
+    email: "jane@example.com",
+    phone: "08012345678",
+    kyc_tier: 2,
+    bvn_verified: true,
+    nin_verified: true,
+    date_of_birth: "1994-04-12",
+    gender: "female",
+    identity_status: "VERIFIED",
+    bvn_encrypted: "enc:22222222222",
+    kyc_id_type: "1",
+    kyc_id_number_encrypted: "enc:12345678901",
+    street_address: "12 Admiralty Way",
+    city: "Lagos",
+    state: "Lagos",
+    lga: "Eti-Osa",
+    ...over,
+  };
+  const cols = Object.keys(row);
+  const vals = cols
+    .map((c) => (row[c] === null ? "NULL" : typeof row[c] === "string" ? `'${row[c]}'` : String(row[c])))
+    .join(", ");
+  await client.exec(`INSERT INTO users (${cols.join(", ")}) VALUES (${vals});`);
+}
+
+async function rows(sql: string): Promise<Record<string, unknown>[]> {
+  const r = await client.query(sql);
+  return r.rows as Record<string, unknown>[];
+}
+
+beforeAll(resetDb);
+beforeEach(async () => {
+  await resetDb();
+  vi.clearAllMocks();
+  issuer.configured = true;
+  issuer.createCustomer.mockResolvedValue({
+    customerId: "cus_1",
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "jane@example.com",
+    status: "PENDING",
+    cardEligible: false,
+  });
+  issuer.submitCustomerKyc.mockResolvedValue({
+    customerId: "cus_1",
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "jane@example.com",
+    status: "APPROVED",
+    cardEligible: true,
+    providerTier: "2",
+  });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+// ── Never present unverified data as verified ────────────────────────────────
+
+describe("the verified-data rule", () => {
+  it("refuses a SIMULATED identity, distinguishably from a provider fault", async () => {
+    // A sandbox grant: kycTier is 1 but nobody checked the BVN. Sending it would tell
+    // the issuer we had verified an identity we had not.
+    await seedUser({ identity_status: "SIMULATED" });
+    const result = await kycSync.buildVerifiedProfile(USER, 1);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("identity_simulated");
+  });
+
+  it("refuses when the identity was never verified at all", async () => {
+    await seedUser({ bvn_verified: false, identity_status: null });
+    const result = await kycSync.buildVerifiedProfile(USER, 1);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("identity_not_verified");
+  });
+
+  it("refuses a tier the user has not actually reached", async () => {
+    // The row may have been queued by a path that was later rolled back, or the user
+    // may have been downgraded.
+    await seedUser({ kyc_tier: 1 });
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("tier_not_reached");
+  });
+
+  it("omits the identity document below Tier 2, because none was verified", async () => {
+    await seedUser({ kyc_tier: 1 });
+    const result = await kycSync.buildVerifiedProfile(USER, 1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.profile.documentNumber).toBeUndefined();
+    expect(result.profile.documentType).toBeUndefined();
+    // The BVN was verified at Tier 1, so it IS included.
+    expect(result.profile.bvn).toBe("22222222222");
+  });
+
+  it("includes the identity document from Tier 2 up", async () => {
+    await seedUser();
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.profile.documentNumber).toBe("12345678901");
+    expect(result.profile.documentType).toBe("NIN");
+  });
+
+  it("refuses Tier 2 when no verified document is stored", async () => {
+    await seedUser({ kyc_id_number_encrypted: null, nin_encrypted: null });
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("missing_document");
+  });
+
+  it("refuses Tier 3 without a structured address, since Tier 3 IS the address", async () => {
+    // users.address is documented as derived and not authoritative, and the Tier 3
+    // route concatenates city/state into it — so parsing it back would be guesswork.
+    await seedUser({ kyc_tier: 3, street_address: null, city: null, state: null });
+    const result = await kycSync.buildVerifiedProfile(USER, 3);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("missing_address");
+  });
+
+  it("omits the address below Tier 3 rather than refusing", async () => {
+    await seedUser({ street_address: null, city: null, state: null });
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.profile.address).toBeUndefined();
+  });
+
+  it.each([
+    ["1", "NIN"],
+    ["2", "DRIVERS_LICENSE"],
+    ["3", "VOTERS_CARD"],
+    ["4", "PASSPORT"],
+  ])("maps 9PSB id type %o to %o", async (code, expected) => {
+    await seedUser({ kyc_id_type: code });
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.profile.documentType).toBe(expected);
+  });
+
+  it("survives a BVN that cannot be decrypted, sending the rest", async () => {
+    // A rotated key should not block the whole profile; the issuer's own requirements
+    // decide whether what remains is enough.
+    await seedUser({ bvn_encrypted: "CORRUPT" });
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.profile.bvn).toBeUndefined();
+    expect(result.profile.firstName).toBe("Jane");
+  });
+
+  it("refuses a user who does not exist", async () => {
+    const result = await kycSync.buildVerifiedProfile("nobody", 1);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.refusal).toBe("user_not_found");
+  });
+});
+
+describe("PII never reaches a log", () => {
+  it("describeProfileForLog reports presence, never values", async () => {
+    await seedUser();
+    const result = await kycSync.buildVerifiedProfile(USER, 2);
+    if (!result.ok) throw new Error("expected success");
+
+    const described = JSON.stringify(kycSync.describeProfileForLog(result.profile));
+    expect(described).not.toContain("22222222222"); // BVN
+    expect(described).not.toContain("12345678901"); // document number
+    expect(described).not.toContain("1994-04-12"); // date of birth
+    expect(described).toContain("hasBvn");
+    expect(described).toContain("hasDocument");
+  });
+});
+
+// ── Enqueue ─────────────────────────────────────────────────────────────────
+
+describe("enqueue", () => {
+  it("queues a syncable tier", async () => {
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2, reason: "test" });
+    const queued = await rows("SELECT * FROM card_kyc_sync");
+    expect(queued).toHaveLength(1);
+    expect(queued[0].tier).toBe(2);
+    expect(queued[0].status).toBe("pending");
+    expect(queued[0].provider).toBe("swerv");
+  });
+
+  it("is idempotent — one row however many times approval is observed", async () => {
+    // The 9PSB webhook and the hourly reconciler share a funnel, and a redelivered
+    // webhook re-runs it.
+    for (let i = 0; i < 5; i += 1) {
+      await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+    }
+    expect(await rows("SELECT * FROM card_kyc_sync")).toHaveLength(1);
+  });
+
+  it("is idempotent under concurrency, because the index is the guarantee", async () => {
+    await Promise.all(
+      Array.from({ length: 6 }, () => kycSync.enqueueCardKycSync({ userId: USER, tier: 2 })),
+    );
+    expect(await rows("SELECT * FROM card_kyc_sync")).toHaveLength(1);
+  });
+
+  it("keeps tiers separate", async () => {
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 3 });
+    expect(await rows("SELECT * FROM card_kyc_sync")).toHaveLength(3);
+  });
+
+  it("ignores tier 0, which has nothing verified to send", async () => {
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 0 });
+    expect(await rows("SELECT * FROM card_kyc_sync")).toHaveLength(0);
+  });
+
+  it("records the row as skipped when no issuer is configured", async () => {
+    // Better than dropping it: "why is this customer not at the provider" gets an
+    // answer other than silence.
+    issuer.configured = false;
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+    const queued = await rows("SELECT * FROM card_kyc_sync");
+    expect(queued[0].status).toBe("skipped");
+  });
+
+  it("NEVER throws, so a KYC approval cannot be broken by the card provider", async () => {
+    // The contract that makes it safe to call from inside a tier-approval path.
+    await client.exec(`DROP TABLE card_kyc_sync;`);
+    await expect(
+      kycSync.enqueueCardKycSync({ userId: USER, tier: 2 }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("backfills every tier the user already holds", async () => {
+    await seedUser({ kyc_tier: 3 });
+    await kycSync.enqueueAllApprovedTiers(USER, "admin_override");
+    const queued = await rows("SELECT tier FROM card_kyc_sync ORDER BY tier");
+    expect(queued.map((r) => Number(r.tier))).toEqual([1, 2, 3]);
+  });
+
+  it("backfills nothing for an unverified user", async () => {
+    await seedUser({ kyc_tier: 0 });
+    await kycSync.enqueueAllApprovedTiers(USER);
+    expect(await rows("SELECT * FROM card_kyc_sync")).toHaveLength(0);
+  });
+});
+
+// ── Drain ───────────────────────────────────────────────────────────────────
+
+describe("drain", () => {
+  it("creates the issuer customer on the first sync", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.synced).toBe(1);
+    expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
+    const mapping = await rows("SELECT * FROM provider_customers");
+    expect(mapping[0].provider_customer_id).toBe("cus_1");
+    expect(Number(mapping[0].synced_kyc_tier)).toBe(1);
+  });
+
+  it("submits KYC against the existing customer on later tiers", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier)
+      VALUES ('${USER}', 'swerv', 'cus_1', 1);
+    `);
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+
+    await kycSync.drainCardKycSync();
+
+    expect(issuer.createCustomer).not.toHaveBeenCalled();
+    expect(issuer.submitCustomerKyc).toHaveBeenCalledTimes(1);
+    const [{ profile }] = issuer.submitCustomerKyc.mock.calls[0];
+    expect(profile.tier).toBe(2);
+    expect(profile.documentNumber).toBe("12345678901");
+  });
+
+  it("records the issuer's eligibility verdict, not our assumption", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id) VALUES ('${USER}', 'swerv', 'cus_1');
+    `);
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+
+    await kycSync.drainCardKycSync();
+
+    const [mapping] = await rows("SELECT * FROM provider_customers");
+    expect(mapping.card_eligible).toBe(true);
+    expect(Number(mapping.synced_kyc_tier)).toBe(2);
+  });
+
+  it("marks a row synced so it is never sent twice", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+
+    await kycSync.drainCardKycSync();
+    await kycSync.drainCardKycSync();
+
+    expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
+    const [row] = await rows("SELECT * FROM card_kyc_sync");
+    expect(row.status).toBe("synced");
+    expect(row.synced_at).not.toBeNull();
+  });
+
+  it("retries with backoff when the issuer fails", async () => {
+    await seedUser();
+    issuer.createCustomer.mockRejectedValueOnce(new Error("provider 503"));
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.retried).toBe(1);
+    const [row] = await rows("SELECT * FROM card_kyc_sync");
+    expect(row.status).toBe("failed");
+    expect(Number(row.attempts)).toBe(1);
+    expect(String(row.last_error)).toContain("503");
+    // Pushed into the future, not retried immediately.
+    expect(new Date(String(row.next_attempt_at)).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("does not pick up a row whose retry is not yet due", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    await client.exec(
+      `UPDATE card_kyc_sync SET status = 'failed', next_attempt_at = now() + interval '1 hour';`,
+    );
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.considered).toBe(0);
+    expect(issuer.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("abandons after the attempt budget and says so", async () => {
+    await seedUser();
+    issuer.createCustomer.mockRejectedValue(new Error("permanently rejected"));
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    await client.exec(`UPDATE card_kyc_sync SET attempts = 11;`);
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.abandoned).toBe(1);
+    const [row] = await rows("SELECT * FROM card_kyc_sync");
+    expect(row.status).toBe("abandoned");
+  });
+
+  it("skips — rather than retries — a refusal, because retrying cannot change it", async () => {
+    // Nothing the provider does will make an unverified identity verified.
+    await seedUser({ identity_status: "SIMULATED" });
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.skipped).toBe(1);
+    const [row] = await rows("SELECT * FROM card_kyc_sync");
+    expect(row.status).toBe("skipped");
+    expect(String(row.last_error)).toContain("identity_simulated");
+    expect(issuer.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("skips when the issuer has no customer-KYC concept", async () => {
+    const { UnsupportedOperationError } = await import("../../payment/types/errors.js");
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id) VALUES ('${USER}', 'swerv', 'cus_1');
+    `);
+    issuer.submitCustomerKyc.mockRejectedValueOnce(
+      new UnsupportedOperationError("swerv", "submitCustomerKyc"),
+    );
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+
+    const stats = await kycSync.drainCardKycSync();
+
+    expect(stats.skipped).toBe(1);
+    expect(stats.retried).toBe(0);
+  });
+
+  it("never throws, because a cron job must not take anything down with it", async () => {
+    await client.exec(`DROP TABLE card_kyc_sync;`);
+    await expect(kycSync.drainCardKycSync()).resolves.toMatchObject({ considered: 0 });
+  });
+
+  it("processes tiers in order, so the customer exists before KYC is attached", async () => {
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 2 });
+
+    await kycSync.drainCardKycSync();
+
+    expect(issuer.createCustomer).toHaveBeenCalledTimes(1);
+    expect(issuer.submitCustomerKyc).toHaveBeenCalledTimes(1);
+    const done = await rows("SELECT tier, status FROM card_kyc_sync ORDER BY tier");
+    expect(done.map((r) => r.status)).toEqual(["synced", "synced"]);
+  });
+
+  it("never logs the BVN or the document number", async () => {
+    const logSpy = vi.spyOn(console, "log");
+    const errSpy = vi.spyOn(console, "error");
+    await seedUser();
+    await kycSync.enqueueCardKycSync({ userId: USER, tier: 1 });
+    await kycSync.drainCardKycSync();
+
+    const logged = [...logSpy.mock.calls, ...errSpy.mock.calls].flat().join(" ");
+    expect(logged).not.toContain("22222222222");
+    expect(logged).not.toContain("12345678901");
+  });
+});
+
+// ── Eligibility ─────────────────────────────────────────────────────────────
+
+describe("USD card eligibility", () => {
+  it("refuses below Tier 2, the full-KYC threshold", async () => {
+    await seedUser({ kyc_tier: 1 });
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("KYC_TIER_REQUIRED");
+    expect(e.requiredTier).toBe(2);
+  });
+
+  it("refuses when the issuer holds no customer yet", async () => {
+    await seedUser();
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_CUSTOMER_MISSING");
+  });
+
+  it("reports PENDING — not rejected — when the issuer has not answered", async () => {
+    // The distinction matters: one message tells a customer to wait, the other tells
+    // them something is wrong with their documents.
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, NULL);
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+    expect(e.message).not.toMatch(/contact support/i);
+  });
+
+  it("reports PENDING when Tier 2 has not yet been delivered", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
+      VALUES ('${USER}', 'swerv', 'cus_1', 1, true);
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+  });
+
+  it("reports REJECTED only when the issuer actually said no", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, false);
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_KYC_REJECTED");
+    expect(e.message).toMatch(/support/i);
+  });
+
+  it("is eligible with Tier 2 delivered and the issuer's approval", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, true);
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(true);
+    expect(e.code).toBe("ELIGIBLE");
+  });
+
+  it("refuses when the issuer is unconfigured", async () => {
+    issuer.configured = false;
+    await seedUser();
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_NOT_CONFIGURED");
+  });
+
+  it("does not impose the issuer's KYC requirement on NGN cards", async () => {
+    // Full KYC is Swerv's requirement for the USD programme. Applying it to NGN would
+    // be inventing a rule no provider asked for.
+    await seedUser();
+    const e = await kycSync.cardEligibilityFor(USER, "NGN");
+    expect(e.eligible).toBe(true);
+  });
+
+  it("never leaks the issuer's own wording to the customer", async () => {
+    // A provider rejection message can echo submitted KYC data back.
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, false, 'BVN 22222222222 did not match');
+    `);
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.message).not.toContain("22222222222");
+  });
+});

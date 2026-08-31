@@ -170,17 +170,25 @@ export const paymentConfig = Object.freeze({
     /**
      * Whether the adapter may call Swerv's fund/withdraw endpoints.
      *
-     * Default OFF, and this is a product gate rather than a technical one.
-     * PulsePay's ledger is the source of truth for customer money, and the
-     * business rules for a Swerv-issued card — who is debited, in which
-     * currency, at what rate, with which fee, and when a withdrawal counts as
-     * settled — are not yet defined. The transport for both calls exists in
-     * SwervClient, so turning this on is a configuration change once those rules
-     * arrive; until then the adapter throws rather than moving money under
-     * assumptions nobody has approved.
+     * **Now defaults ON.** The gate existed because PulsePay's ledger, FX and fee
+     * rules for a Swerv card were undefined, and moving customer money under
+     * unapproved assumptions was the wrong risk to take. Those rules arrived on
+     * 2026-08-31: $3 issuance, $1.50 monthly maintenance, top-up and withdrawal fees
+     * from the existing configuration, and all NGN↔USD conversion through the central
+     * admin-configured FX system in `cards/fx.ts`. With the rules defined and
+     * implemented, refusing to fund a card is no longer the safe option — it is just
+     * a broken card.
+     *
+     * The flag stays so money movement can be switched off without a deploy: pointing
+     * a currency at a new issuer, or an FX misconfiguration, are both situations where
+     * an operator wants funding stopped in seconds.
+     *
+     * Note what this does NOT control: the FX calculation. That lives entirely in
+     * `cards/fx.ts` and reads the admin panel, so this flag cannot change a rate or a
+     * fee — only whether the issuer is called at all.
      */
     get moneyMovementAllowed() {
-      return (process.env.SWERV_ALLOW_MONEY_MOVEMENT ?? "false") === "true";
+      return (process.env.SWERV_ALLOW_MONEY_MOVEMENT ?? "true") !== "false";
     },
 
     /** Per-request abort timeout, ms. Falls back to the shared payment timeout. */

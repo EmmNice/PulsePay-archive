@@ -53,7 +53,17 @@ export type WithdrawFailure =
   | { code: "CREDIT_FAILED"; message: string };
 
 export type WithdrawResult =
-  | { ok: true; card: typeof virtualCards.$inferSelect; amountNgn: number }
+  | {
+      ok: true;
+      card: typeof virtualCards.$inferSelect;
+      amountNgn: number;
+      /**
+       * The realised conversion, for USD cards. Returned so the route can show the
+       * customer the same rate and fee that were applied — one calculation, one set of
+       * numbers, from the UI through to the ledger.
+       */
+      fx?: cardFx.UsdToNgnQuote;
+    }
   | { ok: false; failure: WithdrawFailure };
 
 /**
@@ -114,31 +124,61 @@ export async function withdrawFromCard(params: {
       .where(sql`${virtualCards.cardId} = ${cardId} AND ${virtualCards.balance} >= ${amount.toFixed(2)}::numeric`)
       .returning();
     if (!u) return null;
-    await tx.insert(cardTransactions).values({
-      cardId: card.cardId,
-      userId,
-      amount: String(amount),
-      currency,
-      type: "DEBIT",
-      status: "SUCCESS",
-      description: "Withdraw to wallet",
-    });
-    return u;
+    // `returning` the id so the FX snapshot can be attached to THIS row later.
+    // Locating it afterwards by predicate would risk matching an older DEBIT.
+    const [txn] = await tx
+      .insert(cardTransactions)
+      .values({
+        cardId: card.cardId,
+        userId,
+        amount: String(amount),
+        currency,
+        type: "DEBIT",
+        status: "SUCCESS",
+        description: "Withdraw to wallet",
+      })
+      .returning({ id: cardTransactions.id });
+    return { card: u, txnId: txn?.id ?? null };
   });
   if (!debited) return { ok: false, failure: { code: "INSUFFICIENT_CARD_BALANCE" } };
+  const debitedCard = debited.card;
+  const debitTxnId = debited.txnId;
 
-  const fxBase = (await cardFx.getFxConfig(db)).baseRate;
-  let amountNgn: number;
+  /*
+   * Quote through the central FX authority, never here.
+   *
+   * `cards/fx.ts` reads the admin-configured rate and conversion fee, and is the same
+   * module the funding path and the customer-facing preview use — so the naira the
+   * customer is shown, the naira credited to their wallet and the naira recorded in the
+   * ledger are one calculation from one configuration. The arithmetic used to live in
+   * `card_provider_adapter.withdrawFromCard`, which had no access to the fee.
+   *
+   * NGN cards convert 1:1 and pay no conversion fee: there is no currency crossing.
+   */
+  const fxConfig = await cardFx.getFxConfig(db);
+  const quote =
+    currency === "USD"
+      ? cardFx.quoteUsdToNgn(fxConfig, amount)
+      : {
+          amountUsd: 0,
+          grossNgn: amount,
+          feeNgn: 0,
+          amountNgn: amount,
+          baseRate: fxConfig.baseRate,
+          markupRate: 0,
+          effectiveRate: 1,
+        };
+  const amountNgn = quote.amountNgn;
+
   try {
-    ({ amountNgn } = await cardAdapter.withdrawFromCard({
+    await cardAdapter.withdrawFromCard({
       cardId,
       currency,
       amount,
-      fxBaseRate: fxBase,
       // The issuer that holds this card. Resolving by currency instead would send
       // a legacy card's id to whichever provider the currency routes to today.
       issuedBy: (card as { provider?: string | null }).provider ?? null,
-    }));
+    });
   } catch (issuerErr: any) {
     // The card was debited locally but the issuer refused. Put the balance back.
     try {
@@ -200,5 +240,50 @@ export async function withdrawFromCard(params: {
     };
   }
 
-  return { ok: true, card: debited, amountNgn };
+  /*
+   * Record the conversion on the row that represents it.
+   *
+   * Written after the credit rather than inside the debit transaction, because the
+   * quote is only *realised* once the wallet has actually been credited — and because
+   * the debit transaction must stay as small as possible. A failure here loses the
+   * snapshot, not the money, so it is logged and not propagated.
+   *
+   * The same columns the funding path populates, for the same reason: without a stored
+   * rate every past conversion silently re-prices itself whenever an operator changes
+   * the rate, and the FX revenue figure cannot be reconciled against the conversions
+   * that produced it.
+   */
+  if (currency === "USD" && debitTxnId !== null) {
+    try {
+      await db
+        .update(cardTransactions)
+        .set({
+          sourceAmountNgn: quote.amountNgn.toFixed(2),
+          fxRate: quote.effectiveRate.toFixed(4),
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          fxSpreadNgn: quote.feeNgn.toFixed(2),
+        })
+        .where(eq(cardTransactions.id, debitTxnId));
+    } catch {
+      // Best effort — see above.
+    }
+    // The platform earned the conversion fee. Recorded through the same revenue path
+    // the funding spread uses, so both directions of the same conversion land in one
+    // place and can be reconciled together.
+    if (quote.feeNgn > 0) {
+      try {
+        await storage.recordRevenue(
+          "card_fx_spread",
+          quote.feeNgn,
+          String(debitedCard.cardId),
+          `USD card withdrawal FX fee — $${quote.amountUsd} at ₦${quote.baseRate} for user ${userId}`,
+        );
+      } catch {
+        // Revenue recording must never fail a completed withdrawal.
+      }
+    }
+  }
+
+  return { ok: true, card: debitedCard, amountNgn, fx: currency === "USD" ? quote : undefined };
 }

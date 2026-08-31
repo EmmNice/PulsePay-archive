@@ -58,20 +58,23 @@ import type { SwervErrorBody, SwervTokenResponse } from "./types.js";
 const PROVIDER = "swerv";
 
 /**
- * Fallback token lifetime used when Swerv returns `expires_at: null`.
+ * Token lifetime, used when Swerv returns `expires_at: null`.
  *
- * Ten minutes is short enough that a stale token self-heals quickly and long
- * enough that a burst of card operations shares one token. It is not a guess at
- * Swerv's real lifetime — it is a deliberately conservative floor, and the 401
- * retry path covers the case where the real lifetime is shorter still.
+ * **One hour, confirmed directly by Swerv (2026-08-31).** The spec types
+ * `token.expires_at` as nullable, so this is not a guess about an unknown — it is
+ * the documented-by-the-provider figure, applied when the field is absent.
+ *
+ * The refresh margin below still applies, so a token is replaced before it dies,
+ * and the 401 retry path still covers a lifetime shorter than advertised.
  */
-const FALLBACK_TOKEN_TTL_MS = 10 * 60 * 1000;
+const FALLBACK_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 /**
  * Never hold a token for longer than this, even if Swerv says we may.
  *
- * A provider bug or a clock skew that produced a far-future `expires_at` would
- * otherwise pin a dead token in memory for the lifetime of the process.
+ * Equal to the confirmed one-hour lifetime: a provider bug or clock skew that
+ * produced a far-future `expires_at` would otherwise pin a dead token in memory
+ * for the lifetime of the process.
  */
 const MAX_TOKEN_TTL_MS = 60 * 60 * 1000;
 

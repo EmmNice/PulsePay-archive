@@ -43,19 +43,36 @@ vi.mock("../../db", () => ({
 /** What the stubbed issuer does for the withdrawal call, per test. */
 const issuer = {
   shouldFail: false as false | "error",
-  /** Fixed so the naira arithmetic in assertions is exact. */
-  rate: 1650,
 };
+
+/*
+ * The FX figures every assertion below is built from.
+ *
+ * `card_settings` is emptied in beforeEach, so `getFxConfig` resolves to the compiled
+ * fallbacks — base 1650, markup 0.015. The markup is now applied on the way OUT as the
+ * configured conversion fee (it previously was not), so a withdrawal credits
+ * `usd × base` MINUS that fee. Stated here once rather than recomputed per test.
+ */
+const FX_BASE = 1650;
+const FX_MARKUP = 0.015;
+function expectedNgn(amountUsd: number): number {
+  const gross = Math.round(amountUsd * FX_BASE * 100) / 100;
+  const fee = Math.round(gross * FX_MARKUP * 100) / 100;
+  return Math.round((gross - fee) * 100) / 100;
+}
 
 const providerCalls: string[] = [];
 
 vi.mock("../../card_provider_adapter", () => ({
-  async withdrawFromCard(params: { cardId: string; currency: string; amount: number; fxBaseRate: number }) {
+  /*
+   * Returns void. The adapter used to compute `amount x fxBaseRate` and hand back the
+   * naira figure, which put a second FX calculation in the provider shim — a place with
+   * no access to the configured conversion fee. `cards/fx.ts` is now the only module
+   * that converts, and this function's single job is to instruct the issuer.
+   */
+  async withdrawFromCard(params: { cardId: string; currency: string; amount: number }) {
     providerCalls.push(`withdraw ${params.cardId} ${params.amount}`);
     if (issuer.shouldFail) throw new Error("Allawee 503 Service Unavailable");
-    const amountNgn =
-      params.currency === "USD" ? Math.round(params.amount * issuer.rate * 100) / 100 : params.amount;
-    return { amountNgn };
   },
 }));
 
@@ -172,7 +189,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   providerCalls.length = 0;
   issuer.shouldFail = false;
-  issuer.rate = 1650;
   await client.exec(`
     DELETE FROM card_transactions; DELETE FROM transactions;
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
@@ -221,7 +237,7 @@ describe("the race this closes", () => {
     // The card lost its balance exactly once.
     expect(await cardBalance()).toBe(0);
     // The wallet was credited exactly once — not twice.
-    expect(await walletBalance()).toBe(16500);
+    expect(await walletBalance()).toBe(expectedNgn(10));
   });
 
   it("never credits the wallet before the card debit is committed", async () => {
@@ -268,9 +284,64 @@ describe("the race this closes", () => {
     const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("expected success");
-    expect(result.amountNgn).toBe(4950); // 3 * 1650
+    expect(result.amountNgn).toBe(expectedNgn(3));
     expect(parseFloat(result.card.balance)).toBe(7);
-    expect(await walletBalance()).toBe(4950);
+    // The wallet is credited the SAME figure the caller was returned. One
+    // calculation, one number — the property the central FX module exists to give.
+    expect(await walletBalance()).toBe(expectedNgn(3));
+  });
+
+  it("applies the configured FX conversion fee on the way out", async () => {
+    /*
+     * The behaviour change. Withdrawal previously converted at the wholesale rate with
+     * NO fee, so $3 credited the full ₦4,950. The configured conversion fee is now
+     * applied in both directions, so the customer receives ₦4,875.75 and the platform
+     * earns ₦74.25 — visible as a separate figure rather than hidden in the rate.
+     */
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+
+    expect(result.fx).toBeDefined();
+    expect(result.fx!.grossNgn).toBe(4950);
+    expect(result.fx!.feeNgn).toBe(74.25);
+    expect(result.fx!.amountNgn).toBe(4875.75);
+    // gross - fee, exactly.
+    expect(result.fx!.grossNgn - result.fx!.feeNgn).toBeCloseTo(result.fx!.amountNgn, 2);
+    // And the rate the customer actually got is reported, not just the headline one.
+    expect(result.fx!.baseRate).toBe(FX_BASE);
+    expect(result.fx!.effectiveRate).toBeLessThan(FX_BASE);
+  });
+
+  it("records the FX snapshot on the withdrawal row", async () => {
+    // Without a stored rate, every past conversion silently re-prices itself whenever
+    // an operator changes the rate, and FX revenue cannot be reconciled against the
+    // conversions that produced it.
+    await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+    const rows: any = await client.query(
+      `SELECT * FROM card_transactions WHERE card_id = '${CARD}' AND type = 'DEBIT'`,
+    );
+    expect(rows.rows.length).toBe(1);
+    expect(parseFloat(rows.rows[0].fx_base_rate)).toBe(FX_BASE);
+    expect(parseFloat(rows.rows[0].fx_spread_ngn)).toBe(74.25);
+    expect(parseFloat(rows.rows[0].source_amount_ngn)).toBe(4875.75);
+  });
+
+  it("charges no conversion fee on an NGN card, because no currency is crossed", async () => {
+    await client.query(
+      `UPDATE virtual_cards SET currency = 'NGN', balance = '5000.00' WHERE card_id = '${CARD}'`,
+    );
+    const result = await withdrawal.withdrawFromCard({
+      userId: USER,
+      cardId: CARD,
+      amount: 2000,
+      declaredCurrency: "NGN",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.amountNgn).toBe(2000);
+    expect(result.fx).toBeUndefined();
+    expect(await walletBalance()).toBe(2000);
   });
 
   it("records exactly one card_transactions row per successful withdrawal, none for a failed one", async () => {

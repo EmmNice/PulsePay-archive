@@ -853,6 +853,24 @@ app.use("/api/", generalApiLimiter);
   }, false);
 
   /*
+   * Deliver approved KYC tiers to the card issuer.
+   *
+   * Every five minutes, because the point of the whole mechanism is that a customer's
+   * KYC is already at the issuer BEFORE they ask for a card — an hourly cadence would
+   * make a customer who verifies and immediately taps "create card" wait for a sync
+   * that had not run yet. The queue is normally empty, and the worker returns without
+   * a provider call when it is, so the frequency costs nothing.
+   *
+   * Runs on boot as well, unlike the reconciler above: the boot pass drains anything
+   * queued while the process was down, and it is bounded to 25 rows so it cannot open
+   * with a burst.
+   */
+  scheduleCronJob("card-kyc-sync", 5 * 60_000, async () => {
+    const { drainCardKycSync } = await import("./cards/kycSync");
+    await drainCardKycSync();
+  });
+
+  /*
    * Fin's proactive alerts.
    *
    * Hourly, and NOT on boot. The frequency is not what limits how much a customer hears —

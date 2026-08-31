@@ -1143,6 +1143,32 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
     } catch (e: any) {
       console.error(`${tag} applyComplianceRisk failed for ${va.userId}:`, e?.message);
     }
+
+    /*
+     * Queue the card issuer's copy of the KYC this upgrade just approved.
+     *
+     * This one call site covers BOTH asynchronous approval paths: the 9PSB §9b
+     * webhook and the hourly `kycUpgradeReconciler`, which deliberately applies its
+     * outcomes through this same function so that every guard applies identically.
+     * Hooking here rather than at the two callers is what keeps them from drifting.
+     *
+     * `grantedTier` is used rather than a literal 2, because 9PSB states the tier it
+     * granted in the upgrade message and can grant 3; syncing the tier that was
+     * actually approved is the whole point.
+     *
+     * Never allowed to throw: this runs inside webhook processing, and a card
+     * provider must not be able to fail a KYC upgrade the customer has earned.
+     */
+    try {
+      const { enqueueCardKycSync } = await import("../cards/kycSync");
+      await enqueueCardKycSync({
+        userId: va.userId,
+        tier: grantedTier,
+        reason: "psb_account_upgrade_approved",
+      });
+    } catch (e: any) {
+      console.error(`${tag} card KYC sync enqueue failed for ${va.userId}:`, e?.message);
+    }
   }
 }
 

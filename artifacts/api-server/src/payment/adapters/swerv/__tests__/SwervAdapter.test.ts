@@ -148,7 +148,23 @@ describe("createVirtualCard", () => {
     expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
   });
 
-  it("refuses to pre-fund at creation while money movement is disabled", async () => {
+  it("sends the amount when pre-funding is explicitly requested", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1" })
+      .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
+
+    await adapter.createVirtualCard({
+      userId: "u",
+      currency: "USD",
+      nameOnCard: "N",
+      fundingAmountUsd: 10,
+    });
+
+    expect(request.mock.calls[0][2]).toMatchObject({ amount: 10 });
+  });
+
+  it("refuses to pre-fund when money movement is switched off", async () => {
+    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "false";
     await expect(
       adapter.createVirtualCard({
         userId: "u",
@@ -255,11 +271,29 @@ describe("currency / issuer / type validation", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("explains that LITE needs fields PulsePay does not send", async () => {
+  it("accepts LITE, which Swerv supports for USD on both networks", async () => {
+    // Swerv confirmed Visa AND Mastercard for the USD programme (2026-08-31), and the
+    // Create Card page documents Mastercard USD as LITE — so LITE must work.
     process.env.SWERV_USD_CARD_TYPE = "LITE";
-    await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
-    ).rejects.toThrow(/document/i);
+    request
+      .mockResolvedValueOnce({ card_id: "card_lite" })
+      .mockResolvedValueOnce(swervCard({ id: "card_lite", type: "LITE" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VISA", type: "LITE" });
+  });
+
+  it("accepts MASTERCARD with LITE, the combination Swerv documents for USD", async () => {
+    process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
+    process.env.SWERV_USD_CARD_TYPE = "LITE";
+    request
+      .mockResolvedValueOnce({ card_id: "card_mc" })
+      .mockResolvedValueOnce(swervCard({ id: "card_mc", issuer: "MASTERCARD", type: "LITE" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
 
   it("explains that COOPERATE needs company data", async () => {
@@ -606,53 +640,60 @@ describe("customer status mapping", () => {
 
 // ── The money-movement gate ──────────────────────────────────────────────────
 
-describe("fund and withdraw fail closed", () => {
-  it("refuses fundVirtualCard by default and makes no provider call", async () => {
+describe("fund and withdraw", () => {
+  /*
+   * Money movement now defaults ON. The gate existed while PulsePay's ledger, FX and
+   * fee rules for a Swerv card were undefined; those arrived on 2026-08-31 (see
+   * cards/fx.ts and cards/fees.ts), so refusing to fund a card is no longer the safe
+   * option — it is just a broken card. The flag remains as a kill switch.
+   */
+  it("funds through Swerv by default", async () => {
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.fundVirtualCard("card_123456789", 10);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 10 });
+  });
+
+  it("withdraws through Swerv by default", async () => {
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 10 });
+  });
+
+  it("contains no FX logic — it is handed a USD figure and passes it on", async () => {
+    // The conversion belongs to cards/fx.ts, which reads the admin-configured rate and
+    // fee. An adapter that converted would be a second source of truth for a rate.
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.fundVirtualCard("card_123456789", 12.34);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 12.34 });
+  });
+
+  it("converts the amount through the unit module", async () => {
+    process.env.SWERV_AMOUNT_UNIT = "minor";
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 1000 });
+  });
+
+  it("can be switched off without a deploy", async () => {
+    // The kill switch: an FX misconfiguration or a mid-migration issuer change are both
+    // situations where an operator wants funding stopped in seconds.
+    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "false";
     await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
       UnsupportedOperationError,
     );
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it("refuses withdrawFromVirtualCard by default", async () => {
     await expect(adapter.withdrawFromVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
       UnsupportedOperationError,
     );
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("explains that the ledger rules, not the transport, are missing", async () => {
-    await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toThrow(
-      /SWERV_ALLOW_MONEY_MOVEMENT/,
-    );
-  });
-
-  it("calls Swerv once explicitly enabled", async () => {
-    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "true";
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-
-    await adapter.fundVirtualCard("card_123456789", 10);
-
-    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 10 });
-  });
-
-  it("converts the amount through the unit module when enabled", async () => {
-    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "true";
-    process.env.SWERV_AMOUNT_UNIT = "minor";
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-
-    await adapter.withdrawFromVirtualCard("card_123456789", 10);
-
-    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 1000 });
-  });
-
-  it.each(["false", "TRUE", "1", "yes", ""])(
-    "stays disabled for the value %o, so a near-miss cannot enable money movement",
+  it.each(["true", "TRUE", "1", "yes", ""])(
+    "stays enabled for the value %o — only an explicit \"false\" disables it",
     async (value) => {
       process.env.SWERV_ALLOW_MONEY_MOVEMENT = value;
-      await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
-        UnsupportedOperationError,
-      );
+      request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+      await adapter.fundVirtualCard("card_123456789", 1);
+      expect(request).toHaveBeenCalled();
     },
   );
 });

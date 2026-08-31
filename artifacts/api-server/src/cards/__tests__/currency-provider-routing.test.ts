@@ -109,13 +109,13 @@ describe("fundCardUsdAtIssuer", () => {
 describe("withdrawFromCard", () => {
   it("USD calls Allawee's withdrawFromVirtualCard", async () => {
     allaweeMock.setResponse("withdrawFromVirtualCard", { cardId: "USD-1" });
-    await cardAdapter.withdrawFromCard({ cardId: "USD-1", currency: "USD", amount: 5, fxBaseRate: 1650 });
+    await cardAdapter.withdrawFromCard({ cardId: "USD-1", currency: "USD", amount: 5 });
     expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
   });
 
   it("NGN never calls a provider — local ledger only, as before the routing split", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    await cardAdapter.withdrawFromCard({ cardId: "NGN-1", currency: "NGN", amount: 5000, fxBaseRate: 1650 });
+    await cardAdapter.withdrawFromCard({ cardId: "NGN-1", currency: "NGN", amount: 5000 });
     expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
     expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
@@ -296,7 +296,6 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
       cardId: "legacy-usd",
       currency: "USD",
       amount: 5,
-      fxBaseRate: 1650,
       issuedBy: "allawee",
     });
 
@@ -352,15 +351,15 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
 
   it("does not call the issuer at all for an NGN withdrawal", async () => {
     // NGN withdrawal has never called a provider; pinning must not change that.
-    const result = await cardAdapter.withdrawFromCard({
+    await cardAdapter.withdrawFromCard({
       cardId: "ngn-1",
       currency: "NGN",
       amount: 5000,
-      fxBaseRate: 1650,
       issuedBy: "allawee",
     });
 
-    expect(result.amountNgn).toBe(5000);
+    // FX now lives entirely in cards/fx.ts; this function only instructs the issuer,
+    // and for NGN there is no issuer call to make.
     expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });

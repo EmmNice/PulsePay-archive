@@ -168,6 +168,9 @@ export class MockPaymentProvider implements IPaymentProvider {
   getCustomer(...args: unknown[]): Promise<CustomerDTO> {
     return this.handle("getCustomer", args);
   }
+  submitCustomerKyc(...args: unknown[]): Promise<CustomerDTO> {
+    return this.handle("submitCustomerKyc", args);
+  }
   terminateCustomerCards(...args: unknown[]): Promise<void> {
     return this.handle("terminateCustomerCards", args);
   }

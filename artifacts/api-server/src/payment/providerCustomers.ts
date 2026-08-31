@@ -61,6 +61,13 @@ export interface ProviderCustomerRecord {
   status: string | null;
   /** Provider-reported KYC tier, verbatim. Null when the provider has no tiers. */
   tier: string | null;
+  /** Highest PulsePay KYC tier we have successfully sent to this provider. */
+  syncedKycTier: number | null;
+  /**
+   * The provider's verdict on card issuance. `null` means not yet known, which is
+   * deliberately distinct from `false` (the provider said no).
+   */
+  cardEligible: boolean | null;
 }
 
 /**
@@ -103,6 +110,14 @@ export async function getProviderCustomer(
       customerId: String(row.provider_customer_id),
       status: row.status === null || row.status === undefined ? null : String(row.status),
       tier: row.tier === null || row.tier === undefined ? null : String(row.tier),
+      syncedKycTier:
+        row.synced_kyc_tier === null || row.synced_kyc_tier === undefined
+          ? null
+          : Number(row.synced_kyc_tier),
+      cardEligible:
+        row.card_eligible === null || row.card_eligible === undefined
+          ? null
+          : Boolean(row.card_eligible),
     };
   }
 
@@ -118,6 +133,9 @@ export async function getProviderCustomer(
         customerId: user.legacyId,
         status: user.legacyStatus ?? null,
         tier: null,
+        // Legacy Allawee rows predate KYC-sync tracking; unknown, not zero/false.
+        syncedKycTier: null,
+        cardEligible: null,
       };
     }
   }
@@ -143,11 +161,24 @@ export async function saveProviderCustomer(args: {
   customerId: string;
   status?: string | null;
   tier?: string | null;
+  /** Highest PulsePay KYC tier successfully synchronised to this provider. */
+  syncedKycTier?: number | null;
+  /**
+   * The provider's own verdict on whether this customer may be issued a card.
+   *
+   * `null`/`undefined` means "not known", and is preserved rather than treated as
+   * false — see the COALESCE below. Recording an unknown as "not eligible" would tell
+   * a customer their verification had been rejected when it had merely not been
+   * reported on.
+   */
+  cardEligible?: boolean | null;
 }): Promise<void> {
   const db = await database();
   const { userId, provider, customerId } = args;
   const status = args.status ?? null;
   const tier = args.tier ?? null;
+  const syncedKycTier = args.syncedKycTier ?? null;
+  const cardEligible = args.cardEligible ?? null;
 
   /*
    * The mapping write must not be able to lose an Allawee registration.
@@ -163,12 +194,26 @@ export async function saveProviderCustomer(args: {
   let mappingError: unknown = null;
   try {
     await db.execute(sql`
-      INSERT INTO provider_customers (user_id, provider, provider_customer_id, status, tier, created_at, updated_at)
-      VALUES (${userId}, ${provider}, ${customerId}, ${status}, ${tier}, now(), now())
+      INSERT INTO provider_customers
+        (user_id, provider, provider_customer_id, status, tier,
+         synced_kyc_tier, card_eligible, last_synced_at, created_at, updated_at)
+      VALUES
+        (${userId}, ${provider}, ${customerId}, ${status}, ${tier},
+         ${syncedKycTier}, ${cardEligible}, now(), now(), now())
       ON CONFLICT (user_id, provider) DO UPDATE SET
         provider_customer_id = EXCLUDED.provider_customer_id,
         status = COALESCE(EXCLUDED.status, provider_customers.status),
         tier   = COALESCE(EXCLUDED.tier,   provider_customers.tier),
+        -- Never let a later sync lower the recorded tier: tiers only go up, and a
+        -- Tier 1 re-sync arriving after Tier 2 must not erase the Tier 2 record.
+        synced_kyc_tier = GREATEST(
+          COALESCE(EXCLUDED.synced_kyc_tier, 0),
+          COALESCE(provider_customers.synced_kyc_tier, 0)
+        ),
+        -- COALESCE, so an unknown verdict preserves the last known one rather than
+        -- overwriting "eligible" with "we did not ask".
+        card_eligible = COALESCE(EXCLUDED.card_eligible, provider_customers.card_eligible),
+        last_synced_at = now(),
         updated_at = now()
     `);
   } catch (err) {
@@ -290,7 +335,7 @@ async function readMappingRow(
 ): Promise<Record<string, unknown> | null> {
   try {
     const rows = await db.execute(sql`
-      SELECT provider_customer_id, status, tier
+      SELECT provider_customer_id, status, tier, synced_kyc_tier, card_eligible
       FROM provider_customers
       WHERE user_id = ${userId} AND provider = ${provider}
       LIMIT 1

@@ -5,7 +5,8 @@
  *
  * 1. NO ISSUANCE FEE EXISTED. Every card ever created was free, against a spec
  *    pricing them at $3 USD / ₦2,000 NGN.
- * 2. MAINTENANCE WAS DOUBLE. The cron charged exactly $1; the spec says $0.50.
+ * 2. MAINTENANCE WAS DOUBLE. The cron charged exactly $1 against a spec of $0.50.
+ *    (The confirmed price is now $1.50 — see the pricing test below.)
  * 3. NGN CARDS WERE BILLED a dollar-denominated maintenance fee, because the
  *    cron's query had no currency filter.
  * 4. THE FX RATE WAS A STALE SIXTH COPY (hardcoded 1600) while card funding used
@@ -69,9 +70,13 @@ describe("prices match the spec", () => {
     expect(fees.CARD_ISSUANCE_FEE_NGN).toBe(2_000);
   });
 
-  it("charges $0.50 per maintenance cycle, not the $1 that was being charged", () => {
-    expect(fees.CARD_MAINTENANCE_FEE_USD).toBe(0.5);
-    expect(fees.CARD_MAINTENANCE_FEE_USD).not.toBe(1);
+  it("charges $1.50 per maintenance cycle", () => {
+    // Confirmed customer-facing price, 2026-08-31. Previously $0.50.
+    //
+    // This is PulsePay's price to the customer, not the provider's cost to PulsePay —
+    // Swerv bills its own monthly figure per active card, and the margin between the
+    // two is a business matter that deliberately does not live in fees.ts.
+    expect(fees.CARD_MAINTENANCE_FEE_USD).toBe(1.5);
   });
 
   it("bills on 30-day cycles", () => {
@@ -106,8 +111,8 @@ describe("FX comes from the operator-controlled setting, not a hardcoded rate", 
   it("prices maintenance at the operator's rate", async () => {
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1800');`);
-    // $0.50 * 1800
-    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(900);
+    // $1.50 * 1800
+    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(2700);
   });
 
   it("does NOT apply the customer FX markup to our own fee", async () => {
@@ -115,7 +120,7 @@ describe("FX comes from the operator-controlled setting, not a hardcoded rate", 
     // own price would be marking up our own product.
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','1600'), ('fx_markup_rate','0.5');`);
-    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(800); // 0.5 * 1600, no markup
+    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(2400); // 1.5 * 1600, no markup
   });
 
   it("falls back to a sane default when nothing is configured", async () => {

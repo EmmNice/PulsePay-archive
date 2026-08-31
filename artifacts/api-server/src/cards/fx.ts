@@ -182,9 +182,76 @@ export function quoteNgnToUsd(config: FxConfig, amountNgn: number): FxQuote {
   };
 }
 
-/** Convert dollars back to naira at the WHOLESALE rate — no spread on the way out. */
+/**
+ * Convert dollars back to naira at the WHOLESALE rate — no spread.
+ *
+ * Retained for REVERSALS, which must undo a conversion at the rate it originally
+ * happened at, and for any caller that genuinely wants the wholesale figure. It is
+ * NOT the customer-facing withdrawal calculation — that is `quoteUsdToNgn` below,
+ * which applies the configured conversion fee.
+ */
 export function usdToNgnAtBase(config: FxConfig, amountUsd: number): number {
   return parseFloat((amountUsd * config.baseRate).toFixed(2));
+}
+
+/** A USD → NGN conversion, with the fee shown separately. */
+export interface UsdToNgnQuote {
+  amountUsd: number;
+  /** Naira the dollars are worth at the configured rate, before the fee. */
+  grossNgn: number;
+  /** The configured FX conversion fee, in naira. */
+  feeNgn: number;
+  /** What the customer actually receives: `grossNgn - feeNgn`. */
+  amountNgn: number;
+  baseRate: number;
+  markupRate: number;
+  /** The rate the customer effectively received: `amountNgn / amountUsd`. */
+  effectiveRate: number;
+}
+
+/**
+ * Convert dollars to naira for a customer withdrawal, applying the configured fee.
+ *
+ * ## Where the numbers come from
+ *
+ * Both the rate and the fee come from the same admin-configured `card_settings` rows
+ * that `getFxConfig` reads and that `quoteNgnToUsd` uses for the inbound direction —
+ * `fx_base_rate` and `fx_markup_rate`. There is deliberately no second rate, no
+ * withdrawal-specific rate and no customer-supplied rate: the admin panel is the only
+ * place a rate is set, in either direction.
+ *
+ * ## Why the fee is deducted rather than folded into the rate
+ *
+ * $10 at ₦1,700 is ₦17,000, and the fee is then taken off that. Computing it as
+ * `usd × rate ÷ (1 + markup)` would produce a slightly different number and, more
+ * importantly, would hide the fee inside the rate — so the customer could not be shown
+ * what they were charged, and the naira the fee earned could not be reconciled against
+ * the conversion that produced it. `fxSpreadNgn` on the inbound side exists for exactly
+ * that reason, and this is its mirror.
+ *
+ * ## This changes behaviour
+ *
+ * Withdrawal previously used `usdToNgnAtBase` — the wholesale rate with **no fee at
+ * all**. Applying the configured fee on the way out is what the pricing rules ask for,
+ * but it does mean a customer withdrawing $10 now receives less naira than before, and
+ * that the platform earns FX revenue on withdrawals it previously did not. That is a
+ * pricing decision, recorded here so it is visible rather than discovered.
+ */
+export function quoteUsdToNgn(config: FxConfig, amountUsd: number): UsdToNgnQuote {
+  const grossNgn = parseFloat((amountUsd * config.baseRate).toFixed(2));
+  const feeNgn = parseFloat((grossNgn * config.markupRate).toFixed(2));
+  // Never hand back a negative amount: a markup above 100% would be a configuration
+  // error, and the safe reading of it is "no proceeds", not "the customer owes us".
+  const amountNgn = parseFloat(Math.max(0, grossNgn - feeNgn).toFixed(2));
+  return {
+    amountUsd: parseFloat(amountUsd.toFixed(2)),
+    grossNgn,
+    feeNgn,
+    amountNgn,
+    baseRate: config.baseRate,
+    markupRate: config.markupRate,
+    effectiveRate: amountUsd > 0 ? parseFloat((amountNgn / amountUsd).toFixed(4)) : config.baseRate,
+  };
 }
 
 export interface FundingLimitCheck {

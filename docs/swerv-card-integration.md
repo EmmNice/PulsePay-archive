@@ -1,8 +1,23 @@
 # Swerv (Swervpay) USD virtual cards
 
-Status: **implemented against Swerv's published contract, sandbox-ready, not routed by
-default.** Card infrastructure only — money movement, pricing and fees are deliberately
-out of scope and gated off (see [Deliberately not implemented](#deliberately-not-implemented)).
+Status: **implemented against Swerv's published contract plus their direct confirmations,
+sandbox-ready, not routed by default.** Card infrastructure, proactive KYC
+synchronisation, customer-facing pricing and FX are all in place. See
+[Still open](#11-still-open-with-swerv) for the documentation conflicts that remain
+deliberately unresolved.
+
+## Confirmed directly by Swerv, 2026-08-31
+
+These take precedence over the documentation where they differ from it.
+
+| # | Confirmation | Where it lands |
+|---|---|---|
+| 1 | **Card termination uses `POST`** | `POST /cards/{id}/terminate` — matches the OpenAPI document; the cURL sample showing `PUT` is a doc error and can be ignored |
+| 2 | Webhook requirements confirmed | Shared-secret authentication and idempotency implemented as in §4. **The specific answers to "is there a per-delivery event id?" and "is HMAC available for standard events?" are still needed** — see §9 |
+| 3 | **Card-transaction testing needs a live test account**, not sandbox | §8 splits the test plan accordingly; sandbox cannot simulate card transactions |
+| 4 | **Access tokens expire after 1 hour** | `FALLBACK_TOKEN_TTL_MS` and `MAX_TOKEN_TTL_MS` in `SwervClient` are both one hour |
+| 5 | **Visa and Mastercard for USD**; Verve for NGN | Both networks accepted. Mastercard USD is `LITE` per the Create Card page, and `LITE` is now supported because PulsePay holds the verified phone and document it requires |
+| 6 | **Full KYC required for the USD virtual card** | The whole of §5 — proactive tiered KYC sync, and eligibility gated on it |
 
 Everything below was written against
 [Swerv's OpenAPI document](https://docs.swervpay.co/api-reference/openapi.json) and
@@ -321,7 +336,200 @@ from a broken dependency:
 
 ---
 
-## 5. Schema changes
+## 5. Proactive KYC synchronisation
+
+Swerv requires Full KYC for a USD card. Rather than starting that at the moment a
+customer asks for one, PulsePay pushes each verified tier up to the issuer as soon as it
+is approved — so by the time the customer taps "create card", they are already a verified
+customer at Swerv.
+
+```
+PulsePay Tier 1 approved  →  create the Swerv customer + submit tier-1 identity
+PulsePay Tier 2 approved  →  submit the full KYC Swerv requires
+PulsePay Tier 3 approved  →  submit the verified address
+Swerv reports the customer ready  →  the customer becomes card-eligible
+User requests a USD card  →  issued immediately; no KYC from zero
+```
+
+### This is not a second KYC system
+
+PulsePay's tiered KYC remains the only KYC system and the only authority. `cards/kycSync.ts`
+verifies nothing, collects nothing and defines no tier — it reads what PulsePay has
+already verified and forwards it. `limits.ts` is untouched and the module never writes
+`users.kycTier`.
+
+### Three rules that shape it
+
+**Nothing unverified is ever presented as verified.** `buildVerifiedProfile` includes a
+field only when PulsePay can show it was verified: the BVN only when `bvnVerified` is true
+*and* `identityStatus` is `VERIFIED`, the identity document only from Tier 2 up, the
+address only when the structured columns are populated.
+
+The sharpest case is a sandbox `SIMULATED` identity. `POST /api/kyc/tier1` writes that
+status when it grants Tier 1 in an environment where 9PSB is unavailable — so the customer
+has `kycTier = 1` and a BVN nobody checked. That is **refused outright**, with its own
+distinct reason code so it is not mistaken for a provider fault. The same applies to an
+admin tier override: the tier is raised, the sync is queued, and the sync then declines to
+send anything it cannot substantiate.
+
+**A tier approval can never be broken by the card provider.** `enqueueCardKycSync` is
+called from inside the requests and webhooks that grant tiers, and never throws. This
+replaced two `setImmediate` blocks in `routes.ts` whose error handling was a
+`console.warn` — a provider outage left customers silently unregistered with no record it
+had been attempted and no retry until they happened to reach the next tier.
+
+**At most one sync per tier, however many times approval is observed.** Tier approval
+fires repeatedly for one customer: the 9PSB webhook and the hourly reconciler funnel
+through the same `applyAccountUpgrade`, and a redelivered webhook re-runs it.
+`UNIQUE (user_id, provider, tier)` plus an upsert that does nothing on conflict makes that
+harmless.
+
+### Where it hooks in
+
+Only at genuine tier-*approval* points. The two self-healing `kycTier` writes in
+`routes.ts` (which run on every `GET /api/auth/user`) are deliberately **not** hooked —
+they repair derived state rather than approving anything, and hooking them would queue on
+every request.
+
+| Approval point | File |
+|---|---|
+| Tier 1, direct | `POST /api/kyc/tier1` |
+| Tier 1, OTP flow | `POST /api/kyc/verify-otp` |
+| Tier 2, synchronous approval | `POST /api/kyc/nin` |
+| Tier 2/3, asynchronous approval | `applyAccountUpgrade` in `handleInboundWebhook.ts` — **one hook covering both the 9PSB webhook and the hourly reconciler**, since the reconciler deliberately applies its outcomes through the same function |
+| Tier 3, admin approval | `POST /api/admin/kyc/review` |
+| Admin tier override | `PATCH /api/admin/users/:userId/kyc` — queues every tier now held |
+
+### The outbox
+
+`card_kyc_sync`, drained by a `card-kyc-sync` cron job every five minutes (and on boot).
+Five minutes rather than hourly because the point is for KYC to be at the issuer *before*
+a card is requested; the queue is normally empty and the worker returns without a provider
+call when it is.
+
+**The row stores no KYC data** — only that tier N is due for this user. The payload is
+rebuilt from the authoritative `users` columns at send time, with `decryptPii` called at
+that moment, so the table can never become a second copy of a BVN and a stale row cannot
+send stale identity. `describeProfileForLog` reports field *presence* for logging.
+
+Retries reuse the card lifecycle's backoff (1, 5, 15, 60, 240 minutes, then every four
+hours) up to 12 attempts before the row is abandoned for an operator. A *refusal* — an
+unverifiable profile — is recorded as `skipped` rather than retried, because nothing the
+provider does will make unverified data verified.
+
+### Eligibility
+
+`GET /api/cards/eligibility` and the gate inside `POST /api/cards/create` both call
+`cardEligibilityFor`, which requires two independent things:
+
+1. **PulsePay Tier 2** — full KYC, a verified government ID.
+2. **The issuer's own readiness** — Swerv holds a customer for this user, we have
+   delivered Tier 2 to it, and Swerv itself reports the customer card-ready.
+
+Those are deliberately not collapsed. "We submitted Tier 2" is not "Swerv accepted it",
+and treating them as one is how a customer gets told they are verified and then has their
+card request rejected at the provider.
+
+Unknown is also not refused. When Swerv has not yet given a verdict the answer is
+`ISSUER_KYC_PENDING` — "still being processed" — and `ISSUER_KYC_REJECTED` is returned only
+when Swerv actually said no. One of those messages tells a customer to wait; the other
+tells them something is wrong with their documents.
+
+| Code | Meaning |
+|---|---|
+| `ELIGIBLE` | May create the card |
+| `KYC_TIER_REQUIRED` | Below Tier 2. The only case logged as a `kyc_bypass_attempt` |
+| `ISSUER_CUSTOMER_MISSING` | Sync has not created the Swerv customer yet |
+| `ISSUER_KYC_PENDING` | Submitted; Swerv has not confirmed |
+| `ISSUER_KYC_REJECTED` | Swerv declined the customer |
+| `ISSUER_NOT_CONFIGURED` | No issuer credentials |
+
+Customer-facing messages never carry the issuer's own wording, which can echo submitted
+KYC data back.
+
+### Swerv's side of the conversation
+
+`customer.*` webhooks are what actually open the gate. On receipt the customer is
+**re-read from Swerv** rather than trusted from the payload — so a forged or replayed event
+cannot mark somebody card-eligible, because the answer comes from an authenticated API
+call.
+
+---
+
+## 6. Pricing and FX
+
+### Pricing
+
+| Item | Price | Source |
+|---|---|---|
+| USD card creation | **$3.00** | `CARD_ISSUANCE_FEE_USD` |
+| USD monthly maintenance | **$1.50** per active card | `CARD_MAINTENANCE_FEE_USD` (was $0.50) |
+| Card top-up | existing configuration | unchanged |
+| Card withdrawal | existing configuration | unchanged |
+
+These are PulsePay's prices to the customer, not Swerv's costs to PulsePay. Swerv bills its
+own issuance and monthly figures, and the margin between them is a business matter that
+deliberately does not live in `cards/fees.ts`. Fees are charged in naira at the configured
+rate, so a rate change moves the naira figure without the constants changing.
+
+"Active" follows the existing `MAINTENANCE_ELIGIBLE_STATUSES`: a frozen card still attracts
+the fee because the issuer is still holding it open; a terminated one does not.
+
+### FX — one system, one rate, both directions
+
+All NGN↔USD conversion goes through `cards/fx.ts`, which reads the admin-configured
+`card_settings` rows. There is no second rate, no card-specific rate, no
+withdrawal-specific rate and no customer-supplied rate. The admin panel is the only place a
+rate or fee is set.
+
+```
+Top-up:      NGN wallet → cards/fx.ts (admin rate + fee) → USD → Swerv fund
+Withdrawal:  Swerv withdraw → USD → cards/fx.ts (admin rate + fee) → NGN wallet
+```
+
+**The Swerv adapter contains no FX logic at all.** It is handed a USD figure and passes it
+on. Two pieces of arithmetic were removed to make that true: `card_provider_adapter
+.withdrawFromCard` used to compute `amount × fxBaseRate` itself — in a shim with no access
+to the configured fee — and now returns `void`, instructing the issuer and nothing more.
+
+The customer can never enter or override a rate. Funding sends `expectedUsd` as a *check*
+the server re-verifies, answering `FX_RATE_CHANGED` on drift rather than honouring a
+client-supplied figure.
+
+#### This changed withdrawal behaviour — deliberately
+
+Withdrawal previously used `usdToNgnAtBase`: the wholesale rate with **no fee at all**.
+Applying the configured conversion fee in both directions is what the pricing rules ask
+for, so `quoteUsdToNgn` now does. Concretely, at ₦1,650 with a 1.5% configured fee, a $3
+withdrawal credits **₦4,875.75** rather than ₦4,950, and the platform earns ₦74.25 it
+previously did not.
+
+The fee is **deducted from the proceeds rather than folded into the rate** — $10 at ₦1,700
+is ₦17,000, and the fee comes off that. Hiding it inside the rate would mean the customer
+could not be shown what they were charged, and the naira it earned could not be reconciled
+against the conversion that produced it.
+
+`usdToNgnAtBase` is retained and still fee-free, because a **reversal** must undo a
+conversion at the rate it originally happened at. Applying the current fee to a reversal
+would make it a small unintended FX trade — the defect the `fx_*` snapshot columns exist to
+prevent.
+
+Every withdrawal now records the same FX snapshot columns funding does
+(`fx_base_rate`, `fx_markup_rate`, `fx_spread_ngn`, `source_amount_ngn`) and books the fee
+through `recordRevenue("card_fx_spread", …)`, so both directions of a conversion land in
+one place and can be reconciled together.
+
+#### One calculation, everywhere
+
+The figure the customer is shown, the figure credited to their wallet, the figure in
+`card_transactions` and the figure in the admin FX ledger are all one call into
+`cards/fx.ts`. `withdrawFromCard` returns the realised quote so the route can display
+exactly what was applied. The client-side preview replicates the same 2 dp rounding, which
+`fx.test.ts` pins.
+
+---
+
+## 7. Schema changes
 
 `migrate_swerv.ts`, run at boot (non-fatal), all statements idempotent.
 
@@ -363,6 +571,20 @@ This also fixed a latent bug: the create-card route's precondition was
 and their first Swerv card would fail with "no customer id at this provider" and nothing
 explaining why. `cardIssuer.ensureCardCustomer()` asks the question per (user, issuer).
 
+### `provider_customers` KYC readiness columns
+
+`synced_kyc_tier` (what we have delivered), `card_eligible` (the issuer's verdict) and
+`last_synced_at`. The first two are kept apart on purpose — see
+[Eligibility](#eligibility). `card_eligible` is nullable because "not yet reported" must
+stay distinct from "the issuer said no", and the upsert `COALESCE`s it so an unknown never
+overwrites a known verdict. `synced_kyc_tier` uses `GREATEST` so a late Tier 1 re-sync
+cannot erase a Tier 2 record.
+
+### `card_kyc_sync`
+
+The KYC outbox. `UNIQUE (user_id, provider, tier)` is the idempotency guarantee, not an
+optimisation. Stores no KYC data — see [The outbox](#the-outbox).
+
 ### `card_webhook_events` audit columns
 
 Added `provider`, `raw_payload` (jsonb), `signature_verified`, `process_status`,
@@ -371,7 +593,7 @@ mutex — so one table gives both idempotency and an auditable record.
 
 ---
 
-## 6. Configuration
+## 8. Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -383,7 +605,7 @@ mutex — so one table gives both idempotency and an auditable record.
 | `SWERV_USD_CARD_ISSUER` | `VISA` | `VISA` or `MASTERCARD` |
 | `SWERV_USD_CARD_TYPE` | `DEFAULT` | `DEFAULT`, `LITE` or `COOPERATE` |
 | `SWERV_AMOUNT_UNIT` | `major` | See below |
-| `SWERV_ALLOW_MONEY_MOVEMENT` | `false` | Enables fund/withdraw — see §7 |
+| `SWERV_ALLOW_MONEY_MOVEMENT` | `true` | Kill switch for fund/withdraw. Only an explicit `false` disables. See §9 |
 | `SWERV_REQUEST_TIMEOUT_MS` | `PAYMENT_REQUEST_TIMEOUT_MS` or 30000 | Per-request abort |
 | `PROVIDER_CARD_ISSUING_USD` | `allawee` | Set to `swerv` to route USD cards to Swerv |
 
@@ -411,44 +633,39 @@ string `minor` switches modes, so a typo cannot silently enable a hundred-fold c
 
 ---
 
-## 7. Deliberately not implemented
+## 9. Not implemented, and why
 
-### Money movement
+### Money movement — now implemented, still switchable
 
-`POST /cards/{id}/fund` and `/withdraw` are implemented in `SwervClient` and reachable
-from the adapter, but **gated behind `SWERV_ALLOW_MONEY_MOVEMENT` (default off)**. With it
-off they throw `UnsupportedOperationError` naming the flag.
+`fundVirtualCard` and `withdrawFromVirtualCard` are live. The gate
+(`SWERV_ALLOW_MONEY_MOVEMENT`) remains but now **defaults on**, and only an explicit
+`false` disables it.
 
-This is a product gate, not a technical one. What does not exist yet is a decision about
-what funding a Swerv card *means* in PulsePay's ledger: which wallet is debited, in which
-currency, at what FX rate, carrying which fee, and what happens to the customer's money if
-the provider call times out after the debit.
+It existed because PulsePay's ledger, FX and fee rules for a Swerv card were undefined, and
+moving customer money under unapproved assumptions was the wrong risk. Those rules arrived
+on 2026-08-31 and are implemented (§6), so refusing to fund a card is no longer the safe
+option — it is just a broken card. The flag stays as a kill switch: an FX misconfiguration
+or a mid-migration issuer change are both situations where an operator wants funding stopped
+in seconds rather than in a deploy.
 
-PulsePay's own history is the argument for not guessing. `card_provider_adapter.ts` records
-that USD funding once credited the issuer *before* debiting the wallet; `cards/fx.ts`
-records an FX spread computed in the wrong currency that under-reported revenue by roughly
-the exchange rate. Both were ordering-and-units mistakes in exactly this code path.
+The flag cannot change a rate or a fee. Those live entirely in `cards/fx.ts` and read the
+admin panel; the flag only controls whether the issuer is called at all.
 
-A note for whoever enables it: Swerv's withdraw moves funds from the card to the
-**business** account, not to a customer wallet. Crediting the customer is a separate
-PulsePay step, and a withdrawal should stay PENDING until a confirming `card.transaction`
-webhook arrives — not credited when the call returns.
+**Still true, and important for whoever reviews the withdrawal path:** Swerv's withdraw
+moves funds from the card to the **business** account, not to a customer wallet. PulsePay
+credits the customer separately, and question 5 in §11 — whether a 200 from `/withdraw`
+means settled, or whether the confirming `card.transaction` webhook is the settlement —
+is still open. Until Swerv answers, the wallet credit follows the successful call, and the
+instruction that a withdrawal should stay PENDING until settlement is confirmed is **not
+yet implemented**. That is the one place this integration knowingly differs from the brief,
+and it is blocked on the provider rather than on us.
 
-Note the consequence for issuance, which is deliberately **not** gated: with
-`PROVIDER_CARD_ISSUING_USD=swerv` and money movement off, a card can be issued — and
-PulsePay's own issuance fee charged — for a card that cannot then be funded. That is the
-correct trade for sandbox work, which is the point of this integration, and it is wrong in
-production. It is not blocked, because blocking it would make the sandbox testing
-impossible; instead the startup log warns whenever that combination is configured, and
-escalates the wording when the base URL points at production. The rollout order in §10 is
-what keeps it out of production.
+### Provider fees are not recharged
 
-### Fees and pricing
-
-Nothing in this integration prices anything. `card.charges` events are recorded as `FEE`
-rows against the card for visibility and reconciliation, and are **not** recharged to the
-cardholder — whether a Swerv decline or cross-border fee is absorbed or passed on is a
-pricing decision.
+`card.charges` events — Swerv's decline and cross-border fees — are recorded as `FEE` rows
+against the card for visibility and reconciliation, and are deliberately **not** passed on
+to the cardholder. Whether Swerv's cost is absorbed or recharged is a pricing decision, and
+the pricing rules in §6 do not cover it.
 
 ### Refused outright
 
@@ -461,122 +678,158 @@ pricing decision.
 
 ---
 
-## 8. Sandbox test plan
+## 10. Test plan
 
-Set the credentials, leave `SWERV_BASE_URL` at its sandbox default, and set
-`PROVIDER_CARD_ISSUING_USD=swerv`. Create a webhook in Swerv's dashboard pointing at
-`https://<host>/api/webhooks/swerv`, copy the secret into `SWERV_WEBHOOK_SECRET`, and use
-their **Send test** button first.
-
-Automated coverage today — 303 tests, `pnpm --filter @workspace/api-server test`:
+### Automated — 401 tests, `pnpm --filter @workspace/api-server test`
 
 | Requirement | Where |
 |---|---|
-| Auth: Basic → Bearer, token caching, single-flight refresh, expiry edge cases | `SwervClient.test.ts` |
-| Token expiration / refresh, 401-retry-once, no infinite loop | `SwervClient.test.ts` |
-| API errors by status, timeouts, invalid requests, non-JSON responses | `SwervClient.test.ts` |
+| Auth: Basic → Bearer, caching, single-flight refresh, **confirmed 1h TTL** | `SwervClient.test.ts` |
+| 401-retry-once, no infinite loop, API errors by status, timeouts, invalid requests | `SwervClient.test.ts` |
 | Credentials never in errors | `SwervClient.test.ts` |
-| Card creation, product validation, async/pending path | `SwervAdapter.test.ts` |
-| Card retrieval, freeze/unfreeze/terminate | `SwervAdapter.test.ts` |
-| Transaction retrieval: approved, declined, failed, reversed | `SwervAdapter.test.ts`, `status.test.ts` |
-| Sensitive-data handling; AES round-trip against Swerv's own scheme | `cardDetails.test.ts` |
+| Card creation, **Visa and Mastercard**, LITE, async/pending path | `SwervAdapter.test.ts` |
+| Card retrieval, freeze/unfreeze/terminate (`POST`) | `SwervAdapter.test.ts` |
+| Transactions: approved, declined, failed, **reversed** | `SwervAdapter.test.ts`, `status.test.ts` |
+| Sensitive data; AES round-trip against Swerv's own scheme | `cardDetails.test.ts` |
 | Signature/secret verification, fail-closed, replay window | `webhookEvents.test.ts` |
 | Duplicate webhooks, concurrent duplicates, APPROVED-then-REVERSE | `swervWebhook.test.ts` |
 | Contactless code never persisted | `swervWebhook.test.ts` |
-| Issuer pinning across a routing flip | `currency-provider-routing.test.ts` |
+| Issuer pinning across a routing flip, incl. funding and withdrawal | `currency-provider-routing.test.ts` |
+| **KYC sync**: SIMULATED refused, unverified refused, tier gating, per-tier field inclusion | `kycSync.test.ts` |
+| **KYC sync**: idempotency (incl. concurrent), never-throws, retry/backoff, abandon, skip-vs-retry | `kycSync.test.ts` |
+| **KYC sync**: PII never logged | `kycSync.test.ts` |
+| **Eligibility**: tier gate, issuer-missing, pending vs rejected, NGN not gated, no issuer wording leaked | `kycSync.test.ts` |
+| **Pricing**: $3 issuance, $1.50 maintenance, no markup on our own fee | `fees.test.ts` |
+| **FX both directions**, fee shown separately, never negative, reversal stays fee-free | `fx.test.ts`, `withdrawal.test.ts` |
 
-Remaining to exercise against the live sandbox, since they need real provider behaviour:
+### Sandbox — what it can prove
 
-1. `POST /customers` + tier-1 KYC with a sandbox BVN — confirm the accepted shape.
-2. `POST /cards` USD/VISA/DEFAULT — confirm the combination is accepted and note how long
-   `card.created` takes.
-3. `GET /cards/{id}` — **confirm `encrypted_details` decrypts with the documented key/IV**,
+Set the credentials, leave `SWERV_BASE_URL` at its sandbox default, set
+`PROVIDER_CARD_ISSUING_USD=swerv`, create a webhook in Swerv's dashboard pointing at
+`https://<host>/api/webhooks/swerv`, and use their **Send test** button first.
+
+1. Verify a customer to Tier 1 and confirm a Swerv customer appears within ~5 minutes
+   (`GET /api/cards/eligibility` → `ISSUER_KYC_PENDING`).
+2. Verify to Tier 2 and confirm the KYC submission is accepted; watch `card_kyc_sync` go to
+   `synced` for both tiers.
+3. Confirm `GET /api/cards/eligibility` becomes `ELIGIBLE` once Swerv reports the customer
+   ready.
+4. `POST /cards` USD — VISA/DEFAULT and MASTERCARD/LITE. Note how long `card.created` takes.
+5. `GET /cards/{id}` — **confirm `encrypted_details` decrypts with the documented key/IV**,
    and whether `card_number`/`cvv` are also populated.
-4. Freeze → `GET` → confirm `freeze: true` with `status` unchanged, which is the assumption
-   the status mapper is built on.
-5. Unfreeze, then terminate; confirm the post-terminate `status` value.
-6. `GET /cards/{id}/transactions` — capture the real shape, especially whether `id` is a
-   transaction id (see question 3 below).
-7. Webhook delivery for each event; replay one from the dashboard and confirm the second
-   delivery is recorded as a duplicate with no second effect.
+6. Freeze → `GET` → confirm `freeze: true` with `status` unchanged, which is the assumption
+   the status mapper is built on. Then unfreeze, then terminate.
+7. Fund a card and confirm the FX applied matches the admin-configured rate exactly.
+8. Replay a webhook from the dashboard and confirm the second delivery is recorded as a
+   duplicate with no second effect.
+
+### Live test account — what sandbox cannot prove
+
+Swerv confirmed (2026-08-31) that **card-transaction testing needs a test account on their
+live environment**; sandbox has simulate-credit endpoints for wallets, collections and
+checkouts but nothing for cards.
+
+So the following must be exercised on the live environment with a funded test account and a
+small real balance, with `SWERV_BASE_URL` pointed at production:
+
+- a successful card transaction, and the `card.transaction` webhook it produces;
+- a **declined** transaction, and confirmation that `DECLINED` is distinguishable from
+  `FAILED` in what Swerv sends;
+- a **reversal**, and confirmation that the `APPROVED` → `REVERSE` pair does not collide in
+  our dedupe key (the automated test proves the key; this proves the real payloads);
+- a `card.charges` event, to see a real `charge_type`;
+- the real shape of `GET /cards/{id}/transactions`, especially whether `id` is a
+  transaction id (question 2 below).
+
+Before doing this, note that `SWERV_BASE_URL` pointing at production also makes card
+issuance live. Use a dedicated test PulsePay account, and expect the startup log's
+`🚨 PRODUCTION` warning.
 
 ---
 
-## 9. Questions for Swerv
+## 11. Still open with Swerv
 
-These are the items that are genuinely unclear or production-critical after reading the
-documentation. Each one is currently handled by a conservative assumption, named so the fix
-is a single change.
+Six of the original ten are resolved (see the table at the top). These remain, each handled
+by a conservative assumption named so the fix is a single change. **None has been silently
+guessed.**
 
 1. **Amount units.** Create Card documents `amount` as the currency's major unit; the
    Fund/Withdraw prose says smallest unit. Which applies to `POST /cards/{id}/fund`,
    `/withdraw`, `TypesBusinessVirtualCard.balance` and
-   `TypesBusinessVirtualCardTransaction.amount`? *(Assumed major throughout;
-   `SWERV_AMOUNT_UNIT=minor` flips it.)*
+   `TypesBusinessVirtualCardTransaction.amount`? For USD the difference is 100×.
+   *(Assumed major throughout; `SWERV_AMOUNT_UNIT=minor` flips it in one place.)*
 
-2. **Webhook event identity.** Standard events carry no `id` and no `X-SWERV-Event-Id`, and
-   the shared-secret header is constant. Is there a per-delivery identifier we should
-   deduplicate on? If not, is a redelivery guaranteed byte-identical? *(We synthesise a key
-   from event type plus identifying fields including status.)*
-
-3. **`card.transaction` identifiers.** The documented sample shows `id` and `card_id` with
+2. **`card.transaction` identifiers.** The documented sample shows `id` and `card_id` with
    the same value (`card_123456789`), which looks like a copy-paste error. Which field
    carries the transaction's own id, and is `reference` unique per transaction or shared
-   across an authorisation and its reversal? *(We treat `reference` as the transaction key
-   and include `status` in the dedupe identity.)*
+   between an authorisation and its reversal? *(We treat `reference` as the transaction key
+   and include `status` in the dedupe identity, so a shared reference is safe either way.)*
 
-4. **Card status vocabulary.** The spec does not enumerate
-   `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full
-   set, particularly during issuance and after termination? And is `freeze: true` with
-   `status: "ACTIVE"` the correct reading of a frozen card? *(Unknown values map to
-   `pending`; the freeze boolean takes precedence.)*
+3. **Webhook event identity.** Confirmation 2 says the webhook requirements are confirmed,
+   but not the specific answer we asked for: standard events carry no `id` and no
+   `X-SWERV-Event-Id`, and the shared-secret header is constant. Is there a per-delivery
+   identifier we should deduplicate on? Is a redelivery guaranteed byte-identical?
+   *(We synthesise a key from event type plus identifying fields including status.)*
 
-5. **Terminate verb.** OpenAPI declares `POST /cards/{id}/terminate`; a cURL sample on the
-   same page shows `PUT`. *(Using POST.)*
+4. **Webhook signing for standard events.** Is HMAC signing — as used for
+   `card.contactless.activation` — available for all card events? A static shared secret is
+   replayable by construction, and we would prefer signatures on the money-relevant events.
 
-6. **Token lifetime.** `token.expires_at` is nullable. What is the actual access-token
-   lifetime, and is there a refresh endpoint or is re-authenticating via `POST /auth` the
-   intended path? *(10-minute fallback, 1-hour cap, 401-retry-once.)*
-
-7. **Sandbox card-transaction simulation.** Sandbox simulate-credit endpoints exist for
-   wallets, collections and checkouts, but there is no documented equivalent for cards. How
-   do we generate an approved, declined, failed and reversed **card** transaction in
-   sandbox? Without this, the transaction and reversal paths cannot be exercised end to end
-   before production. **This is the main blocker for completing sandbox sign-off.**
-
-8. **Webhook signing for standard events.** Is HMAC signing (as used for
-   `card.contactless.activation`) available for all card events? A static shared secret is
-   replayable, and we would prefer signatures on the money-relevant events.
-
-9. **Settlement semantics for withdrawal.** When `POST /cards/{id}/withdraw` returns 200,
+5. **Settlement semantics for withdrawal.** When `POST /cards/{id}/withdraw` returns 200,
    have funds settled to the business account, or is a subsequent `card.transaction` with
-   `category: WITHDRAW` the settlement confirmation? *(Needed before enabling money
-   movement.)*
+   `category: WITHDRAW` the settlement confirmation? **This blocks implementing
+   "withdrawals stay PENDING until settlement is confirmed"** — see §9.
 
-10. **USD MASTERCARD as LITE only.** Is that constraint current? If we wanted Mastercard
-    USD cards, LITE requires `phone_number` and a document — is a NIN acceptable, and are
-    document images required or optional?
+6. **Card status vocabulary.** The spec does not enumerate
+   `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full
+   set, particularly during issuance and after termination? *(Unknown values map to
+   `pending`, and the `freeze` boolean takes precedence for frozen-ness.)*
+
+7. **USD Mastercard product type.** Swerv confirmed Mastercard is supported for USD; the
+   Create Card page still says Mastercard USD is `LITE` only. Is USD + MASTERCARD +
+   `DEFAULT` now valid? *(Only LITE is sent for Mastercard; `DEFAULT` on Mastercard is
+   refused with a message pointing here.)*
+
+8. **Customer KYC tiers.** `POST /customers/{id}/kyc` takes a `tier` string that the spec
+   does not enumerate. We send `"1"` for PulsePay Tier 1 and `"2"` for Tier 2 and Tier 3.
+   Is Swerv's full-KYC tier `"2"`, and is there a tier above it? *(PulsePay Tier 3 submits
+   as Swerv tier 2 with the address filled in, rather than inventing a tier 3.)*
 
 ---
 
-## 10. Rollout
+## 12. Rollout
 
-1. Deploy. Nothing changes: `PROVIDER_CARD_ISSUING_USD` still defaults to `allawee`, and
-   the migration is additive.
-2. Confirm the migration ran — `provider_customers` exists and `virtual_cards.provider` is
-   backfilled to `allawee` for existing non-mock cards.
-3. Set the Swerv sandbox credentials and the webhook secret. Check the startup log line and
-   `checkProviderHealth` (which performs a real authenticated `GET /business`, so a pass
-   proves the whole chain rather than just that the host resolves).
-4. Work through §8 in sandbox.
-5. Resolve questions 1, 3, 4 and 7 before production; 9 before enabling money movement.
-6. Flip `PROVIDER_CARD_ISSUING_USD=swerv`. Existing Allawee cards keep working because
-   they record their issuer in `virtual_cards.provider`, and every operation that touches
-   an existing card — freeze, unfreeze, terminate, status read, reveal, funding,
-   withdrawal, merchant tokens and transaction reads — resolves the issuer from that
-   column rather than from the currency. Cards issued before the column existed fall back
-   to currency routing, which is the old behaviour.
-7. Point `SWERV_BASE_URL` at production only after Swerv's own go-live checklist is
-   complete.
+1. Deploy. Nothing changes: `PROVIDER_CARD_ISSUING_USD` still defaults to `allawee`, the
+   migration is additive, and Swerv is inert without credentials. The only behaviour that
+   changes for existing customers is the **$1.50 maintenance fee** (from $0.50) and the
+   **FX conversion fee now applied on withdrawal** — both are pricing changes and should be
+   announced rather than shipped quietly.
+2. Confirm the migration ran: `provider_customers` (with the three KYC columns),
+   `card_kyc_sync`, and `virtual_cards.provider` backfilled to `allawee` for existing
+   non-mock cards.
+3. Set the Swerv sandbox credentials and the webhook secret. Check the startup log and
+   `checkProviderHealth` (a real authenticated `GET /business`, so a pass proves the whole
+   chain).
+4. Set `PROVIDER_CARD_ISSUING_USD=swerv`. Existing Allawee cards keep working because they
+   record their issuer in `virtual_cards.provider`, and every operation on an existing card
+   — freeze, unfreeze, terminate, status read, reveal, funding, withdrawal, merchant tokens,
+   transaction reads — resolves the issuer from that column rather than from the currency.
+   Cards issued before the column existed fall back to currency routing, the old behaviour.
+5. Backfill KYC for already-verified customers: `enqueueAllApprovedTiers` is idempotent, so
+   a one-off script over Tier 2+ users is safe. Watch `card_kyc_sync` for `abandoned` and
+   `skipped` rows — the latter will include anyone whose identity is `SIMULATED`.
+6. Work through the sandbox list in §10.
+7. Open a Swerv live test account and work through the live-only list in §10.
+8. Resolve questions 1, 2 and 6 before production traffic; **question 5 before relying on
+   withdrawal settlement semantics.**
+9. Point `SWERV_BASE_URL` at production once Swerv's own go-live checklist is complete.
 
-Money movement stays off until the ledger and fee rules are defined and written down.
+### Monitoring
+
+- `card_kyc_sync` where `status IN ('abandoned', 'failed')` — customers who cannot get a
+  card, with the reason.
+- `provider_customers` where `card_eligible IS NULL` and `synced_kyc_tier >= 2` — submitted
+  and awaiting Swerv's verdict.
+- `card_webhook_events` where `process_status = 'failed'` — events that need deliberate
+  replay.
+- The `card-kyc-sync` cron line in the logs reports counts per pass.

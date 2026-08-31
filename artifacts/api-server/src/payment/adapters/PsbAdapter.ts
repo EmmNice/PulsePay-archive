@@ -67,6 +67,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  VerifiedKycProfile,
   MerchantTokenDTO,
   WebhookEventDTO,
   HealthCheckDTO,
@@ -766,6 +767,18 @@ export class PsbAdapter implements IPaymentProvider {
   }
   async getCustomer(): Promise<CustomerDTO> {
     throw new UnsupportedOperationError(PROVIDER, "getCustomer");
+  }
+
+  /**
+   * Not applicable: this provider issues no cards, so it holds no card customer
+   * to attach KYC to. Throwing rather than no-op'ing keeps the sync's "nothing to
+   * do here" distinct from "submitted successfully".
+   */
+  async submitCustomerKyc(_params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO> {
+    throw new UnsupportedOperationError(PROVIDER, "submitCustomerKyc");
   }
   async terminateCustomerCards(): Promise<void> {
     throw new UnsupportedOperationError(PROVIDER, "terminateCustomerCards");

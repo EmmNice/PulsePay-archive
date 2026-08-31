@@ -65,6 +65,7 @@ import type {
   CardTransactionDTO,
   CustomerDTO,
   CustomerStatus,
+  VerifiedKycProfile,
   DisbursementDTO,
   HealthCheckDTO,
   MerchantTokenDTO,
@@ -110,6 +111,14 @@ const PROVIDER: ProviderName = "swerv";
  * Validated locally before the call so an unsupported pairing produces a clear
  * `ValidationError` naming the allowed combinations, instead of a generic provider
  * rejection that an operator then has to go and look up.
+ *
+ * **Swerv confirmed on 2026-08-31 that both Visa and Mastercard are supported for
+ * the USD card program** (Verve for NGN). That confirmation named the networks but
+ * not the product `type`, and the Create Card page still documents USD+MASTERCARD
+ * as `LITE` only. Those two statements are compatible — Mastercard IS supported,
+ * as LITE — so the matrix is unchanged and USD+MASTERCARD+DEFAULT stays refused
+ * with a message pointing at the open question rather than being guessed at. See
+ * question 10 in docs/swerv-card-integration.md.
  */
 const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, SwervCardType[]>>> = {
   USD: {
@@ -120,6 +129,18 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
     VERVE: ["DEFAULT"],
   },
 };
+
+/**
+ * Product types that require the cardholder's own identity data on `POST /cards`.
+ *
+ * `LITE` needs `phone_number` plus a `document` (number + type). PulsePay now holds
+ * both as PROVIDER-VERIFIED data once the cardholder reaches Tier 2 — the phone is
+ * proven at Tier 1 and the ID document at Tier 2 — so this is supplied from the
+ * verified record rather than refused. `COOPERATE` needs company data
+ * (`rc_number`, `director_bvn`, `business_email`) that PulsePay does not hold for
+ * an individual customer, and is still refused.
+ */
+const TYPES_REQUIRING_CARDHOLDER_DETAILS: readonly SwervCardType[] = ["LITE"];
 
 export class SwervAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
@@ -420,6 +441,10 @@ export class SwervAdapter implements IPaymentProvider {
         lastName: created.last_name ?? params.lastName,
         email: created.email ?? params.email,
         status: kycOk ? this.toCustomerStatus(created) : "PENDING",
+        // A freshly created customer is never card-eligible: Swerv requires full KYC
+        // for a USD card, and this call has submitted tier-1 identity at most.
+        cardEligible: false,
+        providerTier: created.tier,
       };
     } catch (err) {
       throw this.fail(err, op);
@@ -480,15 +505,102 @@ export class SwervAdapter implements IPaymentProvider {
         `/customers/${encodeURIComponent(customerId)}`,
       );
       if (!raw || !raw.id) throw new NotFoundError(PROVIDER, `customer ${customerId}`);
-      return {
-        customerId: raw.id,
-        firstName: raw.first_name ?? "",
-        lastName: raw.last_name ?? "",
-        email: raw.email ?? "",
-        status: this.toCustomerStatus(raw),
-      };
+      return this.toCustomerDTO(raw);
     } catch (err) {
       throw this.fail(err, "getCustomer");
+    }
+  }
+
+  /**
+   * Forward PulsePay-verified KYC to Swerv for an existing customer.
+   *
+   * ## Mapping PulsePay's tiers onto Swerv's
+   *
+   * Swerv's `POST /customers/{id}/kyc` takes a `tier` plus an `information` block
+   * (identity) and a `document` block. PulsePay's tiers do not correspond one-to-one,
+   * so the mapping is explicit:
+   *
+   * | PulsePay tier | What PulsePay verified | Sent to Swerv |
+   * |---|---|---|
+   * | 1 | BVN, DOB, phone, gender | Swerv tier `1` — the `information` block |
+   * | 2 | + a government ID document | Swerv tier `2` — `information` + `document` |
+   * | 3 | + a reviewed proof of address | Swerv tier `2` with the address filled in |
+   *
+   * Tier 3 submits as Swerv tier 2 rather than inventing a tier 3: Swerv's documented
+   * KYC input has two tiers, and PulsePay's Tier 3 adds address detail to the same
+   * full-KYC picture rather than reaching a further level. Guessing at a tier value
+   * Swerv has not documented would be exactly the kind of assumption that produced
+   * the Allawee gap.
+   *
+   * The customer is read back afterwards, so the returned status and `cardEligible`
+   * are Swerv's verdict rather than our assumption that submitting worked.
+   */
+  async submitCustomerKyc(params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO> {
+    const { customerId, profile } = params;
+    try {
+      const information: Record<string, unknown> = {
+        country: profile.country ?? "NG",
+      };
+      // Only send what PulsePay verified. `VerifiedKycProfile`'s contract is that
+      // every present field was verified, so absence here means "we cannot assert
+      // this" and the field is omitted rather than sent empty.
+      if (profile.bvn) information.bvn = profile.bvn;
+      if (profile.dateOfBirth) information.date_of_birth = profile.dateOfBirth;
+      if (profile.phone) information.phone_number = profile.phone;
+      if (profile.address) {
+        information.address = profile.address.street;
+        information.city = profile.address.city;
+        information.state = profile.address.state;
+        if (profile.address.postalCode) information.postal_code = profile.address.postalCode;
+      }
+
+      const body: Record<string, unknown> = {
+        tier: profile.tier >= 2 ? "2" : "1",
+        information,
+      };
+
+      if (profile.documentNumber) {
+        body.document = {
+          document_number: profile.documentNumber,
+          document_type: profile.documentType,
+        };
+      }
+
+      await swervClient.request<SwervSuccessResponse>(
+        "POST",
+        `/customers/${encodeURIComponent(customerId)}/kyc`,
+        body,
+      );
+
+      // Swerv's KYC endpoint answers `{ message }` only, so it cannot tell us what
+      // the customer now looks like. Read it back.
+      return await this.getCustomer(customerId);
+    } catch (err) {
+      throw this.fail(err, "submitCustomerKyc");
+    }
+  }
+
+  /**
+   * Update the cardholder's contact details at Swerv.
+   *
+   * Separate from KYC because `POST /customers/{id}/update` takes only email and
+   * phone, and changing those is not a verification event.
+   */
+  async updateCustomerContact(
+    customerId: string,
+    changes: { email?: string; phone?: string },
+  ): Promise<void> {
+    try {
+      await swervClient.request<SwervSuccessResponse>(
+        "POST",
+        `/customers/${encodeURIComponent(customerId)}/update`,
+        { email: changes.email, phone_number: changes.phone },
+      );
+    } catch (err) {
+      throw this.fail(err, "updateCustomerContact");
     }
   }
 
@@ -749,17 +861,9 @@ export class SwervAdapter implements IPaymentProvider {
       );
     }
 
-    // LITE and COOPERATE need identity/company fields PulsePay does not collect
-    // for an individual customer. Refuse clearly rather than sending a request
-    // that will be rejected for a reason nobody can read from the response.
-    if (type === "LITE") {
-      throw new ValidationError(
-        PROVIDER,
-        "Swerv LITE cards require phone_number and a document (number + type) on POST /cards, " +
-          "which PulsePay does not currently pass to the issuer. Use SWERV_USD_CARD_TYPE=DEFAULT " +
-          "with SWERV_USD_CARD_ISSUER=VISA, or extend createVirtualCard to carry those fields.",
-      );
-    }
+    // COOPERATE needs company data PulsePay does not hold for an individual
+    // customer. Refuse clearly rather than sending a request that will be rejected
+    // for a reason nobody can read from the response.
     if (type === "COOPERATE") {
       throw new ValidationError(
         PROVIDER,
@@ -907,6 +1011,55 @@ export class SwervAdapter implements IPaymentProvider {
       date: t.created_at ?? new Date().toISOString(),
       status: mapSwervTransactionStatus(t.status),
     };
+  }
+
+  /** Map a Swerv customer onto PulsePay's DTO, including the eligibility verdict. */
+  private toCustomerDTO(raw: SwervCustomer): CustomerDTO {
+    return {
+      customerId: raw.id ?? "",
+      firstName: raw.first_name ?? "",
+      lastName: raw.last_name ?? "",
+      email: raw.email ?? "",
+      status: this.toCustomerStatus(raw),
+      cardEligible: this.isCardEligible(raw),
+      providerTier: raw.tier,
+    };
+  }
+
+  /**
+   * Whether Swerv would issue this customer a USD card.
+   *
+   * **Swerv confirmed on 2026-08-31 that Full KYC is required for the USD virtual
+   * card.** Their customer object exposes `tier` and `status`, so eligibility is
+   * "reached the full-KYC tier, is in an active/approved state, and is not
+   * blacklisted".
+   *
+   * Returns `undefined` — not `false` — when Swerv reports a tier we cannot interpret.
+   * The difference matters: `false` is a statement that the customer is not eligible,
+   * and PulsePay surfaces that to the customer as "your verification is still being
+   * processed". Claiming that on the strength of an unrecognised string would be
+   * guessing about somebody's KYC state, so an unknown tier means unknown and the
+   * card request is refused on PulsePay's own Tier 2 check instead.
+   */
+  private isCardEligible(raw: SwervCustomer): boolean | undefined {
+    if (raw.is_blacklisted) return false;
+
+    const status = (raw.status ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    const activeStatuses = new Set(["active", "approved", "verified", "successful"]);
+    const failedStatuses = new Set(["failed", "rejected", "declined", "blocked", "suspended"]);
+    if (failedStatuses.has(status)) return false;
+
+    // Swerv's tier field is a bare string in the spec. Accept a leading integer so
+    // "2", "tier-2" and "TIER_2" all read as 2; anything unparseable is unknown.
+    const tierMatch = /(\d+)/.exec(raw.tier ?? "");
+    if (!tierMatch) return undefined;
+    const providerTier = Number(tierMatch[1]);
+
+    // Full KYC at Swerv is their tier 2 — the tier that carries an identity document.
+    const fullKyc = providerTier >= 2;
+    if (!fullKyc) return false;
+    if (!activeStatuses.has(status)) return undefined;
+    return true;
   }
 
   /** Map Swerv's customer status/tier onto PulsePay's CustomerStatus. */

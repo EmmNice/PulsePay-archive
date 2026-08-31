@@ -1,0 +1,820 @@
+/**
+ * Synchronising APPROVED PulsePay KYC tiers to the card issuer, ahead of demand.
+ *
+ * ## What this is for
+ *
+ * A customer should already be a verified customer at the card issuer by the time
+ * they ask for a card, so issuance never has to start KYC from zero. So every time
+ * PulsePay approves a KYC tier, that tier's verified data is queued for delivery to
+ * the issuer — whether or not the customer has ever mentioned wanting a card.
+ *
+ * ```
+ *   PulsePay Tier 1 approved  →  create the issuer customer + submit tier-1 identity
+ *   PulsePay Tier 2 approved  →  submit the full KYC the issuer requires
+ *   PulsePay Tier 3 approved  →  submit the verified address
+ *   issuer reports the customer ready  →  the customer becomes card-eligible
+ * ```
+ *
+ * ## This is NOT a second KYC system
+ *
+ * PulsePay's tiered KYC remains the only KYC system and the only authority. Nothing
+ * here verifies anything, collects anything, or defines a tier. It reads what
+ * PulsePay has *already* verified and forwards it. The tier definitions in
+ * `limits.ts` are untouched, and this module never writes `users.kycTier`.
+ *
+ * ## Three rules that shape the design
+ *
+ * **1. Never present unverified data as verified.** `buildVerifiedProfile` includes a
+ * field only when PulsePay can show it was actually verified — the BVN only when
+ * `bvnVerified` is true *and* `identityStatus` is `VERIFIED`, the ID document only at
+ * Tier 2 or above, the address only when the structured columns are populated. A
+ * sandbox `SIMULATED` identity is refused outright rather than forwarded as
+ * approved, because that is exactly the misrepresentation the rule exists to
+ * prevent.
+ *
+ * **2. Approval is the trigger, and it must not be breakable.** Enqueueing happens
+ * inside the request or webhook that grants the tier, so `enqueueCardKycSync` never
+ * throws — a provider problem must not fail a KYC approval the customer has
+ * legitimately earned. The two previous attempts at this were `setImmediate` blocks
+ * with `console.warn` error handling, so an outage left customers silently
+ * unregistered with no record it had been tried.
+ *
+ * **3. At most one sync per tier, however many times approval is observed.** Tier
+ * approval fires more than once for one customer: the 9PSB webhook and the hourly
+ * reconciler funnel through the same `applyAccountUpgrade`, and a redelivered webhook
+ * re-runs it. `UNIQUE (user_id, provider, tier)` plus an upsert that does nothing on
+ * conflict makes that harmless.
+ *
+ * ## Sensitive data
+ *
+ * The outbox row stores no KYC data at all — only *that* tier N is due for this
+ * user. The payload is rebuilt from the authoritative `users` columns at send time,
+ * with `decryptPii` called at that moment and the plaintext never logged, never put
+ * in an error message, and never written back. `describeProfileForLog` exists so
+ * callers that must log something can log field presence instead of field values.
+ */
+
+import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { db } from "../db";
+import { users } from "@workspace/db";
+import { decryptPii } from "../kyc";
+import { cardIssuerFor, cardIssuerName, cardIssuingConfigured, type CardCurrency } from "./issuer";
+import { getProviderCustomer, saveProviderCustomer } from "../payment/providerCustomers";
+import type { ProviderName } from "../payment/types/IPaymentProvider";
+import type { CustomerDTO, VerifiedKycProfile } from "../payment/types/dtos";
+import { UnsupportedOperationError } from "../payment/types/errors";
+
+/**
+ * The currency whose issuer receives KYC.
+ *
+ * USD, because that is the card programme with a KYC requirement — Swerv requires
+ * full KYC for a USD card. Named rather than inlined so a future NGN issuer with its
+ * own KYC needs is one edit.
+ */
+const KYC_SYNC_CURRENCY: CardCurrency = "USD";
+
+/** Tiers worth forwarding. Tier 0 is "no verification performed" and has nothing to send. */
+export const SYNCABLE_TIERS: readonly number[] = [1, 2, 3];
+
+/**
+ * The tier at which the issuer's full-KYC requirement is met.
+ *
+ * Swerv requires Full KYC for the USD virtual card, and PulsePay's Tier 2 is the
+ * identity-document tier — the point at which a government ID has been verified.
+ * This is the same threshold `POST /api/cards/create` already enforces
+ * (`MIN_CARD_TIER`), stated here so the eligibility rule and the sync agree.
+ */
+export const FULL_KYC_TIER = 2;
+
+/**
+ * Retry spacing, in minutes, reused from the card lifecycle's provider-sync backoff.
+ *
+ * The last entry is the ceiling: attempts continue at four-hour intervals rather than
+ * stopping, because a customer stuck unregistered at the issuer is a customer who
+ * cannot get a card, and giving up silently is the outcome this whole module exists
+ * to prevent. `MAX_ATTEMPTS` bounds it so a permanently-rejected profile does end up
+ * in front of an operator.
+ */
+const RETRY_BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
+
+/**
+ * After this many failures the row is abandoned and needs a human.
+ *
+ * Twelve attempts spans roughly a day and a half of backoff, which covers a provider
+ * outage comfortably. Beyond that the cause is almost certainly the profile itself —
+ * a rejected document, a name mismatch — and more attempts will not fix it.
+ */
+const MAX_ATTEMPTS = 12;
+
+/** How many rows one pass will process. Bounded to protect the provider's rate limit. */
+const BATCH_SIZE = 25;
+
+function nextAttemptAt(attempts: number): Date {
+  const idx = Math.min(attempts, RETRY_BACKOFF_MINUTES.length) - 1;
+  const minutes = RETRY_BACKOFF_MINUTES[Math.max(0, idx)];
+  return new Date(Date.now() + minutes * 60_000);
+}
+
+// ── Enqueue ──────────────────────────────────────────────────────────────────
+
+/**
+ * Queue a tier's verified KYC for delivery to the card issuer.
+ *
+ * Safe to call from inside a tier-approval path: it never throws and never returns a
+ * rejected promise. A failure to enqueue is logged and nothing else — the customer
+ * keeps the tier they earned, and the hourly worker's re-scan is not the recovery
+ * path, so the log line is the signal that one was lost.
+ *
+ * Call this AFTER the tier has been written, not before. The worker re-checks
+ * `users.kycTier` at send time and will skip a row whose tier was never actually
+ * granted, but enqueueing first would make that skip the normal case rather than the
+ * exception.
+ */
+export async function enqueueCardKycSync(args: {
+  userId: string;
+  tier: number;
+  /** Overrides the issuer. Defaults to the configured USD card issuer. */
+  provider?: ProviderName;
+  /** Why this was queued, for the audit trail. */
+  reason?: string;
+}): Promise<void> {
+  try {
+    if (!SYNCABLE_TIERS.includes(args.tier)) return;
+
+    const provider = args.provider ?? cardIssuerName(KYC_SYNC_CURRENCY);
+
+    // Nothing to queue for an issuer that cannot be called. Recorded as `skipped`
+    // rather than dropped, so "why is this customer not at the provider" has an
+    // answer other than silence.
+    const configured = cardIssuingConfigured(KYC_SYNC_CURRENCY);
+
+    await db.execute(sql`
+      INSERT INTO card_kyc_sync (user_id, provider, tier, status, next_attempt_at, operation, created_at, updated_at)
+      VALUES (
+        ${args.userId}, ${provider}, ${args.tier},
+        ${configured ? "pending" : "skipped"},
+        now(),
+        ${args.reason ?? null},
+        now(), now()
+      )
+      ON CONFLICT (user_id, provider, tier) DO NOTHING
+    `);
+  } catch (err) {
+    // Deliberately swallowed. See rule 2 in the module doc.
+    console.error(
+      `[CardKycSync] could not queue tier ${args.tier} for user ${args.userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * Queue every tier the user has already reached.
+ *
+ * For the case where sync is introduced after a customer is already verified, and for
+ * an admin override that jumps several tiers at once. The unique index makes this
+ * idempotent, so it is safe to call repeatedly.
+ */
+export async function enqueueAllApprovedTiers(userId: string, reason?: string): Promise<void> {
+  try {
+    const [user] = await db
+      .select({ kycTier: users.kycTier })
+      .from(users)
+      .where(eq(users.id, userId));
+    if (!user) return;
+    for (const tier of SYNCABLE_TIERS) {
+      if (user.kycTier >= tier) {
+        await enqueueCardKycSync({ userId, tier, reason });
+      }
+    }
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not backfill tiers for user ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+// ── Profile construction ─────────────────────────────────────────────────────
+
+/** Why a profile could not be built, or could not be sent as verified. */
+export type ProfileRefusal =
+  | "user_not_found"
+  | "tier_not_reached"
+  | "identity_not_verified"
+  | "identity_simulated"
+  | "missing_name"
+  | "missing_document"
+  | "missing_address";
+
+export type ProfileResult =
+  | { ok: true; profile: VerifiedKycProfile }
+  | { ok: false; refusal: ProfileRefusal; detail: string };
+
+/**
+ * Assemble the verified profile for a tier, or refuse.
+ *
+ * Every inclusion is conditional on PulsePay having actually verified the field. The
+ * refusals are as important as the successes: a refusal means "PulsePay cannot
+ * honestly assert this", and the correct response is to not send it, not to send it
+ * with a caveat.
+ */
+export async function buildVerifiedProfile(
+  userId: string,
+  tier: number,
+): Promise<ProfileResult> {
+  /*
+   * An explicit projection, not `select()`.
+   *
+   * `db.select().from(users)` enumerates every one of the table's ~120 columns, so it
+   * reads a great deal this function does not use — including several encrypted blobs
+   * and biometric templates that have no business being pulled into memory to build a
+   * KYC payload. Naming the columns keeps the read minimal and makes the set of fields
+   * this module can possibly forward auditable from one place.
+   */
+  const [user] = await db
+    .select({
+      kycTier: users.kycTier,
+      bvnVerified: users.bvnVerified,
+      ninVerified: users.ninVerified,
+      identityStatus: users.identityStatus,
+      firstName: users.firstName,
+      lastName: users.lastName,
+      middleName: users.middleName,
+      email: users.email,
+      phone: users.phone,
+      dateOfBirth: users.dateOfBirth,
+      gender: users.gender,
+      placeOfBirth: users.placeOfBirth,
+      bvnEncrypted: users.bvnEncrypted,
+      ninEncrypted: users.ninEncrypted,
+      kycIdType: users.kycIdType,
+      kycIdNumberEncrypted: users.kycIdNumberEncrypted,
+      streetAddress: users.streetAddress,
+      city: users.city,
+      state: users.state,
+      lga: users.lga,
+    })
+    .from(users)
+    .where(eq(users.id, userId));
+  if (!user) return { ok: false, refusal: "user_not_found", detail: `user ${userId} not found` };
+
+  // Re-check the tier at send time. The row may have been queued by a path that was
+  // later rolled back, or the user may have been downgraded.
+  if ((user.kycTier ?? 0) < tier) {
+    return {
+      ok: false,
+      refusal: "tier_not_reached",
+      detail: `user is at tier ${user.kycTier ?? 0}, row is for tier ${tier}`,
+    };
+  }
+
+  /*
+   * A simulated identity is not a verified identity.
+   *
+   * `POST /api/kyc/tier1` writes `identityStatus: "SIMULATED"` when it grants a tier
+   * in a sandbox where 9PSB is unavailable. That customer has a `kycTier` of 1 and a
+   * BVN nobody checked. Forwarding it would tell the card issuer we had verified an
+   * identity we had not — the precise misrepresentation the "do not send unverified
+   * information as approved" rule forbids. Refused, and visible as a distinct reason
+   * so it is not mistaken for a provider fault.
+   */
+  if (user.identityStatus === "SIMULATED") {
+    return {
+      ok: false,
+      refusal: "identity_simulated",
+      detail:
+        "identityStatus is SIMULATED — the identity was never checked against the provider, " +
+        "so it must not be presented to the card issuer as verified",
+    };
+  }
+
+  if (!user.bvnVerified || user.identityStatus !== "VERIFIED") {
+    return {
+      ok: false,
+      refusal: "identity_not_verified",
+      detail: `bvnVerified=${user.bvnVerified} identityStatus=${user.identityStatus ?? "null"}`,
+    };
+  }
+
+  const firstName = (user.firstName ?? "").trim();
+  const lastName = (user.lastName ?? "").trim();
+  if (!firstName || !lastName) {
+    return { ok: false, refusal: "missing_name", detail: "first or last name is empty" };
+  }
+
+  const profile: VerifiedKycProfile = {
+    tier,
+    firstName,
+    lastName,
+    middleName: user.middleName?.trim() || undefined,
+    email: (user.email ?? "").trim(),
+    phone: (user.phone ?? "").trim(),
+    dateOfBirth: user.dateOfBirth ?? undefined,
+    gender: user.gender ?? undefined,
+    placeOfBirth: user.placeOfBirth ?? undefined,
+    country: "NG",
+  };
+
+  // BVN — verified at Tier 1. Decrypted here and nowhere earlier.
+  if (user.bvnEncrypted) {
+    try {
+      profile.bvn = decryptPii(user.bvnEncrypted);
+    } catch {
+      // A decryption failure means a rotated key or corrupt ciphertext. Send the rest
+      // rather than nothing; the issuer's own requirements decide whether that is
+      // enough. Never log the ciphertext.
+      console.error(`[CardKycSync] could not decrypt the BVN for user ${userId}`);
+    }
+  }
+
+  // Identity document — verified at Tier 2. Only included from Tier 2 up, because
+  // below that PulsePay has not verified a document at all.
+  if (tier >= FULL_KYC_TIER) {
+    const idNumber = user.kycIdNumberEncrypted
+      ? safeDecrypt(user.kycIdNumberEncrypted, userId, "kycIdNumber")
+      : user.ninEncrypted
+        ? safeDecrypt(user.ninEncrypted, userId, "nin")
+        : undefined;
+
+    if (!idNumber) {
+      return {
+        ok: false,
+        refusal: "missing_document",
+        detail: "tier 2 reached but no verified identity document is stored",
+      };
+    }
+    profile.documentNumber = idNumber;
+    profile.documentType = mapIdType(user.kycIdType, user.ninVerified);
+  }
+
+  /*
+   * Address.
+   *
+   * The structured columns are the only trustworthy source. `users.address` is
+   * documented as derived and not authoritative, and `POST /api/kyc/address`
+   * concatenates city and state into it without writing the structured columns — so
+   * parsing it back is guesswork. If the structured address is absent the address is
+   * simply omitted; at Tier 3, where address verification IS the tier, that is a
+   * refusal instead, because a Tier 3 sync with no address has nothing to say.
+   */
+  const street = user.streetAddress?.trim();
+  const city = user.city?.trim();
+  const state = user.state?.trim();
+  if (street && city && state) {
+    profile.address = {
+      street,
+      city,
+      state,
+      lga: user.lga?.trim() || undefined,
+      country: "NG",
+    };
+  } else if (tier >= 3) {
+    return {
+      ok: false,
+      refusal: "missing_address",
+      detail:
+        "tier 3 is address verification but no structured address is stored " +
+        "(streetAddress/city/state) — only the derived free-text users.address",
+    };
+  }
+
+  return { ok: true, profile };
+}
+
+function safeDecrypt(ciphertext: string, userId: string, label: string): string | undefined {
+  try {
+    return decryptPii(ciphertext);
+  } catch {
+    console.error(`[CardKycSync] could not decrypt ${label} for user ${userId}`);
+    return undefined;
+  }
+}
+
+/**
+ * Map PulsePay's numeric 9PSB ID-type code onto a provider-neutral name.
+ *
+ * `1` NIN, `2` driver's licence, `3` voter's card, `4` passport — the §6a codes
+ * stored in `users.kycIdType`. `ninVerified` is the fallback signal for rows written
+ * before that column existed.
+ */
+function mapIdType(kycIdType: string | null, ninVerified: boolean): string | undefined {
+  switch ((kycIdType ?? "").trim()) {
+    case "1":
+      return "NIN";
+    case "2":
+      return "DRIVERS_LICENSE";
+    case "3":
+      return "VOTERS_CARD";
+    case "4":
+      return "PASSPORT";
+    default:
+      return ninVerified ? "NIN" : undefined;
+  }
+}
+
+/**
+ * A log-safe description of a profile: which fields are present, never their values.
+ * Use this anywhere a profile would otherwise be tempting to log.
+ */
+export function describeProfileForLog(profile: VerifiedKycProfile): Record<string, unknown> {
+  return {
+    tier: profile.tier,
+    hasName: !!(profile.firstName && profile.lastName),
+    hasEmail: !!profile.email,
+    hasPhone: !!profile.phone,
+    hasDateOfBirth: !!profile.dateOfBirth,
+    hasGender: !!profile.gender,
+    hasBvn: !!profile.bvn,
+    hasDocument: !!profile.documentNumber,
+    documentType: profile.documentType,
+    hasAddress: !!profile.address,
+  };
+}
+
+// ── Drain ────────────────────────────────────────────────────────────────────
+
+export interface SyncStats {
+  considered: number;
+  synced: number;
+  retried: number;
+  abandoned: number;
+  skipped: number;
+}
+
+/**
+ * Send everything due.
+ *
+ * Sequential on purpose: these are provider calls against a shared rate limit, and
+ * the same reasoning is documented in `kycUpgradeReconciler`. Never throws — the
+ * caller is a cron job whose contract is that a failure must not take anything else
+ * down with it.
+ */
+export async function drainCardKycSync(): Promise<SyncStats> {
+  const stats: SyncStats = { considered: 0, synced: 0, retried: 0, abandoned: 0, skipped: 0 };
+
+  let due: Array<Record<string, unknown>>;
+  try {
+    const result = await db.execute(sql`
+      SELECT id, user_id, provider, tier, attempts
+      FROM card_kyc_sync
+      WHERE status IN ('pending', 'failed') AND next_attempt_at <= now()
+      ORDER BY next_attempt_at ASC
+      LIMIT ${BATCH_SIZE}
+    `);
+    due = normaliseRows(result);
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not read the queue: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return stats;
+  }
+
+  stats.considered = due.length;
+
+  for (const row of due) {
+    const id = Number(row.id);
+    const userId = String(row.user_id);
+    const provider = String(row.provider) as ProviderName;
+    const tier = Number(row.tier);
+    const attempts = Number(row.attempts ?? 0);
+
+    try {
+      const outcome = await syncOne({ userId, provider, tier });
+      if (outcome.kind === "synced") {
+        await markSynced(id, outcome.operation);
+        stats.synced += 1;
+      } else if (outcome.kind === "skipped") {
+        await markSkipped(id, outcome.detail);
+        stats.skipped += 1;
+      } else {
+        const abandoned = await markFailed(id, attempts, outcome.detail);
+        if (abandoned) stats.abandoned += 1;
+        else stats.retried += 1;
+      }
+    } catch (err) {
+      const abandoned = await markFailed(
+        id,
+        attempts,
+        err instanceof Error ? err.message : String(err),
+      ).catch(() => false);
+      if (abandoned) stats.abandoned += 1;
+      else stats.retried += 1;
+    }
+  }
+
+  if (stats.considered > 0) {
+    console.log(
+      `[CardKycSync] considered=${stats.considered} synced=${stats.synced} ` +
+        `retried=${stats.retried} abandoned=${stats.abandoned} skipped=${stats.skipped}`,
+    );
+  }
+  return stats;
+}
+
+type SyncOutcome =
+  | { kind: "synced"; operation: string }
+  | { kind: "skipped"; detail: string }
+  | { kind: "failed"; detail: string };
+
+/**
+ * Perform one tier's sync.
+ *
+ * Tier 1 creates the issuer customer when there is not one yet; every tier after that
+ * submits KYC against the existing customer id. The provider decides what those calls
+ * are — this function only decides *what verified data* to hand over, which is the
+ * division of responsibility the architecture requires.
+ */
+async function syncOne(args: {
+  userId: string;
+  provider: ProviderName;
+  tier: number;
+}): Promise<SyncOutcome> {
+  const { userId, provider, tier } = args;
+
+  if (!cardIssuingConfigured(KYC_SYNC_CURRENCY)) {
+    return { kind: "skipped", detail: `${provider} is not configured` };
+  }
+
+  const built = await buildVerifiedProfile(userId, tier);
+  if (!built.ok) {
+    // A refusal is terminal for this row, not a transient failure: nothing the
+    // provider does will change whether PulsePay verified the data. Skipped rather
+    // than retried, with the reason preserved.
+    return { kind: "skipped", detail: `${built.refusal}: ${built.detail}` };
+  }
+
+  const issuer = cardIssuerFor(KYC_SYNC_CURRENCY);
+  const existing = await getProviderCustomer(userId, provider);
+
+  let customer: CustomerDTO;
+  let operation: string;
+
+  try {
+    if (!existing?.customerId) {
+      // No customer yet — create one. The adapter's createCustomer submits the
+      // tier-1 identity as part of creation where the provider requires it.
+      customer = await issuer.createCustomer({
+        firstName: built.profile.firstName,
+        lastName: built.profile.lastName,
+        email: built.profile.email,
+        bvn: built.profile.bvn ?? "",
+        dateOfBirth: built.profile.dateOfBirth ?? "",
+        phone: built.profile.phone,
+      });
+      operation = "create_customer";
+    } else {
+      customer = await issuer.submitCustomerKyc({
+        customerId: existing.customerId,
+        profile: built.profile,
+      });
+      operation = `submit_kyc_tier_${tier}`;
+    }
+  } catch (err) {
+    if (err instanceof UnsupportedOperationError) {
+      // This issuer has no customer-KYC concept. Not a failure to retry.
+      return { kind: "skipped", detail: err.message };
+    }
+    return { kind: "failed", detail: err instanceof Error ? err.message : String(err) };
+  }
+
+  await saveProviderCustomer({
+    userId,
+    provider,
+    customerId: customer.customerId,
+    status: customer.status,
+    syncedKycTier: tier,
+    cardEligible: customer.cardEligible ?? null,
+  });
+
+  console.log(
+    `[CardKycSync] ${operation} for user ${userId} at ${provider} ` +
+      `(tier ${tier}, provider status ${customer.status})`,
+  );
+  return { kind: "synced", operation };
+}
+
+async function markSynced(id: number, operation: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE card_kyc_sync
+    SET status = 'synced', operation = ${operation}, synced_at = now(),
+        last_error = NULL, updated_at = now()
+    WHERE id = ${id}
+  `);
+}
+
+async function markSkipped(id: number, detail: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE card_kyc_sync
+    SET status = 'skipped', last_error = ${detail.slice(0, 500)}, updated_at = now()
+    WHERE id = ${id}
+  `);
+}
+
+/** Returns true when the row was abandoned rather than rescheduled. */
+async function markFailed(id: number, attemptsBefore: number, detail: string): Promise<boolean> {
+  const attempts = attemptsBefore + 1;
+  const abandon = attempts >= MAX_ATTEMPTS;
+
+  await db.execute(sql`
+    UPDATE card_kyc_sync
+    SET status = ${abandon ? "abandoned" : "failed"},
+        attempts = ${attempts},
+        next_attempt_at = ${abandon ? new Date(Date.now() + 24 * 3600_000) : nextAttemptAt(attempts)},
+        last_error = ${detail.slice(0, 500)},
+        updated_at = now()
+    WHERE id = ${id}
+  `);
+
+  if (abandon) {
+    console.error(
+      `[CardKycSync] row ${id} abandoned after ${attempts} attempts — needs review: ${detail.slice(0, 200)}`,
+    );
+  }
+  return abandon;
+}
+
+// ── Status, for diagnostics and eligibility ──────────────────────────────────
+
+export interface CardKycSyncRow {
+  tier: number;
+  provider: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  syncedAt: Date | null;
+}
+
+/** Every sync row for a user, newest tier first. For the admin diagnostics view. */
+export async function cardKycSyncRowsFor(userId: string): Promise<CardKycSyncRow[]> {
+  try {
+    const result = await db.execute(sql`
+      SELECT tier, provider, status, attempts, last_error, synced_at
+      FROM card_kyc_sync
+      WHERE user_id = ${userId}
+      ORDER BY tier DESC
+    `);
+    return normaliseRows(result).map((r) => ({
+      tier: Number(r.tier),
+      provider: String(r.provider),
+      status: String(r.status),
+      attempts: Number(r.attempts ?? 0),
+      lastError: r.last_error === null || r.last_error === undefined ? null : String(r.last_error),
+      syncedAt: r.synced_at ? new Date(String(r.synced_at)) : null,
+    }));
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not read sync rows for ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    return [];
+  }
+}
+
+/** Normalise the shape `db.execute` returns across driver configurations. */
+function normaliseRows(result: unknown): Array<Record<string, unknown>> {
+  if (!result) return [];
+  const rows = Array.isArray(result)
+    ? result
+    : Array.isArray((result as { rows?: unknown[] }).rows)
+      ? (result as { rows: unknown[] }).rows
+      : [];
+  return rows.filter((r): r is Record<string, unknown> => !!r && typeof r === "object");
+}
+
+
+// ── Card eligibility ─────────────────────────────────────────────────────────
+
+/** Why a customer may not yet create a card of this currency. */
+export type CardEligibilityCode =
+  | "ELIGIBLE"
+  | "KYC_TIER_REQUIRED"
+  | "ISSUER_CUSTOMER_MISSING"
+  | "ISSUER_KYC_PENDING"
+  | "ISSUER_KYC_REJECTED"
+  | "ISSUER_NOT_CONFIGURED";
+
+export interface CardEligibility {
+  eligible: boolean;
+  code: CardEligibilityCode;
+  /** Customer-safe explanation. Never contains provider wording or KYC data. */
+  message: string;
+  /** PulsePay's own tier, for the client to render progress. */
+  kycTier: number;
+  /** The tier required for this card. */
+  requiredTier: number;
+  /** Highest tier we have successfully delivered to the issuer. */
+  syncedKycTier: number | null;
+}
+
+/**
+ * Whether this user may create a card of this currency.
+ *
+ * ## Two independent conditions, deliberately not collapsed
+ *
+ * 1. **PulsePay's own KYC tier.** Tier 2 — full KYC — because that is the tier at
+ *    which a government identity document has been verified, and Swerv confirmed on
+ *    2026-08-31 that Full KYC is required for the USD virtual card. This is the same
+ *    threshold `POST /api/cards/create` has always enforced.
+ * 2. **The issuer's readiness.** The issuer must hold a customer for this user and
+ *    must itself consider that customer card-ready. "We successfully submitted Tier 2"
+ *    is not the same statement as "the issuer accepted it", and treating them as one
+ *    is how a customer gets told they are verified and then has their card request
+ *    rejected at the provider.
+ *
+ * ## Unknown is not the same as refused
+ *
+ * When the issuer has not yet given a verdict (`cardEligible` is null) the answer is
+ * `ISSUER_KYC_PENDING` — "still being reviewed" — rather than a refusal. A refusal is
+ * only returned when the issuer actually said no. The distinction matters because one
+ * of those messages tells a customer to wait and the other tells them something is
+ * wrong with their documents.
+ *
+ * ## NGN is not gated
+ *
+ * The full-KYC requirement is Swerv's, for the USD programme. NGN card issuance keeps
+ * whatever gate its own issuer imposes, so this returns eligible for NGN once the
+ * local tier is met — changing that would be inventing a requirement no provider has
+ * asked for.
+ */
+export async function cardEligibilityFor(
+  userId: string,
+  currency: CardCurrency = KYC_SYNC_CURRENCY,
+): Promise<CardEligibility> {
+  const [user] = await db
+    .select({ kycTier: users.kycTier })
+    .from(users)
+    .where(eq(users.id, userId));
+
+  const kycTier = user?.kycTier ?? 0;
+  const requiredTier = FULL_KYC_TIER;
+
+  const base = { kycTier, requiredTier, syncedKycTier: null as number | null };
+
+  if (kycTier < requiredTier) {
+    return {
+      ...base,
+      eligible: false,
+      code: "KYC_TIER_REQUIRED",
+      message:
+        "Complete your identity verification to create a USD card. " +
+        "We need a verified government ID before your card can be issued.",
+    };
+  }
+
+  // NGN cards carry no issuer-side KYC requirement of their own.
+  if (currency !== "USD") {
+    return { ...base, eligible: true, code: "ELIGIBLE", message: "Eligible." };
+  }
+
+  if (!cardIssuingConfigured(currency)) {
+    return {
+      ...base,
+      eligible: false,
+      code: "ISSUER_NOT_CONFIGURED",
+      message: "USD cards are temporarily unavailable. Please try again later.",
+    };
+  }
+
+  const provider = cardIssuerName(currency);
+  const record = await getProviderCustomer(userId, provider);
+
+  if (!record?.customerId) {
+    return {
+      ...base,
+      eligible: false,
+      code: "ISSUER_CUSTOMER_MISSING",
+      message:
+        "We're still setting up your card profile. This usually takes a few minutes — " +
+        "please try again shortly.",
+    };
+  }
+
+  const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
+
+  if (record.cardEligible === false) {
+    return {
+      ...withSynced,
+      eligible: false,
+      code: "ISSUER_KYC_REJECTED",
+      message:
+        "Your card verification could not be completed. Please contact support@pulsepay.com.ng " +
+        "and we'll help you sort it out.",
+    };
+  }
+
+  // Both "not yet reported" (null) and "submitted but below the issuer's full-KYC
+  // bar" land here as pending, because in neither case has the issuer refused.
+  if (record.cardEligible !== true || (record.syncedKycTier ?? 0) < requiredTier) {
+    return {
+      ...withSynced,
+      eligible: false,
+      code: "ISSUER_KYC_PENDING",
+      message:
+        "Your verification is being processed by our card partner. " +
+        "You'll be able to create your USD card as soon as it's confirmed.",
+    };
+  }
+
+  return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
+}

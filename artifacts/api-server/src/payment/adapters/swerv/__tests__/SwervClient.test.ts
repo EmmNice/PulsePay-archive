@@ -165,15 +165,17 @@ describe("token caching", () => {
     expect(authCalls).toHaveLength(2);
   });
 
-  it("applies a conservative fallback TTL when expires_at is null", async () => {
+  it("applies the confirmed one-hour TTL when expires_at is null", async () => {
+    // Swerv confirmed a one-hour access-token lifetime (2026-08-31). The spec types
+    // `expires_at` as nullable, so this is the provider's stated figure applied when
+    // the field is absent — not a guess about an unknown.
     mockFetch([{ body: tokenBody(null) }, { body: { ok: true } }]);
     await client.request("GET", "/cards");
 
     const { cached, expiresInMs } = client.describeToken();
     expect(cached).toBe(true);
-    // ~10 minutes, not infinity and not zero.
-    expect(expiresInMs).toBeGreaterThan(8 * 60 * 1000);
-    expect(expiresInMs).toBeLessThanOrEqual(10 * 60 * 1000);
+    expect(expiresInMs).toBeGreaterThan(55 * 60 * 1000);
+    expect(expiresInMs).toBeLessThanOrEqual(60 * 60 * 1000);
   });
 
   it("ignores an already-past expires_at rather than looping forever", async () => {
@@ -182,7 +184,7 @@ describe("token caching", () => {
       { body: { ok: true } },
     ]);
     await client.request("GET", "/cards");
-    expect(client.describeToken().expiresInMs).toBeGreaterThan(8 * 60 * 1000);
+    expect(client.describeToken().expiresInMs).toBeGreaterThan(55 * 60 * 1000);
   });
 
   it("caps an implausibly distant expires_at, so clock skew cannot pin a dead token", async () => {

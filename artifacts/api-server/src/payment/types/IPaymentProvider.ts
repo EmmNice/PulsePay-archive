@@ -29,6 +29,7 @@ import type {
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
+  VerifiedKycProfile,
   MerchantTokenDTO,
   WebhookEventDTO,
   HealthCheckDTO,
@@ -241,6 +242,28 @@ export interface IPaymentProvider {
   }): Promise<CustomerDTO>;
 
   getCustomer(customerId: string): Promise<CustomerDTO>;
+
+  /**
+   * Submit KYC that PulsePay has already verified, for an existing customer.
+   *
+   * Called by `cards/kycSync.ts` after each PulsePay KYC tier is approved, so that a
+   * customer is already verified at the issuer before they ask for a card. The
+   * `profile` carries only PulsePay-verified fields (see `VerifiedKycProfile`), so an
+   * adapter may forward it as approved information.
+   *
+   * The adapter decides which provider calls that requires — one endpoint or several,
+   * and which of the provider's own KYC tiers `profile.tier` satisfies. That mapping
+   * is provider-specific and must not leak into the caller.
+   *
+   * Return the customer as the provider now sees it, including `cardEligible` where
+   * the provider's answer allows that to be determined. Adapters whose provider has
+   * no customer-KYC concept throw `UnsupportedOperationError`, which the sync treats
+   * as "nothing to do" rather than as a failure to retry.
+   */
+  submitCustomerKyc(params: {
+    customerId: string;
+    profile: VerifiedKycProfile;
+  }): Promise<CustomerDTO>;
 
   terminateCustomerCards(customerId: string): Promise<void>;
 
