@@ -32,6 +32,12 @@ const webCards = codeOnly(
 const serverRoutes = codeOnly(
   read(join(REPO, 'artifacts', 'api-server', 'src', 'routes', 'routes.ts')),
 );
+/*
+ * The mobile card type. Read because a field the server derives is only usable by a client
+ * that declares it — an undeclared field is read as `undefined`, which for `issuerHoldsPin`
+ * silently means "assume the issuer holds a PIN" and reintroduces the false promise.
+ */
+const mobileTypes = codeOnly(read(join(MOBILE, 'lib', 'types.ts')));
 
 // ── A withdrawal that has not settled must not be reported as done ───────────
 
@@ -141,16 +147,99 @@ describe('card PIN: promise only what the issuer accepted', () => {
       ['mobile', cardDetail],
       ['web', webCards],
     ] as const) {
-      const promises = source.match(/POS, ATM|ATM, POS|POS and online/gi) ?? [];
-      for (const promise of promises) {
-        const at = source.indexOf(promise);
+      /*
+       * `matchAll`, for the position of EVERY occurrence.
+       *
+       * This used `source.match(...)` and then `source.indexOf(promise)` per match — which
+       * always returns the position of the FIRST occurrence of that text. So a file with two
+       * "POS, ATM" phrases had the first one checked twice and the second not at all.
+       *
+       * A mutation test caught it: reverting the web PIN-entry screen to promise "Used for
+       * POS, ATM & online purchases" unconditionally left this test green, because the earlier
+       * success-screen occurrence was the only position ever examined.
+       */
+      const promises = [
+        ...source.matchAll(/POS, ATM|ATM, POS|POS and online|POS & ATM|POS and ATM/gi),
+      ];
+      expect(promises.length, `${name}: expected to find PIN copy to check`).toBeGreaterThan(0);
+      for (const match of promises) {
+        const at = match.index ?? 0;
         const context = source.slice(Math.max(0, at - 400), at);
         expect(
           context,
-          `${name}: "${promise}" must be conditional on the issuer holding the PIN`,
+          `${name}: "${match[0]}" at ${at} must be conditional on the issuer holding the PIN`,
         ).toMatch(/issuerPin|issuerHoldsPin|atIssuer/);
       }
     }
+  });
+});
+
+describe('card PIN: tell the customer BEFORE they choose one', () => {
+  /*
+   * ## The gap this closes
+   *
+   * The block above only made the SUCCESS copy honest. The customer was still offered PIN
+   * setup identically on every card, chose a four-digit PIN, confirmed it, and only then read
+   * that no card machine would ever ask for it.
+   *
+   * Swerv have now confirmed this is permanent, not provisional: there is no PIN-management
+   * API for USD Visa or Mastercard virtual cards, and those products "are intended for
+   * online/card-not-present transactions and are not expected to require a card PIN". So the
+   * answer is knowable for every card at the moment it is listed, and withholding it until the
+   * end was a choice rather than a limitation.
+   *
+   * The server therefore derives `issuerHoldsPin` in `toSafeCard` — the same place `state` and
+   * `canUnfreeze` are derived, and for the same reason: one rule, two clients.
+   */
+  it('the server derives issuerHoldsPin on every card, not just in the set response', () => {
+    /*
+     * Scoped to `toSafeCard`. Finding the string anywhere in a 15,000-line routes file would
+     * also match the PIN-set handler, which is exactly the post-hoc answer this replaces.
+     */
+    const at = serverRoutes.indexOf('function toSafeCard');
+    expect(at).toBeGreaterThan(-1);
+    const body = serverRoutes.slice(at, at + 4000);
+    expect(body).toContain('issuerHoldsPin');
+    expect(body).toContain('cardPinSupported');
+  });
+
+  it('both clients type the field, so neither reads it by accident', () => {
+    expect(mobileTypes).toContain('issuerHoldsPin');
+    expect(webCards).toContain('issuerHoldsPin?: boolean');
+  });
+
+  it('both clients read it as !== false, so a missing field does not mislead', () => {
+    /*
+     * The compatibility rule, and it matters in both directions. A truthy check would tell
+     * every customer their PIN is PulsePay-only the moment the field were absent — during a
+     * rolling deploy, or against an older server — which is its own false statement.
+     */
+    for (const [name, source] of [
+      ['mobile', cardDetail],
+      ['web', webCards],
+    ] as const) {
+      expect(source, name).toMatch(/issuerHoldsPin\s*(===|!==)\s*false/);
+    }
+  });
+
+  it('mobile stops advertising POS and ATM in the settings hint for such a card', () => {
+    const at = cardDetail.indexOf("label=\"Card PIN\"");
+    expect(at).toBeGreaterThan(-1);
+    const row = cardDetail.slice(at, at + 900);
+    expect(row).toContain('issuerHoldsPin');
+  });
+
+  it('web stops advertising POS and ATM in the settings hint for such a card', () => {
+    const at = webCards.indexOf('settings-card-pin');
+    expect(at).toBeGreaterThan(-1);
+    const row = webCards.slice(at, at + 1200);
+    expect(row).toContain('issuerHoldsPin');
+  });
+
+  it('web explains it on the PIN entry screen, before any digits are typed', () => {
+    // A visible notice, not just softened wording — the entry screen is the last moment at
+    // which the explanation is still useful.
+    expect(webCards).toContain('text-card-pin-issuer-notice');
   });
 });
 

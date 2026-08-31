@@ -61,10 +61,13 @@ export interface RecordFailureInput {
   /** The provider's unique transaction id — the idempotency key. */
   providerEventKey: string;
   /**
-   * The provider's `reference`, when it differs from the key.
+   * The provider's `reference` for the declined transaction, when it differs from the key.
    *
-   * Stored so a `card.charges` event that names the reference rather than the transaction
-   * id can still be matched back to this failure. See the column comment in the schema.
+   * Recorded for reconciliation against the provider's own records. It was originally stored
+   * so that a `card.charges` event naming a reference could be matched back to this failure —
+   * Swerv has since confirmed that no field on that event identifies the declined
+   * transaction, so it is no longer a matching path. `confirmFailureBillable` still accepts
+   * it, for the day Swerv exposes a genuine originating identifier.
    */
   providerReference?: string | null;
   /** The provider's own reason text. */
@@ -224,12 +227,24 @@ export async function recordCardFailure(
 }
 
 /**
- * Promote a previously-unknown failure to billable, from a `card.charges` event.
+ * Promote a previously-unknown failure to billable, given an identifier for it.
  *
- * This is the reconciliation path. A decline arrives with no charge information and is
- * recorded `UNKNOWN` — no fee. If Swerv later reports a `CARD_DECLINE_FEE` for that
- * transaction, this applies the fee and, if the category is eligible, the counter and
- * the threshold. Nothing is charged until that confirmation exists.
+ * A decline arrives with no charge information and is recorded `UNKNOWN` — no fee. If the
+ * provider later reports a decline fee **and names the transaction it belongs to**, this
+ * applies the fee. Nothing is charged until that confirmation exists.
+ *
+ * ## Why this is currently unreachable for Swerv, and kept anyway
+ *
+ * Swerv confirmed on 2026-08-31 that `card.charges` carries no identifier for the declined
+ * transaction — its `reference` and `id` describe the separate fee transaction taken from
+ * PulsePay's business wallet. The webhook therefore only calls this when an explicitly
+ * source-named field is present, which Swerv does not send yet but has said it intends to.
+ *
+ * Kept rather than deleted because the logic is correct and the payload is what is missing.
+ * Deleting it would mean rebuilding the claim-and-charge semantics — the conditional UPDATE
+ * that makes two charge events apply one fee — from scratch later. `providerEventKey` here
+ * means "an identifier that genuinely names the declined transaction"; passing anything
+ * weaker is the bug this function was almost the victim of.
  *
  * Idempotent: it only acts on a row whose billability is still `UNKNOWN`, and the
  * conditional UPDATE is the claim, so two charge events for one failure apply one fee.
@@ -252,13 +267,19 @@ export async function confirmFailureBillable(args: {
       and(
         eq(cardFailures.provider, args.provider),
         /*
-         * Either identifier. Swerv confirmed `transaction_id` identifies a
-         * `card.transaction`, but the `card.charges` event that confirms billability is
-         * documented with only a `reference`, so which of the two links a charge to its
-         * transaction is not established. Matching on either means the promotion works
-         * whichever one Swerv sends — and getting this wrong in the other direction would
-         * mean a decline fee we were charged never promotes, so the customer is never
-         * billed for a failure the provider confirmed.
+         * Either identifier, because a genuine originating id could arrive as either.
+         *
+         * This used to be justified by not knowing which identifier a `card.charges` event
+         * would use to name the transaction it charged for. Swerv answered that on 2026-08-31
+         * and the answer was **neither**: that event names only the separate fee transaction.
+         * The unsafe part of the old design was upstream of here — the webhook passed that
+         * fee reference in as `providerEventKey`, so this `or` could match an unrelated
+         * failure and bill the wrong customer.
+         *
+         * The caller now only supplies an explicitly source-named identifier, so matching on
+         * either is once again the right thing: whichever field Swerv eventually populates,
+         * the promotion resolves without another release. What must never happen again is a
+         * caller passing something weaker — see the note on this function.
          */
         or(
           eq(cardFailures.providerEventKey, args.providerEventKey),

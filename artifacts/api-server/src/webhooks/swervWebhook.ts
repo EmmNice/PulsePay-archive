@@ -652,6 +652,20 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       amount,
       status,
       rawType: data.type,
+      /*
+       * `data.transaction_id` ONLY — deliberately not the `providerTxnId` computed above.
+       *
+       * That variable falls back to `reference` and then `id` because it is the *dedupe* key,
+       * where any stable value will do. This is a *correlation* key, where the wrong value is
+       * far worse than none: Swerv named `transaction_id` as the field that matches the
+       * withdraw response's `transaction.id`, and said nothing of the sort about the others.
+       *
+       * Matching on a fallback would risk confirming a withdrawal against an unrelated
+       * transaction that happened to share an identifier — the precise error that made
+       * `card.charges` promotion unsafe. Absent means absent: null here falls back to the
+       * card-and-amount match, which is honest about knowing less.
+       */
+      providerTransactionId: data.transaction_id ?? null,
       providerRef,
       reason:
         (data as { reason?: string; description?: string }).reason ??
@@ -789,6 +803,15 @@ async function settlePendingWithdrawal(args: {
   status: string;
   /** Swerv's raw `type`. The authoritative confirmation requires DEBIT specifically. */
   rawType?: string | null;
+  /**
+   * Swerv's `transaction_id` — the id of the underlying card transaction.
+   *
+   * Swerv confirmed (2026-08-31) that for a WITHDRAW settlement this matches the
+   * `transaction.id` returned by the withdraw call, which PulsePay stores on the withdrawal
+   * at authorisation. It is therefore the exact correlation key, and passing it here is what
+   * turns the match from an inference into a lookup.
+   */
+  providerTransactionId: string | null;
   providerRef: string | null;
   reason?: string | null;
 }): Promise<ProcessOutcome | null> {
@@ -821,6 +844,7 @@ async function settlePendingWithdrawal(args: {
   const match = await cardWithdrawal.matchPendingWithdrawal({
     cardId: providerCardId,
     amount,
+    providerTransactionId: args.providerTransactionId,
   });
   if (!match.matched) {
     if (match.reason === "AMOUNT_EXCEEDS_EXPECTED") {
@@ -832,6 +856,21 @@ async function settlePendingWithdrawal(args: {
       return {
         status: "processed",
         note: `WITHDRAW settlement amount ${amount} exceeds the pending withdrawal — left for review`,
+      };
+    }
+    if (match.reason === "PROVIDER_TRANSACTION_MISMATCH") {
+      /*
+       * The card has a pending withdrawal authorised under a DIFFERENT issuer transaction.
+       *
+       * Processed, not retried: a redelivery reaches the same conclusion, and the mismatch is
+       * a fact about the two records rather than a transient problem. The withdrawal stays
+       * pending so the sweeper escalates it, because whichever of the two is wrong, a human
+       * has to decide — silently confirming would pay this withdrawal's quote out against
+       * another transaction's settlement.
+       */
+      return {
+        status: "processed",
+        note: `WITHDRAW settlement named a different issuer transaction than the pending withdrawal — left for review`,
       };
     }
     return null;
@@ -950,43 +989,68 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
   });
 
   /*
-   * A decline fee is Swerv confirming that an earlier failure WAS billable.
+   * A decline fee CAN confirm that an earlier failure was billable — but only if the payload
+   * says which failure, and today it does not.
    *
-   * This is the reconciliation path the billability model depends on. A decline arriving
-   * with no charge information is recorded `UNKNOWN` and costs the customer nothing; if
-   * Swerv later reports a `CARD_DECLINE_FEE` for that transaction, this promotes the
-   * record and only then applies the customer fee and the protection counter.
+   * Swerv confirmed on 2026-08-31 that `card.charges` contains **no** identifier for the
+   * transaction that caused the charge. `card.transaction.transaction_id` identifies a card
+   * transaction; this event's `reference` and `id` identify the separate fee transaction
+   * debited from PulsePay's own business wallet. On card id, merchant details and timestamps
+   * their position is explicit: they "should not be treated as a definitive causal match".
    *
-   * Idempotent: promotion only acts on a row still marked `UNKNOWN`, so two charge events
-   * for one failure apply one fee.
+   * They have said they intend to expose an originating transaction id. When it arrives this
+   * branch starts working with no further change.
    */
   if ((data.charge_type ?? "").trim().toUpperCase() === "CARD_DECLINE_FEE") {
     /*
-     * `transaction_id` first, then `reference`.
+     * ── Only an explicitly-named source transaction may promote a failure ─────
      *
-     * Swerv confirmed `transaction_id` identifies a `card.transaction`, but documents this
-     * event with only a `reference`, so which identifier links a charge to the transaction
-     * it belongs to is not established. `confirmFailureBillable` matches on either of the
-     * two identifiers recorded on the failure, so whichever Swerv sends resolves.
+     * This previously read `data.transaction_id || data.reference || data.id` and matched it
+     * against the identifiers recorded on a failure. Given the above, that was wrong in the
+     * dangerous direction: either it never matched — making it decoration — or it
+     * coincidentally matched an unrelated failure and charged a customer PulsePay's
+     * failed-transaction fee for a decline that was not theirs.
      *
-     * Answer 5 also confirms the fee may be taken from the CARD instead of the business
-     * wallet, in which case there is no `card.charges` event at all and billability was
-     * already established by `charges` on the transaction itself. Both routes are covered;
-     * neither is assumed.
+     * There is no acceptable version of guessing here, because the consequence is money
+     * leaving one identified person's wallet. So promotion requires a field whose NAME
+     * asserts the link, rather than a reinterpretation of a field that means something else.
      */
-    const reference = data.transaction_id || data.reference || data.id;
-    if (reference) {
+    const sourceTransactionId =
+      data.source_transaction_id ||
+      data.origin_transaction_id ||
+      data.originating_transaction_id ||
+      data.source_reference ||
+      null;
+
+    if (sourceTransactionId) {
       const promoted = await confirmFailureBillable({
         provider: PROVIDER,
-        providerEventKey: reference,
+        providerEventKey: sourceTransactionId,
         chargeAmount: amount,
       });
-      if (promoted.promoted) {
-        console.log(
-          `[Swerv Webhook] decline fee confirmed billable for ${reference} ` +
-            `(frozen=${promoted.frozen})`,
-        );
-      }
+      console.log(
+        `[Swerv Webhook] decline fee names source transaction ${sourceTransactionId} — ` +
+          `promoted=${promoted.promoted} frozen=${promoted.frozen}`,
+      );
+    } else {
+      /*
+       * Logged as a known, measurable gap rather than passed over in silence.
+       *
+       * The fee is real and PulsePay has paid it; what is missing is which decline it belongs
+       * to. Recording that makes the volume of unattributable fees visible in
+       * reconciliation — which is both how the absorbed cost gets sized and how we notice the
+       * day Swerv starts sending a source id.
+       *
+       * The repeated-failure freeze does NOT wait for this to be resolved. It counts
+       * `UNKNOWN` declines directly — see `countsTowardsProtection` in declineReasons.ts.
+       * Only the customer-facing FEE is withheld, because only the fee is money.
+       */
+      console.warn(
+        `[Swerv Webhook] CARD_DECLINE_FEE of ${amount} ${currency} on card ${providerCardId} ` +
+          `carries no originating transaction id, so it cannot be attributed to a specific ` +
+          `decline. Recorded as a provider cost; no customer fee charged. Known Swerv payload ` +
+          `gap they have said they intend to close.`,
+      );
     }
   }
 

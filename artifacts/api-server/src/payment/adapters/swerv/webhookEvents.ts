@@ -111,6 +111,27 @@ export type SwervAuthFailure =
  * Fails closed when no secret is configured. An unauthenticatable webhook
  * endpoint that accepts anyway is an unauthenticated write path into the card
  * system, so "not configured" must mean "reject", never "allow".
+ *
+ * ## Confirmed by Swerv on 2026-08-31, not inferred
+ *
+ * Their words: standard financial webhooks "are not currently HMAC-signed. They are
+ * authenticated using the static `X-SWERV-SECRET` header over HTTPS. Validate this header
+ * against your configured webhook secret before processing any event."
+ *
+ * Recorded because the shape of this function invites two plausible-looking "improvements"
+ * that would both be wrong:
+ *
+ *   · Requiring an HMAC signature on financial events. Swerv say HMAC signing is under
+ *     consideration with **no committed release date**, so demanding it today would reject
+ *     every real delivery — and the failure would look like a Swerv outage.
+ *   · Treating the header comparison as trivial enough for `===`. It is a secret comparison,
+ *     so it goes through `constantTimeEquals`. A length-independent, constant-time compare is
+ *     the only kind that does not leak the secret a byte at a time.
+ *
+ * When Swerv do ship HMAC for financial events, the mechanism already exists — see
+ * `verifyContactlessSignature` — and the change is to route those events to it. Nothing
+ * speculative is built for that here, because a verifier for a signature format nobody has
+ * published is a verifier nobody can test.
  */
 export function verifySharedSecret(
   headers: Record<string, unknown>,

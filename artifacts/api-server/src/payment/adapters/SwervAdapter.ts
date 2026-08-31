@@ -73,6 +73,7 @@ import type {
   TransactionStatusDTO,
   VirtualAccountDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   WalletTierUpgradeDTO,
   WebhookEventDTO,
 } from "../types/dtos.js";
@@ -100,6 +101,7 @@ import type {
   SwervCreateCardInput,
   SwervCustomer,
   SwervSuccessResponse,
+  SwervTransactionEnvelope,
   SwervVirtualCard,
 } from "./swerv/types.js";
 
@@ -118,7 +120,7 @@ const PROVIDER: ProviderName = "swerv";
  * as `LITE` only. Those two statements are compatible — Mastercard IS supported,
  * as LITE — so the matrix is unchanged and USD+MASTERCARD+DEFAULT stays refused
  * with a message pointing at the open question rather than being guessed at. See
- * question 10 in docs/swerv-card-integration.md.
+ * question 8 in docs/swerv-card-integration.md (question 10 was the card PIN, now answered).
  */
 const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, SwervCardType[]>>> = {
   USD: {
@@ -141,6 +143,23 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
  * an individual customer, and is still refused.
  */
 const TYPES_REQUIRING_CARDHOLDER_DETAILS: readonly SwervCardType[] = ["LITE"];
+
+/**
+ * A provider-supplied string, or null if there is nothing usable in it.
+ *
+ * Exists because "" and "   " are not identifiers, and treating them as ones is worse than
+ * treating them as absent: an empty-string correlation key would be *stored*, would satisfy
+ * a `IS NOT NULL` index, and would then match the next withdrawal that also came back
+ * empty — silently confirming one withdrawal against another's settlement.
+ *
+ * Null is the honest answer for a missing identifier, and every consumer already has to
+ * handle it, because an issuer that returns no id at all is a supported outcome.
+ */
+function nonEmpty(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
 
 export class SwervAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
@@ -310,16 +329,26 @@ export class SwervAdapter implements IPaymentProvider {
   /**
    * A Swerv withdrawal is confirmed by a webhook, not by this call returning.
    *
-   * `POST /cards/{id}/withdraw` responds with `{ message }` and nothing else — no
-   * reference, no status, no amount. That response cannot distinguish "the funds have
-   * moved" from "the instruction was accepted", so PulsePay must treat it as the weaker
-   * of the two and wait for the settling `card.transaction` event before crediting
-   * anybody. See `docs/swerv-card-integration.md` — this is still an open question with
-   * Swerv, and this declaration is the safe reading of it rather than a guess.
+   * ## Settled by Swerv, and for a more precise reason than before
    *
-   * The `CONFIRMED_BY_WEBHOOK` declaration is the whole of what the rest of PulsePay
-   * needs to know about that; `cards/withdrawal.ts` branches on the capability, not on
-   * the provider's name.
+   * This used to say the response was `{ message }` and nothing else, and that treating it as
+   * "accepted" rather than "settled" was the safe reading of an open question. Both halves have
+   * since been answered, and they went in opposite directions:
+   *
+   *   · The conclusion was RIGHT. Swerv confirmed a 200 "indicates that processing has
+   *     started, not final settlement", and named the authoritative confirmation as
+   *     `card.transaction` with `category: WITHDRAW`, `status: COMPLETED`,
+   *     `transaction_id` matching the response's `transaction.id`.
+   *   · The premise was WRONG. The response *does* carry a `transaction` object with `id` and
+   *     `reference` — see `withdrawFromVirtualCard`, which no longer discards it.
+   *
+   * So the response is informative but not conclusive: it tells us *which* transaction to
+   * expect a settlement for, and says nothing about whether the money has moved. Crediting a
+   * customer on it would still be crediting them for funds that may not have arrived.
+   *
+   * The `CONFIRMED_BY_WEBHOOK` declaration is the whole of what the rest of PulsePay needs to
+   * know about that; `cards/withdrawal.ts` branches on the capability, not on the provider's
+   * name.
    */
   readonly withdrawalSettlement = "CONFIRMED_BY_WEBHOOK" as const;
 
@@ -330,15 +359,42 @@ export class SwervAdapter implements IPaymentProvider {
    * customer wallet. Crediting the customer is a separate PulsePay ledger step, and it
    * happens after the confirming webhook — see `withdrawalSettlement` above.
    */
-  async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+  async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt> {
     this.assertMoneyMovementAllowed("withdrawFromVirtualCard");
     try {
-      await swervClient.request<SwervSuccessResponse>(
+      /*
+       * Typed as the transaction envelope, not `SwervSuccessResponse`.
+       *
+       * This call previously declared `SwervSuccessResponse` — `{ message }` — and then
+       * discarded the result entirely. `SwervTransactionEnvelope` was already defined in
+       * `types.ts`, documented as "body of `POST /cards/{id}/fund` and `/withdraw`", and
+       * simply never used here.
+       *
+       * Swerv confirmed on 2026-08-31 that the response carries `transaction.id` and
+       * `transaction.reference`, and that the settling `card.transaction` webhook's
+       * `transaction_id` matches that `id`. That id is the difference between matching a
+       * settlement exactly and inferring it from card plus amount.
+       */
+      const res = await swervClient.request<SwervTransactionEnvelope>(
         "POST",
         `/cards/${encodeURIComponent(cardId)}/withdraw`,
         { amount: toWireAmount(amountUsd, "USD") },
       );
-      return await this.getVirtualCard(cardId);
+
+      /*
+       * Read defensively, and never fabricate.
+       *
+       * `SwervClient.request` returns `undefined` for an empty 200 — legitimate for their
+       * message-only endpoints — so `res` itself may be absent. A missing id is a real
+       * outcome that the withdrawal path degrades from (back to the card-and-amount match),
+       * so nulls here must stay null rather than becoming a placeholder that would later
+       * look like a genuine correlation key.
+       */
+      return {
+        card: await this.getVirtualCard(cardId),
+        providerTransactionId: nonEmpty(res?.transaction?.id),
+        providerReference: nonEmpty(res?.transaction?.reference),
+      };
     } catch (err) {
       throw this.fail(err, "withdrawFromVirtualCard");
     }
@@ -369,10 +425,30 @@ export class SwervAdapter implements IPaymentProvider {
    * product has no PIN" from "Swerv was briefly unreachable" — and the customer must be
    * told the truth in each case.
    *
-   * **Consequence worth stating plainly: a Swerv USD card cannot have an issuer-side PIN
-   * today.** PulsePay's own card PIN still applies to the checks PulsePay performs, but it
-   * is not a PIN an ATM or POS terminal will validate. See `docs/swerv-card-integration.md`
-   * §11 — this is an open question with Swerv, not a settled design.
+   * **Consequence worth stating plainly: a Swerv USD card cannot have an issuer-side PIN.**
+   * PulsePay's own card PIN still applies to the checks PulsePay performs, but it is not a
+   * PIN an ATM or POS terminal will validate.
+   *
+   * ## Settled, as of 2026-08-31
+   *
+   * This was previously flagged as an open question. Swerv have now confirmed it directly:
+   * there is no PIN-management API for USD Visa or Mastercard virtual cards, the documented
+   * Set Card PIN endpoint applies only to NGN Verve cards, and the USD products "are intended
+   * for online/card-not-present transactions and are not expected to require a card PIN".
+   * They added that if a merchant prompts for a PIN on a USD virtual card, that payment flow
+   * may not be supported at all.
+   *
+   * Two consequences worth recording, because both are easy to get wrong later:
+   *
+   *   · The contactless activation OTP is NOT the card PIN. Swerv called this out
+   *     unprompted. They are separate values with separate purposes, and treating the
+   *     activation code as a PIN would be both wrong and a disclosure risk — which is why
+   *     `handleContactlessActivation` never persists it.
+   *   · `["NGN"]` is therefore a settled fact rather than a cautious guess. Widening it to
+   *     include USD would need Swerv to ship an API that does not exist.
+   *
+   * `cardPinSupported` in card_provider_adapter.ts turns this into the `issuerHoldsPin` flag
+   * on every card, so a customer is told before choosing a PIN rather than after.
    */
   readonly cardPinCurrencies = ["NGN"] as const;
 

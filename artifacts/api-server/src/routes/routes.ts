@@ -7739,6 +7739,29 @@ export async function registerRoutes(
        */
       freezeMessage:
         state === "FROZEN_BY_PULSEPAY" ? unfreezeBlockedMessage(card.freezeReason) : null,
+      /**
+       * Whether the card's ISSUER holds a PIN for it — i.e. whether a PIN set here would
+       * ever be validated by an ATM or a POS terminal.
+       *
+       * Derived here for the same reason as `state`: it is one rule and there are two
+       * clients. It is also the only way a client can know BEFORE asking a customer to
+       * choose a PIN. Previously the answer arrived only in the response to
+       * `POST /api/cards/:cardId/pin/set`, so a USD cardholder was taken through choosing
+       * and confirming a PIN and only then told that no card machine would ask for it.
+       *
+       * Swerv have confirmed there is no PIN-management API for USD Visa or Mastercard
+       * virtual cards, and that those products are not expected to need one — they are for
+       * online, card-not-present use. So for a USD card this is false, permanently, and the
+       * client can say so up front.
+       *
+       * False does NOT mean PulsePay's own card PIN is useless: it still gates the card
+       * actions PulsePay itself performs. It means only that the PIN is ours, not the
+       * issuer's.
+       */
+      issuerHoldsPin: cardAdapter.cardPinSupported({
+        currency: card.currency,
+        issuedBy: (card as { provider?: string | null }).provider ?? null,
+      }),
     };
   }
 

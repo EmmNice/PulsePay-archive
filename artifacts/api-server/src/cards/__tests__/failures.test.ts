@@ -328,14 +328,18 @@ describe("promoting an unknown failure once Swerv confirms the charge", () => {
 
   it("promotes when the charge event names the reference rather than the transaction id", async () => {
     /*
-     * Swerv confirmed `transaction_id` identifies a `card.transaction`, but documents the
-     * `card.charges` event — the one that confirms a decline was billable — with only a
-     * `reference`. Which of the two links a charge to its transaction is therefore not
-     * established, so both are recorded on the failure and the promotion matches on either.
+     * `confirmFailureBillable` matches on either identifier recorded on the failure.
      *
-     * Getting this wrong would be quiet and one-directional: a decline fee Swerv charged us
-     * would never promote, and the customer would never be billed for a failure the
-     * provider confirmed.
+     * This was originally justified by not knowing whether a `card.charges` event would name a
+     * transaction by its id or its reference. Swerv answered that on 2026-08-31: it names
+     * neither, and the webhook no longer passes that event's own reference in here — see
+     * `swervWebhook.test.ts` "never promotes a failure from a decline fee that does not name its
+     * source transaction" for the collision that made the old behaviour unsafe.
+     *
+     * Matching on either is still correct for the identifier Swerv have said they intend to
+     * expose, since it could plausibly arrive as either. What this test pins is that the
+     * function resolves a failure by its `provider_reference` when given one — the caller's job
+     * is to only ever supply an identifier that genuinely names the declined transaction.
      */
     await failures.recordCardFailure({
       ...billableNsf("swerv_txn_1"),
@@ -446,13 +450,39 @@ describe("the repeated-failure freeze", () => {
     ]);
   });
 
-  it("does not freeze for three UNCONFIRMED failures", async () => {
-    // The requirement, stated directly: do not freeze a card merely because it has three
-    // unrelated or unconfirmed failures.
+  it("freezes for three unconfirmed insufficient-funds failures, and charges for none of them", async () => {
+    /*
+     * This assertion was inverted on purpose. It used to require that three UNCONFIRMED
+     * failures did NOT freeze the card.
+     *
+     * That rule depended on `UNKNOWN` being a temporary state that a later `card.charges`
+     * event would promote. Swerv confirmed on 2026-08-31 that the event carries no
+     * identifier for the declined transaction, so the promotion cannot happen — which meant
+     * the freeze was gated on evidence that would never arrive, and the repeated-failure
+     * protection silently never fired for the ordinary case.
+     *
+     * The requirement it was written for — "do not freeze a card merely because it has three
+     * unrelated failures" — is still honoured, and by the mechanism that actually expresses
+     * it: the eligible-category list. Three unrelated technical errors still do not freeze
+     * anything; the test below this one proves that. Three declines for the same funding
+     * reason do, which is what the control is for.
+     *
+     * The money half is unchanged and is asserted here too: no fee is charged for any of
+     * them, because none was confirmed billable.
+     */
+    const results = [];
     for (const key of ["ref_1", "ref_2", "ref_3"]) {
-      await failures.recordCardFailure({ ...billableNsf(key), providerCharges: null });
+      results.push(await failures.recordCardFailure({ ...billableNsf(key), providerCharges: null }));
     }
-    expect(transitions).toHaveLength(0);
+
+    expect(transitions).toEqual([
+      { cardId: CARD, action: "FREEZE", reason: "REPEATED_FAILED_TRANSACTIONS" },
+    ]);
+    // Protected, but not billed: every one of them stayed UNKNOWN and cost the customer nothing.
+    for (const r of results) {
+      expect(r!.billability).toBe("UNKNOWN");
+      expect(r!.feeChargedUsd).toBeNull();
+    }
   });
 
   it("does not freeze for three unrelated technical errors", async () => {

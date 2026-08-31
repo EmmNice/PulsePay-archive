@@ -315,11 +315,11 @@ export async function withdrawFromCard(params: {
      * arrive later. The movement is settled by definition the moment PulsePay's own
      * ledger records it.
      */
-    return { settlement: "CONFIRMED", providerRef: null };
+    return { settlement: "CONFIRMED", providerTransactionId: null, providerRef: null };
   }
 
   const provider = getCardProvider("USD", params.issuedBy);
-  await provider.withdrawFromVirtualCard(params.cardId, params.amount);
+  const receipt = await provider.withdrawFromVirtualCard(params.cardId, params.amount);
 
   /*
    * The provider declares when its withdrawals settle; this shim does not guess.
@@ -332,7 +332,18 @@ export async function withdrawFromCard(params: {
   return {
     settlement:
       provider.withdrawalSettlement === "CONFIRMED_BY_WEBHOOK" ? "PENDING_CONFIRMATION" : "CONFIRMED",
-    providerRef: null,
+    /*
+     * Carried through from the issuer, replacing the hard-coded `null` that used to be here.
+     *
+     * That null was load-bearing on a belief that turned out to be wrong: the Swerv adapter
+     * documented its withdraw response as `{ message }` with "no reference, no status, no
+     * amount", so there was genuinely nothing to pass along. Swerv confirmed on 2026-08-31
+     * that the response DOES carry `transaction.id` and `transaction.reference`, and that
+     * the settling `card.transaction` webhook's `transaction_id` matches the former — which
+     * turns settlement matching from an inference into a lookup.
+     */
+    providerTransactionId: receipt.providerTransactionId,
+    providerRef: receipt.providerReference,
   };
 }
 
@@ -360,13 +371,59 @@ export async function setCardPin(params: {
   pin: string;
   issuedBy?: string | null;
 }): Promise<"SET" | "NOT_SUPPORTED"> {
-  const provider = getCardProvider(params.currency === "USD" ? "USD" : "NGN", params.issuedBy);
-  const supported = provider.cardPinCurrencies;
-  if (!provider.setCardPin || !supported || !supported.includes(params.currency)) {
+  if (!cardPinSupported({ currency: params.currency, issuedBy: params.issuedBy })) {
     return "NOT_SUPPORTED";
   }
-  await provider.setCardPin(params.cardId, params.pin);
+  const provider = getCardProvider(params.currency === "USD" ? "USD" : "NGN", params.issuedBy);
+  // Non-null by construction: `cardPinSupported` returns false when the method is absent.
+  await provider.setCardPin!(params.cardId, params.pin);
   return "SET";
+}
+
+/**
+ * Does the issuer of this card hold a PIN for it?
+ *
+ * ## Why this is separate from `setCardPin`, and synchronous
+ *
+ * `setCardPin` could only answer the question as a side effect of trying — so the only way a
+ * client learned "this card type has no issuer PIN" was to walk a customer all the way
+ * through choosing and confirming a PIN and then read `issuerPin: "NOT_SUPPORTED"` off the
+ * success response.
+ *
+ * That produced a genuinely bad flow for USD cardholders. Swerv have now confirmed
+ * explicitly that there is **no PIN-management API for USD Visa or Mastercard virtual
+ * cards** — the documented Set Card PIN endpoint is NGN Verve only, and those USD cards "are
+ * intended for online/card-not-present transactions and are not expected to require a card
+ * PIN". So the answer is knowable in advance, always, for every card. It should be told to
+ * the customer before they start, not after they finish.
+ *
+ * No network call: it reads the adapter's declared `cardPinCurrencies`. That is what makes it
+ * safe to call while serialising a list of cards, which is where it is needed.
+ *
+ * ## Why both functions go through this
+ *
+ * So there is one rule. If the capability check and the setter could disagree, a client would
+ * be told a PIN is supported and then be refused — the exact inconsistency this exists to
+ * remove.
+ */
+export function cardPinSupported(params: {
+  currency: string | null | undefined;
+  /** `virtual_cards.provider` — the issuer that holds this card. */
+  issuedBy?: string | null;
+}): boolean {
+  const currency = (params.currency ?? "NGN").toUpperCase();
+  try {
+    const provider = getCardProvider(currency === "USD" ? "USD" : "NGN", params.issuedBy);
+    const supported = provider.cardPinCurrencies;
+    return !!provider.setCardPin && !!supported && supported.includes(currency);
+  } catch {
+    /*
+     * No resolvable issuer — a mock card, or a provider that is no longer configured.
+     * "We cannot promise a terminal will accept a PIN" is the honest answer, and it is the
+     * one that under-promises rather than over-promises.
+     */
+    return false;
+  }
 }
 
 /** What a withdrawal instruction actually achieved at the issuer. */
@@ -377,7 +434,25 @@ export interface CardWithdrawalOutcome {
    * this would be crediting them for money that may not have moved.
    */
   settlement: "CONFIRMED" | "PENDING_CONFIRMATION";
-  /** The issuer's reference, when its response carries one. Swerv's does not. */
+  /**
+   * The issuer's id for the transaction this instruction created — the correlation key.
+   *
+   * Swerv confirmed this is `transaction.id` from the withdraw response, and that the
+   * settling `card.transaction` webhook carries the same value in `transaction_id`. Storing
+   * it at authorisation time is what lets a settlement be matched to one specific
+   * withdrawal instead of being inferred from card plus amount.
+   *
+   * Null when the issuer returned nothing usable. That is a supported outcome, not an
+   * error: the settlement path falls back to the older match. It must never be filled with
+   * a placeholder, because downstream a non-null value is treated as an exact identity.
+   */
+  providerTransactionId: string | null;
+  /**
+   * The issuer's secondary reference for the same transaction.
+   *
+   * Swerv described this as a reconciliation identifier rather than the correlation key, so
+   * it is stored for reconciling against their records and is not used for matching.
+   */
   providerRef: string | null;
 }
 

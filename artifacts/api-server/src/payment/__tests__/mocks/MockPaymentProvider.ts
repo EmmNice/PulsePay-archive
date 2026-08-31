@@ -28,6 +28,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
@@ -153,8 +154,30 @@ export class MockPaymentProvider implements IPaymentProvider {
   fundVirtualCard(...args: unknown[]): Promise<VirtualCardDTO> {
     return this.handle("fundVirtualCard", args);
   }
-  withdrawFromVirtualCard(...args: unknown[]): Promise<VirtualCardDTO> {
+  withdrawFromVirtualCard(...args: unknown[]): Promise<CardWithdrawalReceipt> {
     return this.handle("withdrawFromVirtualCard", args);
+  }
+  /**
+   * Card currencies this mock claims a PIN for.
+   *
+   * `undefined` by default, which is what the real Allawee and PSB adapters effectively
+   * declare — they have no PIN concept. A test that cares assigns to it, so PIN capability is
+   * something a test opts into rather than something every mock silently advertises.
+   *
+   * Not `readonly` here, unlike on the interface, precisely so a test can set it.
+   */
+  cardPinCurrencies: readonly string[] | undefined = undefined;
+  /**
+   * Present so the capability gate can be exercised.
+   *
+   * The interface declares `setCardPin` optional and instructs adapters that cannot do it to
+   * omit the method — so this mock previously had no `setCardPin` at all, which made
+   * `cardPinSupported` false for every mock regardless of `cardPinCurrencies` and left the
+   * currency gate untestable. A test that needs the method-absent branch deletes it from the
+   * instance.
+   */
+  setCardPin(...args: unknown[]): Promise<void> {
+    return this.handle("setCardPin", args);
   }
   getCardTransactions(...args: unknown[]): Promise<CardTransactionDTO[]> {
     return this.handle("getCardTransactions", args);

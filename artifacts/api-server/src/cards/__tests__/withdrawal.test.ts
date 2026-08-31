@@ -212,7 +212,9 @@ beforeAll(async () => {
       gross_ngn numeric(14,2),
       fee_ngn numeric(14,2),
       net_ngn numeric(14,2) NOT NULL,
+      provider_transaction_id text,
       provider_ref text,
+      provider_auth_reference text,
       card_transaction_id integer,
       wallet_transaction_id integer,
       failure_reason text,
@@ -227,6 +229,12 @@ beforeAll(async () => {
       ON card_withdrawals (card_id) WHERE status = 'PENDING';
     CREATE UNIQUE INDEX card_withdrawals_provider_ref_idx
       ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL;
+    -- One issuer transaction belongs to one withdrawal. Created here because the
+    -- guarantee under test is the database's: without it, two rows could claim the same
+    -- transaction id and one settlement would match both.
+    CREATE UNIQUE INDEX card_withdrawals_provider_txn_idx
+      ON card_withdrawals (provider, provider_transaction_id)
+      WHERE provider_transaction_id IS NOT NULL;
     /*
      * A reversal no longer claws the naira back directly — it raises a recoverable debt.
      * The UNIQUE on (source, source_ref) is what makes "posted exactly once" a database

@@ -640,15 +640,25 @@ export const cardFailures = pgTable("card_failures", {
    */
   providerEventKey: text("provider_event_key").notNull(),
   /**
-   * The provider's `reference`, kept alongside the key rather than instead of it.
+   * The provider's `reference` for the declined transaction, kept alongside the key.
    *
-   * Swerv confirmed `transaction_id` identifies a `card.transaction`, and that `reference`
-   * is "retained for reconciliation" — but the `card.charges` event that CONFIRMS a
-   * decline was billable is documented with only a `reference`. Which of the two links a
-   * charge back to its transaction is therefore not established, so both are stored and
-   * `confirmFailureBillable` matches on either. Recording both costs a column; guessing
-   * wrong would mean a decline fee we were charged never promotes, and the customer is
-   * never billed for a failure Swerv confirmed.
+   * ## What this was for, and what changed
+   *
+   * Both identifiers were stored because it was unclear which one a `card.charges` event
+   * would use to name the transaction it charged for — so `confirmFailureBillable` matched
+   * on either, on the reasoning that guessing wrong would mean a fee we were charged never
+   * promoting.
+   *
+   * Swerv answered that on 2026-08-31, and the answer was neither: `card.charges` carries no
+   * identifier for the declined transaction at all. Its `reference` names the *separate fee
+   * transaction* debited from PulsePay's business wallet. Card id, merchant and timestamps
+   * "should not be treated as a definitive causal match".
+   *
+   * So this column is no longer a matching path — it is reconciliation data, which is what
+   * Swerv described `reference` as in the first place. The consequence of the gap is that an
+   * unattributable decline fee is absorbed by PulsePay rather than billed to a guessed
+   * customer. Swerv have said they intend to expose an originating transaction id; when they
+   * do, this column and `providerEventKey` are both already here to match against.
    */
   providerReference: text("provider_reference"),
   /** The provider's own reason text, verbatim, for audit and for improving the mapping. */
@@ -689,7 +699,16 @@ export const cardFailures = pgTable("card_failures", {
   byCardWindow: index("card_failures_card_created_idx").on(t.cardId, t.createdAt.desc()),
   /** The recovery query: who owes what. */
   byOutstanding: index("card_failures_outstanding_idx").on(t.userId, t.recoveredAt),
-  /** The promotion lookup, when a charge event names the reference rather than the id. */
+  /**
+   * Reconciliation by the provider's own reference for the declined transaction.
+   *
+   * Added for a promotion lookup, on the assumption that a `card.charges` event might name
+   * the reference rather than the transaction id. Swerv has since confirmed that event names
+   * neither — it identifies the separate fee transaction — so this is no longer that
+   * lookup's index. Kept because reconciling a failure against the provider's records by
+   * reference is a real operator need, and because `confirmFailureBillable` still matches on
+   * this column for the day Swerv exposes a genuine originating identifier.
+   */
   byProviderReference: index("card_failures_provider_reference_idx").on(
     t.provider,
     t.providerReference,
@@ -760,8 +779,36 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
   /** What the customer receives on confirmation: gross − fee. */
   netNgn: numeric("net_ngn", { precision: 14, scale: 2 }).notNull(),
   // ── Correlation and outcome ──────────────────────────────────────────────
+  /**
+   * The issuer's id for the transaction our withdraw instruction created.
+   *
+   * Written at AUTHORISATION time, from the issuer's response — which is what distinguishes
+   * it from `providerRef` below, written at confirmation from the webhook.
+   *
+   * This column exists because Swerv confirmed on 2026-08-31 that
+   * `POST /cards/{id}/withdraw` returns a `transaction` object with an `id`, and that the
+   * settling `card.transaction` webhook carries that same value in `transaction_id`. Before
+   * that, the adapter believed the response was `{ message }` and nothing more, so the only
+   * available correlation was card plus amount.
+   *
+   * Nullable, and every reader must treat it so. An issuer may return no id (Allawee), and
+   * there is a real window during which a row is PENDING and this is still null: the row is
+   * inserted with the hold BEFORE the issuer is called, so a fast webhook can arrive first.
+   * Matching therefore prefers this column and falls back, rather than requiring it.
+   */
+  providerTransactionId: text("provider_transaction_id"),
   /** The provider's reference for the settling transaction. Known only on confirmation. */
   providerRef: text("provider_ref"),
+  /**
+   * The issuer's own reference from the withdraw response, kept for reconciliation.
+   *
+   * Swerv described `transaction.reference` as a secondary reconciliation identifier rather
+   * than the correlation key, so it is recorded and deliberately NOT matched on: their
+   * guidance was to correlate by `transaction.id`. Separate from `providerRef` because that
+   * column holds what the settling webhook reported, and the point of keeping both is to be
+   * able to notice when they disagree.
+   */
+  providerAuthReference: text("provider_auth_reference"),
   /** The PENDING `card_transactions` row this withdrawal owns. */
   cardTransactionId: integer("card_transaction_id"),
   /** The wallet credit, written only once the provider has confirmed. */
@@ -776,12 +823,23 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
   /**
    * At most one in-flight withdrawal per card.
    *
-   * Load-bearing, not hygiene. Swerv's withdraw call returns no reference of its own, so
-   * the ONLY way to correlate the confirming webhook back to a withdrawal is card plus
-   * amount. That correlation is ambiguous the moment two withdrawals on one card are in
-   * flight at once. This index makes the ambiguity impossible rather than handling it
-   * wrongly, and it is also what makes "no conflicting pending withdrawal" a database
-   * guarantee instead of a check that races.
+   * ## Why this is still here now that settlements can be matched by id
+   *
+   * Its original justification was correlation: Swerv's withdraw call was believed to return
+   * no reference, so the only way to match a confirming webhook to a withdrawal was card
+   * plus amount — ambiguous the moment two were in flight on one card. Swerv has since
+   * confirmed the response carries `transaction.id`, so that ambiguity is no longer the
+   * reason.
+   *
+   * It is kept because the constraint does a second job that has not changed: it makes "no
+   * conflicting pending withdrawal" a database guarantee rather than a check that races two
+   * concurrent requests. And the correlation argument has not disappeared so much as
+   * narrowed — `provider_transaction_id` is null for the window between inserting the hold
+   * and the issuer replying, and null for issuers that return no id at all, so the
+   * card-and-amount fallback is still reachable and still ambiguous when it is.
+   *
+   * Relaxing this to allow concurrent withdrawals per card would need the fallback removed
+   * first, which needs every issuer to return an id. Not the case today.
    */
   onePendingPerCard: uniqueIndex("card_withdrawals_one_pending_per_card_idx")
     .on(t.cardId)
@@ -790,6 +848,20 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
   uniqueProviderRef: uniqueIndex("card_withdrawals_provider_ref_idx")
     .on(t.provider, t.providerRef)
     .where(sql`provider_ref IS NOT NULL`),
+  /**
+   * One issuer transaction belongs to one withdrawal.
+   *
+   * An integrity guard on the new correlation key. If two withdrawal rows ever claimed the
+   * same `transaction.id`, a single settlement would match both and the second could be
+   * confirmed against the first's money. The index makes that unrepresentable.
+   *
+   * It also gives a useful failure: the write happens after the issuer call, so a violation
+   * means the issuer handed back an id it had already used. That is worth surfacing loudly,
+   * and it degrades safely — the id stays null and the fallback match still works.
+   */
+  uniqueProviderTransaction: uniqueIndex("card_withdrawals_provider_txn_idx")
+    .on(t.provider, t.providerTransactionId)
+    .where(sql`provider_transaction_id IS NOT NULL`),
   /** The reconciler's query: what has been pending too long. */
   byStatusCreated: index("card_withdrawals_status_created_idx").on(t.status, t.createdAt),
   byUser: index("card_withdrawals_user_idx").on(t.userId, t.createdAt.desc()),

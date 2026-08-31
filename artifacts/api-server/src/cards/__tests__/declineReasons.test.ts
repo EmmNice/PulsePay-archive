@@ -158,11 +158,56 @@ describe("billability is evidence-based, never inferred from a status", () => {
 });
 
 describe("what counts towards the freeze", () => {
-  it("requires BOTH an eligible category and confirmed billability", () => {
-    // An attempt nobody was charged for is not a repeated billable attempt.
+  it("counts an eligible category unless PulsePay refuses to bill for it", () => {
+    /*
+     * `UNKNOWN` counts. This is a deliberate change from requiring confirmed billability.
+     *
+     * The old rule — count only `BILLABLE` — was coherent while an `UNKNOWN` failure was
+     * expected to be promoted later by a `card.charges` event naming the transaction it
+     * charged for. Swerv confirmed on 2026-08-31 that no such identifier exists on that
+     * event, so promotion cannot happen and the gate was on evidence that could never
+     * arrive. The freeze therefore never fired for the ordinary case: a control that cannot
+     * trigger while the system reports having one.
+     *
+     * `NOT_BILLABLE` still does not count, and that is the safety net rather than a
+     * leftover: it covers TIMEOUT, FRAUD and OTHER — our own failures and the issuer
+     * protecting the customer. Those are already outside the default category list, but an
+     * operator can reconfigure that list at runtime, and this condition means a
+     * misconfiguration still cannot freeze a card over PulsePay's own timeouts.
+     */
     expect(countsTowardsProtection("INSUFFICIENT_FUNDS", "BILLABLE")).toBe(true);
-    expect(countsTowardsProtection("INSUFFICIENT_FUNDS", "UNKNOWN")).toBe(false);
+    expect(countsTowardsProtection("INSUFFICIENT_FUNDS", "UNKNOWN")).toBe(true);
     expect(countsTowardsProtection("INSUFFICIENT_FUNDS", "NOT_BILLABLE")).toBe(false);
+  });
+
+  it("never counts a category PulsePay refuses to bill for, even if configured to", () => {
+    /*
+     * The misconfiguration case the `NOT_BILLABLE` condition exists for. `NEVER_BILLABLE`
+     * forces these to NOT_BILLABLE regardless of what the provider reports, so an operator
+     * who adds them to the eligible list still cannot freeze a customer's card because our
+     * own infrastructure timed out or because the issuer blocked a suspected fraud.
+     */
+    const misconfigured: FailureCategory[] = ["TIMEOUT", "FRAUD", "OTHER"];
+    for (const category of misconfigured) {
+      expect(
+        countsTowardsProtection(category, "NOT_BILLABLE", misconfigured),
+        category,
+      ).toBe(false);
+    }
+  });
+
+  it("does not require a fee to have been charged in order to protect the card", () => {
+    /*
+     * States the asymmetry directly, because it is the point of the change and the thing a
+     * future reader is most likely to "tidy up" back into a single rule.
+     *
+     * Freezing is protective and the customer can lift it by topping up. Charging is money
+     * taken from an identified person. `UNKNOWN` is enough evidence for the first and
+     * deliberately not enough for the second — the fee stays gated on `BILLABLE` in
+     * `recordCardFailure`.
+     */
+    expect(countsTowardsProtection("INSUFFICIENT_FUNDS", "UNKNOWN")).toBe(true);
+    expect(determineBillability("INSUFFICIENT_FUNDS", {})).toBe("UNKNOWN");
   });
 
   it("counts only insufficient funds by default", () => {
@@ -205,8 +250,13 @@ describe("the action a failure calls for", () => {
     expect(actionFor("INSUFFICIENT_FUNDS", "BILLABLE")).toBe("COUNT_TOWARDS_FREEZE");
   });
 
+  it("counts an eligible failure that carried no charge evidence", () => {
+    // See the note in "what counts towards the freeze": an unconfirmed insufficient-funds
+    // decline still protects the card, because the confirmation can no longer arrive.
+    expect(actionFor("INSUFFICIENT_FUNDS", "UNKNOWN")).toBe("COUNT_TOWARDS_FREEZE");
+  });
+
   it("does nothing beyond recording for everything else", () => {
-    expect(actionFor("INSUFFICIENT_FUNDS", "UNKNOWN")).toBe("NONE");
     expect(actionFor("TIMEOUT", "NOT_BILLABLE")).toBe("NONE");
     expect(actionFor("EXPIRED_CARD", "BILLABLE")).toBe("NONE");
     expect(actionFor("OTHER", "NOT_BILLABLE")).toBe("NONE");

@@ -53,6 +53,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
@@ -362,7 +363,7 @@ export const PaymentService = Object.freeze({
     );
   },
 
-  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt> {
     return callWithRetry("allawee", "withdrawFromVirtualCard", () =>
       PaymentProviderFactory.getProvider("allawee").withdrawFromVirtualCard(cardId, amountUsd),
     );

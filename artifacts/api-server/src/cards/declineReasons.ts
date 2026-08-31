@@ -23,16 +23,31 @@
  * every webhook marked failed carries one. This module therefore never infers a charge
  * from a status — it looks for positive evidence in what Swerv actually sent:
  *
- *   `BILLABLE`     — Swerv reported a charge on the transaction, or sent a
- *                    `card.charges` event with `charge_type: CARD_DECLINE_FEE` for it.
+ *   `BILLABLE`     — Swerv reported a charge ON THE TRANSACTION ITSELF (`charges`), or a
+ *                    charge event named this exact transaction as its source.
  *   `NOT_BILLABLE` — the category is one PulsePay will not charge for on principle
  *                    (see `NEVER_BILLABLE`), regardless of what Swerv says.
- *   `UNKNOWN`      — a failure with no charge evidence either way. **No fee is
- *                    charged.** If a `card.charges` event arrives later it promotes the
- *                    record to `BILLABLE`, which is the reconciliation path.
+ *   `UNKNOWN`      — a failure with no charge evidence either way. **No fee is charged.**
  *
  * The customer fee is charged only on `BILLABLE`. An `UNKNOWN` that is never confirmed
  * costs the customer nothing, which is the correct direction to be wrong in.
+ *
+ * ## `UNKNOWN` is now usually terminal, and that is a provider limitation
+ *
+ * This module used to describe a reconciliation path in which a later `card.charges` event
+ * promoted an `UNKNOWN` failure to `BILLABLE`. Swerv confirmed on 2026-08-31 that the
+ * payload needed for that does not exist: `card.charges.reference` identifies the fee
+ * transaction debited from PulsePay's own business wallet, not the card transaction that
+ * caused it, and no field links the two. Their words: card id, merchant and timestamps
+ * "should not be treated as a definitive causal match". They intend to expose an
+ * originating transaction id, and `determineBillability` still accepts one — see
+ * `ChargeEvidence.sourceTransactionId`.
+ *
+ * Until then, a decline whose own `charges` field is empty stays `UNKNOWN` and is never
+ * billed. PulsePay absorbs that fee rather than guessing which transaction to attribute it
+ * to, because attributing it wrongly would put a charge on the wrong customer's statement.
+ * The freeze protection deliberately does NOT wait for that evidence — see
+ * `countsTowardsProtection`.
  *
  * ## PulsePay's own failures are never the customer's problem
  *
@@ -294,17 +309,50 @@ export function determineBillability(
 /**
  * Whether this failure should contribute to the repeated-failure freeze.
  *
- * Requires BOTH that the category is configured as eligible AND that the failure is
- * confirmed billable. The second condition is what stops three unconfirmed or
- * provider-side failures freezing a card — the protection exists to limit repeated
- * *billable* attempts, so an attempt nobody was charged for is not one of them.
+ * Requires that the category is configured as eligible, and that the failure is not one
+ * PulsePay refuses to bill for on principle.
+ *
+ * ## Why this no longer requires confirmed billability
+ *
+ * It used to demand `billability === "BILLABLE"`, on the reasoning that the protection
+ * exists to limit repeated *billable* attempts, so an attempt nobody was charged for is not
+ * one of them. That was coherent only because an `UNKNOWN` failure was expected to be
+ * promoted to `BILLABLE` later, when Swerv's `card.charges` event named the transaction it
+ * belonged to.
+ *
+ * Swerv confirmed on 2026-08-31 that **there is no such identifier**: `card.charges` carries
+ * the fee transaction's own reference, and no field links it back to the declined
+ * transaction. They intend to add one, but it does not exist today.
+ *
+ * So the promotion path cannot fire, which meant `countsTowardsProtection` was gated on
+ * evidence that could never arrive. The effect was that the freeze — the control that exists
+ * to stop a card being presented over and over with no money behind it — silently never
+ * fired at all for the ordinary case. A control that cannot trigger is worse than no
+ * control, because the system reports having one.
+ *
+ * ## Why `!== "NOT_BILLABLE"` and not simply dropping the check
+ *
+ * Dropping it entirely would lose a real safety net. `NOT_BILLABLE` is the policy floor —
+ * `TIMEOUT`, `FRAUD` and `OTHER` — and those are PulsePay's own failures or the issuer
+ * protecting the customer. They are excluded from `DEFAULT_PROTECTION_CATEGORIES` too, but
+ * an operator can reconfigure that list at runtime, and this condition means a
+ * misconfiguration still cannot freeze a customer's card over our own timeouts.
+ *
+ * So `UNKNOWN` now counts and `NOT_BILLABLE` still does not.
+ *
+ * ## The asymmetry with charging, which is deliberate
+ *
+ * Counting towards a freeze and charging a fee now use different evidence bars, and they
+ * should: a freeze is protective and the customer can lift it by topping up, whereas a fee
+ * is money taken. `UNKNOWN` is enough to protect and is NOT enough to bill — the fee stays
+ * gated on `BILLABLE` in `recordCardFailure`, which needs per-transaction evidence.
  */
 export function countsTowardsProtection(
   category: FailureCategory,
   billability: Billability,
   eligibleCategories: readonly FailureCategory[] = DEFAULT_PROTECTION_CATEGORIES,
 ): boolean {
-  if (billability !== "BILLABLE") return false;
+  if (billability === "NOT_BILLABLE") return false;
   return eligibleCategories.includes(category);
 }
 

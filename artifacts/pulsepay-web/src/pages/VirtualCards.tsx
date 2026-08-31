@@ -60,6 +60,14 @@ interface VirtualCard {
    * so every screen asking "does this card have a PIN?" was told no, permanently.
    */
   hasCardPin?: boolean;
+  /**
+   * Whether the card's ISSUER holds a PIN — i.e. whether a terminal would ever ask for one.
+   *
+   * Derived by the server in `toSafeCard`. False for USD cards: Swerv have confirmed there is
+   * no PIN-management API for USD Visa/Mastercard virtual cards and that they are intended
+   * for online, card-not-present use.
+   */
+  issuerHoldsPin?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
@@ -1128,8 +1136,12 @@ export default function VirtualCards() {
   /**
    * Whether the ISSUER accepted the card PIN, as opposed to PulsePay storing it alone.
    *
-   * Drives the success copy. Defaults true so an older server that does not send
-   * `issuerPin` behaves as before rather than telling everyone their PIN is PulsePay-only.
+   * Confirms the success copy. The card itself now carries `issuerHoldsPin`, so the customer
+   * is told before choosing a PIN rather than after — this state only records what the set
+   * response actually reported, which is the stronger evidence of the two.
+   *
+   * Defaults true so an older server that sends neither field behaves as it used to rather
+   * than telling everyone their PIN is PulsePay-only.
    */
   const [issuerHoldsPin, setIssuerHoldsPin] = useState(true);
   /**
@@ -1777,6 +1789,15 @@ export default function VirtualCards() {
     // this flag, so the old read was permanently false and this screen always
     // offered to "set" a PIN even immediately after one had been set.
     const hasCardPin = !!card.hasCardPin;
+    /*
+     * Whether a terminal would ever ask for this PIN, known BEFORE the customer chooses one.
+     *
+     * `!== false` rather than a truthy check, deliberately: an older server that does not send
+     * the field leaves it `undefined`, and the right behaviour there is the previous one —
+     * assume the issuer holds a PIN — rather than telling every customer their PIN is
+     * PulsePay-only because a field is missing.
+     */
+    const issuerPinOnCard = card.issuerHoldsPin !== false;
 
     const handleCardPinSubmit = async () => {
       if (cardPinStep === "enter") {
@@ -1862,8 +1883,35 @@ export default function VirtualCards() {
                   {cardPinStep === "confirm" ? "Confirm Card PIN" : hasCardPin ? "Change Card PIN" : "Set Card PIN"}
                 </h2>
                 <p className="text-sm text-muted-foreground mt-1">
-                  {cardPinStep === "confirm" ? "Re-enter your PIN to confirm" : "Used for POS, ATM & online purchases"}
+                  {/*
+                    The promise is made BEFORE the PIN is chosen, and only when it is true.
+                    This said "Used for POS, ATM & online purchases" unconditionally, which
+                    for a USD card is wrong: Swerv hold no PIN for those products, so no
+                    terminal will ever ask for it. The customer used to find that out on the
+                    success screen, having already chosen and confirmed a PIN.
+                  */}
+                  {cardPinStep === "confirm"
+                    ? "Re-enter your PIN to confirm"
+                    : issuerPinOnCard
+                      ? "Used for POS, ATM & online purchases"
+                      : "Secures card actions inside PulsePay"}
                 </p>
+                {cardPinStep === "enter" && !issuerPinOnCard && (
+                  /*
+                    Stated plainly rather than hinted at. A customer setting a PIN on a
+                    card-not-present product should know it is not a terminal PIN before they
+                    invent one they expect to type into an ATM.
+                  */
+                  <div
+                    className="mt-4 rounded-2xl border border-border bg-muted/40 px-4 py-3 text-left"
+                    data-testid="text-card-pin-issuer-notice"
+                  >
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Your card issuer doesn't hold a PIN for this card type, so a card machine
+                      won't ask for it. This PIN protects card actions inside PulsePay.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* PIN dots */}
@@ -2359,7 +2407,17 @@ export default function VirtualCards() {
                   </div>
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
-                    <p className="text-xs text-muted-foreground">{card.hasCardPin ? "Change your card PIN for POS & ATM" : "Set a PIN to authorise card payments"}</p>
+                    {/*
+                      "for POS & ATM" is only true when the issuer holds the PIN. On a USD
+                      card it advertised a capability the product does not have.
+                    */}
+                    <p className="text-xs text-muted-foreground">
+                      {card.hasCardPin
+                        ? card.issuerHoldsPin === false
+                          ? "Change your PulsePay card PIN"
+                          : "Change your card PIN for POS & ATM"
+                        : "Set a PIN to authorise card payments"}
+                    </p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>

@@ -18,6 +18,7 @@
 
 import { describe, it, expect } from "vitest";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   constantTimeEquals,
   deriveSwervEventKey,
@@ -92,6 +93,33 @@ describe("constantTimeEquals", () => {
     // and a timing signal; hashing first makes the comparison well-formed.
     expect(constantTimeEquals("short", "a much longer value")).toBe(false);
     expect(constantTimeEquals("", "x")).toBe(false);
+  });
+
+  it("actually compares in constant time, which only the source can show", () => {
+    /*
+     * A source assertion, and deliberately so — this is the one property in this file that no
+     * behavioural test can reach.
+     *
+     * A mutation test proved it: replacing the whole body with `return a === b` left every
+     * other test in this suite and all 73 webhook tests green, because `===` gives identical
+     * answers. The difference is purely the timing side-channel, and `expect` cannot observe
+     * how long a comparison took reliably enough to assert on.
+     *
+     * Swerv authenticate standard financial webhooks with a static shared secret, so this
+     * function is the only thing standing between an attacker and recovering that secret one
+     * byte at a time from response timings. That makes "how" it compares part of the contract,
+     * not an implementation detail.
+     */
+    const source = readFileSync(new URL("../webhookEvents.ts", import.meta.url), "utf8");
+    const body = source.slice(
+      source.indexOf("export function constantTimeEquals"),
+      source.indexOf("export type SwervWebhookAuthResult"),
+    );
+    expect(body).toContain("timingSafeEqual(");
+    // Hashed first, so a length mismatch cannot throw and cannot leak the length either.
+    expect(body).toContain("createHash(\"sha256\")");
+    // And it must not have quietly become an ordinary comparison.
+    expect(body).not.toMatch(/return\s+a\s*===\s*b/);
   });
 });
 

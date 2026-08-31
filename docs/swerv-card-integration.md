@@ -7,7 +7,10 @@ authorise-then-confirm withdrawal flow are all in place. See
 [Still open](#11-still-open-with-swerv) for the conflicts that remain deliberately
 unresolved. **Swerv's second round of answers closed the withdrawal-settlement question and
 corrected a real bug in how a settlement was matched** — see
-[The net-settlement trap](#the-net-settlement-trap).
+[The net-settlement trap](#the-net-settlement-trap). **Their third round closed three more
+and corrected a second real bug**: the withdraw response *does* carry a transaction id, and
+`card.charges` carries *no* link to the declined transaction — see
+[third round](#confirmed-directly-by-swerv-third-round).
 
 ## Confirmed directly by Swerv, 2026-08-31
 
@@ -33,6 +36,92 @@ These closed four of the remaining open questions and corrected one of our assum
 | 9 | **Standard card webhooks are shared-secret only** (`X-SWERV-SECRET` over HTTPS), compared securely against the key issued at webhook creation. No HMAC for standard events | `constantTimeEquals` already hashes both sides to 32 bytes before `timingSafeEqual`. Replay resistance therefore rests entirely on the idempotency key, which is why #8 matters as much as it does |
 | 10 | **Each card has an independent balance** — a $0 card declines even with a funded business wallet. A billable decline is charged to the card, or to the **business wallet** if the card cannot cover it while keeping its minimum. At a $0.50 configured fee, the wallet debit is $0.50 | Confirms the two-evidence billability model: `charges` on the transaction covers the card route, a `card.charges` event with `funding_source: BUSINESS_WALLET` covers the other. Both were already treated as evidence |
 | 11 | **Withdrawn funds reach the business balance NET of any configured withdrawal fee** | ⚠️ **This corrected a real bug** — see [The net-settlement trap](#the-net-settlement-trap) |
+
+## Confirmed directly by Swerv, third round
+
+These closed three more open questions and **corrected a second real bug**. Two of them
+changed decisions this integration had been built around, so the reasoning is recorded rather
+than just the outcome.
+
+| # | Confirmation | Where it lands |
+|---|---|---|
+| 12 | **Webhook auth is the static `X-SWERV-SECRET` header over HTTPS.** Validate it before processing any event. HMAC signing is "being considered as a security enhancement, but there is no committed release date yet" | Already how it worked — `verifySharedSecret` + `constantTimeEquals`, failing closed when the secret is unset. Now recorded as confirmed rather than inferred, because requiring HMAC today would reject every genuine delivery. §11 item 4 |
+| 13 | **The Withdraw response DOES include `transaction.id` and `transaction.reference`.** Correlate the settling `card.transaction` webhook by matching its `transaction_id` to `transaction.id`; the `reference` is a secondary reconciliation identifier | ⚠️ **This corrected a real bug.** The adapter documented that response as `{ message }` and nothing more, and threw it away. See [Correlating a withdrawal by its transaction id](#correlating-a-withdrawal-by-its-transaction-id). §11 item 5 |
+| 14 | **`card.charges` carries NO identifier for the declined transaction.** `card.charges.reference` identifies the separate fee transaction debited from the business wallet. Card id, merchant details and timestamps "can assist with reconciliation, but should not be treated as a definitive causal match". Swerv "intend to expose the originating transaction ID/reference" | ⚠️ **This invalidated a design.** The promotion lookup matched a failure on either of its identifiers against that reference — which could charge a customer for someone else's decline. See [An unattributable decline fee](#an-unattributable-decline-fee). §11 item 2 |
+| 15 | **There is no PIN-management API for USD Visa or Mastercard virtual cards.** `PATCH /cards/{id}/pin` is NGN Verve only. USD cards "are intended for online/card-not-present transactions and are not expected to require a card PIN"; if a merchant prompts for one, "that payment flow may not be supported". The contactless activation OTP is **not** the card PIN | Confirms `cardPinCurrencies = ["NGN"]` as settled fact. The gap this exposed was in the UI, not the adapter — see [§6b](#6b-card-pin). §11 item 10 |
+
+### Correlating a withdrawal by its transaction id
+
+The withdrawal flow was built on a documented belief that turned out to be false. `SwervAdapter`
+carried this comment on `withdrawFromVirtualCard`:
+
+> `POST /cards/{id}/withdraw` responds with `{ message }` and nothing else — no reference, no
+> status, no amount.
+
+So the call was typed as `SwervSuccessResponse` and its body discarded — even though
+`SwervTransactionEnvelope`, describing `{ message, transaction }` for exactly this endpoint,
+already existed in `types.ts` and was simply never used.
+
+Everything downstream was shaped by that absence. A settling webhook could only be matched to a
+withdrawal **by card and amount**, which is ambiguous the moment two are in flight on one card,
+which is why a partial unique index forbids that state.
+
+Now:
+
+- `withdrawFromVirtualCard` returns a `CardWithdrawalReceipt` — the refreshed card plus
+  `providerTransactionId` and `providerReference`. Read defensively: `SwervClient` returns
+  `undefined` for an empty 200, and an issuer that returns no id is a supported outcome.
+- `card_withdrawals` gained `provider_transaction_id`, written at authorisation, with a partial
+  unique index so one issuer transaction cannot belong to two withdrawals.
+- `matchPendingWithdrawal` matches on that id first. **A mismatch is refused, not fallen back
+  from**: if the event names one transaction and the card's pending withdrawal was authorised
+  under another, confirming would pay one withdrawal's quote against the other's settlement.
+- The card-and-amount fallback stays, because `provider_transaction_id` is null in three real
+  cases: the window between inserting the hold and the issuer replying (the row must exist
+  before we instruct anybody), issuers that return no id, and rows authorised before the column
+  existed.
+
+One detail worth stating because it is the same mistake as item 14 in miniature: the webhook
+passes `data.transaction_id` **strictly**, not the existing `providerTxnId` variable that falls
+back to `reference` and then `id`. That variable is the *dedupe* key, where any stable value
+will do. A *correlation* key must be exact, or it will confidently match the wrong thing.
+
+### An unattributable decline fee
+
+This is the correction that mattered most, because the old behaviour could take money from the
+wrong customer.
+
+PulsePay charges a failed-transaction fee only on positive evidence that Swerv charged us. One
+source of that evidence is `charges` on the declined transaction itself, which is per-transaction
+and sound. The other was a `card.charges` event with `charge_type: CARD_DECLINE_FEE`, and the code
+promoted a recorded failure to billable by matching:
+
+```ts
+const reference = data.transaction_id || data.reference || data.id;
+// ...matched against EITHER provider_event_key OR provider_reference on card_failures
+```
+
+Swerv have now confirmed none of those three names the declined transaction. So that lookup was
+wrong in the dangerous direction: either it never matched — making it decoration — or it
+coincidentally matched an unrelated failure and charged a customer for a decline that was not
+theirs.
+
+The fix splits the two consequences of promotion, because they deserve opposite treatment:
+
+- **The fee is money**, so it now requires a field whose *name* asserts the link
+  (`source_transaction_id` and siblings, declared ready for Swerv's promised improvement). Until
+  that arrives the branch does not fire, the fee is absorbed by PulsePay, and the volume of
+  unattributable fees is logged so the absorbed cost is measurable.
+- **The freeze is protective**, so it no longer waits for evidence that cannot arrive.
+  `countsTowardsProtection` previously required `billability === "BILLABLE"`, which was only
+  reachable via this now-impossible promotion — meaning the repeated-failure freeze **silently
+  never fired** for the ordinary case. It now counts `UNKNOWN` too, and still refuses
+  `NOT_BILLABLE` so a misconfigured category list cannot freeze a card over PulsePay's own
+  timeouts.
+
+A control that cannot trigger is worse than no control, because the system reports having one.
+The asymmetry is deliberate and is asserted by a test so it does not get "tidied" back into a
+single rule: `UNKNOWN` is enough to protect a card and deliberately not enough to bill a person.
 
 Everything below was written against
 [Swerv's OpenAPI document](https://docs.swervpay.co/api-reference/openapi.json) and
@@ -776,17 +865,52 @@ attempting the call, because a failed attempt cannot tell "this product has no P
 "the issuer was briefly unreachable" — and those must produce different answers for the
 customer.
 
-> ⚠️ **`SwervAdapter.cardPinCurrencies = ["NGN"]`, so a Swerv USD card cannot have an
-> issuer-side PIN.** Swerv documents `PATCH /cards/{id}/pin` under Verve NGN cards and says
-> nothing about a PIN for the USD Visa/Mastercard products. The plumbing is complete and will
-> start working the moment Swerv confirms USD support — flip one array — but as it stands a
-> USD card PIN is PulsePay-side only, and the API says so rather than implying otherwise.
-> **Worth asking Swerv directly**: is there any PIN facility for USD cards, and if not, what
-> do USD cardholders do at a terminal that prompts for one? See §11 item 10.
+> ✅ **`SwervAdapter.cardPinCurrencies = ["NGN"]` is settled fact, not a cautious default.**
+> Swerv confirmed on 2026-08-31 that there is **no PIN-management API for USD Visa or
+> Mastercard virtual cards**; `PATCH /cards/{id}/pin` is NGN Verve only. Their framing answers
+> the follow-up too: those cards "are intended for online/card-not-present transactions and are
+> not expected to require a card PIN", and if a merchant prompts for one, "that payment flow may
+> not be supported". Widening this array would need an API that does not exist. See §11 item 10.
+
+> ⚠️ **The contactless activation OTP is not the card PIN.** Swerv volunteered this. They are
+> separate values with separate purposes, and treating the activation code as a PIN would be
+> both wrong and a disclosure risk — which is why `handleContactlessActivation` never persists
+> it.
+
+### Telling the customer before they choose, not after
+
+The `issuerPin` field above made the *success* message honest. It did not make the *flow*
+honest, and that was the real defect Swerv's answer exposed.
+
+Both clients offered PIN setup identically on every card. A USD cardholder opened Card PIN, was
+told it was "used for POS, ATM & online purchases", chose four digits, confirmed them, and was
+then congratulated and informed that no card machine would ever ask for it. The information
+existed all along — the currency is on the card — and was simply withheld until after the
+customer had committed to a secret.
+
+So the capability is now derived per card, server-side, and sent with every card:
+
+- `cardPinSupported({ currency, issuedBy })` answers it **synchronously**, with no provider
+  call, by reading the adapter's declared `cardPinCurrencies`. `setCardPin` delegates to the
+  same function, so the check and the setter cannot disagree — a client can never be told a PIN
+  is supported and then be refused.
+- `toSafeCard` exposes it as `issuerHoldsPin`, alongside `state`, `stateLabel`, `canUnfreeze`
+  and `freezeMessage`. Derived in one place for the same reason as those: it is one rule and
+  there are two clients.
+- Both clients read it as `!== false`, never as a truthy check. An older client or a
+  mid-deploy response omits the field, and the correct behaviour then is the previous optimistic
+  one — a truthy read would tell every customer their PIN was PulsePay-only because a field was
+  missing, which is its own false statement.
+- The web PIN-entry screen carries a visible notice before any digit is typed; both clients'
+  settings rows stop advertising "POS & ATM" for such a card.
+
+`false` does **not** mean PulsePay's card PIN is useless — it still gates the card actions
+PulsePay itself performs. It means the PIN is ours, not the issuer's, and the copy now says
+exactly that.
 
 The PIN is never logged, never returned, and never stored in cleartext. `toSafeCard` exposes
-only `hasCardPin`, and the issuer error path reports the operation name and nothing derived
-from the PIN.
+only `hasCardPin` and `issuerHoldsPin` — never the hash — and the issuer error path reports the
+operation name and nothing derived from the PIN.
 
 ---
 
@@ -1042,19 +1166,29 @@ issuance live. Use a dedicated test PulsePay account, and expect the startup log
 
 ## 11. Still open with Swerv
 
-**Five of the original ten remain**, and none of them blocks the integration. Every item
+**Four of the original ten remain, plus one new question the third round raised**, and none of
+them blocks the integration. Every item
 below is either resolved (struck through, kept for the reasoning) or handled by a named
 conservative assumption whose fix is a single change. **Nothing has been silently guessed.**
 
-Three asks are still worth putting to Swerv, none urgent:
+Three asks are still worth putting to Swerv, none of them blocking:
 
-1. **HMAC on the money-relevant standard events** (item 4). Shared-secret auth is replayable
-   by construction; today the idempotency key is the only thing standing between a captured
+1. **HMAC on the money-relevant standard events** (item 4). Confirmed as not available and
+   "being considered", with no committed date. Shared-secret auth is replayable by
+   construction, so today the idempotency key is the only thing standing between a captured
    delivery and a duplicate wallet credit.
-2. **A `transaction_id` in the withdraw response** (item 5). It is the only reason a card is
-   restricted to one in-flight withdrawal.
-3. **Which identifier links a `card.charges` event to its transaction** (item 2). Handled by
-   storing both, so this is tidiness rather than risk.
+2. **An originating transaction id on `card.charges`** (item 2). Swerv have confirmed none
+   exists and that they intend to add one. Until then PulsePay absorbs decline fees it cannot
+   attribute rather than billing a guessed customer, so this costs us money rather than
+   risking theirs — the field names are already declared and the code starts working the day
+   it ships.
+
+3. **Whether `POST /cards/{id}/fund` settles synchronously** (item 11, new). Withdraw was
+   confirmed as accepted-not-settled; `/fund` returns the same envelope and was never asked
+   about. Flagged rather than assumed in either direction.
+
+The two asks that *were* on this list are both answered: the withdraw response does carry a
+`transaction_id` (item 5), and there is no USD card PIN (item 10).
 
 1. ~~**Amount units.**~~ **RESOLVED** — Swerv confirmed amounts are in the **smallest
    currency unit**. `toWireAmount`/`fromWireAmount` convert by default; `SWERV_AMOUNT_UNIT=major`
@@ -1064,11 +1198,18 @@ Three asks are still worth putting to Swerv, none urgent:
    transaction identifier and `card_id` identifies the card; the sample's duplicated
    `id`/`card_id` was a documentation error. `reference` is retained for reconciliation only.
 
-   One thing this did NOT settle, and which `card_failures` now works around: the
-   `card.charges` event that confirms a decline was billable is documented with only a
-   `reference`, so it is unknown which identifier links a charge back to its transaction.
-   Both are stored on the failure row and the promotion matches on either — see
-   `provider_reference` in §7.
+   ~~One thing this did NOT settle: which identifier links a `card.charges` event back to its
+   transaction.~~ **ANSWERED, and the answer invalidated our workaround.** None of them does.
+   `card.charges.reference` identifies the separate fee transaction debited from the business
+   wallet, and Swerv were explicit that card id, merchant details and timestamps "should not be
+   treated as a definitive causal match".
+
+   The workaround had been to store both identifiers on the failure row and let the promotion
+   match on either. That was wrong in the dangerous direction — it could charge a customer for
+   another customer's decline — and has been removed. Promotion now requires an
+   explicitly-source-named field, which Swerv intend to add. See
+   [An unattributable decline fee](#an-unattributable-decline-fee) for what changed and why the
+   freeze protection had to be decoupled from it.
 
 3. ~~**Webhook event identity.**~~ **RESOLVED** — the key is `event + transaction_id + status`.
 
@@ -1078,10 +1219,16 @@ Three asks are still worth putting to Swerv, none urgent:
    check, and been processed twice — crediting a customer's wallet twice for one withdrawal.
    Narrowing to exactly Swerv's three fields fixed that. `webhookEvents.test.ts` pins it.
 
-4. ~~**Webhook signing for standard events.**~~ **ANSWERED — no.** Standard card webhooks
-   are shared-secret only (`X-SWERV-SECRET` over HTTPS), compared securely against the key
-   issued when the webhook was created; HMAC remains specific to
-   `card.contactless.activation`.
+4. ~~**Webhook signing for standard events.**~~ **ANSWERED — no, and re-confirmed.** Standard
+   financial webhooks are shared-secret only (`X-SWERV-SECRET` over HTTPS), validated before any
+   event is processed; HMAC remains specific to `card.contactless.activation`. Swerv's third
+   round added the roadmap position: HMAC signing "is being considered as a security
+   enhancement, but there is no committed release date yet."
+
+   Recorded because this is a place where a well-intentioned change would cause an outage.
+   Generalising the existing HMAC verifier to all Swerv webhooks would reject every genuine
+   financial delivery, and the symptom would look like a Swerv failure rather than ours. A test
+   now asserts a financial event is accepted on the shared secret alone.
 
    Accepted, with the consequence stated plainly: **a static shared secret is replayable by
    construction**, so replay resistance rests entirely on the idempotency key and the
@@ -1102,9 +1249,15 @@ Three asks are still worth putting to Swerv, none urgent:
    card. Matching on exact amount would have refused every real settlement. See
    [The net-settlement trap](#the-net-settlement-trap).
 
-   *Still worth asking:* can the withdraw **response** carry a `transaction_id`? Nothing
-   correlates a withdrawal at authorisation time today, which is the only reason PulsePay
-   restricts a card to one in-flight withdrawal.
+   ~~*Still worth asking:* can the withdraw **response** carry a `transaction_id`?~~
+   **ANSWERED — it already did.** The response includes a `transaction` object with `id` and
+   `reference`, and the settling webhook's `transaction_id` matches the `id`. Our own adapter
+   comment asserted the opposite, and the response was being discarded unread.
+
+   So settlement matching is now a lookup rather than an inference. The one-in-flight-per-card
+   index is kept — it still makes "no conflicting pending withdrawal" a database guarantee, and
+   the ambiguous fallback is still reachable while the id can legitimately be null. See
+   [Correlating a withdrawal by its transaction id](#correlating-a-withdrawal-by-its-transaction-id).
 
 6. ~~**A withdrawal reversal after the customer has spent the proceeds.**~~ **ANSWERED** —
    recover from future credits, keep the remainder as an explicit outstanding obligation, and
@@ -1124,12 +1277,48 @@ Three asks are still worth putting to Swerv, none urgent:
    its `amount_usd` and `fx_rate` columns for the same reason, and a test now asserts recovery
    never touches a card balance.
 
-10. **A card PIN for USD cards.** Swerv documents `PATCH /cards/{id}/pin` under Verve NGN
-    cards only. Is there a PIN facility for the USD Visa/Mastercard products — and if not,
-    what should a USD cardholder do at a terminal that prompts for one? *(The adapter declares
-    `cardPinCurrencies = ["NGN"]`, so a USD PIN is stored PulsePay-side and the API reports
-    `issuerPin: "NOT_SUPPORTED"` rather than implying a terminal will accept it. Enabling USD
-    is a one-array change once confirmed.)*
+10. ~~**A card PIN for USD cards.**~~ **ANSWERED — there is none.** There is no
+    PIN-management API for USD Visa or Mastercard virtual cards; `PATCH /cards/{id}/pin` is NGN
+    Verve only. Swerv's framing matters as much as the fact: those cards "are intended for
+    online/card-not-present transactions and are not expected to require a card PIN", and if a
+    merchant prompts for a PIN on one, "that payment flow may not be supported".
+
+    They also volunteered a distinction worth writing down: **the contactless activation OTP is
+    not the card PIN.** Treating it as one would be both wrong and a disclosure risk, which is
+    why `handleContactlessActivation` never persists it.
+
+    `cardPinCurrencies = ["NGN"]` is therefore settled fact rather than a cautious guess. The
+    real gap this exposed was in the UI: both clients offered PIN setup identically on every
+    card and only admitted on the **success** screen that no terminal would ask for it — so a
+    USD cardholder invented a secret, was congratulated, and then told it was pointless.
+    `toSafeCard` now derives `issuerHoldsPin` for every card, so the customer is told before
+    choosing. See [§6b](#6b-card-pin).
+
+11. **Does `POST /cards/{id}/fund` settle synchronously?** *(NEW, raised by the third round.)*
+    Swerv confirmed that a 200 from **Withdraw** means "processing has started, not final
+    settlement". `/fund` returns the **same** `OpenapiResponseData` envelope with the same
+    `transaction` object, which invites the same question — and Swerv's answer was explicitly
+    about Withdraw, so it must not be assumed to extend to funding.
+
+    **Deliberately not guessed at.** Building a pending-funding pipeline on an inference would
+    be inventing a provider contract, and the whole reason this file exists is that the last
+    card integration was built on guesses.
+
+    Why it is not urgent: `fundVirtualCard` returns a **re-read of the card from Swerv**, so the
+    balance PulsePay shows is always Swerv's own figure rather than an optimistic local sum. A
+    fund that has not landed yet simply is not in that figure, and the next read picks it up.
+    Nothing is fabricated.
+
+    What is genuinely exposed if funding *is* asynchronous: PulsePay reports success to the
+    customer on the 200, and there is no confirmation step and therefore no reversal path for
+    the naira already debited if the funding later fails. Withdrawal has exactly that machinery
+    (`card_withdrawals`, `PENDING` → `CONFIRMED`, `NEEDS_REVIEW`, a sweeper); funding has none,
+    because until now there was no reason to think it needed any.
+
+    **The ask:** does a 200 from `/fund` mean the card balance has moved, or accepted-and-
+    processing? If the latter, which webhook confirms it — is it `card.transaction` with
+    `category: FUND`? If it is the latter, the withdrawal flow is the template and the fix is
+    mechanical rather than novel.
 
 7. **Card status vocabulary.** The spec does not enumerate
    `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full

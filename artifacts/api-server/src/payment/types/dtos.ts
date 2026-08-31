@@ -295,6 +295,52 @@ export interface CardStatusDTO {
   status: VirtualCardStatus;
 }
 
+/**
+ * What a withdrawal instruction produced at the issuer.
+ *
+ * ## Why this replaced a bare `VirtualCardDTO`
+ *
+ * `withdrawFromVirtualCard` used to return just the refreshed card, which threw away the
+ * one thing the settlement path actually needs: the issuer's own identifier for the
+ * transaction the instruction created.
+ *
+ * That omission was not an oversight so much as a documented belief. The Swerv adapter
+ * carried the comment *"responds with `{ message }` and nothing else — no reference, no
+ * status, no amount"*, so correlation was built around not having one: a settling webhook
+ * was matched back to a pending withdrawal by card plus amount, and a partial unique index
+ * had to forbid two in-flight withdrawals on one card because that match is ambiguous the
+ * moment there are two.
+ *
+ * Swerv have since confirmed (2026-08-31) that the withdraw response *does* carry a
+ * `transaction` object with `id` and `reference`, and that the settling
+ * `card.transaction` webhook's `transaction_id` matches that `id`. So the identifier
+ * exists, and matching on it is exact rather than inferred.
+ *
+ * ## Why both identifiers
+ *
+ * `providerTransactionId` is the correlation key — Swerv named it as the field the webhook
+ * matches. `providerReference` is what Swerv described as a secondary reconciliation
+ * identifier, so it is kept for reconciling against their dashboard and statements rather
+ * than for matching.
+ *
+ * Both are nullable, and callers must treat them as such. An issuer may not return one, and
+ * Swerv's own client returns `undefined` for an empty 200 — so "we asked and got no id" is a
+ * real outcome that has to degrade to the older card-and-amount match rather than fail.
+ */
+export interface CardWithdrawalReceipt {
+  /** The card as the issuer reports it after the instruction. */
+  card: VirtualCardDTO;
+  /**
+   * The issuer's id for the transaction this instruction created.
+   *
+   * For Swerv this is `transaction.id`, and the settling `card.transaction` webhook carries
+   * the same value in `transaction_id`.
+   */
+  providerTransactionId: string | null;
+  /** The issuer's secondary reference for the same transaction, for reconciliation. */
+  providerReference: string | null;
+}
+
 export interface CardTransactionDTO {
   id: string;
   type: string;

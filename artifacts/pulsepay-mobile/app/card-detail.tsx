@@ -548,7 +548,17 @@ export default function CardDetailScreen() {
        * PulsePay's own checks alone. A customer told otherwise finds out at a cash machine,
        * which is the worst possible place to learn it.
        */
-      const atIssuer = result?.issuerPin !== 'NOT_SUPPORTED';
+      /*
+       * Both signals, and the card's own flag is the one the customer was already told.
+       *
+       * `card.issuerHoldsPin` is known before the PIN is chosen and drives the copy on the
+       * entry screen; the response's `issuerPin` is what actually happened. They should agree,
+       * and if either says the issuer has no PIN then it does not — so this deliberately takes
+       * the pessimistic reading rather than letting a success response contradict what the
+       * customer was shown a moment earlier.
+       */
+      const atIssuer =
+        result?.issuerPin !== 'NOT_SUPPORTED' && card?.issuerHoldsPin !== false;
       setDialog({
         tone: 'success',
         title: 'Card PIN set',
@@ -1258,8 +1268,14 @@ export default function CardDetailScreen() {
                     icon="key"
                     label="Card PIN"
                     hint={
+                      /*
+                        "for POS & ATM" is only true when the issuer holds the PIN. On a USD
+                        card that advertised a capability the product does not have.
+                      */
                       card.hasCardPin
-                        ? 'Change your card PIN for POS & ATM'
+                        ? card.issuerHoldsPin === false
+                          ? 'Change your PulsePay card PIN'
+                          : 'Change your card PIN for POS & ATM'
                         : 'Set a PIN to authorise card payments'
                     }
                     onPress={() => {
@@ -1385,8 +1401,17 @@ export default function CardDetailScreen() {
                       This is your CARD PIN
                     </Text>
                     <Text style={[styles.pinExplainBody, { color: colors.mutedForeground }]}>
-                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text> is
-                      for shop, POS and ATM payments.{'\n'}
+                      {/*
+                        The first line is conditional because it was a promise we could not
+                        keep on a USD card. Swerv hold no PIN for those products, so no shop,
+                        POS or ATM will ever ask for this one — the customer used to learn that
+                        on the success screen, after choosing and confirming it.
+                      */}
+                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text>{' '}
+                      {card.issuerHoldsPin === false
+                        ? "secures card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it."
+                        : 'is for shop, POS and ATM payments.'}
+                      {'\n'}
                       Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Transaction PIN</Text>{' '}
                       is the master code for moving money — transfers, funding this card, and
                       withdrawals.

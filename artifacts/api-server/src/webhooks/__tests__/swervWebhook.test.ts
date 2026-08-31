@@ -249,7 +249,9 @@ async function resetDb() {
       gross_ngn numeric(14,2),
       fee_ngn numeric(14,2),
       net_ngn numeric(14,2) NOT NULL,
+      provider_transaction_id text,
       provider_ref text,
+      provider_auth_reference text,
       card_transaction_id integer,
       wallet_transaction_id integer,
       failure_reason text,
@@ -260,6 +262,9 @@ async function resetDb() {
     );
     CREATE UNIQUE INDEX card_withdrawals_one_pending_per_card_idx
       ON card_withdrawals (card_id) WHERE status = 'PENDING';
+    CREATE UNIQUE INDEX card_withdrawals_provider_txn_idx
+      ON card_withdrawals (provider, provider_transaction_id)
+      WHERE provider_transaction_id IS NOT NULL;
 
     INSERT INTO users (id) VALUES ('${USER_ID}');
     INSERT INTO wallets (user_id, balance) VALUES ('${USER_ID}', '0.00');
@@ -356,6 +361,84 @@ describe("authentication", () => {
     const { res } = makeRes();
     await handleSwervWebhook(makeReq(transactionEvent(), { "x-swerv-secret": "nope" }), res);
     expect(securityEvents.map((e) => e.type)).toContain("webhook_signature_fail");
+  });
+
+  it("accepts a financial event on the shared secret alone, with no signature", async () => {
+    /*
+     * Swerv confirmed on 2026-08-31 that standard financial webhooks are NOT HMAC-signed and
+     * are authenticated by the static `X-SWERV-SECRET` header over HTTPS.
+     *
+     * Asserted explicitly because the codebase also contains a real HMAC verifier, for
+     * contactless activation. Someone generalising that to "all Swerv webhooks are signed"
+     * would reject every genuine financial delivery — and the symptom would look like a Swerv
+     * outage rather than a change we made. This test is what makes that a failing build.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(makeReq(transactionEvent()), res);
+
+    expect(captured.status).toBe(200);
+    // And it really did process, rather than being accepted and dropped.
+    expect(await rows("SELECT * FROM card_webhook_events")).toHaveLength(1);
+  });
+
+  it("reads the secret from X-SWERV-SECRET specifically", async () => {
+    /*
+     * The header NAME is part of the contract Swerv stated. A delivery carrying the right
+     * secret under a different header name must fail — otherwise the endpoint would accept a
+     * value from a header an attacker or a proxy could more plausibly control, and we would
+     * not notice if Swerv renamed theirs.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(
+      makeReq(transactionEvent(), {
+        "x-swerv-secret": undefined,
+        "x-swerv-token": process.env.SWERV_WEBHOOK_SECRET,
+        authorization: `Bearer ${process.env.SWERV_WEBHOOK_SECRET}`,
+      }),
+      res,
+    );
+
+    expect(captured.status).toBe(401);
+    expect(await rows("SELECT * FROM card_webhook_events")).toHaveLength(0);
+  });
+
+  it("is case-insensitive about the header name, because Node lowercases them", async () => {
+    /*
+     * Swerv document the header as `X-SWERV-SECRET`; Node's `req.headers` keys are lowercased.
+     * A verifier that looked for the documented casing verbatim would reject everything, so
+     * the lookup helper is case-insensitive — and that is worth a test rather than a comment,
+     * since the failure mode is total.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(
+      makeReq(transactionEvent(), {
+        "x-swerv-secret": undefined,
+        "X-SWERV-SECRET": process.env.SWERV_WEBHOOK_SECRET,
+      }),
+      res,
+    );
+
+    expect(captured.status).toBe(200);
+  });
+
+  it("distinguishes an unset secret from a wrong one, so a config gap is not alerted as a probe", async () => {
+    /*
+     * Two different problems needing two different responses. A missing secret is our
+     * configuration, is not urgent to the minute, and repeats on every provider retry — which
+     * is how the alert quota got exhausted before this distinction existed. A mismatch is what
+     * a probe looks like and does want a prompt alert.
+     */
+    const original = process.env.SWERV_WEBHOOK_SECRET;
+    delete process.env.SWERV_WEBHOOK_SECRET;
+    try {
+      const { res, captured } = makeRes();
+      await handleSwervWebhook(makeReq(transactionEvent()), res);
+      expect(captured.status).toBe(401);
+      expect(securityEvents.map((e) => e.type)).toContain("webhook_secret_missing");
+      expect(securityEvents.map((e) => e.type)).not.toContain("webhook_signature_fail");
+    } finally {
+      process.env.SWERV_WEBHOOK_SECRET = original;
+    }
   });
 
   it("accepts a correctly signed contactless activation", async () => {
@@ -519,6 +602,95 @@ describe("transaction recording", () => {
     const [txn] = await rows("SELECT * FROM card_transactions");
     expect(txn.type).toBe("FEE");
     expect(String(txn.description)).toContain("CARD_DECLINE_FEE");
+  });
+
+  it("never promotes a failure from a decline fee that does not name its source transaction", async () => {
+    /*
+     * The defect this pins, and it was a live one.
+     *
+     * `handleCardCharge` used to read `data.transaction_id || data.reference || data.id` and
+     * match it against the identifiers recorded on a `card_failures` row. Swerv confirmed on
+     * 2026-08-31 that none of those three names the declined transaction — they identify the
+     * separate fee transaction debited from PulsePay's business wallet — and that there is no
+     * field on this event that does.
+     *
+     * So that lookup could coincidentally match an unrelated failure and charge a customer
+     * PulsePay's failed-transaction fee for a decline that was not theirs. This test sets up
+     * exactly that coincidence: a recorded failure whose reference is the same string the
+     * charge event carries. The failure must stay UNKNOWN and unbilled.
+     */
+    await client.query(
+      `INSERT INTO card_failures
+         (card_id, user_id, provider, provider_event_key, provider_reference, category,
+          billability, counts_towards_protection)
+       VALUES ($1, $2, 'swerv', 'txn_unrelated', 'chg_collide', 'INSUFFICIENT_FUNDS', 'UNKNOWN', false)`,
+      [CARD_ID, USER_ID],
+    );
+
+    await handleSwervWebhook(
+      makeReq({
+        event: "card.charges",
+        data: {
+          card_id: CARD_ID,
+          // The fee transaction's own reference, which happens to collide.
+          reference: "chg_collide",
+          id: "chg_collide",
+          transaction_id: "chg_collide",
+          amount: 100,
+          currency: "USD",
+          charge_type: "CARD_DECLINE_FEE",
+          funding_source: "BUSINESS_WALLET",
+          status: "COMPLETED",
+        },
+      }),
+      makeRes().res,
+    );
+
+    const [failure] = await rows("SELECT * FROM card_failures");
+    expect(failure.billability).toBe("UNKNOWN");
+    // And no customer fee was written against it.
+    const fees = await rows(
+      `SELECT * FROM card_transactions WHERE type = 'FEE' AND description LIKE '%Failed%'`,
+    );
+    expect(fees).toHaveLength(0);
+  });
+
+  it("promotes a failure when the charge event does name its source transaction", async () => {
+    /*
+     * The forward-compatible half. Swerv have said they intend to expose an originating
+     * transaction id; when they do, promotion should start working with no further release.
+     *
+     * Asserting it now means the field names are exercised rather than aspirational, and it
+     * documents which names the code accepts.
+     */
+    await client.query(
+      `INSERT INTO card_failures
+         (card_id, user_id, provider, provider_event_key, category, billability,
+          counts_towards_protection)
+       VALUES ($1, $2, 'swerv', 'txn_declined_7', 'INSUFFICIENT_FUNDS', 'UNKNOWN', false)`,
+      [CARD_ID, USER_ID],
+    );
+
+    await handleSwervWebhook(
+      makeReq({
+        event: "card.charges",
+        data: {
+          card_id: CARD_ID,
+          reference: "chg_9",
+          amount: 100,
+          currency: "USD",
+          charge_type: "CARD_DECLINE_FEE",
+          funding_source: "BUSINESS_WALLET",
+          status: "COMPLETED",
+          // The field whose NAME asserts the causal link.
+          source_transaction_id: "txn_declined_7",
+        },
+      }),
+      makeRes().res,
+    );
+
+    const [failure] = await rows("SELECT * FROM card_failures");
+    expect(failure.billability).toBe("BILLABLE");
   });
 
   it("ignores an event for a card PulsePay has never seen", async () => {

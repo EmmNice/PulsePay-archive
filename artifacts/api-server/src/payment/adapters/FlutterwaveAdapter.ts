@@ -36,6 +36,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
@@ -238,7 +239,7 @@ export class FlutterwaveAdapter implements IPaymentProvider {
   async fundVirtualCard(): Promise<VirtualCardDTO> {
     throw new UnsupportedOperationError(PROVIDER, "fundVirtualCard");
   }
-  async withdrawFromVirtualCard(): Promise<VirtualCardDTO> {
+  async withdrawFromVirtualCard(): Promise<CardWithdrawalReceipt> {
     throw new UnsupportedOperationError(PROVIDER, "withdrawFromVirtualCard");
   }
   async getCardTransactions(): Promise<CardTransactionDTO[]> {

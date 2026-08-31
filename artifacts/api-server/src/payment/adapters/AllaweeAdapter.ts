@@ -31,6 +31,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
@@ -375,26 +376,44 @@ export class AllaweeAdapter implements IPaymentProvider {
     }
   }
 
-  async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+  async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt> {
+    /*
+     * Nulls for both identifiers, deliberately.
+     *
+     * Allawee's withdraw response is not known to carry a transaction id, and this adapter
+     * has never issued a card in production (see `docs/allawee-integration-gap.md`), so
+     * there is no observed payload to read one from. Returning null is the honest answer and
+     * keeps the card-and-amount fallback in `matchPendingWithdrawal` as this provider's
+     * correlation path — inventing an id here would be worse than having none, because it
+     * would look like an exact match downstream.
+     */
     if (this.isMockCard(cardId)) {
       return {
-        cardId,
-        maskedNumber: "•••• •••• •••• 0000",
-        expiryMonth: "12",
-        expiryYear: "2028",
-        cardType: "MASTERCARD",
-        currency: "USD",
-        balance: 0,
-        status: "active",
-        nameOnCard: "MOCK CARD",
-        providerRef: cardId,
-        isMock: true,
+        card: {
+          cardId,
+          maskedNumber: "•••• •••• •••• 0000",
+          expiryMonth: "12",
+          expiryYear: "2028",
+          cardType: "MASTERCARD",
+          currency: "USD",
+          balance: 0,
+          status: "active",
+          nameOnCard: "MOCK CARD",
+          providerRef: cardId,
+          isMock: true,
+        },
+        providerTransactionId: null,
+        providerReference: null,
       };
     }
     this.assertIssuedAtProvider(cardId, "withdrawFromVirtualCard");
     try {
       const raw = await allawee.withdrawFromCard(cardId, amountUsd);
-      return toVirtualCardDTO(raw, "");
+      return {
+        card: toVirtualCardDTO(raw, ""),
+        providerTransactionId: null,
+        providerReference: null,
+      };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "withdrawFromVirtualCard");
     }

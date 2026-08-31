@@ -26,6 +26,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
   CustomerDTO,
@@ -217,7 +218,16 @@ export interface IPaymentProvider {
 
   fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
 
-  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
+  /**
+   * Instruct the issuer to move funds off the card.
+   *
+   * Returns a receipt rather than just the refreshed card, because the issuer's identifier
+   * for the transaction it created is what lets a later settlement webhook be matched to
+   * this exact withdrawal. See `CardWithdrawalReceipt` for why that changed.
+   *
+   * An adapter that has no identifier to give returns nulls; it must not invent one.
+   */
+  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt>;
 
   /**
    * Push a card PIN to the issuer, for issuers that hold one.

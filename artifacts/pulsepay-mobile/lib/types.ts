@@ -201,6 +201,19 @@ export interface Card {
    * successfully setting one, the row still offered to "Set a PIN".
    */
   hasCardPin?: boolean;
+  /**
+   * Whether the card's ISSUER holds a PIN — i.e. whether a terminal would ever ask for one.
+   *
+   * Derived by the server in `toSafeCard`, so web and mobile cannot disagree about it. False
+   * for USD cards: Swerv have confirmed there is no PIN-management API for USD Visa or
+   * Mastercard virtual cards, and that those products are intended for online,
+   * card-not-present use and are not expected to need a PIN.
+   *
+   * Read as `!== false`, never as a truthy check — an older server omits it, and the right
+   * behaviour then is the previous one rather than telling every customer their PIN is
+   * PulsePay-only because a field is missing.
+   */
+  issuerHoldsPin?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: number | string | null;

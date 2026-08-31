@@ -424,17 +424,40 @@ export interface SwervCardTransactionEventData {
 export interface SwervCardChargeEventData {
   id?: string;
   /**
-   * Present when the charge names the transaction it belongs to.
+   * NOT a link back to the declined card transaction. Do not use it as one.
    *
-   * Undocumented for this event — Swerv confirmed `transaction_id` for
-   * `card.transaction` but the charge sample shows only `reference`. Read
-   * opportunistically: `cards/failures.ts` records both identifiers on a failure and
-   * matches a promotion against either, so this being absent costs nothing.
+   * Swerv confirmed on 2026-08-31 that `card.charges` carries **no** identifier for the
+   * transaction that caused the charge: `card.transaction.transaction_id` identifies a card
+   * transaction, while this event's identifiers describe the separate fee transaction
+   * debited from PulsePay's business wallet. Their exact position is that card id, merchant
+   * details and timestamps "can assist with reconciliation, but should not be treated as a
+   * definitive causal match".
+   *
+   * This field previously fed a promotion lookup against `card_failures`, on the assumption
+   * that it might be the card transaction's id. That was wrong in the dangerous direction:
+   * it would either never match, or coincidentally match an unrelated failure and charge a
+   * customer for a decline that was not theirs.
    */
   transaction_id?: string;
   card_id?: string;
   business_id?: string;
+  /** The FEE transaction's own reference. See the note on `transaction_id` above. */
   reference?: string;
+  /**
+   * The originating transaction, once Swerv exposes it.
+   *
+   * Swerv have said they "intend to expose the originating transaction ID/reference" as a
+   * payload improvement. These names are declared ahead of that so the code can start using
+   * a real causal link the day it appears, without another release — and so that reaching
+   * for a link is an explicit, correctly-named act rather than a reinterpretation of a field
+   * that means something else.
+   *
+   * All optional and all read defensively. Nothing depends on them existing.
+   */
+  source_transaction_id?: string;
+  origin_transaction_id?: string;
+  originating_transaction_id?: string;
+  source_reference?: string;
   amount?: number;
   currency?: string;
   charge_type?: string;

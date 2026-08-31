@@ -43,10 +43,19 @@
  * ## One in-flight withdrawal per card, enforced by the database
  *
  * `card_withdrawals_one_pending_per_card_idx` is a partial unique index, and it is
- * load-bearing rather than hygiene. Swerv's withdraw call returns no reference, so the
- * only way to match the confirming webhook back to a withdrawal is card plus amount —
- * which is ambiguous the instant two withdrawals on one card are in flight together. The
- * index makes that state unreachable instead of resolving it by guesswork.
+ * load-bearing rather than hygiene.
+ *
+ * Its original justification was correlation: Swerv's withdraw call was believed to return no
+ * reference, so the confirming webhook could only be matched by card plus amount — ambiguous
+ * the instant two withdrawals on one card are in flight together. Swerv confirmed on
+ * 2026-08-31 that the response DOES carry `transaction.id`, and `provider_transaction_id` now
+ * stores it, so that is no longer the primary reason.
+ *
+ * It stays for two that remain. It makes "no conflicting pending withdrawal" a database
+ * guarantee rather than a check that races two concurrent requests. And the ambiguous fallback
+ * is still reachable — `provider_transaction_id` is null for the window between inserting the
+ * hold and the issuer replying, for issuers that return no id, and for rows authorised before
+ * the column existed.
  *
  * ## The conversion
  *
@@ -424,6 +433,19 @@ export async function withdrawFromCard(params: {
     };
   }
 
+  /*
+   * Record the issuer's identifiers for this instruction, before anything else.
+   *
+   * This is what lets the settling webhook find THIS withdrawal rather than inferring it
+   * from card plus amount. Written here, after the issuer replied, because it cannot be
+   * known at insert time — the row and its hold have to exist before we instruct anybody.
+   *
+   * That ordering leaves a real gap: between the insert and this update the row is PENDING
+   * with no id, and Swerv's webhook can arrive inside that window. `matchPendingWithdrawal`
+   * therefore treats the id as a preference, not a requirement.
+   */
+  await recordAuthorisationReceipt(withdrawalId, outcome);
+
   // ── Settled synchronously? Then confirm now. Otherwise wait. ─────────────
   if (outcome.settlement === "CONFIRMED") {
     const confirmed = await confirmWithdrawal({
@@ -739,6 +761,28 @@ export async function reverseConfirmedWithdrawal(args: {
 
 // ── Correlation, for the webhook ─────────────────────────────────────────────
 
+/**
+ * The in-flight withdrawal the issuer created under this transaction id, if any.
+ *
+ * Not scoped by card, deliberately: the id is the issuer's own and a unique index makes it
+ * unique per provider, so the card would be redundant. Leaving it out also means a
+ * settlement whose card field disagreed with ours would still find the right withdrawal
+ * rather than silently missing — the id is the stronger claim of the two.
+ */
+async function pendingWithdrawalByProviderTransaction(providerTransactionId: string) {
+  const [row] = await db
+    .select()
+    .from(cardWithdrawals)
+    .where(
+      and(
+        eq(cardWithdrawals.providerTransactionId, providerTransactionId),
+        eq(cardWithdrawals.status, "PENDING"),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 /** The single in-flight withdrawal for a card, if there is one. */
 export async function pendingWithdrawalForCard(cardId: string) {
   const [row] = await db
@@ -774,19 +818,48 @@ export async function findConfirmedWithdrawalByProviderRef(provider: string, pro
 /** The outcome of trying to line a settling provider event up with a pending withdrawal. */
 export type WithdrawalMatch =
   | { matched: true; row: NonNullable<Awaited<ReturnType<typeof pendingWithdrawalForCard>>>; providerFeeNgnEquivalent: number }
-  | { matched: false; reason: "NO_PENDING" | "AMOUNT_EXCEEDS_EXPECTED" };
+  | {
+      matched: false;
+      /**
+       * `PROVIDER_TRANSACTION_MISMATCH` — the settling event named one issuer transaction and
+       * the card's pending withdrawal was authorised under a different one. Distinct from
+       * `NO_PENDING` because it means the opposite thing: there IS something pending, and
+       * that is exactly why this settlement must not be applied to it.
+       */
+      reason: "NO_PENDING" | "AMOUNT_EXCEEDS_EXPECTED" | "PROVIDER_TRANSACTION_MISMATCH";
+    };
 
 /**
  * Match a settling provider event to the withdrawal it settles.
  *
  * ## What identifies the withdrawal
  *
- * The **event's category** and the **card**, not the amount. Swerv's withdraw call returns
- * no reference of its own, so there is nothing to correlate on at authorisation time; what
- * makes card-plus-category sufficient is that only one withdrawal per card may be in
- * flight at once, which a partial unique index enforces. The caller has already
- * established the category is `WITHDRAW`, which is what distinguishes a settlement from
- * ordinary card spend — an unrelated purchase is also a DEBIT of an arbitrary amount.
+ * The **issuer's transaction id**, when we have one. Swerv confirmed on 2026-08-31 that the
+ * withdraw response carries `transaction.id` and that the settling `card.transaction`
+ * webhook repeats it in `transaction_id`, so the two ends of one withdrawal can be joined
+ * exactly. `providerTransactionId` is captured at authorisation for precisely this.
+ *
+ * When there is no id to match on, the fallback is the **event's category** and the
+ * **card** — which is what this function did exclusively before Swerv answered. That path
+ * is still reachable and still needed, for three reasons:
+ *
+ *   1. The withdrawal row and its hold are inserted BEFORE the issuer is called, so there
+ *      is a window in which a row is PENDING with a null id. Swerv's webhook can win that
+ *      race.
+ *   2. Not every issuer returns an id. Allawee does not.
+ *   3. Rows authorised before this column existed have null forever.
+ *
+ * What makes card-plus-category sufficient as a fallback is that only one withdrawal per
+ * card may be in flight at once, which a partial unique index enforces. The caller has
+ * already established the category is `WITHDRAW`, which is what distinguishes a settlement
+ * from ordinary card spend — an unrelated purchase is also a DEBIT of an arbitrary amount.
+ *
+ * ## Why an id mismatch is not silently ignored
+ *
+ * If the event names a transaction id, and the card's pending withdrawal has a DIFFERENT
+ * id, that is not a miss to fall back from — it is a contradiction. Falling back to the
+ * card match there would confirm one withdrawal using another's settlement. It refuses
+ * instead.
  *
  * ## Why the amount is corroboration and not the key
  *
@@ -810,11 +883,49 @@ export type WithdrawalMatch =
 export async function matchPendingWithdrawal(args: {
   cardId: string;
   amount: number;
+  /**
+   * The issuer's transaction id from the settling event, when it carried one.
+   *
+   * For Swerv this is `card.transaction`'s `transaction_id`, which they confirmed matches
+   * the `transaction.id` returned by the withdraw call.
+   */
+  providerTransactionId?: string | null;
   /** Rounding tolerance in the card's currency. */
   tolerance?: number;
 }): Promise<WithdrawalMatch> {
-  const row = await pendingWithdrawalForCard(args.cardId);
-  if (!row) return { matched: false, reason: "NO_PENDING" };
+  const eventTxnId = args.providerTransactionId?.trim() || null;
+
+  /*
+   * Exact match first. Scoped to PENDING so a redelivered settlement cannot re-confirm an
+   * already-confirmed withdrawal — `confirmWithdrawal`'s conditional UPDATE is the real
+   * guard there, but there is no reason to hand it a row it will refuse.
+   */
+  let row = eventTxnId ? await pendingWithdrawalByProviderTransaction(eventTxnId) : null;
+
+  if (!row) {
+    const byCard = await pendingWithdrawalForCard(args.cardId);
+    if (!byCard) return { matched: false, reason: "NO_PENDING" };
+
+    /*
+     * The card has a pending withdrawal, and it names a DIFFERENT issuer transaction than
+     * the one settling. These cannot be the same movement.
+     *
+     * Refusing rather than falling back is the whole point of capturing the id. The
+     * card-and-amount fallback exists for when we know nothing; it must not be used to
+     * override something we do know. Confirming here would credit this withdrawal's quote
+     * against a settlement that belongs to another transaction.
+     */
+    if (eventTxnId && byCard.providerTransactionId && byCard.providerTransactionId !== eventTxnId) {
+      console.error(
+        `[CardWithdraw] a WITHDRAW settlement for card ${args.cardId} named issuer ` +
+          `transaction ${eventTxnId}, but the pending withdrawal ${byCard.id} on that card was ` +
+          `authorised as ${byCard.providerTransactionId}. Refusing to confirm one withdrawal ` +
+          `with another's settlement.`,
+      );
+      return { matched: false, reason: "PROVIDER_TRANSACTION_MISMATCH" };
+    }
+    row = byCard;
+  }
 
   const expected = parseFloat(String(row.amount));
   const tolerance = args.tolerance ?? 0.01;
@@ -950,6 +1061,67 @@ async function markNeedsReview(withdrawalId: number, reason: string): Promise<vo
     console.error(
       `[CardWithdraw] could not park withdrawal ${withdrawalId} for review: ` +
         `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * Store the issuer's identifiers for an authorised withdrawal.
+ *
+ * ## Why this never throws
+ *
+ * By the time it runs, the card has been debited and the issuer has accepted the
+ * instruction. The money has moved. Failing the customer's request at this point — over a
+ * bookkeeping column — would be reporting a failure for a withdrawal that actually
+ * succeeded, which is the worst of both outcomes: they would likely retry.
+ *
+ * So a failure here degrades rather than aborts. `provider_transaction_id` stays null, and
+ * `matchPendingWithdrawal` falls back to the card-and-amount match that was the only
+ * mechanism before this column existed. The withdrawal still settles.
+ *
+ * ## Why a unique violation is treated as serious but still not fatal
+ *
+ * A 23505 on `card_withdrawals_provider_txn_idx` means the issuer returned a transaction id
+ * it had already given to a different withdrawal. That is a provider-side integrity problem
+ * and exactly the kind that loses money, so it is logged loudly and recorded as a provider
+ * failure. It is not fatal because the index has already done the protective work: the id is
+ * not stored twice, so no settlement can be matched to the wrong row.
+ */
+async function recordAuthorisationReceipt(
+  withdrawalId: number,
+  outcome: cardAdapter.CardWithdrawalOutcome,
+): Promise<void> {
+  // Nothing to store. Common and expected: NGN cards make no provider call, and Allawee
+  // returns no id.
+  if (!outcome.providerTransactionId && !outcome.providerRef) return;
+
+  try {
+    await db
+      .update(cardWithdrawals)
+      .set({
+        providerTransactionId: outcome.providerTransactionId,
+        providerAuthReference: outcome.providerRef,
+        updatedAt: new Date(),
+      })
+      .where(eq(cardWithdrawals.id, withdrawalId));
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      console.error(
+        `[CardWithdraw] CRITICAL: the issuer returned transaction id ` +
+          `${outcome.providerTransactionId} for withdrawal ${withdrawalId}, but that id is ` +
+          `already recorded against a different withdrawal. Not stored — the settlement for ` +
+          `this withdrawal will be matched by card and amount instead. This needs a human: ` +
+          `one issuer transaction cannot belong to two withdrawals.`,
+      );
+      recordProviderFailure("card-withdraw", "recordAuthorisationReceipt.duplicateTxnId", {
+        message: `withdrawal ${withdrawalId}: duplicate provider transaction id`,
+      });
+      return;
+    }
+    console.error(
+      `[CardWithdraw] could not record the issuer receipt for withdrawal ${withdrawalId}: ` +
+        `${err instanceof Error ? err.message : String(err)}. Settlement will fall back to ` +
+        `matching by card and amount.`,
     );
   }
 }

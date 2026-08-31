@@ -306,11 +306,18 @@ export async function runSwervMigrations(): Promise<void> {
        ON card_failures (user_id, recovered_at)`,
   );
   /*
-   * Added after Swerv confirmed `transaction_id` is the transaction identifier while the
-   * decline-fee event is documented with only a `reference`. Both identifiers are stored so
-   * a promotion matches on either — see the column comment in the schema. Written as an
-   * ADD COLUMN as well as being in the CREATE above, for databases that already have the
-   * table from an earlier deploy.
+   * The provider's reference for the declined transaction.
+   *
+   * Added when it was unclear whether a `card.charges` event would name a transaction by its
+   * id or its reference, so that a promotion could match on either. Swerv answered that on
+   * 2026-08-31: that event names NEITHER — its identifiers describe the separate fee
+   * transaction — so this is no longer a matching path for the charge route. It is retained as
+   * reconciliation data, which is what Swerv described `reference` as, and because
+   * `confirmFailureBillable` will match on it once they expose a genuine originating
+   * identifier.
+   *
+   * Written as an ADD COLUMN as well as being in the CREATE above, for databases that already
+   * have the table from an earlier deploy.
    */
   await pool.query(
     `ALTER TABLE card_failures ADD COLUMN IF NOT EXISTS provider_reference text`,
@@ -379,11 +386,16 @@ export async function runSwervMigrations(): Promise<void> {
   /*
    * At most one in-flight withdrawal per card. Load-bearing, not hygiene.
    *
-   * Swerv's withdraw call returns no reference, so the confirming webhook can only be
-   * matched back to a withdrawal by card plus amount — which is ambiguous the moment two
-   * are in flight on one card. This index makes that state unreachable rather than
-   * resolving it by guesswork, and it is also what makes "no conflicting pending
-   * withdrawal" a database guarantee instead of a check that races.
+   * The original reason was correlation: Swerv's withdraw call was believed to return no
+   * reference, so the confirming webhook could only be matched by card plus amount, which is
+   * ambiguous the moment two are in flight on one card. Swerv has since confirmed the
+   * response carries `transaction.id` (see the columns added below), so that is no longer
+   * the primary justification.
+   *
+   * Kept because it still makes "no conflicting pending withdrawal" a database guarantee
+   * rather than a check that races — and because `provider_transaction_id` is null both for
+   * the window between inserting the hold and the issuer replying, and for issuers that
+   * return no id, so the ambiguous fallback match is still reachable.
    */
   await pool.query(
     `CREATE UNIQUE INDEX IF NOT EXISTS card_withdrawals_one_pending_per_card_idx
@@ -393,6 +405,41 @@ export async function runSwervMigrations(): Promise<void> {
   await pool.query(
     `CREATE UNIQUE INDEX IF NOT EXISTS card_withdrawals_provider_ref_idx
        ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL`,
+  );
+  /*
+   * ── The issuer's own transaction id, captured at authorisation ──────────────
+   *
+   * Added after the fact rather than being in the CREATE TABLE above, because the table
+   * already exists in production. `ADD COLUMN IF NOT EXISTS` so this is safe to re-run and
+   * safe on a database that predates it.
+   *
+   * These exist because Swerv confirmed on 2026-08-31 that `POST /cards/{id}/withdraw`
+   * returns a `transaction` object with `id` and `reference`, and that the settling
+   * `card.transaction` webhook's `transaction_id` matches the `id`. The adapter had
+   * previously documented that response as carrying nothing usable, so settlements were
+   * matched by card plus amount — an inference this replaces with a lookup.
+   *
+   * Existing rows keep NULL, which is correct rather than a gap: those withdrawals were
+   * authorised before any id was captured, and the matcher falls back for exactly that case.
+   */
+  await pool.query(
+    `ALTER TABLE card_withdrawals
+       ADD COLUMN IF NOT EXISTS provider_transaction_id text`,
+  );
+  await pool.query(
+    `ALTER TABLE card_withdrawals
+       ADD COLUMN IF NOT EXISTS provider_auth_reference text`,
+  );
+  /*
+   * One issuer transaction belongs to one withdrawal.
+   *
+   * Without this, two rows could claim the same `transaction.id` and one settlement would
+   * match both — letting the second be confirmed against the first's money.
+   */
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_withdrawals_provider_txn_idx
+       ON card_withdrawals (provider, provider_transaction_id)
+       WHERE provider_transaction_id IS NOT NULL`,
   );
   // The reconciler's query: what has been pending too long.
   await pool.query(
