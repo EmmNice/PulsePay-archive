@@ -234,7 +234,31 @@ describe("admin OTP limiter is keyed on the target admin", () => {
   it("falls back to the IP only when no subject can be proven", () => {
     // An unauthenticated prober must still be bounded, and must not be able to
     // exhaust a real admin's budget on their behalf.
-    expect(block).toContain("`ip:${forwarded}`");
+    expect(block).toMatch(/return `ip:\$\{ipKeyGenerator\(/);
+  });
+
+  it("normalises the IP fallback through ipKeyGenerator, or IPv6 bypasses it entirely", () => {
+    /*
+     * This closes a real gap that `express-rate-limit` was warning about on every boot:
+     *
+     *   > Custom keyGenerator appears to use request IP without calling the ipKeyGenerator
+     *   > helper function for IPv6 addresses. This could allow IPv6 users to bypass limits.
+     *
+     * The fallback used the raw `req.ip`. An IPv4 client has one address; an IPv6 client is
+     * routinely handed a whole `/64` prefix and can source from any address in it — so keying
+     * on the full address handed one IPv6 prober an unlimited supply of separate
+     * 3-per-10-minute budgets against admin OTP codes.
+     *
+     * That is precisely the attack the subject-keyed branches above exist to close, and the
+     * fallback was reopening it in the one address family where it is worst. `ipKeyGenerator`
+     * collapses IPv6 to its /64 and leaves IPv4 untouched.
+     */
+    expect(block).toContain("ipKeyGenerator(");
+    // The raw address must not be the key any more.
+    expect(block).not.toMatch(/return `ip:\$\{req\.ip/);
+    expect(block).not.toMatch(/`ip:\$\{forwarded\}`/);
+    // And the helper has to actually be imported, or this file would not compile.
+    expect(src).toMatch(/import rateLimit, \{ ipKeyGenerator \} from "express-rate-limit"/);
   });
 
   it("never takes the subject from an unauthenticated body field", () => {

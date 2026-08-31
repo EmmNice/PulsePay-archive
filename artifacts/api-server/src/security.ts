@@ -7,7 +7,7 @@
  * - Allawee webhook HMAC-SHA256 signature verification
  */
 
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { isProduction as isProductionEnv } from "./env";
 import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
@@ -703,8 +703,35 @@ export const adminOtpLimiter = rateLimit({
     const claim = verifyAdminChallengeToken(header || bodyToken);
     if (claim?.userId) return `subject:${claim.userId}`;
 
-    const forwarded = req.ip ?? "unknown";
-    return `ip:${forwarded}`;
+    /*
+     * The IP fallback, normalised through `ipKeyGenerator`.
+     *
+     * ## Why the raw `req.ip` was a real gap, not a lint nit
+     *
+     * `express-rate-limit` was warning about this on every boot:
+     *
+     *   > Custom keyGenerator appears to use request IP without calling the
+     *   > ipKeyGenerator helper function for IPv6 addresses. This could allow IPv6 users
+     *   > to bypass limits.
+     *
+     * It is right, and the reason is specific to IPv6 rather than general hygiene. An IPv4
+     * client has one address. An IPv6 client is routinely handed a whole `/64` prefix — 18
+     * quintillion addresses — and can source a request from any of them. Keying on the full
+     * address therefore gave one IPv6 prober an effectively unlimited number of separate
+     * 3-attempts-per-10-minutes budgets against admin OTP codes.
+     *
+     * That is the exact attack this limiter was rewritten to close. The docblock above
+     * describes discovering separate counters for 152.233.47.65 through .68 from a NAT pool
+     * and concluding that per-IP keying was the wrong unit — and then the fallback path kept
+     * per-IP keying anyway, in the one address family where it is worst.
+     *
+     * `ipKeyGenerator` collapses an IPv6 address to its /64 subnet and leaves IPv4 alone, so
+     * the budget belongs to a network rather than to an address a client can trivially
+     * change. It does not help against a genuine botnet — nothing keyed on origin does —
+     * which is why the subject-keyed branches above are preferred whenever a subject can be
+     * resolved. This is the floor for the case where none can.
+     */
+    return `ip:${ipKeyGenerator(req.ip ?? "unknown")}`;
   },
   message: { message: "Too many OTP attempts. Please wait 10 minutes." },
 });
