@@ -227,6 +227,44 @@ beforeAll(async () => {
       ON card_withdrawals (card_id) WHERE status = 'PENDING';
     CREATE UNIQUE INDEX card_withdrawals_provider_ref_idx
       ON card_withdrawals (provider, provider_ref) WHERE provider_ref IS NOT NULL;
+    /*
+     * A reversal no longer claws the naira back directly — it raises a recoverable debt.
+     * The UNIQUE on (source, source_ref) is what makes "posted exactly once" a database
+     * guarantee, so it belongs in this fixture rather than being assumed.
+     */
+    CREATE TABLE card_obligations (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      source_ref text NOT NULL,
+      card_id text,
+      provider text,
+      provider_ref text,
+      reason text NOT NULL,
+      amount_usd numeric(14,4),
+      amount_ngn numeric(14,2) NOT NULL,
+      fx_base_rate numeric(14,4),
+      recovered_ngn numeric(14,2) NOT NULL DEFAULT '0.00',
+      outstanding_ngn numeric(14,2) NOT NULL,
+      status text NOT NULL DEFAULT 'OUTSTANDING',
+      written_off_by text,
+      settled_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_obligations_source_idx
+      ON card_obligations (source, source_ref);
+    CREATE TABLE card_obligation_recoveries (
+      id serial PRIMARY KEY,
+      obligation_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      amount_ngn numeric(14,2) NOT NULL,
+      amount_usd numeric(14,4),
+      fx_rate numeric(14,4),
+      transaction_id integer,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
   `);
 });
 
@@ -235,6 +273,7 @@ beforeEach(async () => {
   issuer.shouldFail = false;
   issuer.settlement = "CONFIRMED";
   await client.exec(`
+    DELETE FROM card_obligation_recoveries; DELETE FROM card_obligations;
     DELETE FROM card_withdrawals;
     DELETE FROM card_transactions; DELETE FROM transactions;
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
@@ -803,12 +842,14 @@ describe("a reversal of a confirmed withdrawal", () => {
     expect(credit.rows.length).toBe(1);
     expect(parseFloat(credit.rows[0].amount)).toBe(expectedNgn(3));
 
-    // And the reversal is its own row, in the opposite direction.
+    // And the recovery is its own row, in the opposite direction, naming the obligation
+    // so the debit can always answer "why".
     const rev: any = await client.query(
-      `SELECT * FROM transactions WHERE type = 'card_withdrawal_reversal'`,
+      `SELECT * FROM transactions WHERE type = 'card_reversal_recovery'`,
     );
     expect(rev.rows.length).toBe(1);
     expect(parseFloat(rev.rows[0].amount)).toBe(expectedNgn(3));
+    expect(String(rev.rows[0].note)).toContain("obligation #");
 
     // Same on the card ledger: a REVERSAL row, not a mutated DEBIT.
     const ct: any = await client.query(`SELECT * FROM card_transactions ORDER BY id`);
@@ -825,19 +866,28 @@ describe("a reversal of a confirmed withdrawal", () => {
     expect(await walletBalance()).toBe(0);
   });
 
-  it("restores the card and flags a shortfall when the wallet has already been spent", async () => {
+  it("recovers what it can and keeps the rest outstanding when the proceeds are spent", async () => {
     const id = await confirmedWithdrawal(3);
-    // The customer spent the proceeds before the issuer reversed.
+    // The customer spent most of the proceeds before the issuer reversed.
     await client.query(`UPDATE wallets SET balance = '100.00' WHERE user_id = '${USER}'`);
 
     const result = await withdrawal.reverseConfirmedWithdrawal({ withdrawalId: id, reason: "r" });
     expect(result.ok).toBe(true);
-    expect(result.shortfallNgn).toBe(expectedNgn(3));
+    // Partial, not all-or-nothing: recover what is there, keep the remainder recoverable.
+    expect(result.shortfallNgn).toBe(expectedNgn(3) - 100);
 
     // The card is made whole regardless — that value genuinely came back.
     expect(await cardBalance()).toBe(10);
-    // And the wallet is NOT forced negative.
-    expect(await walletBalance()).toBe(100);
+    // The wallet is drained to zero but NEVER forced negative. No overdraft is invented.
+    expect(await walletBalance()).toBe(0);
+
+    // And the debt is an explicit, visible row rather than an absorbed loss.
+    const obligations: any = await client.query(`SELECT * FROM card_obligations`);
+    expect(obligations.rows).toHaveLength(1);
+    expect(obligations.rows[0].status).toBe("OUTSTANDING");
+    expect(parseFloat(obligations.rows[0].amount_ngn)).toBe(expectedNgn(3));
+    expect(parseFloat(obligations.rows[0].recovered_ngn)).toBe(100);
+    expect(parseFloat(obligations.rows[0].outstanding_ngn)).toBe(expectedNgn(3) - 100);
   });
 
   it("does not reverse a withdrawal that was never confirmed", async () => {

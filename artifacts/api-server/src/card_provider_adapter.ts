@@ -336,6 +336,39 @@ export async function withdrawFromCard(params: {
   };
 }
 
+/**
+ * Push a card PIN to the issuer that holds the card, when that issuer holds one.
+ *
+ * Returns which of three things happened, because the customer must be told the truth and
+ * the three answers are different:
+ *
+ *   · `SET` — the issuer accepted it. The PIN works at a terminal.
+ *   · `NOT_SUPPORTED` — this issuer has no PIN for this product. PulsePay's own card PIN
+ *     still applies to PulsePay's own checks, but no terminal will validate it. Saying
+ *     "PIN set" without qualification here would be a lie the customer only discovers at
+ *     an ATM.
+ *   · it throws — the issuer was reachable and refused, or unreachable. The caller must
+ *     NOT record a PIN as set, because it is not.
+ *
+ * The capability is declared by the adapter rather than discovered by attempting the call,
+ * since a failed attempt cannot tell "no PIN on this product" apart from "briefly
+ * unreachable".
+ */
+export async function setCardPin(params: {
+  cardId: string;
+  currency: string;
+  pin: string;
+  issuedBy?: string | null;
+}): Promise<"SET" | "NOT_SUPPORTED"> {
+  const provider = getCardProvider(params.currency === "USD" ? "USD" : "NGN", params.issuedBy);
+  const supported = provider.cardPinCurrencies;
+  if (!provider.setCardPin || !supported || !supported.includes(params.currency)) {
+    return "NOT_SUPPORTED";
+  }
+  await provider.setCardPin(params.cardId, params.pin);
+  return "SET";
+}
+
 /** What a withdrawal instruction actually achieved at the issuer. */
 export interface CardWithdrawalOutcome {
   /**

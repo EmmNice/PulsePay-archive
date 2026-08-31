@@ -796,6 +796,105 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
 }));
 export type CardWithdrawal = typeof cardWithdrawals.$inferSelect;
 
+/**
+ * A recoverable debt a customer owes PulsePay, and how much of it is still owed.
+ *
+ * ## Why this exists rather than a straight clawback
+ *
+ * When a provider reverses a withdrawal it already confirmed, the naira has been in the
+ * customer's wallet for hours or days and may well be spent. The three tempting responses
+ * are all wrong: forcing the wallet negative invents an overdraft product nobody designed,
+ * writing the loss off silently creates money, and refusing to record the reversal at all
+ * leaves the ledger disagreeing with the provider.
+ *
+ * So the debt becomes a first-class row. It is recovered immediately if the funds are
+ * there, partially if only some are, and the remainder stays visible and recoverable
+ * against future credits. Nothing is ever manufactured.
+ *
+ * ## Why it is denominated twice
+ *
+ * A reversed USD withdrawal is a USD event, but what the customer actually received was
+ * naira at a rate locked at authorisation. Recovering at today's rate instead would turn a
+ * provider's mistake into an FX trade against the customer, so `amountNgn` and
+ * `fxBaseRate` pin what was really credited and recovery uses that. `amountUsd` is kept
+ * because it is the figure the provider will reconcile against.
+ */
+export const cardObligations = pgTable("card_obligations", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** WITHDRAWAL_REVERSAL today. A named source rather than a free-text note. */
+  source: text("source").notNull(),
+  /**
+   * The row this debt came from — `card_withdrawals.id` for a reversal.
+   *
+   * Combined with `source` it is UNIQUE, which is what makes "posted to the ledger exactly
+   * once" a database guarantee rather than a convention: a redelivered reversal webhook
+   * cannot create a second obligation for the same withdrawal.
+   */
+  sourceRef: text("source_ref").notNull(),
+  cardId: text("card_id"),
+  provider: text("provider"),
+  /** The provider's reference for the reversing event, for reconciliation. */
+  providerRef: text("provider_ref"),
+  /** Human-readable reason. Never null — no debit happens without one. */
+  reason: text("reason").notNull(),
+  // ── What is owed ─────────────────────────────────────────────────────────
+  /** The reversed amount in the card's currency, as the provider sees it. */
+  amountUsd: numeric("amount_usd", { precision: 14, scale: 4 }),
+  /** The naira actually credited to the customer — the authoritative debt. */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** The rate the original credit used. Recovery honours it; see the docblock. */
+  fxBaseRate: numeric("fx_base_rate", { precision: 14, scale: 4 }),
+  // ── What has been recovered ──────────────────────────────────────────────
+  recoveredNgn: numeric("recovered_ngn", { precision: 14, scale: 2 }).default("0.00").notNull(),
+  /**
+   * Still owed, in naira. Maintained alongside `recoveredNgn` rather than derived on read
+   * so the restriction check is one indexed predicate rather than an arithmetic scan.
+   */
+  outstandingNgn: numeric("outstanding_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** OUTSTANDING | SETTLED | WRITTEN_OFF */
+  status: text("status").default("OUTSTANDING").notNull(),
+  /** Set by an admin who forgives the debt. Requires a reason; never automatic. */
+  writtenOffBy: text("written_off_by"),
+  settledAt: timestamp("settled_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /** One obligation per source event. The "exactly once" guarantee. */
+  uniqueSource: uniqueIndex("card_obligations_source_idx").on(t.source, t.sourceRef),
+  /** The restriction check and the recovery sweep: what does this user still owe? */
+  byUserStatus: index("card_obligations_user_status_idx").on(t.userId, t.status),
+}));
+export type CardObligation = typeof cardObligations.$inferSelect;
+
+/**
+ * Every movement made against an obligation, so a debit can always answer "why".
+ *
+ * Separate from the obligation row because one debt can be recovered in several
+ * instalments as money arrives, and "never debit a wallet without recording exactly why"
+ * means each of those instalments needs its own auditable line — not a running total that
+ * overwrites the previous answer.
+ */
+export const cardObligationRecoveries = pgTable("card_obligation_recoveries", {
+  id: serial("id").primaryKey(),
+  obligationId: integer("obligation_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** USD_WALLET | NGN_WALLET — which balance this instalment came from. */
+  source: text("source").notNull(),
+  /** Naira taken. For a USD source this is the naira equivalent at `fxRate`. */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** The USD taken, when the source was a USD balance. */
+  amountUsd: numeric("amount_usd", { precision: 14, scale: 4 }),
+  /** The rate used to convert, when a currency was crossed. */
+  fxRate: numeric("fx_rate", { precision: 14, scale: 4 }),
+  /** The wallet ledger row this recovery wrote. The audit trail's other end. */
+  transactionId: integer("transaction_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  byObligation: index("card_obligation_recoveries_obligation_idx").on(t.obligationId),
+}));
+export type CardObligationRecovery = typeof cardObligationRecoveries.$inferSelect;
+
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {
   id: serial("id").primaryKey(),

@@ -163,6 +163,7 @@ export const PLATFORM_FEE_TYPES = [
   "card_issuance_fee",
   "card_failed_txn_fee",
   "card_fee_recovery",
+  "card_reversal_recovery",
   "kyc_lookup_fee",
 ] as const;
 
@@ -183,14 +184,8 @@ export const PLATFORM_FEE_TYPES = [
  * `card_funding` is deliberately NOT here. Money on a card is spendable at any
  * merchant in the world without passing through PulsePay again, so it leaves our
  * view and must count.
- *
- * `card_withdrawal_reversal` IS here, and is the opposite case. It is the issuer taking
- * back a withdrawal it had confirmed, so the debit undoes a credit the customer never
- * asked for and never got to keep. Counting it as spend would consume the customer's own
- * daily allowance because of a provider's reversal — charging them, in headroom, for
- * somebody else's mistake.
  */
-export const INTERNAL_MOVEMENT_TYPES = ["vault_deposit", "card_withdrawal_reversal"] as const;
+export const INTERNAL_MOVEMENT_TYPES = ["vault_deposit"] as const;
 
 /**
  * Rows that count against a wallet's daily SPEND.

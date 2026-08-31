@@ -61,10 +61,10 @@ import { cardTransactions, cardWithdrawals, transactions, virtualCards, wallets 
 
 import * as cardAdapter from "../card_provider_adapter";
 import { db } from "../db";
-import { runningBalance } from "../money";
 import { recordProviderFailure } from "../providerDiag";
 import { storage } from "../storage";
 import * as cardFx from "./fx";
+import { raiseAndRecoverObligation } from "./obligations";
 
 export type WithdrawFailure =
   | { code: "CARD_NOT_FOUND" }
@@ -638,7 +638,7 @@ export async function reverseConfirmedWithdrawal(args: {
   providerRef?: string | null;
 }): Promise<{ ok: boolean; shortfallNgn?: number }> {
   try {
-    return await db.transaction(async (tx) => {
+    const reversed = await db.transaction(async (tx) => {
       const [claimed] = await tx
         .update(cardWithdrawals)
         .set({
@@ -650,7 +650,7 @@ export async function reverseConfirmedWithdrawal(args: {
           and(eq(cardWithdrawals.id, args.withdrawalId), eq(cardWithdrawals.status, "CONFIRMED")),
         )
         .returning();
-      if (!claimed) return { ok: true };
+      if (!claimed) return { ok: true as const, claimed: null };
 
       const amount = parseFloat(String(claimed.amount));
       const netNgn = parseFloat(String(claimed.netNgn));
@@ -675,50 +675,59 @@ export async function reverseConfirmedWithdrawal(args: {
         providerRef: args.providerRef ?? claimed.providerRef,
       });
 
-      /*
-       * And the wallet gives the naira back, if it still can.
-       *
-       * A guarded debit rather than `storage.debitWallet`, because this must NOT be
-       * checked against the customer's daily transfer allowance: undoing a credit the
-       * issuer withdrew is not the customer spending, and consuming their allowance for
-       * it would penalise them for the issuer's reversal.
-       */
-      const [debited] = await tx
-        .update(wallets)
-        .set({ balance: sql`${wallets.balance} - ${netNgn.toFixed(2)}::numeric` })
-        .where(
-          sql`${wallets.userId} = ${claimed.userId} AND ${wallets.balance} >= ${netNgn.toFixed(2)}::numeric`,
-        )
-        .returning();
-
-      if (debited) {
-        await tx.insert(transactions).values({
-          fromWalletId: debited.id,
-          toWalletId: null,
-          amount: netNgn.toFixed(2),
-          type: "card_withdrawal_reversal",
-          status: "completed",
-          note: `Card withdrawal reversed by issuer — card ···${claimed.cardId.slice(-4)}`,
-          ...runningBalance(debited.balance, netNgn.toFixed(2), "DEBIT"),
-        });
-      } else {
-        console.error(
-          `[CardWithdraw] CRITICAL: withdrawal ${claimed.id} was reversed by the issuer but ` +
-            `${claimed.userId}'s wallet cannot cover the ₦${netNgn} clawback. Card balance ` +
-            `restored; the naira shortfall needs manual resolution.`,
-        );
-        recordProviderFailure("card-withdraw", "reverseConfirmedWithdrawal.shortfall", {
-          message: `withdrawal ${claimed.id}: wallet could not cover ₦${netNgn}`,
-        });
-        return { ok: true, shortfallNgn: netNgn };
-      }
-
-      console.warn(
-        `[CardWithdraw] withdrawal ${claimed.id} reversed — ₦${netNgn} clawed back and ` +
-          `${claimed.currency} ${amount} returned to card ${claimed.cardId}`,
-      );
-      return { ok: true };
+      return { ok: true, claimed, amount, netNgn };
     });
+
+    if (!("claimed" in reversed) || !reversed.claimed) return { ok: true };
+    const { claimed, netNgn } = reversed;
+
+    /*
+     * The naira is recovered through the obligation ledger, not by a best-effort debit
+     * here.
+     *
+     * A reversal can land days after the credit, by which time the money may be spent. An
+     * unguarded clawback would either fail silently — leaving PulsePay short with nothing
+     * recording the debt — or need an overdraft nobody designed. So the reversal raises an
+     * explicit, recoverable obligation: recovered in full now if the funds are there,
+     * partially if not, and the remainder stays visible and recoverable against future
+     * credits while the recovery restriction stops the balance walking away.
+     *
+     * Raised OUTSIDE the transaction above, and after it commits, because recovery takes
+     * its own locks on the same wallet — the same reason `storage.creditWallet` defers its
+     * recovery hook.
+     */
+    const obligation = await raiseAndRecoverObligation({
+      userId: claimed.userId,
+      source: "WITHDRAWAL_REVERSAL",
+      sourceRef: String(claimed.id),
+      reason: `Card withdrawal reversed by issuer — card ···${claimed.cardId.slice(-4)}: ${args.reason}`,
+      amountNgn: netNgn,
+      amountUsd: parseFloat(String(claimed.amount)),
+      // The rate the original credit used. Recovery honours it rather than today's rate,
+      // so a provider's reversal cannot become an FX trade against the customer.
+      fxBaseRate: claimed.fxBaseRate ? parseFloat(String(claimed.fxBaseRate)) : null,
+      cardId: claimed.cardId,
+      provider: claimed.provider,
+      providerRef: args.providerRef ?? claimed.providerRef,
+    });
+
+    if (obligation.outstandingNgn > 0) {
+      console.error(
+        `[CardWithdraw] withdrawal ${claimed.id} reversed; ₦${obligation.recoveredNgn.toFixed(2)} ` +
+          `recovered and ₦${obligation.outstandingNgn.toFixed(2)} outstanding as obligation ` +
+          `#${obligation.obligationId}. ${claimed.userId} is under the recovery restriction.`,
+      );
+      recordProviderFailure("card-withdraw", "reverseConfirmedWithdrawal.outstanding", {
+        message: `withdrawal ${claimed.id}: ₦${obligation.outstandingNgn} outstanding`,
+      });
+      return { ok: true, shortfallNgn: obligation.outstandingNgn };
+    }
+
+    console.warn(
+      `[CardWithdraw] withdrawal ${claimed.id} reversed — ₦${netNgn} recovered in full and ` +
+        `${claimed.currency} ${reversed.amount} returned to card ${claimed.cardId}`,
+    );
+    return { ok: true };
   } catch (err) {
     console.error(
       `[CardWithdraw] could not reverse withdrawal ${args.withdrawalId}: ` +

@@ -104,7 +104,6 @@ export interface Category {
 export const INTERNAL_TRANSFER_TYPES: ReadonlySet<string> = new Set([
   "card_funding",
   "card_withdrawal",
-  "card_withdrawal_reversal",
   "vault_deposit",
   "vault_withdrawal",
   "vault_maturity",
@@ -118,6 +117,9 @@ export const FEE_TYPES: ReadonlySet<string> = new Set([
   "card_maintenance_fee",
   "card_issuance_fee",
   "card_failed_txn_fee",
+  // The recovery of a reversed withdrawal. A fee in the sense that matters here: money
+  // PulsePay took back, not something the customer chose to buy.
+  "card_reversal_recovery",
   // The deferred collection of a `card_failed_txn_fee` that the wallet could not cover at
   // the time. It is not a double count: when a failure fee goes to arrears no ledger row
   // is written at all, so this is the only row that fee ever produces.
@@ -157,6 +159,7 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   card_maintenance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   card_issuance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   card_failed_txn_fee: { key: "fees", label: "Fees and charges", flow: "out" },
+  card_reversal_recovery: { key: "fees", label: "Fees and charges", flow: "out" },
   card_fee_recovery: { key: "fees", label: "Fees and charges", flow: "out" },
   kyc_lookup_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   utility_convenience_fee: { key: "fees", label: "Fees and charges", flow: "out" },
@@ -169,10 +172,6 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   vault_maturity: { key: "savings", label: "Vault savings", flow: "internal" },
   card_funding: { key: "card", label: "Card funding", flow: "internal" },
   card_withdrawal: { key: "card", label: "Card funding", flow: "internal" },
-  // The issuer reversing a withdrawal it had confirmed. Internal for the same reason the
-  // withdrawal itself is: the value went back to the customer's own card, not to anybody
-  // else, so it is not spending and must not read as such in a summary.
-  card_withdrawal_reversal: { key: "card", label: "Card funding", flow: "internal" },
 };
 
 /**

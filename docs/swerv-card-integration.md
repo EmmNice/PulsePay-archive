@@ -91,6 +91,7 @@ string or payload shape appears anywhere outside `payment/adapters/swerv/` and
 | `cards/failures.ts` | Recording a failure, the fee, the counter, the freeze |
 | `cards/feeRecovery.ts` | Settling arrears on a wallet credit, and restoring the card |
 | `cards/withdrawal.ts` | Authorise-then-confirm withdrawal to the main NGN wallet |
+| `cards/obligations.ts` | Recoverable debts, instalment recovery, and the recovery restriction |
 | `migrate_swerv.ts` | Schema for multi-issuer provisioning |
 
 ### Adding a third issuer later
@@ -632,6 +633,69 @@ withdrawal fee is our cost of doing business, exactly like their $0.50 decline f
 the same reasoning applies in the other direction: we charge the customer $1.00 for a
 billable decline and pay Swerv $0.50.
 
+### A reversal after the money has been spent
+
+A reversal can land days after the credit, by which time the naira may be gone. The three
+easy answers are all wrong: forcing the wallet negative invents an overdraft nobody
+designed, absorbing the loss creates money, and not recording the reversal leaves our ledger
+disagreeing with Swerv's. So the debt becomes a row.
+
+```
+reversal confirmed
+  → card balance restored, REVERSAL row written to the card ledger
+  → an explicit obligation is raised for the naira that was credited
+  → recovery: USD balance first, then NGN at the ORIGINAL locked rate
+  → recovered in full, or partially with the remainder left outstanding
+  → outbound money movement is restricted until it is settled
+```
+
+**Recovery order.** USD balance first, then NGN — but see the ⚠️ below: PulsePay has no
+per-user USD wallet, so today the USD step finds nothing and recovery happens in naira,
+which is where the money actually went.
+
+**The rate.** Recovery uses the rate stored on the withdrawal, not the current admin rate.
+Both are "PulsePay's approved rate" — the stored one is a snapshot of exactly that config —
+but only the stored one returns the customer to where they were. Clawing back at a moved rate
+would turn a provider's mistake into an FX trade against a customer who did nothing wrong,
+which is the same rule `cards/reversal.ts` already applies to admin reversals.
+
+**Partial recovery is normal.** Whatever is available is taken, oldest debt first, and the
+remainder stays outstanding and visible. Nothing is ever manufactured and the wallet is never
+driven negative. Every instalment writes both a wallet ledger row naming the obligation and a
+`card_obligation_recoveries` line — because one debt recovered over three top-ups needs three
+explanations, not a running total that overwrites the last one.
+
+**The restriction.** While a debt is outstanding, outbound money movement is refused:
+transfers (internal and bank), card funding, card withdrawal, vault deposits and bill
+payments. The customer can still log in, read their history, complete KYC, receive money, add
+funds and see exactly what is owed (`GET /api/cards/recovery`). It is enforced twice, on
+purpose — `enforceRecoveryRestriction` on each route for a clear 403 naming the amount, and a
+binding check inside `storage.debitWallet` so a route added later without the middleware is
+still covered.
+
+The restriction is **derived from the debt, never stored as a flag on the user.** A stored
+flag is a second source of truth that drifts: left set after settlement it locks someone out
+of their own money over nothing, cleared early it protects nothing. Deriving it means the
+restriction lifts the instant the last naira is recovered, with no cleanup step that can fail.
+
+PulsePay's own charges and the recovery debits themselves are exempt — otherwise the
+restriction would block the only thing that lifts it.
+
+> ⚠️ **Two conflicts to resolve, both flagged rather than guessed.**
+>
+> **1. There is no USD wallet.** The requirement says to recover "from the customer's USD
+> wallet first, because that is where the original funds were credited". `wallets.user_id`
+> carries a UNIQUE constraint, so a customer has exactly one wallet and every writer creates
+> it as NGN — and the withdrawal flow specified earlier credits the **main NGN wallet** after
+> conversion. So the funds were never in a USD wallet. The USD-then-NGN order is implemented
+> and `usdRecoverySource` is the single function to change, but it returns null today.
+>
+> A card balance is deliberately **not** used as the USD source: the reversal has just
+> returned the withdrawn value *to* the card, so taking it straight back off would undo the
+> reversal we were told to honour.
+>
+> **2. Swerv has no PIN for USD cards** — see [Card PIN](#6b-card-pin) below.
+
 ### One in-flight withdrawal per card
 
 `card_withdrawals_one_pending_per_card_idx`, a partial unique index. Load-bearing, not
@@ -678,6 +742,54 @@ and billing the customer for it would be charging them for our own instruction.
 would silently downgrade every customer to typing a PIN. The value lands in the customer's
 own wallet and sending it anywhere else is already PIN-gated, so this is defence in depth
 rather than the primary control — worth doing as its own coordinated change.
+
+---
+
+## 6b. Card PIN
+
+**Two different PINs, and they must not be confused.**
+
+| | Card PIN | Transfer PIN |
+|---|---|---|
+| Four digits for | using the card where a PIN is required | authorising money movement in PulsePay |
+| Held by | the issuer, and PulsePay for its own checks | PulsePay only |
+| Authorises | card usage | wallet → bank, wallet → wallet, card → wallet, bill payments |
+| Stored as | bcrypt in `virtual_cards.card_pin_hash` | bcrypt in `users.transfer_pin_hash` |
+
+The card PIN is **never** accepted as authorisation for a PulsePay money movement, and the
+existing route already refuses a card PIN that equals the transfer PIN
+(`CARD_PIN_SAME_AS_TRANSACTION_PIN`) — because a customer who set them the same would have
+turned a PIN they type at merchants into their wallet credential.
+
+`POST /api/cards/:cardId/pin/set` is authorised by the **transfer PIN**, which is the right
+way round: proving you are the account holder is a PulsePay operation, and setting a card PIN
+is a consequence of it.
+
+**Ordering: issuer first, then our own store.** If the issuer holds the PIN it is what a
+terminal validates, so storing locally after the issuer refused would tell the customer their
+PIN was set and let them find out otherwise at an ATM. The response carries `issuerPin`:
+
+- `"SET"` — the issuer accepted it; a terminal will validate it.
+- `"NOT_SUPPORTED"` — this issuer has no PIN for this product. PulsePay's own card PIN still
+  governs PulsePay's own checks, but no terminal will validate it.
+- `502 CARD_PIN_ISSUER_REFUSED` — nothing was stored, and the existing PIN is unchanged.
+
+Capability is **declared** by the adapter (`cardPinCurrencies`) rather than discovered by
+attempting the call, because a failed attempt cannot tell "this product has no PIN" apart from
+"the issuer was briefly unreachable" — and those must produce different answers for the
+customer.
+
+> ⚠️ **`SwervAdapter.cardPinCurrencies = ["NGN"]`, so a Swerv USD card cannot have an
+> issuer-side PIN.** Swerv documents `PATCH /cards/{id}/pin` under Verve NGN cards and says
+> nothing about a PIN for the USD Visa/Mastercard products. The plumbing is complete and will
+> start working the moment Swerv confirms USD support — flip one array — but as it stands a
+> USD card PIN is PulsePay-side only, and the API says so rather than implying otherwise.
+> **Worth asking Swerv directly**: is there any PIN facility for USD cards, and if not, what
+> do USD cardholders do at a terminal that prompts for one? See §11 item 10.
+
+The PIN is never logged, never returned, and never stored in cleartext. `toSafeCard` exposes
+only `hasCardPin`, and the issuer error path reports the operation name and nothing derived
+from the PIN.
 
 ---
 
@@ -748,6 +860,22 @@ mutex — so one table gives both idempotency and an auditable record.
 Every declined or failed card transaction, classified. `UNIQUE (provider,
 provider_event_key)` is what stops a redelivered webhook charging the fee twice, and
 `outstanding_fee_ngn` / `recovered_at` are the arrears a wallet credit settles.
+
+### `card_obligations` + `card_obligation_recoveries`
+
+A recoverable customer debt, and one audit line per instalment recovered against it. Raised
+when a provider reverses a withdrawal it had already confirmed and the naira has already been
+credited. `UNIQUE (source, source_ref)` is what makes "posted to the ledger exactly once" a
+database guarantee — a redelivered reversal cannot raise a second debt for one withdrawal.
+
+Denominated twice on purpose: `amount_ngn` is the authoritative debt (what the customer
+actually received) and `amount_usd` is the figure the provider reconciles against.
+`outstanding_ngn` is maintained alongside `recovered_ngn` rather than derived on read, so the
+restriction check is one indexed predicate.
+
+The recoveries table exists separately because one debt settled over three top-ups needs three
+explanations. A running total would overwrite the previous answer, and "never debit a wallet
+without recording exactly why" means each debit keeps its own.
 
 ### `card_withdrawals`
 
@@ -981,13 +1109,26 @@ Three asks are still worth putting to Swerv, none urgent:
    correlates a withdrawal at authorisation time today, which is the only reason PulsePay
    restricts a card to one in-flight withdrawal.
 
-6. **A withdrawal reversal after the customer has spent the proceeds.** Not a Swerv
-   question — a PulsePay policy one, surfaced by building this. If Swerv reverses a
-   *confirmed* withdrawal and the customer has already spent the naira, the card is made
-   whole and the naira clawback is recorded as a shortfall and escalated. There is
-   deliberately **no automatic recovery from a future credit**, because taking money from a
-   later top-up to cover a provider's reversal is a decision about customer funds that
-   should be made explicitly, not inferred. Needs a product answer.
+6. ~~**A withdrawal reversal after the customer has spent the proceeds.**~~ **ANSWERED** —
+   recover from future credits, keep the remainder as an explicit outstanding obligation, and
+   apply a financial-recovery restriction rather than locking the account. Implemented as
+   `card_obligations` — see [A reversal after the money has been spent](#a-reversal-after-the-money-has-been-spent).
+
+   **One conflict remains open, and it is a PulsePay question rather than a Swerv one:** the
+   specified recovery order is "USD wallet first, because that is where the original funds
+   were credited", but there is no per-user USD wallet (`wallets.user_id` is UNIQUE and every
+   writer creates NGN), and the withdrawal flow specified earlier credits the **main NGN
+   wallet** after conversion. The ordering is implemented and `usdRecoverySource` is the one
+   function to change; today it returns null and recovery happens in naira, which is where the
+   money actually is. Needs a decision: introduce per-user USD wallets, or accept that
+   recovery is naira-denominated.
+
+10. **A card PIN for USD cards.** Swerv documents `PATCH /cards/{id}/pin` under Verve NGN
+    cards only. Is there a PIN facility for the USD Visa/Mastercard products — and if not,
+    what should a USD cardholder do at a terminal that prompts for one? *(The adapter declares
+    `cardPinCurrencies = ["NGN"]`, so a USD PIN is stored PulsePay-side and the API reports
+    `issuerPin: "NOT_SUPPORTED"` rather than implying a terminal will accept it. Enabling USD
+    is a one-array change once confirmed.)*
 
 7. **Card status vocabulary.** The spec does not enumerate
    `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full

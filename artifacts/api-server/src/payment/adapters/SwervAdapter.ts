@@ -361,13 +361,31 @@ export class SwervAdapter implements IPaymentProvider {
   }
 
   /**
-   * Set a card PIN.
+   * Card currencies Swerv accepts a PIN for.
    *
-   * Swerv documents `PATCH /cards/{id}/pin` for NGN Verve cards only, so this is
-   * not part of `IPaymentProvider` (which has no PIN method) and is exposed as a
-   * Swerv-specific extra. PulsePay's own card PIN is a separate concept stored as
-   * a bcrypt hash in `virtual_cards.card_pin_hash` and never sent anywhere; this
-   * method exists for the NGN path if Swerv ever issues NGN cards here.
+   * NGN only. Swerv documents `PATCH /cards/{id}/pin` under Verve NGN cards, and says
+   * nothing about a PIN for the USD Visa/Mastercard products. Declared rather than
+   * discovered by attempting the call, because a failed attempt cannot distinguish "this
+   * product has no PIN" from "Swerv was briefly unreachable" — and the customer must be
+   * told the truth in each case.
+   *
+   * **Consequence worth stating plainly: a Swerv USD card cannot have an issuer-side PIN
+   * today.** PulsePay's own card PIN still applies to the checks PulsePay performs, but it
+   * is not a PIN an ATM or POS terminal will validate. See `docs/swerv-card-integration.md`
+   * §11 — this is an open question with Swerv, not a settled design.
+   */
+  readonly cardPinCurrencies = ["NGN"] as const;
+
+  /**
+   * Set a card PIN at Swerv.
+   *
+   * PulsePay's own card PIN is a separate concept — a bcrypt hash in
+   * `virtual_cards.card_pin_hash`, used for PulsePay's own verification and never sent
+   * anywhere. This method is the issuer side of the same four digits, for products where
+   * Swerv holds one.
+   *
+   * The PIN is passed straight to the request body and never logged: `SwervClient` redacts
+   * request bodies, and the error path below deliberately reports only the operation name.
    */
   async setCardPin(cardId: string, pin: string): Promise<void> {
     if (!/^\d{4}$/.test(pin)) {

@@ -275,6 +275,8 @@ import * as cardFees from "../cards/fees";
 import * as cardFx from "../cards/fx";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
+import * as cardObligations from "../cards/obligations";
+import { enforceRecoveryRestriction } from "../cards/obligations";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
 import { VIRTUAL_ACCOUNT_PROVIDER_PSB } from "@workspace/db";
 import { enforceFraudControls } from "../fraud/middleware";
@@ -1258,7 +1260,7 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -1347,7 +1349,7 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
@@ -1437,7 +1439,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -2518,7 +2520,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -6880,7 +6882,7 @@ export async function registerRoutes(
   });
 
   // Internal transfer (wallet-to-wallet)
-  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.internal"), async (req: any, res) => {
+  app.post("/api/transfers/internal", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("transfer.internal"), async (req: any, res) => {
     try {
       const senderId = getUserId(req);
       const { toUserId, amount, note } = req.body;
@@ -7269,7 +7271,7 @@ export async function registerRoutes(
   // balance MAX_SAFE_INTEGER vs 5_000_000). Limits now come from ../limits only.
 
   // External transfer
-  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("transfer.external"), async (req: any, res) => {
+  app.post("/api/transfers/external", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, requireService("transfers_enabled"), financialLimiter, requireRecentActivity, requireNoLockout, enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("transfer.external"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -8673,7 +8675,7 @@ export async function registerRoutes(
   // instrument usable anywhere, so it carries the same PIN requirement as a
   // transfer. It previously had none — a stolen session could drain a wallet
   // onto a USD card without ever knowing the customer's PIN.
-  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.fund"), async (req: any, res) => {
+  app.post("/api/cards/:cardId/fund", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), idempotent("card.fund", fingerprintOf({ body: ["amountNgn"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -8916,6 +8918,42 @@ export async function registerRoutes(
   });
 
   /**
+   * What the customer owes, and why.
+   *
+   * The restriction has to be explainable. A customer whose transfers are refused needs to
+   * see the amount, the reason and how to clear it — otherwise the only signal is a 403 on
+   * an action that worked yesterday, which reads as a bug or an accusation. Deliberately
+   * available WHILE restricted: seeing the debt is one of the things the restriction must
+   * never block.
+   */
+  app.get("/api/cards/recovery", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [outstanding, obligations] = await Promise.all([
+        cardObligations.outstandingNgnFor(userId),
+        cardObligations.outstandingObligationsFor(userId),
+      ]);
+
+      res.json({
+        restricted: outstanding > 0,
+        outstandingNgn: outstanding,
+        /** What the customer can do about it. One answer, not a support-ticket prompt. */
+        resolution: outstanding > 0 ? "ADD_FUNDS" : null,
+        obligations: obligations.map((o) => ({
+          id: o.id,
+          reason: o.reason,
+          amountNgn: parseFloat(String(o.amountNgn)),
+          recoveredNgn: parseFloat(String(o.recoveredNgn)),
+          outstandingNgn: parseFloat(String(o.outstandingNgn)),
+          createdAt: o.createdAt,
+        })),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
    * The naira value of a card withdrawal, for the fraud engine.
    *
    * `enforceFraudControls` scores amounts in naira and reads `body.amount ?? body.amountNgn`
@@ -9028,7 +9066,7 @@ export async function registerRoutes(
    * so this is defence in depth rather than the primary control — worth doing as its own
    * coordinated change.
    */
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -9521,12 +9559,47 @@ export async function registerRoutes(
         return;
       }
 
+      /*
+       * The issuer FIRST, then our own store.
+       *
+       * If the issuer holds the PIN it is the thing a terminal actually validates, so a PIN
+       * recorded locally after the issuer refused would tell the customer their PIN was set
+       * and let them discover otherwise at an ATM. Pushing first means the only way to end
+       * up with a stored PIN is for the authoritative side to have accepted it.
+       *
+       * `NOT_SUPPORTED` is a success with a caveat, not a failure: Swerv documents a card
+       * PIN for NGN Verve cards only, so a USD card has no issuer-side PIN. PulsePay's own
+       * card PIN still governs PulsePay's own checks, and the response says which of the two
+       * the customer just set rather than blurring them.
+       */
+      let providerPin: "SET" | "NOT_SUPPORTED";
+      try {
+        providerPin = await cardAdapter.setCardPin({
+          cardId,
+          currency: card.currency ?? "USD",
+          pin,
+          issuedBy: (card as { provider?: string | null }).provider ?? null,
+        });
+      } catch (issuerErr: any) {
+        // Never include the PIN, or anything derived from it, in a log or a response.
+        console.error(
+          `[CardPin] issuer refused a PIN change for card ${cardId}:`,
+          issuerErr?.message,
+        );
+        recordProviderFailure("card-pin", "setCardPin", issuerErr);
+        res.status(502).json({
+          code: "CARD_PIN_ISSUER_REFUSED",
+          message: "Your card issuer could not set this PIN right now. Your existing PIN is unchanged.",
+        });
+        return;
+      }
+
       const hash = await bcrypt.hash(pin, 12);
       await db.update(virtualCards)
         .set({ cardPinHash: hash, cardPinAttempts: 0 })
         .where(eq(virtualCards.cardId, cardId));
 
-      logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId}` });
+      logSecurityEvent("card_pin_set", { userId, ipAddress: getClientIp(req), details: `Card PIN set for card ${cardId} (issuer: ${providerPin})` });
       /*
        * Weak PINs are reported, not refused.
        *
@@ -9538,6 +9611,13 @@ export async function registerRoutes(
       res.json({
         success: true,
         message: "Card PIN set successfully.",
+        /*
+         * Which PIN the customer just set. `SET` means the issuer holds it and a terminal
+         * will validate it; `NOT_SUPPORTED` means it is PulsePay's card PIN only. The
+         * client should word the confirmation differently for each, because promising ATM
+         * behaviour PulsePay cannot deliver is worse than saying nothing.
+         */
+        issuerPin: providerPin,
         weakPinWarning: describePinWeakness(pin),
       });
     } catch (e: any) {
@@ -10058,7 +10138,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * refusing a customer their own money back while they are locked out would be a
    * restriction working against the person it protects.
    */
-  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, async (req: any, res) => {
+  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);

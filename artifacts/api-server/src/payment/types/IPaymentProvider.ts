@@ -220,6 +220,30 @@ export interface IPaymentProvider {
   withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
 
   /**
+   * Push a card PIN to the issuer, for issuers that hold one.
+   *
+   * Optional because a card PIN is genuinely not a universal capability: some issuers hold
+   * the PIN, some have no PIN concept for the product, and PulsePay additionally keeps its
+   * own PIN for the checks it performs itself. An adapter that cannot do this omits the
+   * method rather than throwing, and `cardPinCurrencies` below is how the card service
+   * knows which it is BEFORE telling a customer their PIN was set.
+   *
+   * Never log the PIN, never store it, never echo it.
+   */
+  setCardPin?(cardId: string, pin: string): Promise<void>;
+
+  /**
+   * Card currencies for which this issuer accepts a PIN.
+   *
+   * Needed because support is per-product, not per-issuer: Swerv documents
+   * `PATCH /cards/{id}/pin` for NGN Verve cards only. Without this the card service would
+   * have to attempt the call and interpret a failure, which cannot distinguish "this
+   * product has no PIN" from "the issuer was briefly unreachable" — and those must produce
+   * different answers for the customer.
+   */
+  readonly cardPinCurrencies?: readonly string[];
+
+  /**
    * When a withdrawal from this issuer is actually settled.
    *
    * `"SYNCHRONOUS"` — a successful `withdrawFromVirtualCard` means the funds have moved.

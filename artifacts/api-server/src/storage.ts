@@ -39,6 +39,7 @@ import {
 import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
 import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
+import { assertNotUnderRecoveryRestriction, recoverObligations } from "./cards/obligations";
 import {
   classifyVirtualAccountConflict,
   VirtualAccountConflictError,
@@ -292,6 +293,30 @@ export class DatabaseStorage implements IStorage {
     opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
   ): Promise<{ wallet: Wallet; transaction: Transaction }> {
     if (amount <= 0) throw new Error("Debit amount must be greater than zero");
+
+    /*
+     * BINDING financial-recovery check, at the chokepoint every wallet debit passes through.
+     *
+     * A customer who owes a reversed withdrawal must not move the balance out of reach of
+     * recovery. The route middleware refuses those attempts with a clear message, but the
+     * middleware is per-route and this is per-debit: a route added later without the
+     * middleware is still covered here. The same pre-flight/binding split
+     * `enforceKycLimits`/`assertSpendWithinLimits` already uses.
+     *
+     * Run BEFORE the transaction rather than inside it, and this is not a stylistic choice.
+     * In Postgres a failed statement poisons the entire transaction, so a query against a
+     * table that does not exist yet — an environment where the migration has not run — would
+     * abort the debit itself rather than failing open as intended. Outside the transaction it
+     * can fail harmlessly. The cost is that a debt raised in the microseconds between this
+     * check and the debit is missed once; the restriction catches it on the next attempt,
+     * which is the right trade for a guard protecting PulsePay's position rather than the
+     * customer's balance.
+     *
+     * Keyed on the wallet, not a passed user id: most callers do not pass one, and a guard
+     * that only ran for those who opted in would not be binding.
+     */
+    await assertNotUnderRecoveryRestriction(db, { walletId, type });
+
     return await db.transaction(async (tx) => {
       /*
        * BINDING daily-limit check, in the same transaction as the debit.
@@ -314,6 +339,8 @@ export class DatabaseStorage implements IStorage {
           amount,
         });
       }
+
+
       // Lock the row to prevent race conditions / double-spend
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
       const [updated] = await tx
@@ -443,6 +470,16 @@ export class DatabaseStorage implements IStorage {
       const creditedUserId = result.wallet?.userId;
       if (creditedUserId) {
         void recoverOutstandingCardFees(creditedUserId).catch(() => {});
+        /*
+         * Reversal obligations are recovered from the same trigger.
+         *
+         * "Incoming funds should remain allowed and can be applied toward the outstanding
+         * balance" — so money arriving is exactly the event that settles a debt, and it is
+         * also what lifts the recovery restriction. Separate from the fee recovery above
+         * because the two draw on different sources in a different order; both are
+         * self-contained and neither throws.
+         */
+        void recoverObligations(creditedUserId).catch(() => {});
       }
     }
 

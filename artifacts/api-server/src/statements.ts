@@ -253,7 +253,6 @@ function prettyType(type: string): string {
     cable: "Cable TV subscription",
     bill_refund: "Bill refund",
     card_withdrawal: "Card withdrawal",
-    card_withdrawal_reversal: "Card withdrawal reversed",
     vault_deposit: "Vault deposit",
     vault_withdrawal: "Vault withdrawal",
     // Without an entry here this rendered as "Vault break penalty" via the
@@ -263,6 +262,7 @@ function prettyType(type: string): string {
     card_issuance_fee: "Card issuance fee",
     card_issuance_refund: "Card issuance fee refund",
     card_failed_txn_fee: "Declined card transaction fee",
+    card_reversal_recovery: "Reversed card withdrawal recovered",
     card_fee_recovery: "Outstanding card fee settlement",
   };
   return map[type] ?? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -280,6 +280,7 @@ const FEE_TRANSACTION_TYPES = new Set([
   "card_issuance_fee",
   "card_failed_txn_fee",
   "card_fee_recovery",
+  "card_reversal_recovery",
   "vault_break_penalty",
   "kyc_lookup_fee",
   "utility_convenience_fee",

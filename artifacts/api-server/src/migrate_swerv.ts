@@ -403,9 +403,69 @@ export async function runSwervMigrations(): Promise<void> {
        ON card_withdrawals (user_id, created_at DESC)`,
   );
 
+  // ── 9. card_obligations + card_obligation_recoveries ───────────────────────
+  //
+  // A recoverable customer debt, and one audit line per instalment recovered against it.
+  // Raised when a provider reverses a withdrawal it had already confirmed and the naira has
+  // already been credited: the debt is recorded rather than forced through as an overdraft
+  // or silently absorbed.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_obligations (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      source_ref text NOT NULL,
+      card_id text,
+      provider text,
+      provider_ref text,
+      reason text NOT NULL,
+      amount_usd numeric(14,4),
+      amount_ngn numeric(14,2) NOT NULL,
+      fx_base_rate numeric(14,4),
+      recovered_ngn numeric(14,2) NOT NULL DEFAULT '0.00',
+      outstanding_ngn numeric(14,2) NOT NULL,
+      status text NOT NULL DEFAULT 'OUTSTANDING',
+      written_off_by text,
+      settled_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  /*
+   * One obligation per source event. This is what makes "posted to the ledger exactly once"
+   * a database guarantee rather than a convention — a redelivered reversal webhook cannot
+   * raise a second debt for the same withdrawal.
+   */
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS card_obligations_source_idx
+       ON card_obligations (source, source_ref)`,
+  );
+  // The restriction check and the recovery sweep: what does this user still owe?
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_obligations_user_status_idx
+       ON card_obligations (user_id, status)`,
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS card_obligation_recoveries (
+      id serial PRIMARY KEY,
+      obligation_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      source text NOT NULL,
+      amount_ngn numeric(14,2) NOT NULL,
+      amount_usd numeric(14,4),
+      fx_rate numeric(14,4),
+      transaction_id integer,
+      created_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_obligation_recoveries_obligation_idx
+       ON card_obligation_recoveries (obligation_id)`,
+  );
+
   console.log(
     "[Swerv migration] provider_customers (+KYC readiness), virtual_cards.provider, " +
       "card_webhook_events audit columns, card_kyc_sync, card_failures, the " +
-      "failure-policy settings and card_withdrawals are in place.",
+      "failure-policy settings, card_withdrawals and card_obligations are in place.",
   );
 }
