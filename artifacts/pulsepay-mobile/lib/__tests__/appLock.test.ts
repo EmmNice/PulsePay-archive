@@ -38,18 +38,29 @@ import {
 describe("lock timing", () => {
   const NOW = 1_700_000_000_000;
 
-  it("defaults to one minute, not to locking the moment the screen blanks", () => {
+  it("defaults to five minutes, not to locking the moment the screen blanks", () => {
     /*
-     * This was `immediately`, and `immediately` is what generated "the app logs me
-     * out if the screen goes blank or I enter another place". A screen timeout, an
-     * incoming call and glancing at a text message are all background transitions,
-     * and every one of them was met with a password prompt.
+     * This was `immediately`, then `1min`, and both generated the same report: "the app
+     * just sometimes logs you out or removes you from home and you need to put your
+     * password to enter". A screen timeout, an incoming call, and glancing at the SMS
+     * with the amount in it are all background transitions or foreground idle periods,
+     * and one minute is shorter than most of them.
      *
-     * One minute still locks an abandoned handset long before anyone reads
-     * anything. `immediately` is still offered to customers who want it.
+     * Five minutes is not a weakening of the control that protects money. This gate
+     * protects reading a balance; moving money is gated separately and independently by
+     * `requireRecentActivity` server-side — which uses a five-minute window, so the two
+     * now agree rather than the app lock firing five times before the server notices.
+     *
+     * Pinned to the literal on purpose, unlike most constants in these suites. A lock
+     * default is a security decision: asserting only "it is one of the modes" would let
+     * it become `never` without a single test failing.
      */
-    expect(DEFAULT_LOCK_MODE).toBe("1min");
+    expect(DEFAULT_LOCK_MODE).toBe("5min");
+    // The aggressive options remain available for customers who want them.
     expect(LOCK_MODES).toContain("immediately");
+    expect(LOCK_MODES).toContain("1min");
+    // And the default must never be the opt-out.
+    expect(DEFAULT_LOCK_MODE).not.toBe("never");
   });
 
   it("does not lock on an absence too short to be a departure", () => {

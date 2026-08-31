@@ -16,7 +16,23 @@ export default function ReactivateScreen() {
   const insets = useSafeAreaInsets();
   const { reactivate } = useAuth();
   // Login passes userId (from 202 body) and maskedEmail so we can display it
-  const params = useLocalSearchParams<{ userId: string; maskedEmail?: string }>();
+  const params = useLocalSearchParams<{ userId: string; maskedEmail?: string; cbnCeiling?: string }>();
+
+  /*
+   * Whether verifying will actually apply the CBN ₦20,000 / 24-hour limit.
+   *
+   * This screen previously said nothing about it at all, while the server applied the cap
+   * on every completion. So a mobile customer whose device really had changed was limited
+   * to ₦20,000 for a day with no warning anywhere — the web screen carried a notice and
+   * this one did not, and the cap is applied server-side regardless of which client asked.
+   * They discovered it by having a transfer refused.
+   *
+   * Defaults to true when the param is missing, matching the server's default for a
+   * challenge issued before the field existed. Under-warning is the worse error: a customer
+   * who is told about a limit that does not materialise is mildly misled, one who is not
+   * told about a limit that does is stranded mid-transfer.
+   */
+  const cbnCeiling = params.cbnCeiling !== 'false';
 
   /*
    * Hold the app lock open for this screen.
@@ -116,6 +132,32 @@ export default function ReactivateScreen() {
           onSubmit={() => handleReactivate()}
         />
 
+        {cbnCeiling ? (
+          <View
+            style={[
+              styles.noticeBox,
+              { backgroundColor: `${colors.warning}15`, borderColor: `${colors.warning}33`, borderRadius: colors.radius },
+            ]}
+          >
+            <Text style={[styles.noticeTitle, { color: colors.warning }]}>CBN regulatory notice</Text>
+            <Text style={[styles.noticeBody, { color: colors.warning }]}>
+              Because this changes the device registered to your account, a ₦20,000 daily
+              transaction limit will apply for 24 hours as required by CBN anti-fraud regulations.
+            </Text>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.noticeBox,
+              { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: colors.radius },
+            ]}
+          >
+            <Text style={[styles.noticeBody, { color: colors.mutedForeground }]}>
+              We just need to confirm it is you. Your usual transaction limits are unaffected.
+            </Text>
+          </View>
+        )}
+
         {error ? (
           <View style={[styles.errorBox, { backgroundColor: `${colors.destructive}15`, borderRadius: colors.radius }]}>
             <Feather name="alert-circle" size={14} color={colors.destructive} />
@@ -142,6 +184,9 @@ const styles = StyleSheet.create({
   iconWrap: { width: 72, height: 72, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5, textAlign: 'center' },
   subtitle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center', lineHeight: 22 },
+  noticeBox: { borderWidth: 1, padding: 14, gap: 4 },
+  noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
+  noticeBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flex: 1 },
 });

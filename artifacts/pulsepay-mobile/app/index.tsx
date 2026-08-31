@@ -1,5 +1,7 @@
-import { Redirect } from 'expo-router';
-import { View } from 'react-native';
+import { useState } from 'react';
+import { Redirect, router } from 'expo-router';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 
@@ -25,14 +27,115 @@ import { useColors } from '@/hooks/useColors';
  * a slow network degrades to stillness rather than to a spinner.
  */
 export default function Index() {
-  const { user, isLoading, biometricEnabled } = useAuth();
+  const { user, isLoading, sessionCheckFailed, retrySessionCheck, biometricEnabled } = useAuth();
   const colors = useColors();
 
   if (isLoading) {
     return <View style={{ flex: 1, backgroundColor: colors.background }} />;
   }
 
+  /*
+   * ── "We could not ask" is not "you are signed out" ──────────────────────────────
+   *
+   * This redirected to the login screen whenever `user` was null, and `user` is null after
+   * ANY failed session check — a 502 during an API deploy, a timeout, a launch with no
+   * signal. `initAuth` deliberately keeps the session cookie in those cases, and its comment
+   * conceded the rest: "The customer sees the sign-in screen for this launch."
+   *
+   * From the customer's side that is being signed out. They are looking at a password field
+   * with a perfectly valid session sitting in the Keystore, and typing the password is the
+   * only way they know to get past it. It is the other half of the "it logs me out
+   * sometimes" report — the half that survived the fix to stop discarding the credential.
+   *
+   * Offering a retry keeps them signed in across a deploy or a tunnel. Checked BEFORE
+   * `!user` because both are true at once and this is the more specific case.
+   */
+  if (sessionCheckFailed && !user) {
+    return <ConnectionRetry onRetry={retrySessionCheck} />;
+  }
+
   if (!user) return <Redirect href="/(auth)/login" />;
   if (biometricEnabled) return <Redirect href="/(auth)/unlock" />;
   return <Redirect href="/(tabs)" />;
 }
+
+/**
+ * Shown when the session could not be verified for a reason that is not the customer's.
+ *
+ * Deliberately does NOT offer "sign in" as the primary action. The session is very probably
+ * still valid, and signing in again would issue a fresh one — which, because every login
+ * runs `bindDeviceAndKillOtherSessions`, also evicts the customer's other device. Making
+ * the destructive path the obvious one is how a transient network blip turns into two
+ * devices fighting over a binding.
+ */
+function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
+  const colors = useColors();
+  const [retrying, setRetrying] = useState(false);
+
+  const attempt = async () => {
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      // If the retry succeeded this component unmounts, so the state set is a no-op. If it
+      // failed we are still here and the button has to become pressable again.
+      setRetrying(false);
+    }
+  };
+
+  return (
+    <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      <View style={[styles.iconWrap, { backgroundColor: `${colors.warning}18` }]}>
+        <Feather name="wifi-off" size={30} color={colors.warning} />
+      </View>
+      <Text style={[styles.title, { color: colors.foreground }]}>Can't reach PulsePay</Text>
+      <Text style={[styles.body, { color: colors.mutedForeground }]}>
+        You are still signed in. We just could not confirm it — check your connection and try
+        again.
+      </Text>
+      <TouchableOpacity
+        onPress={attempt}
+        disabled={retrying}
+        testID="button-retry-session"
+        style={[
+          styles.button,
+          { backgroundColor: colors.primary, borderRadius: colors.radius, opacity: retrying ? 0.6 : 1 },
+        ]}
+      >
+        {/*
+          A label rather than a spinner, deliberately. launchWiring.test.ts forbids
+          `ActivityIndicator` in this file: the launch reveal covers the auth window, and
+          anything showing through a hung request has to degrade to stillness rather than
+          to a spinner. That rule is about the loading canvas above, but honouring it here
+          too costs nothing and a word says more than a spinner anyway.
+        */}
+        <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
+          {retrying ? 'Trying…' : 'Try again'}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity onPress={() => router.replace('/(auth)/login')} style={styles.secondary}>
+        <Text style={[styles.secondaryText, { color: colors.mutedForeground }]}>
+          Sign in instead
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
+  iconWrap: { width: 64, height: 64, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  title: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.4, textAlign: 'center' },
+  body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
+  button: {
+    marginTop: 10,
+    minWidth: 200,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  buttonText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  secondary: { paddingVertical: 10, paddingHorizontal: 16 },
+  secondaryText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+});

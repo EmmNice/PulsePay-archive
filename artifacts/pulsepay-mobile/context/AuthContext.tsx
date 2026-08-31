@@ -15,6 +15,7 @@ import {
 } from '@/lib/biometricLogin';
 import { PREFERENCE_KEYS, preferenceStore } from '@/lib/secureStorage';
 import {
+  isStepUpRequired,
   shouldClearStoredSession,
   shouldForgetBiometricCredentialForStatus,
   transientFailureMessage,
@@ -50,8 +51,16 @@ export interface PasswordUnlockResult {
 export type LoginResult =
   | { type: 'success' }
   | { type: 'otp_required' }
-  /** Backend returns 202 + { code: "REQUIRES_REACTIVATION", userId, maskedEmail } */
-  | { type: 'device_conflict'; userId: string; maskedEmail?: string }
+  /**
+   * Backend returns 202 + { code: "REQUIRES_REACTIVATION", userId, maskedEmail, cbnCeiling }
+   *
+   * `cbnCeiling` says whether completing the challenge actually applies the CBN
+   * ₦20,000 / 24-hour limit. It is only true for a genuine change of the registered
+   * device; a step-up caused by PulsePay merely not recognising the request carries no
+   * limit. The mobile screen had no notice at all, so customers who WERE capped were
+   * never told — see the block in localAuth.ts that decides it.
+   */
+  | { type: 'device_conflict'; userId: string; maskedEmail?: string; cbnCeiling: boolean }
   /**
    * 403 EMAIL_NOT_VERIFIED. The account exists and the password was accepted; the
    * email was simply never confirmed. Reported as its own outcome so the customer
@@ -156,6 +165,17 @@ export interface SignupData {
 interface AuthContextType {
   user: User | null;
   isLoading: boolean;
+  /**
+   * True when the cold-start session check could not reach the server.
+   *
+   * Distinct from `user === null`. A null user with this false means "signed out, show the
+   * login form"; a null user with this true means "we still hold a session cookie but could
+   * not verify it", which is a retry, not a sign-in. Routing on `user` alone is what put
+   * customers on the login screen during API deploys with a valid session in the Keystore.
+   */
+  sessionCheckFailed: boolean;
+  /** Re-run the cold-start session check. For the retry button on the launch screen. */
+  retrySessionCheck: () => Promise<void>;
   biometricEnabled: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
   /** Returns the 201 body — the phone verification state lives in it. */
@@ -235,6 +255,7 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
 
   useEffect(() => {
@@ -272,22 +293,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const me = await api.get<User>('/api/auth/me');
       setUser(me);
+      setSessionCheckFailed(false);
     } catch (err) {
       if (shouldClearStoredSession(err)) {
         // A real 401: the server has ended this session. Forget the cookie so the
         // next start does not present a credential that cannot work.
         await clearSession();
+        setSessionCheckFailed(false);
+      } else {
+        /*
+         * The cookie survives — but that was not enough on its own.
+         *
+         * Keeping the credential fixed the destructive half of this bug. It did not fix
+         * what the customer experiences, because `app/index.tsx` routes on `user`, and
+         * `user` is null either way. So a 502 during a deploy, or a launch with no signal,
+         * still put them on the sign-in screen typing a password they did not need — which
+         * is indistinguishable from having been signed out, and is the remaining half of
+         * the "it makes me sign in again for no reason" report.
+         *
+         * This flag is the difference between "there is no session" and "we could not ask".
+         * Only the first is grounds for showing a login form.
+         */
+        setSessionCheckFailed(true);
       }
-      /*
-       * Otherwise keep the session and leave `user` null for now. The customer sees
-       * the sign-in screen for this launch — there is no profile to render without
-       * the API — but the cookie survives, so the next launch with a working
-       * connection restores them without typing anything.
-       */
     } finally {
       setIsLoading(false);
     }
   };
+
+  /**
+   * Try the session check again, for the retry affordance on the launch screen.
+   *
+   * Returns to the loading state first so the caller does not have to model a third
+   * "retrying" state of its own.
+   */
+  const retrySessionCheck = useCallback(async () => {
+    setIsLoading(true);
+    setSessionCheckFailed(false);
+    await initAuth();
+  }, []);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -332,6 +376,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           type: 'device_conflict',
           userId: String(body.userId ?? ''),
           maskedEmail: body.maskedEmail as string | undefined,
+          // Absent on an older server build; read as "limit applies", which matches the
+          // server's own default for a challenge issued before the field existed.
+          cbnCeiling: body.cbnCeiling !== false,
         };
       }
     }
@@ -380,6 +427,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         type: 'device_conflict',
         userId: String(body.userId ?? ''),
         maskedEmail: body.maskedEmail as string | undefined,
+        cbnCeiling: body.cbnCeiling !== false,
       };
     }
 
@@ -512,11 +560,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { enrolled: true };
     } catch (err: any) {
       /*
-       * `requireRecentActivity` answers 403 when the session is too old to
-       * authorise this. Surfaced distinctly so the screen can ask for the password
-       * instead of reporting a generic failure.
+       * `requireRecentActivity` refuses when the session is too old to authorise this.
+       * Surfaced distinctly so the screen can ask for the password instead of reporting a
+       * generic failure.
+       *
+       * This checked for 403. The server sends 401 (`security.ts`, requireRecentActivity),
+       * so the branch never ran and enrolling biometrics after five minutes idle reported a
+       * bare 'refused' — the screen then said enrolment had failed rather than asking for
+       * the password that would have completed it. `isStepUpRequired` keys on the code and
+       * accepts either status, so this cannot drift again.
        */
-      if (err?.status === 403 && err?.data?.code === 'STEP_UP_REQUIRED') {
+      if (isStepUpRequired(err)) {
         return { enrolled: false, reason: 'step_up_required' };
       }
       return { enrolled: false, reason: 'refused', message: err?.message };
@@ -858,6 +912,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         isLoading,
+        sessionCheckFailed,
+        retrySessionCheck,
         biometricEnabled,
         login,
         signup,

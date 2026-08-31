@@ -54,16 +54,44 @@ export const SESSION_ENDED_CODES = [
 ] as const;
 
 /**
+ * The one 401 that is NOT a rejection of the session.
+ *
+ * `requireRecentActivity` guards money-out routes and answers 401 with this code once a
+ * session has been idle for five minutes. The session is deliberately left intact — the
+ * server's own comment says so — and the customer is meant to re-confirm with a PIN or
+ * password and carry on. It means "prove it is still you", not "you are signed out".
+ *
+ * This was missed because the reasoning below assumed a step-up arrives as 403, which is
+ * what the docblock said and what AuthContext checked for. The server sends 401. So the
+ * rule "any 401 means forget the credential" would delete a working session the moment
+ * somebody left the app on a transfer screen for five minutes and came back — turning a
+ * re-confirmation prompt into a full sign-out. It is latent rather than live today, because
+ * the only caller runs against `/api/auth/me`, which has no step-up gate. Handling it here
+ * rather than at that one call site is the point: the next route that funnels an error
+ * through `shouldClearStoredSession` inherits the right answer instead of the bug.
+ */
+export const STEP_UP_REQUIRED_CODE = 'STEP_UP_REQUIRED';
+
+/**
  * Has the server actually rejected our identity?
  *
- * 401 only. Not 403: a 403 means "we know who you are and you may not do this" —
- * a suspended account, a missing KYC tier, a step-up requirement — and none of
- * those are reasons to throw away a working session and drop the customer at the
- * login screen. Not 5xx, not 429, and not a thrown network error, all of which say
- * nothing whatsoever about the credential.
+ * 401 only, and not the step-up 401 above. Not 403 either: a 403 means "we know who you
+ * are and you may not do this" — a suspended account, a missing KYC tier — and none of
+ * those are reasons to throw away a working session and drop the customer at the login
+ * screen. Not 5xx, not 429, and not a thrown network error, all of which say nothing
+ * whatsoever about the credential.
  */
 export function isSessionRejected(err: unknown): boolean {
-  return statusOf(err) === 401;
+  if (statusOf(err) !== 401) return false;
+  return codeOf(err) !== STEP_UP_REQUIRED_CODE;
+}
+
+/** Whether the server is asking the customer to re-confirm, not signing them out. */
+export function isStepUpRequired(err: unknown): boolean {
+  // Accepts either status, because the server answers 401 and older builds of this client
+  // were written against 403. Keyed on the code, which is unambiguous either way.
+  const status = statusOf(err);
+  return (status === 401 || status === 403) && codeOf(err) === STEP_UP_REQUIRED_CODE;
 }
 
 /** Whether the stored session cookie should be deleted in response to this failure. */

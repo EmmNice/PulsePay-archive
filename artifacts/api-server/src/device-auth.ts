@@ -26,7 +26,28 @@ const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute
 
 // ── Email template ─────────────────────────────────────────────────────────────
 
-export function deviceVerificationEmailHtml(firstName: string, otp: string): string {
+/**
+ * @param cbnCeiling Whether the ₦20,000 / 24-hour ceiling will actually be applied on
+ *   success. When false the notice is omitted rather than softened: telling somebody
+ *   their account is about to be limited when it is not is the same error as not telling
+ *   them when it is, and this email is the only place most customers ever read the rule.
+ */
+export function deviceVerificationEmailHtml(
+  firstName: string,
+  otp: string,
+  cbnCeiling: boolean,
+): string {
+  const cbnNotice = cbnCeiling
+    ? `
+        <div style="background:#FEF3C7;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;margin:0 0 24px">
+          <p style="color:#92400E;font-size:13px;margin:0;font-weight:600">&#9888;&#65039; CBN Regulatory Notice</p>
+          <p style="color:#92400E;font-size:12px;margin:6px 0 0;line-height:1.5">
+            Because this is a change of the device registered to your account, a <strong>&#8358;20,000 daily transaction limit</strong>
+            will apply for the next 24 hours as required by CBN anti-fraud regulations.
+          </p>
+        </div>`
+    : "";
+
   return `
     <div style="font-family:sans-serif;max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,0.08)">
       <div style="background:linear-gradient(135deg,#4F46E5,#7C3AED);padding:32px 32px 24px">
@@ -44,13 +65,7 @@ export function deviceVerificationEmailHtml(firstName: string, otp: string): str
           <p style="color:#4F46E5;font-size:40px;font-weight:800;letter-spacing:0.15em;margin:0;font-family:monospace">${otp}</p>
           <p style="color:#9CA3AF;font-size:12px;margin:8px 0 0">Expires in ${OTP_EXPIRY_MINUTES} minutes</p>
         </div>
-        <div style="background:#FEF3C7;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;margin:0 0 24px">
-          <p style="color:#92400E;font-size:13px;margin:0;font-weight:600">⚠️ CBN Regulatory Notice</p>
-          <p style="color:#92400E;font-size:12px;margin:6px 0 0;line-height:1.5">
-            For your security, a <strong>₦20,000 daily transaction limit</strong> will be applied to your account
-            for the next 24 hours as required by CBN anti-fraud regulations.
-          </p>
-        </div>
+        ${cbnNotice}
         <p style="color:#6B7280;font-size:12px;line-height:1.5;margin:0">
           If you did not attempt to log in, your account may be compromised.
           <a href="https://pulsepay.com.ng/support" style="color:#4F46E5">Contact support immediately</a>.
@@ -65,7 +80,12 @@ export function deviceVerificationEmailHtml(firstName: string, otp: string): str
 /**
  * Generates a 6-digit OTP, hashes and saves it to the user row, sends via email.
  */
-export async function initiateReactivation(userId: string, email: string, firstName: string): Promise<void> {
+export async function initiateReactivation(
+  userId: string,
+  email: string,
+  firstName: string,
+  cbnCeiling: boolean,
+): Promise<void> {
   const otp = crypto.randomInt(100_000, 999_999).toString();
   const hashed = await bcrypt.hash(otp, 10);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
@@ -81,7 +101,7 @@ export async function initiateReactivation(userId: string, email: string, firstN
   sendEmail({
     to: email,
     subject: "PulsePay — Device Verification Code",
-    html: deviceVerificationEmailHtml(firstName, otp),
+    html: deviceVerificationEmailHtml(firstName, otp, cbnCeiling),
   }).catch(() => {});
 }
 
@@ -93,7 +113,27 @@ export type ReactivationResult = { success: false } | { success: true; signingSe
  * bound device on success — see requestSigning.ts. This is a device (re)bind
  * exactly like an ordinary login's, so it gets the same secret issuance.
  */
-export async function completeReactivation(userId: string, otp: string, deviceId: string): Promise<ReactivationResult> {
+export async function completeReactivation(
+  userId: string,
+  otp: string,
+  deviceId: string,
+  /**
+   * Whether this verification is a genuine change of the registered device, and so
+   * carries the CBN 24-hour ₦20,000 ceiling.
+   *
+   * Required, with no default. A default of `true` is what the previous signature
+   * effectively had, and it is the reason every recognition step-up quietly capped an
+   * account that had not switched devices at all. A default of `false` would be worse: it
+   * would drop a regulatory control silently if a new caller forgot the argument. Making
+   * it explicit forces whoever adds the next call site to decide, which is the only safe
+   * option for a flag that either fines a customer or waives a CBN rule.
+   *
+   * Decided at the login that issued the challenge and carried in the session — see the
+   * `cbnCeilingApplies` block in localAuth.ts. It cannot be re-derived here, because this
+   * function is about to overwrite the very column the decision depends on.
+   */
+  cbnCeiling: boolean,
+): Promise<ReactivationResult> {
   // Whole verify-and-rebind runs in ONE transaction with the user row locked
   // (FOR UPDATE), so concurrent OTP submissions cannot race the attempt counter.
   return await db.transaction(async (tx) => {
@@ -132,13 +172,25 @@ export async function completeReactivation(userId: string, otp: string, deviceId
       return { success: false as const };
     }
 
-    const limitUntil = new Date(Date.now() + CBN_REACTIVATION_HOURS * 60 * 60 * 1000);
+    /*
+     * The ceiling is applied only for a real device change.
+     *
+     * `null` rather than "leave the column alone": a customer part-way through an existing
+     * ceiling who then verifies an unrecognised device has not switched devices, and
+     * carrying the old expiry forward would extend a penalty this verification did not
+     * earn. Clearing it is also what `evaluateSpend` reads as "no ceiling" — it tests
+     * `reactivationLimitUntil > now`, so a past timestamp and a null behave alike, and null
+     * is the honest representation of "no ceiling in force".
+     */
+    const limitUntil = cbnCeiling
+      ? new Date(Date.now() + CBN_REACTIVATION_HOURS * 60 * 60 * 1000).toISOString()
+      : null;
 
     await tx.execute(sql`
       UPDATE users
       SET bound_device_id = ${deviceId},
           account_state = 'ACTIVE',
-          reactivation_limit_until = ${limitUntil.toISOString()},
+          reactivation_limit_until = ${limitUntil},
           reactivation_otp = NULL,
           reactivation_otp_expires_at = NULL,
           reactivation_otp_attempts = 0

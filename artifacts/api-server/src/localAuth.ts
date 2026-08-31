@@ -68,6 +68,7 @@ import {
   assessRecognition,
   computeDeviceHash,
   ipPrefix,
+  legacyDeviceHashes,
   rememberDevice,
 } from "./deviceFingerprint";
 import { ensureReferralCode, registerReferral } from "./referral";
@@ -223,7 +224,18 @@ function regenerateSession(req: any): Promise<"ok" | "error" | "timeout"> {
 export const REACTIVATION_CHALLENGE_TTL_MS = 15 * 60 * 1000;
 
 /** What the session says about a device-verification attempt in progress. */
-export type PendingReactivation = { userId: string; startedAt: number };
+export type PendingReactivation = {
+  userId: string;
+  startedAt: number;
+  /**
+   * Whether completing this challenge carries the CBN 24-hour ₦20,000 ceiling.
+   *
+   * Set by the login branch that issued the challenge, which is the only place that can
+   * still tell a device CHANGE from a device it merely did not recognise — see
+   * `cbnCeilingApplies` there.
+   */
+  cbnCeiling?: boolean;
+};
 
 /**
  * Which account, if any, the caller has earned the right to reactivate.
@@ -237,7 +249,9 @@ export type PendingReactivation = { userId: string; startedAt: number };
 export function resolveReactivationSubject(
   session: { pendingReactivation?: unknown } | undefined | null,
   now: number = Date.now(),
-): { userId: string } | { userId: null; reason: "absent" | "expired" } {
+):
+  | { userId: string; cbnCeiling: boolean }
+  | { userId: null; reason: "absent" | "expired" } {
   const pending = (session as any)?.pendingReactivation as Partial<PendingReactivation> | undefined;
   const userId = typeof pending?.userId === "string" ? pending.userId.trim() : "";
   const startedAt = Number(pending?.startedAt);
@@ -249,7 +263,16 @@ export function resolveReactivationSubject(
   if (startedAt > now || now - startedAt >= REACTIVATION_CHALLENGE_TTL_MS) {
     return { userId: null, reason: "expired" };
   }
-  return { userId };
+  /*
+   * A marker written before this field existed has no `cbnCeiling`, and is read as `true`.
+   *
+   * Deliberately the cautious direction, and only for markers already in flight at the
+   * moment of deploy: those challenges were issued by the old code, which would have
+   * applied the ceiling, so honouring it keeps the CBN control intact across the rollout.
+   * Defaulting to `false` would waive a regulatory limit for the duration of the deploy
+   * window purely because of a missing key. The window is one challenge TTL wide.
+   */
+  return { userId, cbnCeiling: pending?.cbnCeiling !== false };
 }
 
 /**
@@ -1209,6 +1232,20 @@ export function registerLocalAuthRoutes(app: Express) {
       const currentIpPrefix = ipPrefix(getClientIp(req));
       const recognition = assessRecognition({
         deviceHash,
+        /*
+         * Hashes stored under the previous formula still identify this device.
+         *
+         * Without this, dropping Accept-Language and the device class from the hash would
+         * invalidate every `known_device_hashes` entry on the platform at once, and the
+         * deploy that fixes spurious device challenges would issue one to every customer.
+         * The success path re-records under the current hash, so accounts migrate
+         * themselves. See legacyDeviceHashes.
+         */
+        legacyHashes: legacyDeviceHashes({
+          deviceId,
+          userAgent: req.headers["user-agent"] as string | undefined,
+          acceptLanguage: req.headers["accept-language"] as string | undefined,
+        }),
         ipPrefix: currentIpPrefix,
         knownDeviceHashes: (user as any).knownDeviceHashes ?? null,
         lastDeviceHash: (user as any).lastDeviceHash ?? null,
@@ -1268,8 +1305,43 @@ export function registerLocalAuthRoutes(app: Express) {
         }).catch(() => {});
       }
 
+      /*
+       * ── Does the CBN ₦20,000 / 24-hour ceiling actually apply to this verification? ──
+       *
+       * This distinction existed in the design and was thrown away in the implementation.
+       * `deviceFingerprint.ts` opens by stating it plainly: "A customer signing in from a
+       * second browser on the same laptop should meet a verification step, not a spending
+       * cap. Keeping the two separate is what stops a routine event being punished with a
+       * regulatory penalty." But `completeReactivation` set `reactivation_limit_until`
+       * unconditionally — it received only `(userId, otp, deviceId)` and had no way to know
+       * which of the three checks had fired. So every recognition step-up, on a device the
+       * customer had used for months, silently capped their account at ₦20,000 for a day.
+       *
+       * That is the reported symptom: "sometimes I will use same phone and I will still get
+       * this CBN rule". The phone was the same. The hash had drifted (see the
+       * Accept-Language note in deviceFingerprint.ts), so recognition fired, and the cap
+       * came with it even though `bound_device_id` never changed.
+       *
+       * The ceiling is a rule about the ONE permitted device changing, so it applies when:
+       *
+       *   · `bindingStepUp` — the bound device id genuinely differs. A device switch.
+       *   · `PENDING_REACTIVATION` — an admin cleared the binding, usually because the
+       *     customer reported the handset lost or stolen. Whatever binds next is a new
+       *     device by definition, and this is the case where a ceiling is most warranted.
+       *
+       * It does NOT apply to a bare `recognitionStepUp`, where the bound device is
+       * unchanged and PulsePay simply did not recognise the request. Verify who they are —
+       * that part was right — but do not fine them for it.
+       */
+      const cbnCeilingApplies = accountState === "PENDING_REACTIVATION" || bindingStepUp;
+
       if (accountState === "PENDING_REACTIVATION" || bindingStepUp || recognitionStepUp) {
-        await initiateReactivation(user.id, user.email!, user.firstName || "there");
+        await initiateReactivation(
+          user.id,
+          user.email!,
+          user.firstName || "there",
+          cbnCeilingApplies,
+        );
 
         /*
          * Record server-side WHO just passed the password check.
@@ -1290,7 +1362,24 @@ export function registerLocalAuthRoutes(app: Express) {
          * The pending subject now lives in the session and only this branch —
          * reached only after a correct password — writes it.
          */
-        req.session.pendingReactivation = { userId: user.id, startedAt: Date.now() };
+        /*
+         * `cbnCeiling` is decided HERE and carried in the session, not re-derived at
+         * /api/auth/reactivate.
+         *
+         * It has to be. By the time the customer submits the six digits, the only inputs
+         * that endpoint has are the OTP and a device id — and `bound_device_id` is about to
+         * be overwritten with that very device id, so "did the bound device change" is no
+         * longer answerable there. The reason has to travel with the challenge.
+         *
+         * It travels in the session rather than the response body for the same reason
+         * `userId` does: a client-supplied value would let the caller decide whether their
+         * own account gets capped.
+         */
+        req.session.pendingReactivation = {
+          userId: user.id,
+          startedAt: Date.now(),
+          cbnCeiling: cbnCeilingApplies,
+        };
         const challengeSaved = await saveSession(req);
         if (challengeSaved !== "ok") {
           res.status(503).json({
@@ -1323,6 +1412,16 @@ export function registerLocalAuthRoutes(app: Express) {
           code: "REQUIRES_REACTIVATION",
           userId: user.id,
           maskedEmail: maskEmail(user.email!),
+          /*
+           * So the clients can stop announcing a spending limit that is not coming.
+           *
+           * Both the web verification screen and the OTP email carried the CBN ₦20,000
+           * notice unconditionally, which meant most customers who read it were being told
+           * about a penalty that did not apply to them — and the ones it DID apply to had no
+           * way to tell the difference. A regulatory notice that appears whether or not the
+           * regulation is being applied trains people to ignore it.
+           */
+          cbnCeiling: cbnCeilingApplies,
           message: bindingStepUp || recognitionStepUp
             ? "New device detected. We've sent a 6-digit code to your email to confirm it's you."
             : "Your account requires identity verification. A code has been sent to your email.",
@@ -2677,7 +2776,12 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.status(400).json({ message: "Invalid request" }); return; }
       }
 
-      const reactivation = await completeReactivation(userId, otp.trim(), deviceId);
+      const reactivation = await completeReactivation(
+        userId,
+        otp.trim(),
+        deviceId,
+        subject.cbnCeiling,
+      );
       if (!reactivation.success) {
         logSecurityEvent("failed_login", {
           userId,

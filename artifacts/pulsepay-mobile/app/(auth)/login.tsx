@@ -188,6 +188,8 @@ export default function LoginScreen() {
           params: {
             userId: result.userId,
             maskedEmail: result.maskedEmail ?? email.trim(),
+            // Route params are strings, so this is read back as 'true'/'false'.
+            cbnCeiling: result.cbnCeiling ? 'true' : 'false',
           },
         });
       } else if (result.type === 'email_unverified') {

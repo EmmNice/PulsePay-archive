@@ -31,8 +31,15 @@ import { describe, it, expect, vi } from "vitest";
  */
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-const { assessRecognition, computeDeviceHash, ipPrefix, parseKnownDevices, rememberDevice } =
-  await import("../deviceFingerprint");
+const {
+  assessRecognition,
+  computeDeviceHash,
+  ipPrefix,
+  legacyDeviceHashes,
+  parseKnownDevices,
+  rememberDevice,
+  MAX_KNOWN_DEVICES,
+} = await import("../deviceFingerprint");
 const { STEP_UP_IDLE_MS, requireRecentActivity } = await import("../security");
 
 describe("the device hash", () => {
@@ -187,10 +194,28 @@ describe("the known-device set", () => {
 
   it("is bounded, so the column cannot grow without limit", () => {
     let stored: string | null = null;
-    for (let i = 0; i < 20; i += 1) stored = rememberDevice(stored, `hash-${i}`);
-    expect(parseKnownDevices(stored).length).toBeLessThanOrEqual(5);
+    for (let i = 0; i < 40; i += 1) stored = rememberDevice(stored, `hash-${i}`);
+    expect(parseKnownDevices(stored).length).toBe(MAX_KNOWN_DEVICES);
     // The newest survives; the oldest is dropped.
-    expect(parseKnownDevices(stored)[0]).toBe("hash-19");
+    expect(parseKnownDevices(stored)[0]).toBe("hash-39");
+  });
+
+  /**
+   * The cap is asserted against the constant above, so this pins the constant.
+   *
+   * Without it, "bounded" would be satisfied by any value at all, including one large
+   * enough that the column grows without practical limit — which is the thing the previous
+   * test claims to prevent.
+   *
+   * The lower bound matters just as much and is the reason the value was raised from five.
+   * One ordinary customer runs the mobile app, the mobile browser, a laptop browser and a
+   * second laptop browser; five leaves room for one more before the least-recently-used
+   * entry is silently evicted, and the evicted device is usually one they still own. They
+   * then meet "New Device Verification" on a phone they have used for months.
+   */
+  it("remembers enough devices for a real household, without being unbounded", () => {
+    expect(MAX_KNOWN_DEVICES).toBeGreaterThanOrEqual(8);
+    expect(MAX_KNOWN_DEVICES).toBeLessThanOrEqual(25);
   });
 
   it("treats a malformed column as no known devices", () => {

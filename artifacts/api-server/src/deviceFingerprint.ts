@@ -18,13 +18,36 @@
  * The web app generates a UUID and keeps it in localStorage; the mobile app does the
  * same in SecureStore. That identifies a browser profile, and it is useful, but it is
  * a value the client chooses — anyone replaying a captured login can send the same
- * string. So the hash combines it with headers the client does not think to forge and
- * cannot trivially match: the user agent and the accept-language. A stolen device id
- * replayed from a different browser produces a different hash and meets the step-up.
+ * string. So the hash combines it with a header the client does not think to forge and
+ * cannot trivially match: the user agent, reduced to its browser and OS family. A
+ * stolen device id replayed from a different browser produces a different hash and
+ * meets the step-up.
  *
  * It is still not proof of a device. Nothing available to a web server is. It raises
  * the cost of a replay from zero to "reproduce the victim's headers", and it is one
  * signal among several rather than an authorisation decision on its own.
+ *
+ * ## Why Accept-Language is NOT in the hash
+ *
+ * It used to be, and it was the largest remaining source of the false "new device" this
+ * module's own docblock complains about below.
+ *
+ * Accept-Language is not something either PulsePay client sets. It is synthesised by
+ * the platform from the operating system's locale list — okhttp on Android, CFNetwork
+ * on iOS — so it changes when the customer edits their language or region settings,
+ * when they add a keyboard, and when an OS update reorders the list. Android's okhttp
+ * does not always send the header at all, in which case the term silently became the
+ * empty string, and a hash computed with `""` does not match one computed with `en-NG`.
+ * A term that flips based on whether a header happened to be emitted is not identity.
+ *
+ * The security it bought was close to zero. Anyone replaying a stolen device id from a
+ * different machine is already having to match browser family and OS family; matching
+ * a locale as well is not an extra obstacle, because for a Nigerian customer base the
+ * value is very nearly a constant. Removing it costs almost no entropy and removes a
+ * whole class of unprompted verification.
+ *
+ * The field remains on `DeviceSignals` because `legacyDeviceHashes` needs it to
+ * reproduce hashes already stored against live accounts. Nothing else reads it.
  *
  * The user-agent contribution is the browser/OS/device-class FAMILY
  * (`normaliseUserAgent`, below), not the raw header. The raw header carries the
@@ -46,8 +69,24 @@
  */
 import crypto from "node:crypto";
 
-/** How many recent device hashes to remember per account. */
-const MAX_KNOWN_DEVICES = 5;
+/**
+ * How many recent device hashes to remember per account.
+ *
+ * Raised from 5. Five sounds generous until it is counted against one ordinary
+ * customer: the mobile app, the mobile browser, a laptop browser, a second laptop
+ * browser, and a work machine is already five, and the sixth login evicts the first.
+ * Because eviction is silent and the evicted entry is usually the device they use
+ * least often rather than one they have stopped using, the customer meets a
+ * verification step on a device they have used for months. Ten costs a few hundred
+ * bytes in a text column and removes the churn entirely for a realistic household.
+ *
+ * Exported so the test that guards boundedness can assert against this value instead of
+ * repeating the number — a literal in the test means raising the cap looks like a
+ * regression, which is how a test stops describing an invariant and starts pinning a
+ * constant. The test additionally bounds the constant itself, so it cannot be quietly set
+ * high enough to make the list unbounded in practice.
+ */
+export const MAX_KNOWN_DEVICES = 10;
 
 /**
  * Reduce a User-Agent string to browser family + OS family + device class,
@@ -117,9 +156,35 @@ export function normaliseUserAgent(userAgent: string | null | undefined): string
     return "other";
   })();
 
-  const deviceClass = /mobile/i.test(ua) ? "mobile" : "desktop";
+  return `${browser}|${os}`;
+}
 
-  return `${browser}|${os}|${deviceClass}`;
+/**
+ * The previous form of `normaliseUserAgent`, which also folded in a device class.
+ *
+ * Retained ONLY so `legacyDeviceHashes` can reproduce hashes already stored against
+ * live accounts. Nothing else should call it.
+ *
+ * ## Why the device class was dropped
+ *
+ * `/mobile/i.test(ua) ? "mobile" : "desktop"` reads like a property of the hardware.
+ * It is not — it is a property of the string the browser chose to send on that
+ * request, and the customer can flip it from a menu. "Request desktop site" in Chrome
+ * or Safari removes the `Mobile` token, so the same handset hashes differently
+ * depending on how the last page was loaded. iPadOS sends a desktop UA by default and
+ * a mobile one in some embedded views. Chrome's ongoing User-Agent Reduction is
+ * progressively freezing and removing these tokens outright.
+ *
+ * It also earned nothing. The term only ever took two values, so it added at most one
+ * bit against an attacker replaying a stolen device id — and any such attacker is
+ * already sending a full UA that has to match on browser family and OS family. One bit
+ * of entropy is not worth a false "new device" every time somebody taps a menu item.
+ */
+function legacyUserAgentWithDeviceClass(userAgent: string | null | undefined): string {
+  const ua = (userAgent ?? "").trim();
+  if (!ua) return "";
+  const deviceClass = /mobile/i.test(ua) ? "mobile" : "desktop";
+  return `${normaliseUserAgent(userAgent)}|${deviceClass}`;
 }
 
 export interface DeviceSignals {
@@ -136,18 +201,55 @@ export interface DeviceSignals {
  * Truncated to 32 hex characters: 128 bits, which is far beyond what a collision
  * would need, and short enough to read in a log line.
  */
+function hashTerms(terms: readonly string[]): string {
+  return crypto.createHash("sha256").update(terms.join("|")).digest("hex").slice(0, 32);
+}
+
 export function computeDeviceHash(signals: DeviceSignals): string {
-  const parts = [
+  return hashTerms([
     signals.deviceId ?? "",
-    // Browser family + OS family + device class — see normaliseUserAgent's
-    // docblock. NOT the raw header: the raw header carries the browser's own
-    // version number, which changes on a silent auto-update with no action from
-    // the customer, and previously made the same physical device look unrecognised
-    // days or weeks apart.
+    // Browser family + OS family — see normaliseUserAgent's docblock. NOT the raw
+    // header: the raw header carries the browser's own version number, which changes
+    // on a silent auto-update with no action from the customer, and previously made
+    // the same physical device look unrecognised days or weeks apart.
     normaliseUserAgent(signals.userAgent),
-    (signals.acceptLanguage ?? "").trim().toLowerCase().split(",")[0] ?? "",
+  ]);
+}
+
+/**
+ * Hashes this same device would have produced under a PREVIOUS version of the formula.
+ *
+ * ## Why this exists
+ *
+ * Changing what goes into the hash silently invalidates every hash already stored in
+ * `users.known_device_hashes`. Without this, the deploy that fixes the false positives
+ * would itself cause one: every customer on the platform meets "New Device
+ * Verification" on their next sign-in, on the device they have always used, all at
+ * once. Fixing a spurious-challenge bug by issuing a spurious challenge to everybody is
+ * not a fix.
+ *
+ * So a stored hash counts as recognised if it matches the current formula OR any
+ * previous one. The login success path then re-records the device under the CURRENT
+ * hash (`rememberDevice`), so each account migrates itself on first use and the legacy
+ * entries age out of the bounded list without anything having to sweep them.
+ *
+ * These are recognition-only. A legacy hash is never written.
+ */
+export function legacyDeviceHashes(signals: DeviceSignals): string[] {
+  return [
+    /*
+     * v2 — device id + browser|os|deviceClass + primary Accept-Language.
+     *
+     * The formula in production before this change. Both dropped terms were sources of
+     * the false "new device" the customer reported: see legacyUserAgentWithDeviceClass
+     * for the device class, and the Accept-Language note below.
+     */
+    hashTerms([
+      signals.deviceId ?? "",
+      legacyUserAgentWithDeviceClass(signals.userAgent),
+      (signals.acceptLanguage ?? "").trim().toLowerCase().split(",")[0] ?? "",
+    ]),
   ];
-  return crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 32);
 }
 
 /**
@@ -202,6 +304,14 @@ export function rememberDevice(stored: string | null | undefined, hash: string):
 
 export interface RecognitionInput {
   deviceHash: string;
+  /**
+   * Hashes this device would have produced under an earlier version of the formula.
+   *
+   * A match on one of these counts as recognised — see `legacyDeviceHashes`. Optional so
+   * a caller that does not care about migration (tests, tooling) can omit it, but the
+   * login path must pass it or every existing customer meets a step-up on deploy.
+   */
+  legacyHashes?: readonly string[];
   ipPrefix: string | null;
   knownDeviceHashes: string | null;
   lastDeviceHash: string | null;
@@ -237,7 +347,15 @@ export function assessRecognition(input: RecognitionInput): RecognitionResult {
   }
 
   const known = parseKnownDevices(input.knownDeviceHashes);
-  const seenBefore = known.includes(input.deviceHash) || input.lastDeviceHash === input.deviceHash;
+  /*
+   * The current hash first, then any legacy forms. A stored record written before the
+   * formula changed still identifies the same physical device, and refusing to accept it
+   * would turn a fix for spurious challenges into a platform-wide spurious challenge.
+   */
+  const candidates = [input.deviceHash, ...(input.legacyHashes ?? [])];
+  const seenBefore = candidates.some(
+    (hash) => known.includes(hash) || input.lastDeviceHash === hash,
+  );
   const newDevice = !seenBefore;
 
   const newNetwork =

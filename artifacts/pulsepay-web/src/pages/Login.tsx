@@ -206,7 +206,15 @@ export default function Login() {
   /** Set when the server requires a face check before the password will work again. */
   const [facialUnlock, setFacialUnlock] = useState<{ userId: string; maskedEmail: string } | null>(null);
   const [facialError, setFacialError] = useState<string | null>(null);
-  const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string } | null>(null);
+  /*
+   * `cbnCeiling` says whether verifying will actually apply the ₦20,000 / 24-hour limit.
+   *
+   * The notice used to be unconditional, so it was shown to every customer who reached this
+   * screen — including the majority for whom no limit was coming, because their bound device
+   * had not changed and PulsePay had simply failed to recognise the request. A regulatory
+   * warning that appears whether or not the regulation applies is one people learn to skip.
+   */
+  const [reactivation, setReactivation] = useState<{ userId: string; maskedEmail: string; cbnCeiling: boolean } | null>(null);
   const [otpValue, setOtpValue] = useState("");
   const [otpError, setOtpError] = useState("");
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(OTP_SECONDS);
@@ -250,7 +258,13 @@ export default function Login() {
     },
     onSuccess: (data) => {
       if (data?.code === "REQUIRES_REACTIVATION") {
-        setReactivation({ userId: data.userId, maskedEmail: data.maskedEmail });
+        setReactivation({
+          userId: data.userId,
+          maskedEmail: data.maskedEmail,
+          // Absent on an older server build; treated as "limit applies", matching the
+          // server-side default for a challenge issued before the field existed.
+          cbnCeiling: data.cbnCeiling !== false,
+        });
         setOtpSecondsLeft(OTP_SECONDS);
         setOtpExpired(false);
         return;
@@ -412,6 +426,8 @@ export default function Login() {
       return res.json();
     },
     onSuccess: (user) => {
+      // Captured before `setReactivation(null)` can run anywhere downstream.
+      const capped = reactivation?.cbnCeiling !== false;
       try { localStorage.setItem("pulsepay_device_verified", "true"); } catch (_) {}
       queryClient.setQueryData(["/api/auth/user"], user);
       /*
@@ -419,9 +435,14 @@ export default function Login() {
        *
        * This is an auth boundary, so it must replace the document rather than navigate
        * within it — see the note on the password path above. But a reload discards a
-       * pending toast, and this particular message is not decoration: it tells the customer
-       * a ₦20,000 daily cap is in force for the next 24 hours, which is a regulatory
-       * restriction they will otherwise discover by having a transfer refused.
+       * pending toast, and when a cap IS in force this message is not decoration: it tells
+       * the customer a ₦20,000 daily limit applies for the next 24 hours, which is a
+       * regulatory restriction they would otherwise discover by having a transfer refused.
+       *
+       * When no cap is in force the description must not claim one. This copy was
+       * unconditional, so a customer who merely re-verified a device they already owned was
+       * told their account had been limited when it had not — and then found their transfers
+       * working normally, which teaches them the warning means nothing.
        *
        * `sessionStorage` rather than a query param so it cannot be re-triggered by sharing
        * or re-opening the URL, and it is read once and deleted.
@@ -431,7 +452,9 @@ export default function Login() {
           "pulsepay_pending_toast",
           JSON.stringify({
             title: "Device verified",
-            description: "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation).",
+            description: capped
+              ? "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation)."
+              : "Logged in. Your usual transaction limits still apply.",
           }),
         );
       } catch (_) {
@@ -575,12 +598,20 @@ export default function Login() {
               </div>
 
               <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-e1 space-y-5">
-                <div className="bg-warning-surface border border-warning/20 rounded-lg p-4">
-                  <p className="text-xs font-semibold text-warning mb-1">CBN Regulatory Notice</p>
-                  <p className="text-xs text-warning/80 leading-relaxed">
-                    After verifying your identity, a <strong>₦20,000 daily transaction limit</strong> will apply for 24 hours as required by CBN anti-fraud regulations.
-                  </p>
-                </div>
+                {reactivation.cbnCeiling ? (
+                  <div className="bg-warning-surface border border-warning/20 rounded-lg p-4">
+                    <p className="text-xs font-semibold text-warning mb-1">CBN Regulatory Notice</p>
+                    <p className="text-xs text-warning/80 leading-relaxed">
+                      Because this changes the device registered to your account, a <strong>₦20,000 daily transaction limit</strong> will apply for 24 hours as required by CBN anti-fraud regulations.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-muted/50 border border-border/50 rounded-lg p-4">
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      We just need to confirm it is you. Your usual transaction limits are unaffected.
+                    </p>
+                  </div>
+                )}
 
                 {/* Countdown timer */}
                 {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}

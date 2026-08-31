@@ -14,7 +14,37 @@ export const LOCK_MODES = ["immediately", "1min", "3min", "5min", "15min", "30mi
 export type LockMode = (typeof LOCK_MODES)[number];
 
 /**
- * One minute is the default.
+ * Five minutes is the default.
+ *
+ * ## Why this is no longer one minute
+ *
+ * One minute was already the second attempt at this value, and it was still too short. The
+ * report came back essentially unchanged: the app "just sometimes logs you out or removes
+ * you from home and you need to put your password to enter". It is still not a logout — the
+ * session is untouched and this gate is a privacy overlay — but that distinction belongs to
+ * whoever wrote the code, not to the person holding the phone.
+ *
+ * One minute is shorter than a great many ordinary interruptions: reading the SMS with the
+ * amount in it, checking the recipient's account number in WhatsApp, answering a call,
+ * looking up a meter number. Each of those is a background transition or a foreground idle
+ * period, and each one was met with a password prompt on return. A customer with no
+ * biometrics enrolled types their full account password to get back to a screen they never
+ * really left.
+ *
+ * ## Why five minutes is not a weakening of the control that matters
+ *
+ * This gate protects READING — a balance, a transaction list. It has never been what
+ * protects money, and it must not be mistaken for it. Moving money already requires a fresh
+ * proof independently of this: `requireRecentActivity` on the server refuses every money-out
+ * route once a session has been idle for five minutes, and a transfer needs the transaction
+ * PIN regardless. So the exposure being traded is "somebody who picks up an unlocked handset
+ * within five minutes can see a balance" — against the handset's own lock screen, which is
+ * the primary control for a phone somebody else is holding.
+ *
+ * Five minutes also matches the server's step-up window, so the two now agree instead of
+ * the app lock firing five times before the server's own idle rule notices anything.
+ *
+ * `immediately` and `1min` both remain available for customers who want them.
  *
  * ## Why this is no longer `immediately`
  *
@@ -40,7 +70,7 @@ export type LockMode = (typeof LOCK_MODES)[number];
  * speak of, and a desktop left logged in in a shared office is a worse exposure than
  * a phone in somebody's pocket. Do not "align" these without that argument changing.
  */
-export const DEFAULT_LOCK_MODE: LockMode = "1min";
+export const DEFAULT_LOCK_MODE: LockMode = "5min";
 
 const MODE_DELAY_MS: Record<LockMode, number | null> = {
   immediately: 0,
