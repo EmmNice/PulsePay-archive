@@ -32,6 +32,35 @@ export interface FundPreview {
 }
 
 /**
+ * What `GET /api/cards/:cardId/withdraw/preview` returns.
+ *
+ * Withdrawal is quoted by the SERVER, unlike funding which mirrors the arithmetic here.
+ * The difference is deliberate: a withdrawal deducts the conversion fee from the proceeds
+ * and the server locks that quote onto the withdrawal row, so the only figure that matters
+ * is the one the server will actually honour. Recomputing it on the client would create a
+ * second answer that can disagree with the one the customer is paid.
+ */
+export interface WithdrawPreview {
+  currency: string;
+  amount: number;
+  cardBalance: number;
+  sufficientBalance: boolean;
+  /** True when a withdrawal is already awaiting issuer confirmation on this card. */
+  withdrawalPending: boolean;
+  conversion: {
+    amountUsd?: number;
+    /** Naira the amount is worth before the conversion fee. */
+    grossNgn: number;
+    /** The conversion fee, shown separately rather than hidden in the rate. */
+    feeNgn: number;
+    /** What the customer actually receives. */
+    amountNgn: number;
+    baseRate: number;
+    effectiveRate: number;
+  };
+}
+
+/**
  * Computes the USD preview for a proposed NGN funding amount.
  *
  * Returns null when there is nothing to preview yet (no rate loaded, or the

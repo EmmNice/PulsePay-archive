@@ -1,0 +1,270 @@
+/**
+ * Card behaviour that mobile, web and the server must agree on.
+ *
+ * Source-text assertions read off disk, following `cardPinSeparation.test.ts`: there is no
+ * component renderer in this environment, and the properties below are about which FIELD a
+ * screen reads and which PROMISE it makes — both of which are visible in the source and
+ * neither of which a renderer would check any better.
+ *
+ * Every case here is a bug that shipped. Each one was invisible in review because the code
+ * looked complete: it called the right endpoint, handled the error, and showed a success
+ * message. What it got wrong was believing the response.
+ */
+
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const MOBILE = join(__dirname, '..', '..');
+const REPO = join(MOBILE, '..', '..');
+
+const read = (path: string) => readFileSync(path, 'utf8');
+
+/** Comments stripped, so prose about the behaviour cannot satisfy a check about the code. */
+const codeOnly = (text: string) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+const cardDetail = codeOnly(read(join(MOBILE, 'app', 'card-detail.tsx')));
+const cardsTab = codeOnly(read(join(MOBILE, 'app', '(tabs)', 'cards.tsx')));
+const webCards = codeOnly(
+  read(join(REPO, 'artifacts', 'pulsepay-web', 'src', 'pages', 'VirtualCards.tsx')),
+);
+const serverRoutes = codeOnly(
+  read(join(REPO, 'artifacts', 'api-server', 'src', 'routes', 'routes.ts')),
+);
+
+// ── A withdrawal that has not settled must not be reported as done ───────────
+
+describe('withdrawal: pending is not complete', () => {
+  /*
+   * The important one. A Swerv USD card settles by webhook, so a successful call means the
+   * issuer ACCEPTED the withdrawal — not that the money moved. Both clients discarded the
+   * response and told the customer it was done, sending them to look for money that had not
+   * arrived. The server says which it is; the clients have to read it.
+   */
+  it('the server tells the client whether the money has arrived', () => {
+    expect(serverRoutes).toContain('pending: result.pending');
+    expect(serverRoutes).toContain('PENDING_CONFIRMATION');
+  });
+
+  it('mobile reads pending back and words the two outcomes differently', () => {
+    expect(cardDetail).toMatch(/result\??\.pending/);
+    expect(cardDetail, 'a pending withdrawal must not claim to be complete').toMatch(
+      /on its way|once they confirm/i,
+    );
+  });
+
+  it('web reads pending back too', () => {
+    expect(webCards).toMatch(/result\??\.pending/);
+    expect(webCards).toMatch(/on its way|once your card issuer confirms/i);
+  });
+
+  it('web takes the card from the withdraw envelope, not the envelope itself', () => {
+    /*
+     * The withdraw route nests the card under `card`, unlike freeze/unfreeze/fund which
+     * spread it. Web did `setView({ card: updated })` with the whole envelope, so the detail
+     * screen received an object whose `.status` and `.balance` were undefined.
+     *
+     * Scoped to `withdrawMutation` deliberately: the identical line inside `fundMutation` is
+     * CORRECT, because fund really does return a bare card. An assertion across the whole
+     * file would forbid the right code along with the wrong code.
+     */
+    const at = webCards.indexOf('const withdrawMutation');
+    expect(at, 'withdrawMutation not found — has it been renamed?').toBeGreaterThan(-1);
+    const withdraw = webCards.slice(at, webCards.indexOf('const alertsMutation', at));
+    expect(withdraw).toContain('result?.card');
+    expect(withdraw).not.toContain('card: updated');
+  });
+
+  it('mobile sends an idempotency key, so a double tap cannot withdraw twice', () => {
+    const withdraw = cardDetail.slice(
+      cardDetail.indexOf('const submitWithdraw'),
+      cardDetail.indexOf('const submitWithdraw') + 1600,
+    );
+    expect(withdraw).toContain('idempotencyKey');
+  });
+
+  it('both clients name the 409 rather than calling it a failure', () => {
+    // A withdrawal already settling is not the customer's mistake, and it will be possible
+    // shortly. "Failed" is both wrong and alarming.
+    expect(cardDetail).toContain('WITHDRAWAL_ALREADY_PENDING');
+    expect(webCards).toContain('WITHDRAWAL_ALREADY_PENDING');
+  });
+
+  it('neither client invites a retry on an indeterminate withdrawal', () => {
+    /*
+     * `WITHDRAWAL_UNDER_REVIEW` carries `retryable: false` because the issuer may already
+     * have moved the money. "Try again" is the one instruction that could cost the customer
+     * twice, so this code must be recognised rather than falling into a generic
+     * retry-friendly error path.
+     */
+    expect(cardDetail).toContain('WITHDRAWAL_UNDER_REVIEW');
+    expect(webCards).toContain('WITHDRAWAL_UNDER_REVIEW');
+    const restrictions = codeOnly(read(join(MOBILE, 'lib', 'restrictions.ts')));
+    const blocked = restrictions.slice(
+      restrictions.indexOf('const BLOCKED'),
+      restrictions.indexOf('const WAIT'),
+    );
+    expect(blocked, 'an unretryable withdrawal belongs in BLOCKED, not WAIT').toContain(
+      'WITHDRAWAL_UNDER_REVIEW',
+    );
+  });
+});
+
+// ── The card PIN promise ─────────────────────────────────────────────────────
+
+describe('card PIN: promise only what the issuer accepted', () => {
+  /*
+   * Swerv documents its PIN endpoint for NGN Verve cards only, so a USD card comes back
+   * `issuerPin: "NOT_SUPPORTED"` and the PIN governs PulsePay's own checks alone. Both
+   * clients unconditionally promised ATM and POS use, which a customer discovers is false at
+   * a cash machine — the worst possible place to find out.
+   */
+  it('the server reports whether the issuer took the PIN', () => {
+    expect(serverRoutes).toContain('issuerPin');
+    expect(serverRoutes).toContain('NOT_SUPPORTED');
+  });
+
+  it('mobile branches its success copy on it', () => {
+    expect(cardDetail).toContain('issuerPin');
+    expect(cardDetail).toMatch(/NOT_SUPPORTED/);
+  });
+
+  it('web branches its success copy on it', () => {
+    expect(webCards).toContain('issuerPin');
+    expect(webCards).toMatch(/issuerHoldsPin/);
+  });
+
+  it("neither client promises terminal use unconditionally", () => {
+    // The old copy. If it reappears without a condition, a USD cardholder is misled again.
+    for (const [name, source] of [
+      ['mobile', cardDetail],
+      ['web', webCards],
+    ] as const) {
+      const promises = source.match(/POS, ATM|ATM, POS|POS and online/gi) ?? [];
+      for (const promise of promises) {
+        const at = source.indexOf(promise);
+        const context = source.slice(Math.max(0, at - 400), at);
+        expect(
+          context,
+          `${name}: "${promise}" must be conditional on the issuer holding the PIN`,
+        ).toMatch(/issuerPin|issuerHoldsPin|atIssuer/);
+      }
+    }
+  });
+});
+
+// ── The card state, derived once on the server ───────────────────────────────
+
+describe('card state: one rule, two clients', () => {
+  it('the server derives and exposes it', () => {
+    expect(serverRoutes).toContain('cardStateOf');
+    expect(serverRoutes).toContain('stateLabel');
+    expect(serverRoutes).toContain('canUnfreeze');
+  });
+
+  it('mobile shows the label rather than the raw status', () => {
+    /*
+     * `card.status.toUpperCase()` showed customers the literal string `FREEZE_PENDING`, and
+     * could not tell a freeze they applied apart from one PulsePay imposed.
+     */
+    expect(cardDetail).toContain('stateLabel');
+    expect(cardDetail, 'the raw storage status must not be rendered').not.toContain(
+      'card.status.toUpperCase()',
+    );
+  });
+
+  it('web shows the label rather than the raw status', () => {
+    expect(webCards).toContain('stateLabel');
+    expect(webCards, 'StatusBadge takes the card now, not a bare status string').not.toContain(
+      'StatusBadge status={card.status}',
+    );
+  });
+
+  it('both clients tell the customer why a card is frozen', () => {
+    // The reason and its exit used to be visible only by tapping Unfreeze and reading the
+    // 403 — which reads as a fault rather than a balance to settle.
+    expect(cardDetail).toContain('freezeMessage');
+    expect(webCards).toContain('freezeMessage');
+  });
+
+  it('neither client offers Unfreeze on a freeze the customer cannot lift', () => {
+    expect(cardDetail).toContain('canUnfreeze');
+    expect(webCards).toContain('canUnfreeze');
+  });
+
+  it('mobile gates money actions on state, not on a bare frozen check', () => {
+    /*
+     * `status === 'frozen'` is false for `freeze_pending`, so a card mid-freeze counted as
+     * usable and offered Fund and Withdraw buttons the server refuses.
+     */
+    expect(cardDetail).toContain('cardUsable');
+    expect(cardDetail).toContain('cardTransitioning');
+  });
+});
+
+// ── The recovery restriction has to be explainable ───────────────────────────
+
+describe('recovery restriction: show the debt, not just a refusal', () => {
+  it('the server exposes what is owed, and does so while restricted', () => {
+    expect(serverRoutes).toContain('/api/cards/recovery');
+    expect(serverRoutes).toContain('outstandingNgn');
+  });
+
+  it('mobile surfaces it on the cards tab', () => {
+    expect(cardsTab).toContain('/api/cards/recovery');
+    expect(cardsTab).toContain('restricted');
+  });
+
+  it('web surfaces it on the cards page', () => {
+    expect(webCards).toContain('/api/cards/recovery');
+    expect(webCards).toContain('card-recovery-banner');
+  });
+
+  it('mobile classifies the code as blocked, and lets the amount through', () => {
+    const restrictions = codeOnly(read(join(MOBILE, 'lib', 'restrictions.ts')));
+    expect(restrictions).toContain('RECOVERY_RESTRICTED');
+    const errors = codeOnly(read(join(MOBILE, 'lib', 'errors.ts')));
+    // In DYNAMIC_MESSAGE_CODES so the server's own message — which names the naira still
+    // owed — reaches the customer instead of being replaced by static copy.
+    const dynamic = errors.slice(errors.indexOf('DYNAMIC_MESSAGE_CODES'));
+    expect(dynamic).toContain('RECOVERY_RESTRICTED');
+  });
+});
+
+// ── The withdrawal quote ─────────────────────────────────────────────────────
+
+describe('withdrawal FX: show the figure, from the server', () => {
+  it('the preview endpoint exists', () => {
+    expect(serverRoutes).toContain('withdraw/preview');
+  });
+
+  it('both clients call it', () => {
+    expect(cardDetail).toContain('withdraw/preview');
+    expect(webCards).toContain('withdraw/preview');
+  });
+
+  it('neither client still claims a bare spot rate', () => {
+    /*
+     * "Converted to ₦ at the current spot rate" was wrong twice: it gave no figure, and a
+     * withdrawal deducts a conversion fee from the proceeds, so it is not the spot rate.
+     */
+    expect(cardDetail).not.toContain('current spot rate');
+    expect(webCards).not.toContain('current spot rate');
+  });
+
+  it('both show the fee as its own line rather than hiding it in the rate', () => {
+    expect(cardDetail).toMatch(/Conversion fee/);
+    expect(webCards).toMatch(/Conversion fee/);
+  });
+
+  it('neither client recomputes the withdrawal conversion locally', () => {
+    /*
+     * Funding mirrors the server's arithmetic on purpose (see lib/cardFx.ts). Withdrawal
+     * must NOT: the server locks its quote onto the withdrawal row, so a second calculation
+     * here could only disagree with the figure the customer is actually paid.
+     */
+    const cardFx = codeOnly(read(join(MOBILE, 'lib', 'cardFx.ts')));
+    expect(cardFx).not.toMatch(/function\s+computeWithdrawPreview/);
+  });
+});

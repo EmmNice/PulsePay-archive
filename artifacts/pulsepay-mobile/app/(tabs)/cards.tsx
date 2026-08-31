@@ -16,8 +16,9 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { CardItem } from '@/components/CardItem';
+import { Banner } from '@/components/StateViews';
 import { formatCardAmount } from '@/lib/cardFx';
-import type { Card } from '@/lib/types';
+import type { Card, CardRecovery } from '@/lib/types';
 
 /**
  * The Cards tab.
@@ -51,6 +52,24 @@ export default function CardsScreen() {
   });
 
   const cards = data ?? [];
+
+  /*
+   * What the customer owes on a reversed card withdrawal, if anything.
+   *
+   * Surfaced HERE, at the top of the Cards tab, because the restriction it describes blocks
+   * transfers, card funding and further withdrawals — and without this the only signal was a
+   * 403 on an action that worked yesterday, which reads as a bug or an accusation rather
+   * than a balance to settle. The endpoint stays available while restricted, deliberately:
+   * seeing the debt is the one thing the restriction must never block.
+   */
+  const recoveryQ = useQuery({
+    queryKey: ['card-recovery'],
+    queryFn: () => api.get<CardRecovery>('/api/cards/recovery'),
+    retry: 1,
+    // Cheap, and it must not be stale: it disappears the moment the debt is settled.
+    staleTime: 15_000,
+  });
+  const recovery = recoveryQ.data;
 
   /*
    * Portfolio totals, per currency. Terminated cards are excluded: money on a
@@ -173,6 +192,24 @@ export default function CardsScreen() {
               )}
             </LinearGradient>
 
+            {/*
+              An outstanding reversed withdrawal. Above the quick actions, because two of
+              them are the things it blocks.
+            */}
+            {recovery?.restricted ? (
+              <View style={styles.recoveryWrap}>
+                <Banner
+                  tone="warning"
+                  title={`${formatCardAmount(recovery.outstandingNgn, 'NGN')} to settle`}
+                  message={
+                    'A card withdrawal was reversed by the issuer after it had been paid to your wallet. ' +
+                    'Outgoing payments are paused until it is settled — add money and we will recover it ' +
+                    'automatically, then everything returns to normal.'
+                  }
+                />
+              </View>
+            ) : null}
+
             {/* ── Quick actions ── */}
             {!isLoading && cards.length > 0 && (
               <View style={styles.actionsRow}>
@@ -279,6 +316,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.14)',
   },
   pillText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, color: 'rgba(255,255,255,0.75)' },
+  recoveryWrap: { paddingHorizontal: 16, paddingTop: 14 },
   actionsRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 4 },
   actionItem: {
     flex: 1,

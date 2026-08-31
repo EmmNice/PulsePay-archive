@@ -88,6 +88,15 @@ const CODE_MESSAGES: Record<string, string> = {
 export const DYNAMIC_MESSAGE_CODES = [
   'TRANSFERS_RESTRICTED',
   'TRANSFER_HOLD_ACTIVE',
+  /* Carries the naira still owed on a reversed card withdrawal. */
+  'RECOVERY_RESTRICTED',
+  /* Carries which currency the card is actually held in. */
+  'CURRENCY_MISMATCH',
+  /* Both explain a specific withdrawal's state; static copy would lose the detail. */
+  'WITHDRAWAL_ALREADY_PENDING',
+  'WITHDRAWAL_UNDER_REVIEW',
+  'PROCEEDS_TOO_SMALL',
+  'CARD_FROZEN',
   'VELOCITY_HOURLY_COUNT_EXCEEDED',
   'VELOCITY_HOURLY_AMOUNT_EXCEEDED',
   'VELOCITY_DAILY_COUNT_EXCEEDED',

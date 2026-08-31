@@ -37,6 +37,19 @@ interface VirtualCard {
   balance: string;
   nameOnCard?: string;
   status: string;
+  /**
+   * The customer-facing state, derived by the server from status + freezeReason + nsfDay.
+   *
+   * ACTIVE | FROZEN_BY_CUSTOMER | MAINTENANCE_DUE | FROZEN_BY_PULSEPAY | TERMINATED.
+   * Prefer this over `status` for anything a customer reads — see `StatusBadge`.
+   */
+  state?: "ACTIVE" | "FROZEN_BY_CUSTOMER" | "MAINTENANCE_DUE" | "FROZEN_BY_PULSEPAY" | "TERMINATED";
+  /** Short label for the badge. One wording, shared with mobile. */
+  stateLabel?: string;
+  /** Whether the customer may lift this freeze themselves. False for a PulsePay hold. */
+  canUnfreeze?: boolean;
+  /** Why it is frozen and what clears it. Null unless PulsePay froze it. */
+  freezeMessage?: string | null;
   alertsEnabled: boolean;
   createdAt?: string;
   // Card security controls
@@ -62,16 +75,30 @@ function CurrencyBadge({ currency }: { currency: string }) {
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
+/**
+ * The card's state badge.
+ *
+ * Reads the SERVER's derived `state` and `stateLabel`, not the raw `status`. `status` cannot
+ * distinguish a freeze the customer applied from one PulsePay imposed for unpaid fees or
+ * suspected fraud, and it renders storage vocabulary — a card mid-transition displayed the
+ * literal string `freeze_pending`. The mapping lives in `api-server/src/cards/status.ts` so
+ * that web and mobile cannot drift into disagreeing about what a frozen card means.
+ *
+ * `status` is still accepted as a fallback for a card cached before the fields existed.
+ */
+function StatusBadge({ card }: { card: { status: string; state?: string; stateLabel?: string } }) {
   const map: Record<string, string> = {
-    active: "bg-success-surface text-success",
-    frozen: "bg-muted text-muted-foreground",
-    terminated: "bg-destructive-surface text-destructive",
-    pending: "bg-pending-surface text-pending",
+    ACTIVE: "bg-success-surface text-success",
+    FROZEN_BY_CUSTOMER: "bg-muted text-muted-foreground",
+    FROZEN_BY_PULSEPAY: "bg-warning-surface text-warning",
+    MAINTENANCE_DUE: "bg-warning-surface text-warning",
+    TERMINATED: "bg-destructive-surface text-destructive",
   };
+  const state = card.state ?? "";
+  const label = card.stateLabel ?? card.status.replace(/_/g, " ");
   return (
-    <span className={`text-micro font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
-      {status}
+    <span className={`text-micro font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${map[state] || "bg-muted text-muted-foreground"}`}>
+      {label}
     </span>
   );
 }
@@ -671,6 +698,46 @@ export default function VirtualCards() {
    */
   const leaveCards = () => navigate("/dashboard");
 
+  /*
+   * The withdrawal quote, from the server.
+   *
+   * Quoted server-side rather than mirrored here (unlike the funding preview): a withdrawal
+   * deducts the conversion fee from the proceeds and the server locks that quote onto the
+   * withdrawal row, so its figure is the one the customer is actually paid. A second
+   * calculation on the client could only ever disagree with it.
+   *
+   * `staleTime: 0` because an operator can change the rate at any moment, and a cached quote
+   * would show a figure the server will not honour.
+   */
+  const withdrawCard = view.screen === "withdraw" ? view.card : null;
+  const withdrawAmountNum = parseFloat(withdrawAmt);
+  const { data: withdrawPreview } = useQuery<any>({
+    queryKey: ["/api/cards/withdraw-preview", withdrawCard?.cardId, withdrawAmt],
+    queryFn: async () => {
+      const res = await fetch(
+        `${API_BASE}/api/cards/${withdrawCard!.cardId}/withdraw/preview?amount=${encodeURIComponent(withdrawAmt)}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) return null;
+      return res.json();
+    },
+    enabled: Boolean(withdrawCard) && Number.isFinite(withdrawAmountNum) && withdrawAmountNum > 0,
+    staleTime: 0,
+    retry: false,
+  });
+
+  /*
+   * What the customer owes on a reversed card withdrawal, if anything.
+   *
+   * Shown at the top of the cards page because the restriction it describes blocks
+   * transfers, card funding and further withdrawals — and without it the only signal was a
+   * 403 on an action that worked yesterday. Available while restricted, deliberately.
+   */
+  const { data: recovery } = useQuery<any>({
+    queryKey: ["/api/cards/recovery"],
+    staleTime: 15_000,
+  });
+
   // PIN gate is rendered inside JSX below (after all hooks)
 
   const handleCarouselScroll = () => {
@@ -977,13 +1044,60 @@ export default function VirtualCards() {
       apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }, {
         idempotencyKey: newIdempotencyKey(),
       }).then((r) => r.json()),
-    onSuccess: (updated) => {
+    onSuccess: (result) => {
       invalidate();
-      if (updated.alertsEnabled !== false) toast({ title: "Withdrawn to wallet" });
       setWithdrawAmt("");
-      setView({ screen: "detail", card: updated });
+      /*
+       * The withdraw route nests the card under `card` — unlike freeze/unfreeze/fund, which
+       * spread it. This previously did `setView({ card: updated })` with the whole envelope,
+       * so the detail screen was handed an object whose `.status` and `.balance` were
+       * undefined.
+       */
+      if (result?.card) setView({ screen: "detail", card: result.card });
+
+      /*
+       * And say whether the money has actually arrived. `pending` means the issuer has
+       * ACCEPTED the withdrawal, not settled it — for a Swerv USD card that is every
+       * withdrawal, since settlement arrives later on a webhook. Reporting it as done sends
+       * the customer to look for money that is not there yet.
+       */
+      const naira =
+        typeof result?.amountNgn === "number"
+          ? `₦${result.amountNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
+          : null;
+      toast(
+        result?.pending
+          ? {
+              title: "Withdrawal on its way",
+              description: naira
+                ? `${naira} will land in your wallet once your card issuer confirms — usually within a few minutes.`
+                : "Your wallet will be credited once your card issuer confirms.",
+            }
+          : {
+              title: "Withdrawn to wallet",
+              description: naira ? `${naira} has been added to your wallet.` : undefined,
+            },
+      );
     },
-    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
+    onError: (e: any) => {
+      /*
+       * Two codes deserve their own words. A 409 means a withdrawal is still settling and
+       * this one will be possible shortly — the customer has done nothing wrong. And
+       * `WITHDRAWAL_UNDER_REVIEW` carries `retryable: false`: the issuer may already have
+       * moved the money, so "try again" is the one instruction that could cost them twice.
+       */
+      const code = e?.code ?? e?.body?.code;
+      toast({
+        title:
+          code === "WITHDRAWAL_ALREADY_PENDING"
+            ? "A withdrawal is still settling"
+            : code === "WITHDRAWAL_UNDER_REVIEW"
+              ? "Withdrawal under review"
+              : "Failed",
+        description: toUserMessage(e, "card"),
+        variant: code === "WITHDRAWAL_ALREADY_PENDING" ? "default" : "destructive",
+      });
+    },
   });
 
   const alertsMutation = useMutation({
@@ -1011,6 +1125,13 @@ export default function VirtualCards() {
   const [cardPinConfirm, setCardPinConfirm] = useState("");
   const [cardPinLoading, setCardPinLoading] = useState(false);
   const [cardPinError, setCardPinError] = useState("");
+  /**
+   * Whether the ISSUER accepted the card PIN, as opposed to PulsePay storing it alone.
+   *
+   * Drives the success copy. Defaults true so an older server that does not send
+   * `issuerPin` behaves as before rather than telling everyone their PIN is PulsePay-only.
+   */
+  const [issuerHoldsPin, setIssuerHoldsPin] = useState(true);
   /** Weak-PIN advisory for the chosen card PIN. Warns, never blocks — see below. */
   const [cardPinWarning, setCardPinWarning] = useState("");
   const [spendLimitInput, setSpendLimitInput] = useState("");
@@ -1111,6 +1232,13 @@ export default function VirtualCards() {
         queryClient.invalidateQueries({ queryKey: ["/api/cards"] });
         closePinPrompt();
         setCardPinError("");
+        /*
+         * Remember whether the ISSUER took the PIN. Swerv documents its PIN endpoint for NGN
+         * Verve cards only, so a USD card comes back `NOT_SUPPORTED` and the PIN governs
+         * PulsePay's own checks alone. Promising ATM and POS use in that case is a promise
+         * the customer discovers is false at a cash machine.
+         */
+        setIssuerHoldsPin(data?.issuerPin !== "NOT_SUPPORTED");
         setCardPinStep("success");
       } catch {
         closePinPrompt();
@@ -1583,7 +1711,39 @@ export default function VirtualCards() {
             <div className="space-y-1">
               <Label>Amount {isUsd ? "($)" : "(₦)"}</Label>
               <Input type="number" placeholder={`Max ${maxStr}`} max={parseFloat(card.balance)} value={withdrawAmt} onChange={(e) => setWithdrawAmt(e.target.value)} className="h-12 text-base" />
-              {isUsd && <p className="text-xs text-muted-foreground">Converted to ₦ at the current spot rate.</p>}
+              {/*
+                The real quote. This said "Converted to ₦ at the current spot rate" — no
+                rate, no fee, no naira figure — so the customer committed a dollar amount
+                with no idea what they would receive, and "spot rate" was not even accurate
+                because a conversion fee comes off the proceeds.
+              */}
+              {isUsd && withdrawPreview?.conversion ? (
+                <div className="rounded-xl border border-border/60 bg-muted/30 p-3 space-y-1.5" data-testid="withdraw-fx-preview">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-muted-foreground">Rate</span>
+                    <span className="font-semibold tabular-nums">₦{withdrawPreview.conversion.baseRate.toLocaleString("en-NG")}/$</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-muted-foreground">Conversion fee</span>
+                    <span className="font-semibold tabular-nums">−₦{withdrawPreview.conversion.feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                  <div className="h-px bg-border/60" />
+                  <div className="flex justify-between items-baseline">
+                    <span className="text-xs text-muted-foreground">You'll receive</span>
+                    <span className="text-lg font-bold tabular-nums">₦{withdrawPreview.conversion.amountNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                </div>
+              ) : isUsd ? (
+                <p className="text-xs text-muted-foreground">Enter an amount to see what you'll receive in naira.</p>
+              ) : null}
+
+              {/* A withdrawal already settling means this one is refused with a 409. */}
+              {withdrawPreview?.withdrawalPending ? (
+                <div className="rounded-xl border border-warning/30 bg-warning-surface px-3 py-2.5 flex items-start gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
+                  <p className="text-xs text-warning">A withdrawal from this card is still being confirmed. You can start another once it completes.</p>
+                </div>
+              ) : null}
             </div>
             <Button
               className="w-full h-11"
@@ -1668,7 +1828,16 @@ export default function VirtualCards() {
               </div>
               <div className="text-center">
                 <h2 className="text-2xl font-bold mb-2">Card PIN {hasCardPin ? "Updated" : "Set"}!</h2>
-                <p className="text-muted-foreground text-sm">Your card PIN is now active. Use it for POS, ATM and online payments.</p>
+                {/*
+                  Only promise terminal use when the issuer actually took the PIN. Swerv
+                  documents its PIN endpoint for NGN Verve cards only, so a USD card is
+                  PulsePay-side — and a customer told otherwise finds out at a cash machine.
+                */}
+                <p className="text-muted-foreground text-sm">
+                  {issuerHoldsPin
+                    ? "Your card PIN is now active. Use it for POS, ATM and online payments."
+                    : "Your card PIN is now active for card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it."}
+                </p>
               </div>
               <Button className="w-full h-12 rounded-xl" onClick={() => setView({ screen: "detail", card })}>
                 Done
@@ -1963,9 +2132,27 @@ export default function VirtualCards() {
                 <p className="text-xs text-muted-foreground mb-0.5">Card Balance</p>
                 <p className="text-2xl font-bold text-foreground">{balanceStr}</p>
               </div>
-              <StatusBadge status={card.status} />
+              <StatusBadge card={card} />
             </div>
           </div>
+
+          {/*
+            Why the card is frozen, and what clears it.
+
+            The server already computes this text; the only way to see it before was to tap
+            Unfreeze and read the 403, which reads like a fault rather than a policy. For a
+            repeated-declines or unpaid-fee freeze it says the balance comes back on its own
+            after a top-up, which is a thing the customer can act on.
+          */}
+          {card.freezeMessage ? (
+            <div
+              className="rounded-2xl border border-warning/30 bg-warning-surface px-4 py-3 flex items-start gap-2.5"
+              data-testid="card-freeze-reason"
+            >
+              <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+              <p className="text-sm text-warning">{card.freezeMessage}</p>
+            </div>
+          ) : null}
 
           {/* Actions */}
           {!terminated && (
@@ -1991,9 +2178,15 @@ export default function VirtualCards() {
                 </Button>
               </div>
 
+              {/*
+                Hidden when the freeze is not the customer's to lift — `canUnfreeze` is false
+                for a PulsePay or issuer hold (unpaid fees, repeated declines, suspected
+                fraud). Offering the button anyway meant tapping it, waiting, and getting a
+                403; the reason is shown above instead.
+              */}
               <Button
                 variant={frozen ? "outline" : "secondary"}
-                className="w-full h-11"
+                className={`w-full h-11 ${frozen && card.canUnfreeze === false ? "hidden" : ""}`}
                 onClick={() => freezeMutation.mutate(card.cardId)}
                 disabled={freezeMutation.isPending || card.status === "pending"}
                 data-testid={`button-freeze-${card.id}`}
@@ -2574,6 +2767,31 @@ export default function VirtualCards() {
           )}
         </div>
 
+        {/*
+          ── An outstanding reversed withdrawal ──
+          Above the quick actions, because two of them are the things it blocks. Shown even
+          with no cards: the debt outlives a terminated card, and the restriction on
+          transfers does not care whether a card still exists.
+        */}
+        {recovery?.restricted ? (
+          <div
+            className="mb-6 rounded-2xl border border-warning/30 bg-warning-surface px-4 py-3.5 flex items-start gap-3"
+            data-testid="card-recovery-banner"
+          >
+            <AlertCircle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold text-sm text-warning">
+                ₦{Number(recovery.outstandingNgn).toLocaleString("en-NG", { minimumFractionDigits: 2 })} to settle
+              </p>
+              <p className="text-sm text-warning/90 mt-0.5">
+                A card withdrawal was reversed by the issuer after it had been paid to your wallet.
+                Outgoing payments are paused until it is settled — add money and we'll recover it
+                automatically, then everything returns to normal.
+              </p>
+            </div>
+          </div>
+        ) : null}
+
         {/* ── Quick Actions ── */}
         {!isLoading && safeCards.length > 0 && canCreate && (
           <div className="flex items-center gap-3 mb-6 px-1">
@@ -2718,7 +2936,7 @@ export default function VirtualCards() {
                           <p className="font-bold text-base">
                             {card.currency === "USD" ? "$" : "₦"}{parseFloat(card.balance).toLocaleString()}
                           </p>
-                          <StatusBadge status={card.status} />
+                          <StatusBadge card={card} />
                         </div>
                       </div>
                     </div>
@@ -2782,7 +3000,7 @@ export default function VirtualCards() {
                           <p className="text-body-strong text-foreground truncate">
                             {card.cardType} {card.currency}
                           </p>
-                          <StatusBadge status={card.status} />
+                          <StatusBadge card={card} />
                         </div>
                         <p className="mt-0.5 font-mono text-caption text-muted-foreground truncate">
                           {card.maskedNumber || "•••• •••• •••• ••••"}

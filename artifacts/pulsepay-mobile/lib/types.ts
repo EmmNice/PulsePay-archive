@@ -143,7 +143,49 @@ export interface Card {
   currency: string;
   /** Numeric balance as string from backend */
   balance: string | number;
-  status: 'active' | 'frozen' | 'terminated' | 'pending';
+  /**
+   * Storage vocabulary, and WIDER than it looks.
+   *
+   * The server's `CardStatus` also has `freeze_pending`, `unfreeze_pending` and
+   * `termination_pending`, which this union used to omit — so a card mid-transition
+   * type-checked as impossible while arriving perfectly happily at runtime, and the badge
+   * rendered the literal string `FREEZE_PENDING` at the customer.
+   *
+   * Prefer `state` below for anything the customer reads. This stays for the places that
+   * legitimately need the raw value.
+   */
+  status:
+    | 'active'
+    | 'frozen'
+    | 'terminated'
+    | 'pending'
+    | 'freeze_pending'
+    | 'unfreeze_pending'
+    | 'termination_pending';
+  /**
+   * The customer-facing state, derived by the server.
+   *
+   * `status` cannot answer "what can I do with this card, and who decided that?" —
+   * `frozen` covers both a freeze the customer applied and one PulsePay imposed for unpaid
+   * fees or suspected fraud. Those need different words and different buttons.
+   *
+   * Computed in `api-server/src/cards/status.ts` and exposed by `toSafeCard`, deliberately
+   * NOT re-derived here: one rule, two clients, and mapping it twice is how web and mobile
+   * end up disagreeing about what a frozen card means.
+   */
+  state?: 'ACTIVE' | 'FROZEN_BY_CUSTOMER' | 'MAINTENANCE_DUE' | 'FROZEN_BY_PULSEPAY' | 'TERMINATED';
+  /** Short label for a badge. One wording, both clients. */
+  stateLabel?: string;
+  /**
+   * Whether the customer may lift this freeze themselves.
+   *
+   * False for a PulsePay or issuer freeze. Used to disable the Unfreeze control rather
+   * than offering it and letting the server's 403 explain — the difference between a
+   * product that says no and one that looks broken.
+   */
+  canUnfreeze?: boolean;
+  /** Why it is frozen and what clears it. Null unless PulsePay froze it. */
+  freezeMessage?: string | null;
   alertsEnabled?: boolean;
   createdAt?: string;
   /** Embossed name. Web prints this on the card as CARD HOLDER. */
@@ -233,4 +275,27 @@ export interface AccountVerification {
 
 export interface PinVerifyResult {
   valid: boolean;
+}
+
+/**
+ * `GET /api/cards/recovery` — what the customer owes on a reversed card withdrawal.
+ *
+ * A withdrawal the issuer confirmed and then took back after the naira had already been
+ * credited. The debt is recovered from incoming funds automatically; until it is settled,
+ * outbound money movement is paused. Available WHILE restricted, deliberately — seeing what
+ * is owed is the one thing the restriction must not block.
+ */
+export interface CardRecovery {
+  restricted: boolean;
+  outstandingNgn: number;
+  /** What clears it. `"ADD_FUNDS"` while anything is owed, null once settled. */
+  resolution: 'ADD_FUNDS' | null;
+  obligations: Array<{
+    id: number;
+    reason: string;
+    amountNgn: number;
+    recoveredNgn: number;
+    outstandingNgn: number;
+    createdAt: string;
+  }>;
 }

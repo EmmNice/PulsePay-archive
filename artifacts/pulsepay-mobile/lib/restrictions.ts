@@ -98,6 +98,19 @@ const BLOCKED = new Set([
   'DELETION_BLOCKED',
   'CARD_TERMINATED',
   'CARD_NOT_USABLE',
+  'CARD_FROZEN',
+  /*
+   * An outstanding reversed-withdrawal debt. BLOCKED rather than WAIT: waiting does not
+   * clear it — adding funds does — and the server's message says so, so it is in
+   * DYNAMIC_MESSAGE_CODES too and reaches the customer with the actual amount owed.
+   */
+  'RECOVERY_RESTRICTED',
+  /*
+   * An indeterminate withdrawal. Explicitly NOT retryable: the issuer may already have
+   * moved the money, so inviting a retry is the one instruction that could cost the
+   * customer twice.
+   */
+  'WITHDRAWAL_UNDER_REVIEW',
 ]);
 
 const WAIT = new Set([

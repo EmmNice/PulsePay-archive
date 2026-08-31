@@ -16,7 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { useColors } from '@/hooks/useColors';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, newIdempotencyKey } from '@/lib/api';
 import { describePinWeakness } from '@/lib/pinPolicy';
 import { Banner } from '@/components/StateViews';
 import { CardItem } from '@/components/CardItem';
@@ -24,10 +24,43 @@ import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppD
 import { PinStepUp } from '@/components/PinStepUp';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { computeFundPreview, formatCardAmount, type CardFx } from '@/lib/cardFx';
+import {
+  computeFundPreview,
+  formatCardAmount,
+  type CardFx,
+  type WithdrawPreview,
+} from '@/lib/cardFx';
 import { toUserMessage } from '@/lib/errors';
 import { PinPad } from '@/components/PinPad';
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
+
+/**
+ * The withdraw response envelope.
+ *
+ * `pending` is the field that matters and the one this screen used to throw away: for an
+ * issuer that confirms by webhook — which is every Swerv USD card — a successful call means
+ * ACCEPTED, not settled. Reporting it as done sends the customer to look for money that has
+ * not arrived yet.
+ *
+ * Note the card is nested under `card` rather than spread at the top level, unlike
+ * freeze/unfreeze/fund. Assuming otherwise gives you an object whose `.status` and
+ * `.balance` are undefined.
+ */
+interface WithdrawResult {
+  card: Card;
+  amountNgn: number;
+  pending: boolean;
+  status: 'PENDING_CONFIRMATION' | 'COMPLETED';
+  withdrawalId: number;
+  conversion?: {
+    amountUsd: number;
+    grossNgn: number;
+    feeNgn: number;
+    amountNgn: number;
+    baseRate: number;
+    effectiveRate: number;
+  };
+}
 
 /**
  * Card detail — balance, fund, withdraw, reveal, and Card Settings.
@@ -140,6 +173,26 @@ export default function CardDetailScreen() {
   );
 
   const isUsd = card?.currency === 'USD';
+
+  /*
+   * The withdrawal quote, from the server.
+   *
+   * Only while the withdraw form is open and only for a positive amount, so typing does not
+   * fire a request per keystroke against an empty field. `staleTime: 0` matches the funding
+   * preview: an operator can change the rate at any moment and a cached quote would show a
+   * figure the server will not honour.
+   */
+  const withdrawAmountNum = parseFloat(withdrawAmount);
+  const withdrawPreview = useQuery({
+    queryKey: ['card-withdraw-preview', cardId, withdrawAmount],
+    queryFn: () =>
+      api.get<WithdrawPreview>(
+        `/api/cards/${cardId}/withdraw/preview?amount=${encodeURIComponent(withdrawAmount)}`,
+      ),
+    enabled: mode === 'withdraw' && Number.isFinite(withdrawAmountNum) && withdrawAmountNum > 0,
+    staleTime: 0,
+    retry: false,
+  });
 
   /*
    * Live rate — only for a USD card, only while funding. `staleTime: 0` matches
@@ -322,12 +375,76 @@ export default function CardDetailScreen() {
     setBusy(true);
     setActionError('');
     try {
-      await api.post(`/api/cards/${cardId}/withdraw`, isUsd ? { amountUsd: amount } : { amountNgn: amount });
+      const result = await api.post<WithdrawResult>(
+        `/api/cards/${cardId}/withdraw`,
+        isUsd ? { amountUsd: amount } : { amountNgn: amount },
+        /*
+         * An idempotency key, which this call did not send.
+         * A withdrawal is a debit against a card balance, and a customer who taps twice on
+         * a slow connection must not get two. The server does fingerprint the body as a
+         * fallback, but the fingerprint cannot distinguish "tapped twice" from "withdrew
+         * the same amount again on purpose" — an explicit key can. Web already sent one.
+         */
+        { idempotencyKey: newIdempotencyKey() },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshCard();
       setWithdrawAmount('');
       setMode('detail');
+
+      /*
+       * Say whether the money has actually arrived.
+       *
+       * This is the part that was wrong: the response was discarded, so a withdrawal the
+       * issuer has only ACCEPTED was reported to the customer as done. For a Swerv USD card
+       * that is every withdrawal — settlement arrives later on a webhook — so the customer
+       * would check their wallet, find nothing, and reasonably conclude the money was lost.
+       *
+       * `pending` is the server's own word for it, and the two outcomes get different copy.
+       */
+      const naira =
+        typeof result?.amountNgn === 'number' ? formatCardAmount(result.amountNgn, 'NGN') : null;
+      setDialog(
+        result?.pending
+          ? {
+              tone: 'info',
+              title: 'Withdrawal on its way',
+              message:
+                `We've asked your card issuer to release ${formatCardAmount(amount, card?.currency ?? 'USD')}.` +
+                (naira ? ` ${naira} will land in your wallet once they confirm` : ' Your wallet will be credited once they confirm') +
+                ' — usually within a few minutes. Your card balance already reflects it.',
+            }
+          : {
+              tone: 'success',
+              title: 'Withdrawal complete',
+              message: naira
+                ? `${naira} has been added to your PulsePay wallet.`
+                : 'The money has been added to your PulsePay wallet.',
+            },
+      );
     } catch (err: any) {
+      /*
+       * Two failures deserve more than the generic card message.
+       *
+       * A second withdrawal while one is still settling is refused with 409 — the customer
+       * has done nothing wrong and needs to know it will be possible shortly, not that
+       * something broke. And an indeterminate outcome carries `retryable: false`: the
+       * issuer may already have moved the money, so telling the customer to try again is
+       * the one instruction that could cost them twice.
+       */
+      const code = err?.code as string | undefined;
+      if (code === 'WITHDRAWAL_ALREADY_PENDING' || code === 'WITHDRAWAL_UNDER_REVIEW') {
+        setMode('detail');
+        setDialog({
+          tone: code === 'WITHDRAWAL_ALREADY_PENDING' ? 'info' : 'error',
+          title:
+            code === 'WITHDRAWAL_ALREADY_PENDING'
+              ? 'A withdrawal is still settling'
+              : 'Withdrawal under review',
+          message: toUserMessage(err, 'card'),
+        });
+        return;
+      }
       setActionError(toUserMessage(err, 'card'));
     } finally {
       setBusy(false);
@@ -412,18 +529,32 @@ export default function CardDetailScreen() {
     setBusy(true);
     setPinError('');
     try {
-      await api.post(`/api/cards/${cardId}/pin/set`, { pin: newCardPin, transferPin });
+      const result = await api.post<{ issuerPin?: 'SET' | 'NOT_SUPPORTED' }>(
+        `/api/cards/${cardId}/pin/set`,
+        { pin: newCardPin, transferPin },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshCard();
       setNewCardPin('');
       setCardPinStep('enter');
       resetPinState();
       setMode('detail');
+      /*
+       * Promise only what the issuer actually accepted.
+       *
+       * This used to say "Use this PIN for ATM, POS and online card payments" every time.
+       * For a USD card that is not true: Swerv documents its PIN endpoint for NGN Verve
+       * cards only, so the server replies `issuerPin: "NOT_SUPPORTED"` and the PIN governs
+       * PulsePay's own checks alone. A customer told otherwise finds out at a cash machine,
+       * which is the worst possible place to learn it.
+       */
+      const atIssuer = result?.issuerPin !== 'NOT_SUPPORTED';
       setDialog({
         tone: 'success',
         title: 'Card PIN set',
-        message:
-          'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.',
+        message: atIssuer
+          ? 'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.'
+          : "This PIN secures card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it. It is separate from your PulsePay transaction PIN.",
       });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
@@ -528,6 +659,42 @@ export default function CardDetailScreen() {
 
   const balance = card ? (typeof card.balance === 'string' ? parseFloat(card.balance) : card.balance) : 0;
   const last4 = (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••';
+
+  /*
+   * ── Card state, read off the server's derived field ────────────────────────
+   *
+   * Every gate below asks about STATE rather than comparing `status` to a string. The old
+   * checks were `card.status === 'frozen'`, which is false for `freeze_pending` — so a card
+   * mid-freeze counted as usable and offered Fund and Withdraw buttons the server would
+   * refuse. Falling back to the raw status keeps a card cached before `state` existed
+   * working.
+   */
+  const cardState = card?.state ?? null;
+  const isFrozen =
+    cardState === 'FROZEN_BY_CUSTOMER' ||
+    cardState === 'FROZEN_BY_PULSEPAY' ||
+    card?.status === 'frozen';
+  const cardTransitioning =
+    card?.status === 'freeze_pending' ||
+    card?.status === 'unfreeze_pending' ||
+    card?.status === 'termination_pending' ||
+    card?.status === 'pending';
+  /** Usable for money movement: not frozen, not terminated, not mid-transition. */
+  const cardUsable = Boolean(card) && !isFrozen && !cardTransitioning && card?.status !== 'terminated';
+
+  /** Badge colours per state. Warning for a block, muted for an end state. */
+  const stateTone = (() => {
+    switch (cardState ?? (card?.status === 'active' ? 'ACTIVE' : null)) {
+      case 'ACTIVE':
+        return { surface: `${colors.success}1F`, fg: colors.success };
+      case 'MAINTENANCE_DUE':
+      case 'FROZEN_BY_CUSTOMER':
+      case 'FROZEN_BY_PULSEPAY':
+        return { surface: `${colors.warning}1F`, fg: colors.warning };
+      default:
+        return { surface: colors.muted, fg: colors.mutedForeground };
+    }
+  })();
 
   const HEADER_TITLES: Record<Mode, string> = {
     detail: 'Cards',
@@ -705,36 +872,34 @@ export default function CardDetailScreen() {
                       {formatCardAmount(balance, card.currency)}
                     </Text>
                   </View>
+                  {/*
+                    The badge reads the SERVER's derived state, not the raw status.
+                    `card.status.toUpperCase()` showed customers the literal string
+                    `FREEZE_PENDING`, and could not tell a freeze they applied themselves
+                    apart from one PulsePay imposed. `stateLabel` is one wording shared with
+                    web; the fallback covers a card cached from before the field existed.
+                  */}
                   <View
-                    style={[
-                      styles.statusPill,
-                      {
-                        backgroundColor:
-                          card.status === 'active'
-                            ? `${colors.success}1F`
-                            : card.status === 'frozen'
-                              ? `${colors.warning}1F`
-                              : colors.muted,
-                      },
-                    ]}
+                    style={[styles.statusPill, { backgroundColor: stateTone.surface }]}
                   >
-                    <Text
-                      style={[
-                        styles.statusText,
-                        {
-                          color:
-                            card.status === 'active'
-                              ? colors.success
-                              : card.status === 'frozen'
-                                ? colors.warning
-                                : colors.mutedForeground,
-                        },
-                      ]}
-                    >
-                      {card.status.toUpperCase()}
+                    <Text style={[styles.statusText, { color: stateTone.fg }]}>
+                      {(card.stateLabel ?? card.status.replace(/_/g, ' ')).toUpperCase()}
                     </Text>
                   </View>
                 </View>
+
+                {/*
+                  Why the card is frozen, and what clears it — BEFORE the customer taps
+                  anything. The server already computes this text; the only previous way to
+                  see it was to tap Unfreeze and read the 403, which reads like a fault
+                  rather than a policy.
+                */}
+                {card.freezeMessage ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}>
+                    <Feather name="alert-circle" size={15} color={colors.warning} />
+                    <Text style={[styles.noticeText, { color: colors.warning }]}>{card.freezeMessage}</Text>
+                  </View>
+                ) : null}
 
                 {actionError ? (
                   <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
@@ -751,24 +916,43 @@ export default function CardDetailScreen() {
                         style={styles.halfBtn}
                         icon={<Feather name="arrow-down-left" size={15} color="#FFFFFF" />}
                         onPress={() => { setActionError(''); setFundAmount(''); setMode('fund'); }}
-                        disabled={card.status === 'frozen'}
+                        disabled={!cardUsable}
                       />
+                      {/*
+                        Withdraw is now disabled for the same states as Fund, and for an
+                        empty card. It was enabled unconditionally — so a frozen card
+                        offered a Withdraw button that the server refuses with CARD_FROZEN,
+                        and an empty one offered a withdrawal that can only fail. Web
+                        already gated both.
+                      */}
                       <Button
                         title="Withdraw"
                         variant="outline"
                         style={styles.halfBtn}
                         icon={<Feather name="arrow-up-right" size={15} color={colors.primary} />}
                         onPress={() => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); }}
+                        disabled={!cardUsable || balance <= 0}
                       />
                     </View>
 
-                    <Button
-                      title={card.status === 'frozen' ? 'Unfreeze Card' : 'Freeze Card'}
-                      variant="secondary"
-                      loading={busy}
-                      icon={<Feather name="pause-circle" size={15} color={colors.foreground} />}
-                      onPress={toggleFreeze}
-                    />
+                    {/*
+                      Only offer Unfreeze when the customer can actually lift it.
+
+                      `canUnfreeze` is false for a PulsePay or issuer freeze — unpaid fees,
+                      repeated declines, suspected fraud. Offering the button anyway meant
+                      tapping it, waiting, and getting a 403; the reason is now shown above
+                      instead. A card mid-transition is left alone rather than being asked
+                      to change state again.
+                    */}
+                    {cardTransitioning ? null : isFrozen && !(card.canUnfreeze ?? true) ? null : (
+                      <Button
+                        title={isFrozen ? 'Unfreeze Card' : 'Freeze Card'}
+                        variant="secondary"
+                        loading={busy}
+                        icon={<Feather name="pause-circle" size={15} color={colors.foreground} />}
+                        onPress={toggleFreeze}
+                      />
+                    )}
 
                     <TouchableOpacity
                       style={styles.settingsLink}
@@ -951,11 +1135,65 @@ export default function CardDetailScreen() {
                   keyboardType="decimal-pad"
                 />
 
-                {isUsd && (
+                {/*
+                  The real quote, from the server.
+
+                  This used to read "Converted to ₦ at the current spot rate" — no rate, no
+                  fee, no naira figure. A customer committed a dollar amount with no idea
+                  what they would receive, and the withdrawal deducts a conversion fee from
+                  the proceeds, so "spot rate" was not even the right description.
+
+                  Quoted by the SERVER rather than computed here (unlike the funding
+                  preview, which mirrors the arithmetic): the withdrawal locks its quote
+                  onto the withdrawal row, so the server's figure is the one the customer is
+                  actually paid. A second calculation here could only ever disagree with it.
+                */}
+                {isUsd && withdrawPreview.data?.conversion ? (
+                  <View
+                    style={[
+                      styles.fxCard,
+                      { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 14 },
+                    ]}
+                    testID="withdraw-fx-preview"
+                  >
+                    <View style={styles.fxLine}>
+                      <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>Rate</Text>
+                      <Text style={[styles.fxValue, { color: colors.foreground }]}>
+                        ₦{withdrawPreview.data.conversion.baseRate.toLocaleString('en-NG')}/$
+                      </Text>
+                    </View>
+                    <View style={styles.fxLine}>
+                      <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>Conversion fee</Text>
+                      <Text style={[styles.fxValue, { color: colors.foreground }]}>
+                        −{formatCardAmount(withdrawPreview.data.conversion.feeNgn, 'NGN')}
+                      </Text>
+                    </View>
+                    <View style={[styles.fxDivider, { backgroundColor: colors.border }]} />
+                    <View style={styles.fxLine}>
+                      <Text style={[styles.fxMuted, { color: colors.mutedForeground }]}>You'll receive</Text>
+                      <Text style={[styles.fxReceive, { color: colors.foreground }]}>
+                        {formatCardAmount(withdrawPreview.data.conversion.amountNgn, 'NGN')}
+                      </Text>
+                    </View>
+                  </View>
+                ) : isUsd ? (
                   <Text style={[styles.fxNote, { color: colors.mutedForeground }]}>
-                    Converted to ₦ at the current spot rate.
+                    Enter an amount to see what you'll receive in naira.
                   </Text>
-                )}
+                ) : null}
+
+                {/*
+                  A withdrawal already settling means this one will be refused with a 409.
+                  Saying so up front beats letting the customer fill the form and submit it.
+                */}
+                {withdrawPreview.data?.withdrawalPending ? (
+                  <View style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}>
+                    <Feather name="clock" size={15} color={colors.warning} />
+                    <Text style={[styles.noticeText, { color: colors.warning }]}>
+                      A withdrawal from this card is still being confirmed. You can start another once it completes.
+                    </Text>
+                  </View>
+                ) : null}
 
                 {/*
                   No PIN. The money returns to the customer's own wallet and the

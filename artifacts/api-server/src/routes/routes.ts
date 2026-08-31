@@ -13,6 +13,10 @@ import {
   isUsable as isCardUsable,
   customerStatusMessage as cardStatusMessage,
   customerLabel as cardCustomerLabel,
+  cardStateOf,
+  cardStateLabel,
+  stateIsCustomerLiftable,
+  unfreezeBlockedMessage,
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
 import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
@@ -7696,7 +7700,46 @@ export async function registerRoutes(
       cardPinHash: _pin,
       ...safe
     } = card;
-    return { ...safe, hasCardPin: !!card.cardPinHash };
+    /*
+     * The derived state, computed HERE and not in the clients.
+     *
+     * `status` alone cannot answer the question a customer is actually asking. `frozen`
+     * covers both a freeze they applied themselves and one PulsePay imposed for unpaid
+     * fees or suspected fraud, and those need different words and different buttons. Both
+     * clients previously rendered `card.status.toUpperCase()`, which showed a customer the
+     * literal string `FREEZE_PENDING` and offered an Unfreeze button on a fraud hold that
+     * the server was always going to refuse with a 403.
+     *
+     * Derived server-side because it is one rule and there are two clients. Sending
+     * `freezeReason` and letting each of them map it — which is what the raw row already
+     * allowed — is how web and mobile end up disagreeing about what a frozen card means.
+     * `cards/status.ts` owns the mapping; this is the only place it is exposed.
+     */
+    const state = cardStateOf(card);
+    return {
+      ...safe,
+      hasCardPin: !!card.cardPinHash,
+      /** ACTIVE | FROZEN_BY_CUSTOMER | MAINTENANCE_DUE | FROZEN_BY_PULSEPAY | TERMINATED */
+      state,
+      /** A short label for a badge. One wording, both clients. */
+      stateLabel: cardStateLabel(state),
+      /**
+       * Whether the customer may lift this themselves.
+       *
+       * Lets a client hide or disable the Unfreeze control instead of offering it and
+       * letting the 403 explain — which is the difference between a product that says no
+       * and one that looks broken.
+       */
+      canUnfreeze: stateIsCustomerLiftable(card),
+      /**
+       * Why it is frozen and what clears it. Null when the card is not frozen.
+       *
+       * The same text the unfreeze route returns on a refusal, surfaced BEFORE the
+       * customer taps, so they read "top up and it comes back" rather than discovering it.
+       */
+      freezeMessage:
+        state === "FROZEN_BY_PULSEPAY" ? unfreezeBlockedMessage(card.freezeReason) : null,
+    };
   }
 
   /**
