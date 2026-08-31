@@ -70,13 +70,40 @@ describe("prices match the spec", () => {
     expect(fees.DEFAULT_CARD_ISSUANCE_FEE_NGN).toBe(2_000);
   });
 
-  it("charges $1.50 per maintenance cycle", () => {
-    // Confirmed customer-facing price, 2026-08-31. Previously $0.50.
+  it("charges $2.00 per maintenance cycle", () => {
+    // Confirmed customer-facing price, 2026-09-01. Previously $1.50, and $0.50 before that.
     //
     // This is PulsePay's price to the customer, not the provider's cost to PulsePay —
     // Swerv bills its own monthly figure per active card, and the margin between the
     // two is a business matter that deliberately does not live in fees.ts.
-    expect(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD).toBe(1.5);
+    expect(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD).toBe(2);
+  });
+
+  it("treats every previous default as superseded, so the stored price moves forward", () => {
+    /*
+     * The half of a price change that is easy to miss. `migrate_swerv.ts` seeds
+     * `card_settings.card_maintenance_fee_usd` with `ON CONFLICT DO NOTHING`, so on every
+     * existing deployment the row still held `'1.5'` — and `cardPricing()` prefers the row over
+     * the constant. Raising the constant alone would have announced $2.00 and kept charging
+     * $1.50 indefinitely.
+     *
+     * Both spellings of each old default are listed because the seed writes `String(1.5)` →
+     * `'1.5'` while a human editing the admin field types `1.50`.
+     */
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).toContain("1.5");
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).toContain("1.50");
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).toContain("0.5");
+    // The NEW price must never be in the list, or the migration would fight itself on every
+    // boot and an operator could never hold it at $2.00.
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).not.toContain(
+      String(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD),
+    );
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).not.toContain("2");
+    expect(fees.MAINTENANCE_FEE_SUPERSEDED_VALUES).not.toContain("2.00");
+  });
+
+  it("is still well inside the slipped-decimal ceiling", () => {
+    expect(fees.DEFAULT_CARD_MAINTENANCE_FEE_USD).toBeLessThan(fees.MAX_CARD_MAINTENANCE_FEE_USD);
   });
 
   it("bills on 30-day cycles", () => {
@@ -111,8 +138,8 @@ describe("FX comes from the operator-controlled setting, not a hardcoded rate", 
   it("prices maintenance at the operator's rate", async () => {
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1800');`);
-    // $1.50 * 1800
-    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(2700);
+    // $2.00 * 1800
+    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(3600);
   });
 
   it("does NOT apply the customer FX markup to our own fee", async () => {
@@ -120,7 +147,7 @@ describe("FX comes from the operator-controlled setting, not a hardcoded rate", 
     // own price would be marking up our own product.
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','1600'), ('fx_markup_rate','0.5');`);
-    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(2400); // 1.5 * 1600, no markup
+    expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(3200); // 2 * 1600, no markup
   });
 
   it("falls back to a sane default when nothing is configured", async () => {

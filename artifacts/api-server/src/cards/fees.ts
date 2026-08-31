@@ -73,8 +73,37 @@ export const DEFAULT_CARD_ISSUANCE_FEE_NGN = 2_000;
  *
  * "Active" follows `MAINTENANCE_ELIGIBLE_STATUSES` below: a frozen card still attracts the
  * fee, because the issuer is still holding it open, while a terminated one does not.
+ *
+ * ## $2.00 as of 2026-09-01, and why changing this line is not enough on its own
+ *
+ * Previously $1.50, and $0.50 before that. Raising the number here changes the SEED for a fresh
+ * deployment and the fallback when the settings row cannot be read — it does NOT change the live
+ * charge on any environment that has already run `migrate_swerv.ts`, because that seed inserts
+ * with `ON CONFLICT (key) DO NOTHING` and `cardPricing()` prefers the stored row.
+ *
+ * So the price move needs both halves, and `migrate_swerv.ts` carries the other one: a targeted
+ * forward-move of the stored value that leaves a deliberately different operator price alone. See
+ * `MAINTENANCE_FEE_SUPERSEDED_VALUES` below.
  */
-export const DEFAULT_CARD_MAINTENANCE_FEE_USD = 1.5;
+export const DEFAULT_CARD_MAINTENANCE_FEE_USD = 2;
+
+/**
+ * Stored values that are previous DEFAULTS rather than operator decisions.
+ *
+ * The problem this solves: `card_settings.card_maintenance_fee_usd` holds `'1.5'` on every
+ * existing deployment, and there is no column recording whether a human chose that or whether it
+ * is simply the seed nobody ever touched. A blanket `UPDATE … SET value = '2'` would silently
+ * overwrite an operator who had deliberately priced their cards differently; doing nothing would
+ * leave the announced price change unapplied everywhere it matters.
+ *
+ * Matching on the exact previous defaults is the narrow reading: a row still holding a figure
+ * this code once shipped as its default is one nobody has decided about, so moving it forward is
+ * the intent. Any other value — `'1.75'`, `'0'`, `'2.5'` — is a choice, and is left untouched.
+ *
+ * Both spellings of $1.50 are listed because the seed writes `String(1.5)` → `'1.5'` while a
+ * human editing the admin field would type `1.50`.
+ */
+export const MAINTENANCE_FEE_SUPERSEDED_VALUES: readonly string[] = ["0.5", "0.50", "1.5", "1.50"];
 
 /**
  * A ceiling on each configurable price.

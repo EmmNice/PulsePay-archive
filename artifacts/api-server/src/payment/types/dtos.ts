@@ -327,6 +327,41 @@ export interface CardStatusDTO {
  * Swerv's own client returns `undefined` for an empty 200 — so "we asked and got no id" is a
  * real outcome that has to degrade to the older card-and-amount match rather than fail.
  */
+/**
+ * What the issuer said when asked to fund a card.
+ *
+ * ## Why funding needs a receipt at all, when withdrawal's exists for matching
+ *
+ * `CardWithdrawalReceipt` below exists because withdrawal is asynchronous and the id is how a
+ * later webhook is matched to the right pending row. Funding is synchronous — Swerv confirmed on
+ * 2026-09-01 that `POST /cards/{id}/fund` answers `COMPLETED` and the card balance is already
+ * updated — so there is no pending row to match.
+ *
+ * It is needed for the opposite reason: to stop a match. The `card.transaction` webhook for a
+ * `FUNDING` category arrives AFTER the synchronous response and adjusts `virtual_cards.balance`
+ * by a relative delta. Without the id recorded against the row the route already wrote, that
+ * webhook credits the same funding a second time. The receipt is what makes the synchronous
+ * credit and the webhook the same event rather than two.
+ *
+ * `providerStatus` is carried so the ledger row can record what the issuer actually said, rather
+ * than only what PulsePay concluded from it.
+ */
+export interface CardFundingReceipt {
+  /** The card as the issuer now reports it, including their post-funding balance. */
+  card: VirtualCardDTO;
+  /** Swerv's `transaction.id`. Null when the issuer did not return one. */
+  providerTransactionId: string | null;
+  /** Secondary reconciliation identifier. Null when absent. */
+  providerReference: string | null;
+  /**
+   * The issuer's own status verbatim, e.g. `COMPLETED`.
+   *
+   * Null for an issuer that has no status concept on funding — the NGN path never calls a
+   * provider at all, and Allawee's fund call returns no transaction envelope.
+   */
+  providerStatus: string | null;
+}
+
 export interface CardWithdrawalReceipt {
   /** The card as the issuer reports it after the instruction. */
   card: VirtualCardDTO;

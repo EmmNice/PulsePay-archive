@@ -26,6 +26,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardFundingReceipt,
   CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
@@ -216,7 +217,17 @@ export interface IPaymentProvider {
 
   terminateVirtualCard(cardId: string): Promise<void>;
 
-  fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO>;
+  /**
+   * Fund a card at the issuer.
+   *
+   * Returns a receipt rather than the card, for the reason set out on `CardFundingReceipt`:
+   * the issuer's transaction id is what stops the `FUNDING` webhook crediting the same funding
+   * a second time. It used to return `VirtualCardDTO`, and every caller threw that away.
+   *
+   * Implementations MUST treat a non-settled provider answer as a throw, not as a quiet
+   * success — a 200 whose body says `FAILED` is a failed funding.
+   */
+  fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt>;
 
   /**
    * Instruct the issuer to move funds off the card.

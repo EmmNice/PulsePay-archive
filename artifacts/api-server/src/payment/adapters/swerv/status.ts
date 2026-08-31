@@ -214,3 +214,21 @@ export function isSwervWithdrawalCategory(rawCategory: unknown): boolean {
   const category = canonical(rawCategory);
   return category === "withdraw" || category === "withdrawal";
 }
+
+/**
+ * Whether a `card.transaction` event is a card FUNDING.
+ *
+ * The counterpart to `isSwervWithdrawalCategory`, and needed for the opposite reason. A
+ * withdrawal event is intercepted so it can SETTLE a pending row PulsePay is waiting on. A
+ * funding event is intercepted so it can be IGNORED when PulsePay already recorded it — Swerv
+ * confirmed funding settles in the `POST /cards/{id}/fund` response, so by the time this arrives
+ * the balance has already been credited, and the webhook's relative delta would add it again.
+ *
+ * Spelled out as its own predicate rather than an inline `=== "funding"` so both category tests
+ * normalise identically. `mapSwervTransactionType` already keys `CREDIT` off the same value, and
+ * three separate spellings of the same comparison is how they end up disagreeing.
+ */
+export function isFundingCategory(rawCategory: unknown): boolean {
+  const category = canonical(rawCategory);
+  return category === "funding" || category === "fund";
+}

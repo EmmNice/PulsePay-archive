@@ -49,7 +49,7 @@
  */
 
 import type { Request, Response } from "express";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { virtualCards, cardTransactions } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -60,6 +60,7 @@ import {
   type SwervEventIdentity,
 } from "../payment/adapters/swerv/webhookEvents.js";
 import {
+  isFundingCategory,
   isSwervWithdrawalCategory,
   mapSwervTransactionStatus,
   mapSwervTransactionType,
@@ -676,6 +677,50 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     // No pending withdrawal matched. Fall through and record it as an ordinary card
     // movement — it is a withdrawal somebody made outside PulsePay's flow, or one already
     // resolved, and either way the card ledger should still show it.
+  }
+
+  /*
+   * ── A funding this server already recorded synchronously ────────────────────────
+   *
+   * Swerv confirmed on 2026-09-01 that `POST /cards/{id}/fund` settles in its own response, so
+   * `POST /api/cards/:cardId/fund` credits `virtual_cards.balance` and writes the card-ledger row
+   * before this webhook ever arrives. The `card.transaction` event for the same funding then
+   * follows, and the balance adjustment below is a RELATIVE delta — so without this guard the
+   * same dollars are added twice and the customer ends up with double the balance PulsePay
+   * bought at the issuer.
+   *
+   * The route stores the issuer's `transaction.id` in `providerRef` on the row it writes, which
+   * is what makes the two the same event rather than two events. Same reasoning as the
+   * withdrawal branch above, and handled in the same place — before the insert and before the
+   * balance adjustment, because both would double-count.
+   *
+   * Scoped to FUNDING deliberately. A purchase or a refund arriving twice is a different problem
+   * with a different answer (`card_webhook_events` already dedupes redeliveries of the same
+   * event), and widening this would silently drop a legitimate second transaction that happened
+   * to reuse an id.
+   *
+   * `providerTxnId` is used rather than `data.transaction_id` alone because this is a dedupe key,
+   * not a correlation key — any stable value the row also carries is a true match. A funding with
+   * NO id (Allawee, or an issuer that returns no envelope) cannot be matched and falls through to
+   * the old behaviour, which is what happened before this existed.
+   */
+  if (isFundingCategory(data.category) && providerTxnId) {
+    const [alreadyRecorded] = await db
+      .select({ id: cardTransactions.id })
+      .from(cardTransactions)
+      .where(
+        and(
+          eq(cardTransactions.cardId, providerCardId),
+          eq(cardTransactions.providerRef, providerTxnId),
+        ),
+      )
+      .limit(1);
+    if (alreadyRecorded) {
+      return {
+        status: "processed",
+        note: `funding ${providerTxnId} was already recorded synchronously — not double-counted`,
+      };
+    }
   }
 
   const descriptionParts = [

@@ -53,6 +53,10 @@ import {
 } from "../fin/categorise";
 import { categorySpikes } from "../fin/alertRules";
 import {
+  fundingDefinitelyFailed,
+  SwervFundNotSettledError,
+} from "../payment/adapters/swerv/fundSettlement";
+import {
   validateChangeRequest,
   approvedPatch,
   affectsProviderIdentity,
@@ -9292,14 +9296,57 @@ export async function registerRoutes(
         { enforceLimitsForUserId: userId },
       );
 
+      let fundingReceipt: Awaited<ReturnType<typeof cardAdapter.fundCardUsdAtIssuer>>;
       try {
-        await cardAdapter.fundCardUsdAtIssuer({
+        fundingReceipt = await cardAdapter.fundCardUsdAtIssuer({
           cardId,
           amountUsd: quote.amountUsd,
           // The issuer that holds this card, not whoever the currency routes to now.
           issuedBy: (card as any).provider ?? null,
         });
       } catch (issuerErr: any) {
+        /*
+         * ── Refund ONLY when the money definitely did not move ────────────────
+         *
+         * Swerv confirmed on 2026-09-01 that funding is synchronous: `COMPLETED` in the
+         * response means the card balance is already updated on their side. That makes the
+         * response authoritative — and it makes the distinction below load-bearing.
+         *
+         * A refund is the DANGEROUS direction here. Refunding a funding Swerv actually applied
+         * leaves the card funded at the issuer AND the customer's naira returned, which is
+         * PulsePay buying the customer's dollars. So only an explicitly named terminal status
+         * (`FAILED`, `DECLINED`, …) refunds. A timeout, a 502, a socket reset, a `PENDING`, or
+         * an unrecognised status all leave the outcome unknown, and unknown must keep the debit
+         * and reconcile from the webhook.
+         *
+         * This mirrors the withdrawal path, where `isIndeterminate` retains the hold rather than
+         * releasing it. Both default to leaving the money where the provider may have put it.
+         */
+        if (!fundingDefinitelyFailed(issuerErr)) {
+          const settlement =
+            issuerErr instanceof SwervFundNotSettledError ? issuerErr.settlement : null;
+          logSecurityEvent("card_funding_indeterminate", {
+            userId,
+            severity: "critical",
+            ipAddress: getClientIp(req),
+            endpoint: "/api/cards/:cardId/fund",
+            details:
+              `Card ${cardId}: wallet debited ₦${requestedNgn} for $${quote.amountUsd.toFixed(2)} but the issuer ` +
+              `outcome is UNKNOWN (${settlement?.reason ?? issuerErr?.message ?? "no reason reported"}). ` +
+              `The debit has been KEPT and the card was NOT credited locally, because a refund would ` +
+              `double-pay if the issuer did apply it. Reconcile against the issuer, then either credit ` +
+              `the card or refund the wallet by hand.`,
+          }).catch(() => {});
+          recordProviderFailure("card-funding", "fundVirtualCardIndeterminate", issuerErr);
+          res.status(202).json({
+            code: "FUNDING_CONFIRMING",
+            message:
+              "We are still confirming this funding with the card issuer. Your card will be updated " +
+              "shortly — please do not try again, and contact support if it has not appeared within a few hours.",
+          });
+          return;
+        }
+
         /*
          * The issuer refused after we took the money. Put it back.
          *
@@ -9359,6 +9406,19 @@ export async function registerRoutes(
           type: "CREDIT",
           status: "SUCCESS",
           description: `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          /*
+           * The issuer's transaction id, so the FUNDING webhook does not credit this twice.
+           *
+           * `handleCardTransaction` adjusts `virtual_cards.balance` by a RELATIVE delta for a
+           * settled funding event. The route has already incremented it, so without a
+           * correlation key on this row the webhook that follows adds the same dollars again —
+           * and the customer ends up with double the balance PulsePay bought. The webhook now
+           * looks for this `providerRef` and treats a match as already recorded.
+           *
+           * Null for an issuer that returns no transaction envelope (Allawee), which is exactly
+           * the behaviour that existed before: no key, no dedupe, same as always.
+           */
+          providerRef: fundingReceipt.providerTransactionId,
           sourceAmountNgn: quote.amountNgn.toFixed(2),
           fxRate: quote.effectiveRate.toFixed(4),
           fxBaseRate: quote.baseRate.toFixed(4),
@@ -11331,7 +11391,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
   })();
 
-  // ── Card Maintenance Cron: $0.50/cycle USD-card fee + non-payment pipeline ──
+  // ── Card Maintenance Cron: recurring USD-card fee + non-payment pipeline ──────
+//
+// No figure in this banner. It said "$0.50/cycle" through two price changes ($1.50, then
+// $2.00) because a comment is not something a test can catch. The price is operator-set in
+// `card_settings.card_maintenance_fee_usd` and read per run by `cardFees.cardPricing`.
   (function startCardMaintenanceCron() {
     /**
      * One card's maintenance charge, as a single atomic claim-and-debit.
@@ -11360,13 +11424,26 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
        * The naira debit and the dollar figure on the statement have to be the same price.
        * Reading a compiled constant here while `feeNgn` came from the operator's setting is
        * how a customer gets debited ₦3,300 for a fee the ledger calls $1.50.
+       *
+       * The same reasoning now covers `fxBaseRate` below.
        */
       feeUsd: number;
+      /**
+       * The NGN-per-USD rate `feeNgn` was computed at — `card_settings.fx_base_rate`.
+       *
+       * Recorded on the card-ledger row rather than only used and forgotten. Every OTHER
+       * conversion in the card system snapshots its rate (see the funding path's `fxBaseRate`),
+       * for the reason stated there: without it a historical row silently re-prices itself
+       * whenever the operator moves the rate, and the figures stop reconciling. The maintenance
+       * charge was the one conversion that stored the naira and the dollars but not the rate
+       * between them, so "what rate was this customer charged at in September" was unanswerable.
+       */
+      fxBaseRate: number;
       dueAt: Date;
       now: Date;
       restoreFromNsfFreeze: boolean;
     }): Promise<"charged" | "nsf" | "already"> {
-      const { card, walletId, feeNgn, feeUsd, dueAt, now, restoreFromNsfFreeze } = opts;
+      const { card, walletId, feeNgn, feeUsd, fxBaseRate, dueAt, now, restoreFromNsfFreeze } = opts;
       try {
         return await db.transaction(async (tx) => {
           const [claimed] = await tx
@@ -11417,7 +11494,25 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             currency: "USD",
             type: "FEE",
             status: "SUCCESS",
-            description: "Monthly card maintenance fee",
+            description: `Monthly card maintenance fee (${cardFees.formatUsdPrice(feeUsd)} at ₦${fxBaseRate.toFixed(2)}/$)`,
+            /*
+             * The conversion, snapshotted — see `fxBaseRate` on the params above.
+             *
+             * `fxRate` and `fxBaseRate` are deliberately the SAME value here. Elsewhere they
+             * differ because `fxRate` carries the customer markup; the maintenance fee is
+             * charged at the wholesale rate with no markup on purpose (`ngnPerUsd` reads only
+             * `fx_base_rate`), because adding a spread to PulsePay's own price would be marking
+             * up our own fee. Storing both, equal, records that rather than leaving a reader to
+             * assume a markup was forgotten.
+             *
+             * `fxSpreadNgn` is "0.00" for the same reason: no spread was earned, and an absent
+             * value would be indistinguishable from one that was never recorded.
+             */
+            sourceAmountNgn: feeNgn.toFixed(2),
+            fxRate: fxBaseRate.toFixed(4),
+            fxBaseRate: fxBaseRate.toFixed(4),
+            fxMarkupRate: "0.000000",
+            fxSpreadNgn: "0.00",
           });
 
           return "charged";
@@ -11452,6 +11547,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         const maintPricing = await cardFees.cardPricing(db);
         const feeNgn = await cardFees.maintenanceFeeNgn(db);
         const feeUsd = maintPricing.maintenanceUsd;
+        /*
+         * The rate the naira figure came from, read once alongside it.
+         *
+         * `maintenanceFeeNgn` computes `maintenanceUsd × ngnPerUsd` internally and returns only
+         * the product, so the rate has to be read again to record it. Read from the same
+         * `getFxConfig` source in the same pass, so the snapshot on each ledger row is the rate
+         * that was actually applied — not whatever the setting says by the time somebody looks.
+         */
+        const fxBaseRate = await cardFees.ngnPerUsd(db);
 
         for (const card of allCards) {
           try {
@@ -11483,6 +11587,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               walletId: wallet.id,
               feeNgn,
               feeUsd,
+              fxBaseRate,
               dueAt,
               now,
               restoreFromNsfFreeze: card.status === "frozen" && (card.nsfDay ?? 0) > 0,

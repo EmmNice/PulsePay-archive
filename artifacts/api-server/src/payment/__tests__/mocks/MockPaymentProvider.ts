@@ -28,6 +28,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardFundingReceipt,
   CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
@@ -151,7 +152,7 @@ export class MockPaymentProvider implements IPaymentProvider {
   terminateVirtualCard(...args: unknown[]): Promise<void> {
     return this.handle("terminateVirtualCard", args);
   }
-  fundVirtualCard(...args: unknown[]): Promise<VirtualCardDTO> {
+  fundVirtualCard(...args: unknown[]): Promise<CardFundingReceipt> {
     return this.handle("fundVirtualCard", args);
   }
   withdrawFromVirtualCard(...args: unknown[]): Promise<CardWithdrawalReceipt> {

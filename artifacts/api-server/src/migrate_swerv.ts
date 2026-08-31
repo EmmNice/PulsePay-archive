@@ -35,7 +35,11 @@
  */
 import { pool } from "./db.js";
 import { FAILURE_SETTING_SEEDS } from "./cards/failurePolicy.js";
-import { CARD_PRICING_SETTING_SEEDS } from "./cards/fees.js";
+import {
+  CARD_PRICING_SETTING_SEEDS,
+  DEFAULT_CARD_MAINTENANCE_FEE_USD,
+  MAINTENANCE_FEE_SUPERSEDED_VALUES,
+} from "./cards/fees.js";
 
 /** Columns added to `card_webhook_events` for raw-event audit and outcome tracking. */
 export const WEBHOOK_EVENT_COLUMNS: Array<{ name: string; type: string; comment: string }> = [
@@ -342,6 +346,41 @@ export async function runSwervMigrations(): Promise<void> {
          VALUES ($1, $2, $3)
          ON CONFLICT (key) DO NOTHING`,
         [s.key, s.value, s.description],
+      );
+    }
+
+    /*
+     * ── Move the maintenance fee forward, without overwriting an operator's choice ──
+     *
+     * The seed above cannot do this. `ON CONFLICT DO NOTHING` is deliberate — a deploy must
+     * never reset prices an operator has set — but it means a price change shipped in
+     * `DEFAULT_CARD_MAINTENANCE_FEE_USD` reaches only fresh deployments. Every existing
+     * environment kept `'1.5'`, so raising the constant alone would announce a $2.00 fee and
+     * keep charging $1.50 forever.
+     *
+     * There is no column recording whether a stored value was chosen or merely seeded, so the
+     * discriminator is the value itself: a row still holding a figure this code once shipped as
+     * its own default is one nobody has decided about. Anything else is a decision and is left
+     * alone. See MAINTENANCE_FEE_SUPERSEDED_VALUES.
+     *
+     * Idempotent: after it runs the value is `'2'`, which is not in the superseded list, so a
+     * second boot matches nothing. And it will not fight an operator who later prices it back
+     * down — `'1.5'` set deliberately would be moved once, which is the one imperfection here
+     * and the reason the change is logged rather than silent.
+     */
+    const maintenanceMove = await pool.query(
+      `UPDATE card_settings
+          SET value = $1,
+              updated_at = now()
+        WHERE key = 'card_maintenance_fee_usd'
+          AND value = ANY($2::text[])
+        RETURNING value`,
+      [String(DEFAULT_CARD_MAINTENANCE_FEE_USD), MAINTENANCE_FEE_SUPERSEDED_VALUES],
+    );
+    if (maintenanceMove.rows.length > 0) {
+      console.log(
+        `[Swerv migration] card maintenance fee moved to $${DEFAULT_CARD_MAINTENANCE_FEE_USD} ` +
+          `(was a superseded default). Charged in naira at card_settings.fx_base_rate.`,
       );
     }
   } else {

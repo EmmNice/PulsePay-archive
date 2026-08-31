@@ -51,6 +51,19 @@ export type SecurityEventType =
   | "profile_change_requested"
   | "profile_change_approved"
   /*
+   * A card funding whose outcome at the issuer is UNKNOWN.
+   *
+   * The customer's wallet has been debited and the card has NOT been credited, because the
+   * response was a timeout, a 5xx, a `PENDING`, or a status this build does not recognise.
+   * Deliberately NOT refunded: Swerv confirmed funding is synchronous, so a non-answer may
+   * still mean the money moved, and refunding would double-pay.
+   *
+   * Critical, and one of the few events that should still reach email under the
+   * `critical`-only threshold: a customer is out of pocket until somebody reconciles it against
+   * the issuer, and no automated path will resolve it.
+   */
+  | "card_funding_indeterminate"
+  /*
    * An administrator read a customer's full contact details through the console.
    *
    * Its own event type rather than a generic admin action, because "who has looked at
@@ -486,6 +499,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_forbidden: "critical",
   profile_change_requested: "low",
   profile_change_approved: "low",
+  card_funding_indeterminate: "critical",
   /*
    * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
    * paging somebody every time an agent looks up a phone number would train them to

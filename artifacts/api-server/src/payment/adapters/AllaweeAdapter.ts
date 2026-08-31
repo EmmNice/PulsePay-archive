@@ -31,6 +31,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardFundingReceipt,
   CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
@@ -342,20 +343,34 @@ export class AllaweeAdapter implements IPaymentProvider {
     }
   }
 
-  async fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+  /**
+   * Allawee funding.
+   *
+   * Returns a `CardFundingReceipt` to satisfy the interface, with both identifiers and the
+   * status NULL: Allawee's `POST /cards/{id}/fund` returns a card object, not a transaction
+   * envelope, so there is no id to record and no issuer status to quote. `providerStatus: null`
+   * is the honest value and the funding webhook dedupe simply has nothing to match on for an
+   * Allawee card — which is the behaviour that existed before, not a regression.
+   */
+  async fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt> {
     if (this.isMockCard(cardId)) {
       return {
-        cardId,
-        maskedNumber: "•••• •••• •••• 0000",
-        expiryMonth: "12",
-        expiryYear: "2028",
-        cardType: "MASTERCARD",
-        currency: "USD",
-        balance: amountUsd,
-        status: "active",
-        nameOnCard: "MOCK CARD",
-        providerRef: cardId,
-        isMock: true,
+        card: {
+          cardId,
+          maskedNumber: "•••• •••• •••• 0000",
+          expiryMonth: "12",
+          expiryYear: "2028",
+          cardType: "MASTERCARD",
+          currency: "USD",
+          balance: amountUsd,
+          status: "active",
+          nameOnCard: "MOCK CARD",
+          providerRef: cardId,
+          isMock: true,
+        },
+        providerTransactionId: null,
+        providerReference: null,
+        providerStatus: null,
       };
     }
     /*
@@ -370,7 +385,12 @@ export class AllaweeAdapter implements IPaymentProvider {
     this.assertIssuedAtProvider(cardId, "fundVirtualCard");
     try {
       const raw = await allawee.fundCard(cardId, amountUsd);
-      return toVirtualCardDTO(raw, "");
+      return {
+        card: toVirtualCardDTO(raw, ""),
+        providerTransactionId: null,
+        providerReference: null,
+        providerStatus: null,
+      };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "fundVirtualCard");
     }

@@ -949,6 +949,87 @@ describe("the card balance follows settled transactions", () => {
     expect(Number(card.balance)).toBe(15);
   });
 
+  it("does NOT credit a funding this server already recorded synchronously", async () => {
+    /*
+     * Swerv confirmed on 2026-09-01 that `POST /cards/{id}/fund` settles in its own response, so
+     * the route credits `virtual_cards.balance` and writes the card-ledger row before this
+     * webhook arrives. The event then follows, and the balance adjustment here is a RELATIVE
+     * delta — so without a guard the same dollars land twice and the customer holds double the
+     * balance PulsePay actually bought at the issuer.
+     *
+     * The route stores Swerv's `transaction.id` as `provider_ref` on the row it writes, which is
+     * what makes the synchronous credit and this event the same event.
+     */
+    await client.exec(`
+      INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, description, provider_ref)
+      VALUES ('${CARD_ID}', '${USER_ID}', '5.0000', 'USD', 'CREDIT', 'SUCCESS', 'Fund from wallet', 'txn_sync_fund');
+    `);
+    const before = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          amount: 500,
+          category: "FUNDING",
+          type: "CREDIT",
+          status: "COMPLETED",
+          transaction_id: "txn_sync_fund",
+        }),
+      ),
+      makeRes().res,
+    );
+
+    const after = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    expect(Number(after[0].balance)).toBe(Number(before[0].balance));
+
+    // And it does not append a second ledger row for the same funding either.
+    const ledger = await rows(
+      `SELECT id FROM card_transactions WHERE card_id = '${CARD_ID}' AND provider_ref = 'txn_sync_fund'`,
+    );
+    expect(ledger.length).toBe(1);
+  });
+
+  it("still credits a funding it has NOT seen before", async () => {
+    /*
+     * The other half. The dedupe must not swallow a genuine funding that happened outside
+     * PulsePay's flow, or one from an issuer that returns no transaction id — which is exactly
+     * the Allawee case, and the behaviour that existed before the guard.
+     */
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          amount: 500,
+          category: "FUNDING",
+          type: "CREDIT",
+          status: "COMPLETED",
+          transaction_id: "txn_never_seen",
+        }),
+      ),
+      makeRes().res,
+    );
+    const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    expect(Number(card.balance)).toBe(15);
+  });
+
+  it("does not let the funding dedupe suppress a card SPEND that reuses an id", async () => {
+    /*
+     * Scoped to FUNDING deliberately. A purchase is a different problem with a different answer
+     * — `card_webhook_events` already dedupes redeliveries of the same event — and widening this
+     * would silently drop a legitimate debit.
+     */
+    await client.exec(`
+      INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, description, provider_ref)
+      VALUES ('${CARD_ID}', '${USER_ID}', '4.0000', 'USD', 'DEBIT', 'SUCCESS', 'A spend', 'txn_shared_id');
+    `);
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ amount: 400, status: "APPROVED", transaction_id: "txn_shared_id" })),
+      makeRes().res,
+    );
+    const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    // Debited, not ignored.
+    expect(Number(card.balance)).toBe(6);
+  });
+
   it("returns money to the card on a reversal", async () => {
     await handleSwervWebhook(
       makeReq(transactionEvent({ amount: 400, status: "REVERSE" })),

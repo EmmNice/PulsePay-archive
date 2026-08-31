@@ -401,13 +401,52 @@ describe("USD card funding takes the money before it funds the card", () => {
   });
 
   it("refunds the customer when the issuer refuses after we have taken the money", () => {
+    // Window widened from 2500: the indeterminate guard asserted below now sits between the
+    // issuer call and the refund, which is the whole point of it.
     const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
-    const after = routes.slice(issuerIdx, issuerIdx + 2500);
+    const after = routes.slice(issuerIdx, issuerIdx + 6000);
     expect(after).toMatch(/creditWallet/);
     expect(after).toMatch(/ISSUER_REFUSED/);
     // And the case where the refund ITSELF fails is reported distinctly, because
     // that is the only branch that leaves a customer out of pocket.
     expect(after).toMatch(/FUNDING_FAILED_REFUND_FAILED/);
+  });
+
+  it("refunds ONLY a definite failure, never an unknown outcome", () => {
+    /*
+     * Swerv confirmed on 2026-09-01 that funding settles in its own response. That makes the
+     * refund the dangerous direction: refunding a funding they actually applied leaves the card
+     * funded at the issuer AND the naira returned, so PulsePay has bought the customer's dollars.
+     *
+     * A timeout, a 5xx, a `PENDING` or an unrecognised status therefore must NOT refund. The
+     * guard has to come BEFORE the refund, or the refund is unconditional and this whole
+     * distinction is decorative — which is why the position is asserted and not just the presence.
+     */
+    const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
+    const guardIdx = routes.indexOf("fundingDefinitelyFailed(issuerErr)", issuerIdx);
+    const refundIdx = routes.indexOf("creditWallet", issuerIdx);
+    expect(guardIdx, "the indeterminate guard must exist").toBeGreaterThan(-1);
+    expect(refundIdx, "the refund must exist").toBeGreaterThan(-1);
+    expect(guardIdx, "the guard must come BEFORE the refund").toBeLessThan(refundIdx);
+
+    // The unknown branch keeps the debit, says so, and escalates rather than deciding.
+    const guard = routes.slice(guardIdx, refundIdx);
+    expect(guard).toMatch(/FUNDING_CONFIRMING/);
+    expect(guard).toMatch(/card_funding_indeterminate/);
+    // It must not quietly refund on the way past.
+    expect(guard).not.toMatch(/creditWallet/);
+  });
+
+  it("stores the issuer's transaction id on the funding row, so the webhook cannot double-credit", () => {
+    /*
+     * The `card.transaction` / `category: FUNDING` webhook adjusts `virtual_cards.balance` by a
+     * RELATIVE delta and arrives after the synchronous credit. Without a correlation key on the
+     * row the route writes, the same dollars are added twice.
+     */
+    const insertIdx = routes.indexOf("description: `Fund from ₦");
+    expect(insertIdx).toBeGreaterThan(-1);
+    const row = routes.slice(insertIdx, insertIdx + 1600);
+    expect(row).toMatch(/providerRef: fundingReceipt\.providerTransactionId/);
   });
 
   it("no longer exposes a function that converts and funds in one step", () => {

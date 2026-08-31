@@ -73,6 +73,7 @@ import type {
   TransactionStatusDTO,
   VirtualAccountDTO,
   VirtualCardDTO,
+  CardFundingReceipt,
   CardWithdrawalReceipt,
   WalletTierUpgradeDTO,
   WebhookEventDTO,
@@ -80,6 +81,11 @@ import type {
 import { getProviderCustomerId } from "../providerCustomers.js";
 import { swervClient, toPaymentError } from "./swerv/SwervClient.js";
 import { fromWireAmount, toWireAmount } from "./swerv/amounts.js";
+import {
+  classifyFundResponse,
+  SwervFundNotSettledError,
+  type FundSettlement,
+} from "./swerv/fundSettlement.js";
 import {
   decryptCardDetails,
   describeDecryptFailure,
@@ -293,37 +299,72 @@ export class SwervAdapter implements IPaymentProvider {
   }
 
   /**
-   * Card funding — transport ready, authorisation pending.
+   * Card funding — SYNCHRONOUS, and settled by this response.
    *
-   * `POST /cards/{id}/fund` exists and `SwervClient` can call it. What does not
-   * exist is a decision about what funding a Swerv card *means* in PulsePay's
-   * ledger: which wallet is debited, in which currency, at what FX rate, carrying
-   * which fee, and what happens to the customer's money if the provider call
-   * times out after the debit.
+   * ## What Swerv confirmed, and what it changes
    *
-   * Those are business rules, and PulsePay's own history is the argument for not
-   * guessing them: `card_provider_adapter.ts` records that USD funding once
-   * credited the issuer *before* debiting the wallet, and `cards/fx.ts` records an
-   * FX spread computed in the wrong currency that under-reported revenue by
-   * roughly the exchange rate. Both were ordering-and-units mistakes in exactly
-   * this code path.
+   * Swerv stated on 2026-09-01 that `POST /cards/{id}/fund` returns `COMPLETED` when the
+   * funding succeeded, and that the card balance is updated immediately. So unlike withdrawal
+   * — which is asynchronous and settles on a `WITHDRAW` + `COMPLETED` webhook — funding is
+   * decided here, and this response is the authority.
    *
-   * So this fails closed until `SWERV_ALLOW_MONEY_MOVEMENT=true` says the rules
-   * are settled. When it is enabled the call is a straight passthrough; the
-   * surrounding ledger work belongs to the card service, not the adapter.
+   * ## The defect that answer exposed
+   *
+   * This call declared `SwervSuccessResponse` (`{ message }`) and then discarded the result.
+   * The only thing that could make a funding fail was an HTTP-level throw, so a 200 whose body
+   * said `FAILED` or `PENDING` was treated as funded: the route incremented
+   * `virtual_cards.balance` and told the customer their card was ready. Because the wallet debit
+   * happens first, that produced spendable card balance in PulsePay's books that did not exist
+   * at the issuer.
+   *
+   * `SwervTransactionEnvelope` was already defined in `types.ts` and already documented as the
+   * "body of `POST /cards/{id}/fund` and `/withdraw`" — withdraw used it, fund never did.
+   *
+   * ## Three outcomes, because a refund is the dangerous direction
+   *
+   * See `fundSettlement.ts`. `COMPLETED` settles. A named terminal status throws with
+   * `isDefiniteFailure`, which is the only case the route may refund. Everything else —
+   * `PENDING`, an unrecognised status, a missing transaction object — throws as indeterminate,
+   * and the route must keep the debit and let the webhook reconcile. Refunding a funding Swerv
+   * actually applied would leave the card funded AND the naira returned.
+   *
+   * The `SWERV_ALLOW_MONEY_MOVEMENT` gate is unchanged: it still fails closed, and it still
+   * governs fund and withdraw together.
    */
-  async fundVirtualCard(cardId: string, amountUsd: number): Promise<VirtualCardDTO> {
+  async fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt> {
     this.assertMoneyMovementAllowed("fundVirtualCard");
+    let settlement: FundSettlement;
     try {
-      await swervClient.request<SwervSuccessResponse>(
+      const res = await swervClient.request<SwervTransactionEnvelope>(
         "POST",
         `/cards/${encodeURIComponent(cardId)}/fund`,
         { amount: toWireAmount(amountUsd, "USD") },
       );
-      return await this.getVirtualCard(cardId);
+      settlement = classifyFundResponse(res);
     } catch (err) {
+      /*
+       * A transport or HTTP failure. Classified by `this.fail` as before and rethrown — NOT
+       * turned into a `failed` settlement, because a timeout or a 502 says nothing about
+       * whether Swerv applied the funding. The route treats anything that is not an explicit
+       * `isDefiniteFailure` as indeterminate and does not refund.
+       */
       throw this.fail(err, "fundVirtualCard");
     }
+
+    /*
+     * Thrown OUTSIDE the catch above, so `this.fail` cannot reclassify it and so a genuine
+     * provider decline is never mistaken for a transport fault.
+     */
+    if (settlement.kind !== "settled") {
+      throw new SwervFundNotSettledError(settlement);
+    }
+
+    return {
+      card: await this.getVirtualCard(cardId),
+      providerTransactionId: settlement.providerTransactionId,
+      providerReference: settlement.providerReference,
+      providerStatus: settlement.providerStatus,
+    };
   }
 
   /**

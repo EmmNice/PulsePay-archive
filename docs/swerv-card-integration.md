@@ -573,7 +573,7 @@ call.
 | Item | Price | Source |
 |---|---|---|
 | USD card creation | **$3.00** | `CARD_ISSUANCE_FEE_USD` |
-| USD monthly maintenance | **$1.50** per active card | `CARD_MAINTENANCE_FEE_USD` (was $0.50) |
+| USD monthly maintenance | **$2.00** per active card | `card_settings.card_maintenance_fee_usd` (was $1.50, and $0.50 before that) |
 | Card top-up | existing configuration | unchanged |
 | Card withdrawal | existing configuration | unchanged |
 
@@ -1116,7 +1116,7 @@ the pricing rules in §6 do not cover it.
 | **KYC sync**: idempotency (incl. concurrent), never-throws, retry/backoff, abandon, skip-vs-retry | `kycSync.test.ts` |
 | **KYC sync**: PII never logged | `kycSync.test.ts` |
 | **Eligibility**: tier gate, issuer-missing, pending vs rejected, NGN not gated, no issuer wording leaked | `kycSync.test.ts` |
-| **Pricing**: $3 issuance, $1.50 maintenance, no markup on our own fee | `fees.test.ts` |
+| **Pricing**: $3 issuance, $2.00 maintenance, no markup on our own fee | `fees.test.ts` |
 | **FX both directions**, fee shown separately, never negative, reversal stays fee-free | `fx.test.ts`, `withdrawal.test.ts` |
 
 ### Sandbox — what it can prove
@@ -1166,12 +1166,12 @@ issuance live. Use a dedicated test PulsePay account, and expect the startup log
 
 ## 11. Still open with Swerv
 
-**Four of the original ten remain, plus one new question the third round raised**, and none of
-them blocks the integration. Every item
+**Three of the original ten remain**, and none of them blocks the integration. The question the
+third round raised (item 11, `/fund` settlement) is now answered and closed. Every item
 below is either resolved (struck through, kept for the reasoning) or handled by a named
 conservative assumption whose fix is a single change. **Nothing has been silently guessed.**
 
-Three asks are still worth putting to Swerv, none of them blocking:
+Two asks are still worth putting to Swerv, neither of them blocking:
 
 1. **HMAC on the money-relevant standard events** (item 4). Confirmed as not available and
    "being considered", with no committed date. Shared-secret auth is replayable by
@@ -1183,12 +1183,11 @@ Three asks are still worth putting to Swerv, none of them blocking:
    risking theirs — the field names are already declared and the code starts working the day
    it ships.
 
-3. **Whether `POST /cards/{id}/fund` settles synchronously** (item 11, new). Withdraw was
-   confirmed as accepted-not-settled; `/fund` returns the same envelope and was never asked
-   about. Flagged rather than assumed in either direction.
-
-The two asks that *were* on this list are both answered: the withdraw response does carry a
-`transaction_id` (item 5), and there is no USD card PIN (item 10).
+The asks that *were* on this list are all answered: the withdraw response carries a
+`transaction_id` (item 5), there is no USD card PIN (item 10), and `/fund` settles synchronously
+with a `COMPLETED` response (item 11). Flagging item 11 rather than guessing was worth it — the
+answer turned out to be the *opposite* of withdrawal's, so the "reuse the withdrawal template"
+inference would have built a pending pipeline the provider does not need.
 
 1. ~~**Amount units.**~~ **RESOLVED** — Swerv confirmed amounts are in the **smallest
    currency unit**. `toWireAmount`/`fromWireAmount` convert by default; `SWERV_AMOUNT_UNIT=major`
@@ -1294,31 +1293,50 @@ The two asks that *were* on this list are both answered: the withdraw response d
     `toSafeCard` now derives `issuerHoldsPin` for every card, so the customer is told before
     choosing. See [§6b](#6b-card-pin).
 
-11. **Does `POST /cards/{id}/fund` settle synchronously?** *(NEW, raised by the third round.)*
-    Swerv confirmed that a 200 from **Withdraw** means "processing has started, not final
-    settlement". `/fund` returns the **same** `OpenapiResponseData` envelope with the same
-    `transaction` object, which invites the same question — and Swerv's answer was explicitly
-    about Withdraw, so it must not be assumed to extend to funding.
+11. ~~**Does `POST /cards/{id}/fund` settle synchronously?**~~ **RESOLVED (2026-09-01)** —
+    **Yes.** Swerv confirmed: "`POST /cards/{id}/fund` returns a COMPLETED response when the
+    funding is successful, and the card balance is updated immediately."
 
-    **Deliberately not guessed at.** Building a pending-funding pipeline on an inference would
-    be inventing a provider contract, and the whole reason this file exists is that the last
-    card integration was built on guesses.
+    So funding and withdrawal are NOT symmetric, and the instinct to reuse the withdrawal
+    template would have been wrong. Withdraw is accepted-not-settled and confirms on a
+    `WITHDRAW` + `COMPLETED` webhook; fund settles in its own response. There is no
+    pending-funding pipeline, and there should not be one.
 
-    Why it is not urgent: `fundVirtualCard` returns a **re-read of the card from Swerv**, so the
-    balance PulsePay shows is always Swerv's own figure rather than an optimistic local sum. A
-    fund that has not landed yet simply is not in that figure, and the next read picks it up.
-    Nothing is fabricated.
+    **What the answer exposed.** The note above said "nothing is fabricated" because
+    `fundVirtualCard` re-read the card from Swerv. That was true of the *adapter* and false of
+    the *route*: the route ignored the returned DTO entirely and incremented
+    `virtual_cards.balance` locally by the quoted USD amount. Worse, the adapter typed the fund
+    response as `SwervSuccessResponse` (`{ message }`) and **discarded it**, so the only thing
+    that could fail a funding was an HTTP-level throw — a 200 whose body said `FAILED` or
+    `PENDING` was recorded as a completed funding, against a wallet that had already been
+    debited. Swerv's answer is what made that response authoritative and therefore worth reading.
 
-    What is genuinely exposed if funding *is* asynchronous: PulsePay reports success to the
-    customer on the 200, and there is no confirmation step and therefore no reversal path for
-    the naira already debited if the funding later fails. Withdrawal has exactly that machinery
-    (`card_withdrawals`, `PENDING` → `CONFIRMED`, `NEEDS_REVIEW`, a sweeper); funding has none,
-    because until now there was no reason to think it needed any.
+    **What changed** (see `payment/adapters/swerv/fundSettlement.ts`):
 
-    **The ask:** does a 200 from `/fund` mean the card balance has moved, or accepted-and-
-    processing? If the latter, which webhook confirms it — is it `card.transaction` with
-    `category: FUND`? If it is the latter, the withdrawal flow is the template and the fix is
-    mechanical rather than novel.
+    - The response is typed `SwervTransactionEnvelope` — the type `types.ts` already documented
+      as the "body of `POST /cards/{id}/fund` and `/withdraw`", which withdraw used and fund
+      never did.
+    - `COMPLETED` settles. The card is credited, the debit is final, and `transaction.id` is
+      stored on the `card_transactions` row as `provider_ref`.
+    - A **named terminal status** (`FAILED`, `DECLINED`, `REJECTED`, `CANCELLED`, `REVERSED`,
+      `EXPIRED`) refunds the wallet, which is the pre-existing compensating path.
+    - **Everything else does NOT refund.** A timeout, a 5xx, a `PENDING`, an unrecognised
+      status, or a missing transaction object leaves the outcome unknown — and Swerv having
+      confirmed funding is synchronous means an unknown answer may still mean the money moved.
+      Refunding then would leave the card funded at the issuer AND the naira returned, i.e.
+      PulsePay buying the customer's dollars. These raise a `critical`
+      `card_funding_indeterminate` event, answer the customer `202 FUNDING_CONFIRMING`, and wait
+      for a human. Same asymmetry as `isIndeterminate` on the withdrawal path, which retains the
+      hold rather than releasing it.
+    - Because funding now credits synchronously AND a `card.transaction` / `category: FUNDING`
+      event still arrives afterwards adjusting the balance by a **relative delta**, the webhook
+      would have credited the same funding twice. `isFundingCategory` + the stored
+      `provider_ref` make the two the same event; a funding already recorded synchronously is
+      ignored rather than re-applied.
+
+    **Not changed:** withdrawal. It remains asynchronous and still settles only on
+    `WITHDRAW` + `COMPLETED`, with `card_withdrawals`, `PENDING` → `CONFIRMED`, `NEEDS_REVIEW`
+    and the stale-pending sweeper untouched.
 
 7. **Card status vocabulary.** The spec does not enumerate
    `TypesBusinessVirtualCard.status`; only `"ACTIVE"` appears in samples. What is the full
@@ -1341,7 +1359,7 @@ The two asks that *were* on this list are both answered: the withdraw response d
 
 1. Deploy. Nothing changes: `PROVIDER_CARD_ISSUING_USD` still defaults to `allawee`, the
    migration is additive, and Swerv is inert without credentials. The only behaviour that
-   changes for existing customers is the **$1.50 maintenance fee** (from $0.50) and the
+   changes for existing customers is the **$2.00 maintenance fee** (from $1.50) and the
    **FX conversion fee now applied on withdrawal** — both are pricing changes and should be
    announced rather than shipped quietly.
 2. Confirm the migration ran: `provider_customers` (with the three KYC columns),

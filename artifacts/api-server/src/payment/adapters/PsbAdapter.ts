@@ -64,6 +64,7 @@ import type {
   CardPaymentInitDTO,
   CardPaymentVerifyDTO,
   VirtualCardDTO,
+  CardFundingReceipt,
   CardWithdrawalReceipt,
   CardStatusDTO,
   CardTransactionDTO,
@@ -749,7 +750,7 @@ export class PsbAdapter implements IPaymentProvider {
   async terminateVirtualCard(): Promise<void> {
     throw new UnsupportedOperationError(PROVIDER, "terminateVirtualCard");
   }
-  async fundVirtualCard(): Promise<VirtualCardDTO> {
+  async fundVirtualCard(): Promise<CardFundingReceipt> {
     throw new UnsupportedOperationError(PROVIDER, "fundVirtualCard");
   }
   async withdrawFromVirtualCard(): Promise<CardWithdrawalReceipt> {

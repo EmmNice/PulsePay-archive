@@ -386,7 +386,10 @@ export const virtualCards = pgTable("virtual_cards", {
   frozenBy: text("frozen_by"),
   frozenAt: timestamp("frozen_at"),
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
-  lastMaintenanceDate: timestamp("last_maintenance_date"), // when last $1 monthly fee was charged
+  // When the last maintenance cycle was claimed. No amount named here: the price is
+  // operator-set in `card_settings.card_maintenance_fee_usd`, and this comment said "$1"
+  // through three price changes.
+  lastMaintenanceDate: timestamp("last_maintenance_date"),
   alertsEnabled: boolean("alerts_enabled").default(true).notNull(), // per-card Transaction Alerts toggle
   /*
    * ── Card credentials at rest ───────────────────────────────────────────────

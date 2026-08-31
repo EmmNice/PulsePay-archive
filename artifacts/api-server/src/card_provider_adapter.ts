@@ -13,7 +13,7 @@ import { PaymentProviderFactory } from "./payment/PaymentProviderFactory";
 import { paymentConfig } from "./payment/config/PaymentConfig";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
 import { cardProviderNameFor } from "./cards/provider-routing";
-import type { MerchantTokenDTO } from "./payment/types/dtos";
+import type { CardFundingReceipt, MerchantTokenDTO } from "./payment/types/dtos";
 
 /*
  * Whether card requests reach the issuer is decided by paymentConfig, not here.
@@ -247,7 +247,7 @@ export async function fundCardUsdAtIssuer(params: {
   amountUsd: number;
   /** `virtual_cards.provider` — the issuer that holds this card. */
   issuedBy?: string | null;
-}): Promise<void> {
+}): Promise<CardFundingReceipt> {
   /*
    * USD *is* currency-routed, and the issuer for this card is whoever created it.
    *
@@ -258,7 +258,22 @@ export async function fundCardUsdAtIssuer(params: {
    * and fund nothing, while the wallet debit was refunded and the failure recorded
    * against the wrong vendor.
    */
-  await getCardProvider("USD", params.issuedBy).fundVirtualCard(params.cardId, params.amountUsd);
+  /*
+   * The receipt is RETURNED now, not discarded.
+   *
+   * This function was `Promise<void>` and threw the provider's answer away. Swerv have since
+   * confirmed that `POST /cards/{id}/fund` answers `COMPLETED` synchronously and carries a
+   * `transaction.id` — so the answer is both the settlement decision and the key that stops the
+   * `FUNDING` webhook crediting the same funding twice. Discarding it meant a 200 whose body
+   * said `FAILED` was indistinguishable from a success.
+   *
+   * The adapter throws when the response is not settled, so reaching the return statement here
+   * means the issuer confirmed it. The caller still decides the ORDER — see the route.
+   */
+  return await getCardProvider("USD", params.issuedBy).fundVirtualCard(
+    params.cardId,
+    params.amountUsd,
+  );
 }
 
 /**

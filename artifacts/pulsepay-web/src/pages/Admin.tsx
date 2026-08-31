@@ -4962,7 +4962,7 @@ export default function Admin() {
                       {
                         key: "card_maintenance_fee_usd",
                         label: "Maintenance ($ / 30 days)",
-                        placeholder: "1.50",
+                        placeholder: "2.00",
                         step: "0.01",
                         hint: "Charged every 30 days from the day the card is created. USD cards only.",
                       },

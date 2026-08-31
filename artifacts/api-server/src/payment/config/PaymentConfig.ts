@@ -173,7 +173,7 @@ export const paymentConfig = Object.freeze({
      * **Now defaults ON.** The gate existed because PulsePay's ledger, FX and fee
      * rules for a Swerv card were undefined, and moving customer money under
      * unapproved assumptions was the wrong risk to take. Those rules arrived on
-     * 2026-08-31: $3 issuance, $1.50 monthly maintenance, top-up and withdrawal fees
+     * 2026-09-01: $3 issuance, $2.00 monthly maintenance, top-up and withdrawal fees
      * from the existing configuration, and all NGN↔USD conversion through the central
      * admin-configured FX system in `cards/fx.ts`. With the rules defined and
      * implemented, refusing to fund a card is no longer the safe option — it is just

@@ -20,6 +20,7 @@ import { createCipheriv } from "node:crypto";
 import { SwervAdapter } from "../../SwervAdapter.js";
 import { UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
 import type { SwervVirtualCard } from "../types.js";
+import { SwervFundNotSettledError, fundingDefinitelyFailed } from "../fundSettlement.js";
 
 const BUSINESS_ID = "bus_mviuNSMKi74vTY8yvfP6nQ";
 const PAN = "5412750112345678";
@@ -647,6 +648,27 @@ describe("customer status mapping", () => {
 // ── The money-movement gate ──────────────────────────────────────────────────
 
 describe("fund and withdraw", () => {
+  /**
+   * A settled fund response, as Swerv actually answers.
+   *
+   * The mocks here used to return `{ message: "ok" }` for fund — and that is precisely what hid
+   * the defect. `fundVirtualCard` discarded the response, so a body with no transaction and no
+   * status passed as a completed funding, and the tests agreed with it. Swerv confirmed on
+   * 2026-09-01 that fund answers `COMPLETED` with a transaction object, so the fixture has to
+   * carry one or it is not testing the contract.
+   */
+  const fundCompleted = (over: Record<string, unknown> = {}) => ({
+    message: "ok",
+    transaction: {
+      id: "txn_fund_001",
+      reference: "SWV-FUND-001",
+      status: "COMPLETED",
+      category: "funding",
+      type: "CREDIT",
+      ...over,
+    },
+  });
+
   /*
    * Money movement now defaults ON. The gate existed while PulsePay's ledger, FX and
    * fee rules for a Swerv card were undefined; those arrived on 2026-08-31 (see
@@ -655,7 +677,7 @@ describe("fund and withdraw", () => {
    */
   it("funds through Swerv in the smallest currency unit", async () => {
     // Swerv confirmed minor units: $10.00 goes on the wire as 1000.
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
     await adapter.fundVirtualCard("card_123456789", 10);
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1000 });
   });
@@ -670,7 +692,7 @@ describe("fund and withdraw", () => {
     // The NGN<->USD conversion belongs to cards/fx.ts, which reads the admin-configured
     // rate and fee. An adapter that converted currency would be a second rate authority.
     // Changing the UNIT of a USD figure is not that.
-    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+    request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
     await adapter.fundVirtualCard("card_123456789", 12.34);
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1234 });
   });
@@ -699,11 +721,113 @@ describe("fund and withdraw", () => {
     "stays enabled for the value %o — only an explicit \"false\" disables it",
     async (value) => {
       process.env.SWERV_ALLOW_MONEY_MOVEMENT = value;
-      request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+      request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
       await adapter.fundVirtualCard("card_123456789", 1);
       expect(request).toHaveBeenCalled();
     },
   );
+
+  // ── Swerv's confirmed synchronous funding ──────────────────────────────────
+
+  it("returns the issuer's transaction id on a COMPLETED funding", async () => {
+    /*
+     * The id is what stops the FUNDING webhook crediting the same funding twice — the route
+     * stores it as `provider_ref`. Before this the response was discarded, so there was no id
+     * and no way to tell the synchronous credit and the webhook apart.
+     */
+    request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
+    const receipt = await adapter.fundVirtualCard("card_123456789", 10);
+    expect(receipt.providerTransactionId).toBe("txn_fund_001");
+    expect(receipt.providerReference).toBe("SWV-FUND-001");
+    expect(receipt.providerStatus).toBe("COMPLETED");
+    expect(receipt.card.cardId).toBeTruthy();
+  });
+
+  it("accepts a lowercase status, because a status is not a case-sensitive protocol", async () => {
+    request.mockResolvedValueOnce(fundCompleted({ status: "completed" })).mockResolvedValueOnce(swervCard());
+    await expect(adapter.fundVirtualCard("card_123456789", 10)).resolves.toMatchObject({
+      providerStatus: "COMPLETED",
+    });
+  });
+
+  it.each(["FAILED", "DECLINED", "REJECTED", "CANCELLED", "REVERSED", "EXPIRED"])(
+    "throws a DEFINITE failure on a %s funding, so the route refunds",
+    async (status) => {
+      request.mockResolvedValueOnce(fundCompleted({ status }));
+      const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+      expect(err).toBeInstanceOf(SwervFundNotSettledError);
+      expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(true);
+    },
+  );
+
+  it("does NOT re-read the card when the funding was not settled", async () => {
+    // One call, not two. A second round trip after a refusal is a wasted request, and reading
+    // the card would invite treating its balance as evidence the funding worked.
+    request.mockResolvedValueOnce(fundCompleted({ status: "FAILED" }));
+    await adapter.fundVirtualCard("card_123456789", 10).catch(() => {});
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["PENDING", "an in-flight status"],
+    ["PROCESSING", "an in-flight status"],
+    ["APPROVED", "an authorisation, which is not a settlement"],
+    ["SOMETHING_NEW", "a status this build has never seen"],
+  ])("treats %s as INDETERMINATE, not a failure — %s", async (status) => {
+    /*
+     * The load-bearing distinction. Swerv confirmed funding is synchronous, so a non-settled
+     * answer may still mean the money moved — and refunding then leaves the card funded at the
+     * issuer AND the naira returned. Only an explicitly named terminal status may refund.
+     *
+     * APPROVED is here on purpose: `mapSwervTransactionStatus` maps it to SUCCESS for display,
+     * which is too broad for a decision about creating card balance.
+     */
+    request.mockResolvedValueOnce(fundCompleted({ status }));
+    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
+  });
+
+  it("treats a missing transaction object as indeterminate, not success", async () => {
+    /*
+     * This is the exact old fixture — `{ message: "ok" }` — and it used to pass as a funding.
+     * Fund is not one of Swerv's message-only endpoints, so an empty body on it is an anomaly,
+     * and reading an anomaly as success is what created card balance PulsePay could not prove
+     * existed at the issuer.
+     */
+    request.mockResolvedValueOnce({ message: "ok" });
+    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
+  });
+
+  it("treats an entirely empty response as indeterminate", async () => {
+    // SwervClient returns undefined for an empty 200.
+    request.mockResolvedValueOnce(undefined);
+    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
+  });
+
+  it("does not classify a TRANSPORT failure as a definite failure", async () => {
+    /*
+     * A timeout says nothing about whether Swerv applied the funding. It must not reach the
+     * refund branch, which is why the throw for a non-settled body happens outside the catch
+     * that wraps the HTTP call.
+     */
+    request.mockRejectedValueOnce(new Error("socket hang up"));
+    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    expect(fundingDefinitelyFailed(err)).toBe(false);
+  });
+
+  it("still settles withdrawal by WEBHOOK, not by its own response", () => {
+    /*
+     * The asymmetry Swerv confirmed, pinned so a future "make fund and withdraw consistent"
+     * refactor has to argue with a test. Fund settles in its response; withdraw does not.
+     */
+    expect(adapter.withdrawalSettlement).toBe("CONFIRMED_BY_WEBHOOK");
+    expect((adapter as unknown as Record<string, unknown>).fundingSettlement).toBeUndefined();
+  });
 });
 
 // ── Scope boundaries ─────────────────────────────────────────────────────────
