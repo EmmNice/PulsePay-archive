@@ -1,0 +1,687 @@
+/**
+ * Swerv webhook handler.
+ *
+ * ## Order of operations, and why it is this order
+ *
+ * ```
+ *   1. authenticate (shared secret, or HMAC for the confidential event)
+ *   2. parse
+ *   3. claim  — INSERT the derived event key; a conflict means duplicate, stop
+ *   4. process — mutate PulsePay state
+ *   5. record  — mark the claimed row processed / failed
+ * ```
+ *
+ * Authentication happens on the raw bytes, before parsing, because for the signed
+ * event the signature covers those bytes and verifying after parsing would verify
+ * a re-serialisation rather than what arrived.
+ *
+ * The claim happens **before** processing, not after. The `card_webhook_events
+ * .event_key` UNIQUE index is the mutex: two concurrent deliveries of the same
+ * event both try to insert, exactly one wins, and the loser stops without
+ * processing. Doing this the other way round — process, then record — is a
+ * read-then-write race that lets both deliveries through.
+ *
+ * ## What this handler does NOT do
+ *
+ * It does not credit or debit a wallet, and it does not compute a fee. Card
+ * transactions and provider charges are recorded into `card_transactions` for
+ * visibility and reconciliation, and card balances are refreshed from the
+ * provider's own reported figure — but no customer wallet is touched anywhere in
+ * this file. PulsePay's ledger rules for Swerv cards are not yet defined, and a
+ * webhook handler is the worst possible place to invent them: it runs
+ * unattended, it retries, and it is driven by an external party.
+ *
+ * ## State changes reuse the reconciler
+ *
+ * `card.created`, `card.freezed`, `card.unfreezed` and `card.terminated` all
+ * delegate to `cards/lifecycle.reconcileCard`, which reads the card from the
+ * issuer and makes local state agree. That is deliberate rather than writing the
+ * status directly:
+ *
+ *   - the webhook says *something changed*, and the provider's own record is a
+ *     better source for *what it now is* than the event payload's `"status":
+ *     "STATUS"` (which is literally the placeholder in Swerv's documented sample);
+ *   - `reconcileCard` already handles unrecognised vocabulary, provider
+ *     unreachability, backoff and the `syncStatus` bookkeeping; and
+ *   - it must NOT be `lifecycle.transition`, which would send a *new* freeze
+ *     instruction to the provider in response to being told the provider already
+ *     froze it.
+ */
+
+import type { Request, Response } from "express";
+import { eq, sql } from "drizzle-orm";
+import { db } from "../db.js";
+import { virtualCards, cardTransactions } from "@workspace/db";
+import { paymentConfig } from "../payment/config/PaymentConfig.js";
+import {
+  deriveSwervEventKey,
+  redactSwervPayload,
+  verifySwervWebhook,
+  type SwervEventIdentity,
+} from "../payment/adapters/swerv/webhookEvents.js";
+import {
+  mapSwervTransactionStatus,
+  mapSwervTransactionType,
+} from "../payment/adapters/swerv/status.js";
+import { fromWireAmount } from "../payment/adapters/swerv/amounts.js";
+import type {
+  SwervCardChargeEventData,
+  SwervCardTransactionEventData,
+  SwervCardUpdatedEventData,
+  SwervWebhookEnvelope,
+} from "../payment/adapters/swerv/types.js";
+import { reconcileCard } from "../cards/lifecycle.js";
+import * as cardAdapter from "../card_provider_adapter.js";
+import { encryptPii } from "../kyc.js";
+import { PaymentError } from "../payment/types/errors.js";
+import { logSecurityEvent, getClientIp } from "../securityTelemetry.js";
+
+const PROVIDER = "swerv";
+
+/** Outcome recorded on the claimed `card_webhook_events` row. */
+type ProcessStatus = "processed" | "ignored" | "failed";
+
+export interface SwervWebhookResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/**
+ * Express handler for `POST /api/webhooks/swerv`.
+ *
+ * Always answers quickly and, once a delivery is authenticated, always answers
+ * 2xx — including for a duplicate and for a processing failure. That is
+ * deliberate: Swerv retries non-2xx deliveries, and a payload that fails to
+ * process will fail identically on every retry, so returning 5xx buys nothing and
+ * costs an escalating retry storm. The failure is recorded on the event row and in
+ * the logs, where it can be seen and replayed on purpose.
+ *
+ * An UNauthenticated delivery is the exception and gets a 401, because that is not
+ * a processing failure — it is a request that has not earned the right to be
+ * processed at all.
+ */
+export async function handleSwervWebhook(req: Request, res: Response): Promise<void> {
+  const rawBody = (req as Request & { rawBody?: Buffer | string }).rawBody;
+  const headers = req.headers as unknown as Record<string, unknown>;
+  const body = (req.body ?? {}) as SwervWebhookEnvelope;
+  const eventName = typeof body.event === "string" ? body.event : undefined;
+
+  // ── 1. Authenticate, on the raw bytes, before trusting anything in the body ─
+  const auth = verifySwervWebhook({
+    headers,
+    rawBody,
+    eventName,
+    sharedSecret: paymentConfig.swerv.webhookSecret,
+    signingKey: paymentConfig.swerv.webhookSigningKey,
+  });
+
+  if (!auth.ok) {
+    console.warn(`[Swerv Webhook] rejected: ${auth.reason}`);
+    // Recorded as a security event for the same reason the Allawee handler does
+    // it: otherwise somebody probing the card provider's webhook endpoint is
+    // invisible to security_events, to the admin failure diagnostics and to the
+    // critical-alert path, while the identical probe against 9PSB pages someone.
+    logSecurityEvent("webhook_signature_fail", {
+      ipAddress: getClientIp(req),
+      endpoint: "/api/webhooks/swerv",
+      details: `Swerv webhook rejected: ${auth.reason}`,
+    }).catch(() => {});
+    res.status(401).json({ message: "Invalid webhook authentication" });
+    return;
+  }
+
+  if (!eventName) {
+    // Authenticated but shapeless. Nothing to dedupe on and nothing to do.
+    res.status(200).json({ ok: true, ignored: "no event name" });
+    return;
+  }
+
+  // ── 2/3. Derive identity and claim it ──────────────────────────────────────
+  const identity = deriveSwervEventKey({ envelope: body, headers, rawBody });
+
+  /*
+   * A failure to CLAIM is an infrastructure failure, and must answer 5xx.
+   *
+   * This is the one case where the 200-always policy is wrong. The policy's
+   * justification is that a payload which fails to process will fail identically on
+   * every retry — true of a bad payload, false of a missing column or an
+   * unreachable database. And it is reachable by construction: `runSwervMigrations`
+   * adds the audit columns to `card_webhook_events` and is deliberately non-fatal at
+   * boot, so if it fails while the table exists, EVERY delivery fails on this
+   * insert. Answering 200 there would tell Swerv the event was handled, suppress
+   * its retry, and silently kill the whole pipeline while the log filled with
+   * handler errors.
+   */
+  let claimed: boolean;
+  try {
+    claimed = await claimEvent(identity, eventName, body, auth.ok);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(
+      `[Swerv Webhook] could not record ${eventName} (${identity.eventKey}) — ` +
+        `asking Swerv to retry: ${message}`,
+    );
+    res.status(503).json({ message: "Could not record the event; please retry." });
+    return;
+  }
+
+  if (!claimed) {
+    console.log(`[Swerv Webhook] duplicate ${eventName} (${identity.eventKey}) ignored`);
+    res.status(200).json({ ok: true, duplicate: true });
+    return;
+  }
+
+  // ── 4/5. Process, then record the outcome ──────────────────────────────────
+  try {
+    const outcome = await processSwervEvent(eventName, body);
+    await finishEvent(identity.eventKey, outcome.status, outcome.note);
+    res.status(200).json({ ok: true, event: eventName, result: outcome.status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const retryable = isRetryableProcessingFailure(err);
+    console.error(
+      `[Swerv Webhook] processing ${eventName} failed (retryable=${retryable}): ${message}`,
+    );
+
+    if (retryable) {
+      /*
+       * Release the claim so Swerv's own retry can have another go.
+       *
+       * Without this, a transient database error inside a handler retired the event
+       * permanently: the row stayed, the next delivery was answered "duplicate", and
+       * a real card movement was dropped with no operator recourse — because nothing
+       * reads `process_status`, and `card_webhook_events` is raw-SQL-only with no
+       * replay route. Releasing the claim keeps the idempotency guarantee for events
+       * that genuinely completed while making a transient failure recoverable by the
+       * mechanism the provider already has.
+       */
+      await releaseClaim(identity.eventKey).catch((releaseErr) => {
+        console.error(
+          `[Swerv Webhook] could not release the claim on ${identity.eventKey}: ` +
+            `${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+        );
+      });
+      res.status(503).json({ message: "Temporary failure processing the event; please retry." });
+      return;
+    }
+
+    // Not retryable: the payload itself is the problem and will fail the same way
+    // every time. Record it and stop, rather than inviting a retry storm.
+    await finishEvent(identity.eventKey, "failed", message).catch(() => {});
+    res.status(200).json({ ok: true, event: eventName, result: "failed" });
+  }
+}
+
+/**
+ * Whether a processing failure is worth another delivery.
+ *
+ * Infrastructure failures are: the same event will succeed once the database or the
+ * issuer is reachable again. Data failures are not: a malformed amount will be
+ * malformed on every redelivery, and answering 5xx to those buys an escalating
+ * retry storm for an event that can never succeed.
+ *
+ * `PaymentError` already carries this judgement in `retryable`, computed per error
+ * class, so provider failures are classified by the adapter layer rather than by
+ * string matching here.
+ */
+function isRetryableProcessingFailure(err: unknown): boolean {
+  if (err instanceof PaymentError) return err.retryable;
+
+  /*
+   * Postgres conditions worth another delivery.
+   *
+   *   42703 undefined_column, 42P01 undefined_table — an unfinished migration,
+   *         fixed by deploying rather than by discarding the customer's event
+   *   57P01/57P03 admin_shutdown / cannot_connect_now, 53300 too_many_connections,
+   *         08006/08003 connection failures — transient by definition
+   */
+  const RETRYABLE_PG_CODES = new Set([
+    "42703",
+    "42P01",
+    "57P01",
+    "57P03",
+    "53300",
+    "08006",
+    "08003",
+  ]);
+
+  /*
+   * Walk the cause chain.
+   *
+   * Drizzle wraps a driver error in its own `Error` and puts the original on
+   * `cause`, so the pg error code is NOT on the thrown object — it is one level
+   * down. Reading only the top level classified every database fault as
+   * non-retryable, which meant a missing table permanently retired real card
+   * events instead of asking Swerv to redeliver. A test that drops
+   * `card_transactions` is what surfaced this.
+   */
+  let current: unknown = err;
+  for (let depth = 0; current && depth < 5; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && RETRYABLE_PG_CODES.has(code)) return true;
+
+    const message = current instanceof Error ? current.message : "";
+    if (/econnrefused|econnreset|etimedout|connection terminated|connection closed|timeout/i.test(message)) {
+      return true;
+    }
+    if (/does not exist/i.test(message) && /relation|column/i.test(message)) return true;
+
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return false;
+}
+
+/**
+ * Insert the event key, returning false when it already existed.
+ *
+ * The UNIQUE constraint on `event_key` does the work. `ON CONFLICT DO NOTHING`
+ * plus a `RETURNING` clause distinguishes "inserted" from "already there" in a
+ * single statement, so there is no window between checking and writing.
+ *
+ * The raw payload is stored redacted — the only Swerv card event carrying a secret
+ * is `card.contactless.activation`, whose activation code is a bearer credential
+ * that Swerv itself keeps out of its webhook logs.
+ */
+async function claimEvent(
+  identity: SwervEventIdentity,
+  eventName: string,
+  payload: SwervWebhookEnvelope,
+  signatureVerified: boolean,
+): Promise<boolean> {
+  const redacted = JSON.stringify(redactSwervPayload(payload));
+  const result = await db.execute(sql`
+    INSERT INTO card_webhook_events
+      (event_key, event_type, card_id, provider, raw_payload, signature_verified, process_status, received_at)
+    VALUES
+      (${identity.eventKey}, ${eventName}, ${identity.cardId ?? null}, ${PROVIDER},
+       ${redacted}::jsonb, ${signatureVerified}, 'received', now())
+    ON CONFLICT (event_key) DO NOTHING
+    RETURNING id
+  `);
+  return rowCount(result) > 0;
+}
+
+/**
+ * Delete a claim so the event can be delivered again.
+ *
+ * Only used for retryable failures. Deleting rather than flagging keeps the
+ * duplicate check a single unambiguous question — "has this event been claimed?" —
+ * instead of two states the claim query would have to distinguish.
+ */
+async function releaseClaim(eventKey: string): Promise<void> {
+  await db.execute(sql`DELETE FROM card_webhook_events WHERE event_key = ${eventKey}`);
+}
+
+/** Mark a claimed event row with its processing outcome. */
+async function finishEvent(
+  eventKey: string,
+  status: ProcessStatus,
+  note?: string,
+): Promise<void> {
+  await db.execute(sql`
+    UPDATE card_webhook_events
+    SET process_status = ${status},
+        process_error = ${note ? note.slice(0, 500) : null},
+        processed_at = now()
+    WHERE event_key = ${eventKey}
+  `);
+}
+
+interface ProcessOutcome {
+  status: ProcessStatus;
+  note?: string;
+}
+
+/**
+ * Dispatch one authenticated, de-duplicated Swerv event.
+ *
+ * Exported for tests, which drive it directly rather than through Express.
+ */
+export async function processSwervEvent(
+  eventName: string,
+  envelope: SwervWebhookEnvelope,
+): Promise<ProcessOutcome> {
+  switch (eventName) {
+    case "card.created":
+    case "card.freezed":
+    case "card.unfreezed":
+    case "card.terminated":
+      return handleCardStateEvent(eventName, envelope);
+
+    case "card.updated":
+      return handleCardUpdated(envelope);
+
+    case "card.transaction":
+      return handleCardTransaction(envelope);
+
+    case "card.charges":
+      return handleCardCharge(envelope);
+
+    case "card.contactless.activation":
+      // The payload contains a one-time activation code. It is deliberately NOT
+      // stored, forwarded or logged — receipt is acknowledged and nothing else.
+      // Delivering it to a customer would need a decision about the channel and a
+      // decision about retention, neither of which has been made.
+      console.log("[Swerv Webhook] contactless activation received (code not stored)");
+      return { status: "ignored", note: "contactless activation code intentionally not stored" };
+
+    default:
+      console.log(`[Swerv Webhook] no handler for ${eventName}`);
+      return { status: "ignored", note: `unhandled event ${eventName}` };
+  }
+}
+
+/**
+ * `card.created` / `card.freezed` / `card.unfreezed` / `card.terminated`.
+ *
+ * Delegates to the reconciler rather than trusting the payload's status — Swerv's
+ * documented sample for these events literally carries `"status": "STATUS"`, so
+ * the payload is a notification that something changed, not a reliable statement
+ * of what it changed to.
+ */
+async function handleCardStateEvent(
+  eventName: string,
+  envelope: SwervWebhookEnvelope,
+): Promise<ProcessOutcome> {
+  const data = (envelope.data ?? {}) as { id?: string; card_id?: string };
+  const providerCardId = data.card_id ?? data.id;
+  if (!providerCardId) {
+    return { status: "ignored", note: "event carried no card id" };
+  }
+
+  const card = await findLocalCard(providerCardId);
+  if (!card) {
+    // A card we have never seen. Worth recording, not worth failing: it may
+    // belong to another environment sharing the Swerv business, or have been
+    // created outside PulsePay.
+    console.warn(`[Swerv Webhook] ${eventName} for unknown card ${providerCardId}`);
+    return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+  }
+
+  // `card.created` is the only point at which a card's details become readable.
+  // Backfill them BEFORE reconciling, so a card that was persisted as a pending
+  // placeholder ends up with a real mask, expiry and stored PAN.
+  let backfilled = "";
+  if (eventName === "card.created") {
+    backfilled = await backfillCardDetails(providerCardId, card);
+  }
+
+  const outcome = await reconcileCard(providerCardId);
+  console.log(
+    `[Swerv Webhook] ${eventName} reconciled ${providerCardId}: ` +
+      `${outcome.result} (local=${outcome.localStatus})`,
+  );
+  return {
+    status: "processed",
+    note: `reconciled: ${outcome.result} → ${outcome.localStatus}${backfilled}`,
+  };
+}
+
+/**
+ * Fill in the card details that did not exist when the card was first persisted.
+ *
+ * ## Why this is necessary
+ *
+ * Swerv's `POST /cards` returns only `{ card_id, message }`. When the follow-up
+ * read is not ready in time, `SwervAdapter.createVirtualCard` returns a `pending`
+ * DTO with a placeholder mask, empty expiry and no PAN — deliberately, because
+ * fabricating those would be worse and throwing would orphan a real card. The
+ * create route persists exactly that.
+ *
+ * Nothing else ever replaced those values. `reconcileCard` writes only the status
+ * and sync columns, and `POST /api/cards/:id/reveal` reads the PAN from
+ * `full_card_number_encrypted` — so without this function a Swerv card issued
+ * asynchronously would show `•••• •••• •••• ••••` with a blank expiry for its
+ * whole life, and reveal would return `CARD_DETAILS_UNAVAILABLE` forever on a card
+ * that is real and spendable.
+ *
+ * ## Only ever fills gaps
+ *
+ * Every field is written only when the local value is missing. A card whose
+ * details were captured at issuance is left alone, and a later `card.created`
+ * redelivery cannot overwrite good data with worse.
+ *
+ * The PAN is encrypted with the same `encryptPii` used by the create route, and
+ * the CVV is deliberately not persisted — PCI DSS, and `migrate_card_pci.ts`
+ * exists to destroy CVVs that earlier code stored.
+ */
+async function backfillCardDetails(
+  providerCardId: string,
+  card: { currency?: string | null; provider?: string | null; maskedNumber?: string | null; expiryMonth?: string | null; fullCardNumberEncrypted?: string | null },
+): Promise<string> {
+  const needsMask = !card.maskedNumber || card.maskedNumber.replace(/\D/g, "").length < 4;
+  const needsExpiry = !card.expiryMonth;
+  const needsPan = !card.fullCardNumberEncrypted;
+  if (!needsMask && !needsExpiry && !needsPan) return "";
+
+  const live = await cardAdapter.getCard(
+    providerCardId,
+    (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+    card.provider ?? null,
+  );
+  // `getCard` swallows errors and returns null. A null here means the issuer had
+  // nothing to say, which is a reason to try again later — never a reason to write
+  // placeholder values over the ones we have.
+  if (!live) return " (details still unavailable)";
+
+  const patch: Record<string, unknown> = {};
+  if (needsMask && live.maskedNumber) patch.maskedNumber = live.maskedNumber;
+  if (needsExpiry && live.expiryMonth && live.expiryYear) {
+    patch.expiryMonth = live.expiryMonth;
+    patch.expiryYear = live.expiryYear;
+  }
+  if (needsPan && live.fullCardNumber) {
+    patch.fullCardNumberEncrypted = encryptPii(live.fullCardNumber);
+  }
+  if (Object.keys(patch).length === 0) return " (issuer returned no new details)";
+
+  patch.updatedAt = new Date();
+  await db.update(virtualCards).set(patch).where(eq(virtualCards.cardId, providerCardId));
+
+  // Field NAMES only — never a PAN, never a CVV, never the mask's digits.
+  return ` (backfilled: ${Object.keys(patch).filter((k) => k !== "updatedAt").join(", ")})`;
+}
+
+/**
+ * `card.updated` — fired when a card is funded, despite the name.
+ *
+ * Records the provider's reported balance onto the local card. This is a
+ * read-through of the issuer's own figure, not a ledger movement: no wallet is
+ * touched, and no `card_transactions` row is written here (the corresponding
+ * `card.transaction` event with `category: FUNDING` is what records the movement).
+ */
+async function handleCardUpdated(envelope: SwervWebhookEnvelope): Promise<ProcessOutcome> {
+  const data = (envelope.data ?? {}) as SwervCardUpdatedEventData;
+  const providerCardId = data.id;
+  if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
+
+  const card = await findLocalCard(providerCardId);
+  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+
+  if (typeof data.balance !== "number") {
+    return { status: "ignored", note: "card.updated carried no numeric balance" };
+  }
+
+  const currency = (card.currency ?? "USD").toUpperCase();
+  const balance = fromWireAmount(data.balance, currency);
+
+  await db
+    .update(virtualCards)
+    .set({
+      balance: balance.toFixed(2),
+      providerStatus: data.status ?? null,
+      statusSyncedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(virtualCards.cardId, providerCardId));
+
+  console.log(`[Swerv Webhook] card.updated set ${providerCardId} balance to ${balance} ${currency}`);
+  return { status: "processed", note: `balance := ${balance} ${currency}` };
+}
+
+/**
+ * `card.transaction` — a card movement (spend, funding, withdrawal, reversal).
+ *
+ * Written to `card_transactions`, which is the card's own ledger and is distinct
+ * from the customer wallet. Nothing here credits or debits a wallet.
+ *
+ * `providerRef` carries Swerv's reference so a row can be matched back to the
+ * provider during reconciliation, and `status` is normalised through the mapper so
+ * `REVERSE` (Swerv's spelling) is recorded as `REVERSED` rather than silently
+ * failing an equality check against `"REVERSED"`.
+ */
+async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<ProcessOutcome> {
+  const data = (envelope.data ?? {}) as SwervCardTransactionEventData;
+  const providerCardId = data.card_id ?? data.id;
+  if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
+
+  const card = await findLocalCard(providerCardId);
+  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+
+  const currency = (data.currency ?? card.currency ?? "USD").toUpperCase();
+  const amount = fromWireAmount(data.amount, currency);
+  const type = mapSwervTransactionType(data.type, data.category);
+  const status = mapSwervTransactionStatus(data.status);
+
+  // The provider's own reference is the reconciliation key. Falling back to the
+  // payload id keeps a row matchable even if `reference` is absent.
+  const providerRef = data.reference || data.id || null;
+
+  const descriptionParts = [
+    data.merchant_name?.trim(),
+    data.category ? `(${data.category})` : undefined,
+  ].filter(Boolean);
+
+  await db.insert(cardTransactions).values({
+    cardId: providerCardId,
+    userId: card.userId,
+    amount: amount.toFixed(4),
+    currency,
+    type,
+    status,
+    description: descriptionParts.join(" ") || "Card transaction",
+    providerRef,
+  });
+
+  /*
+   * Keep the card's own balance in step with the issuer.
+   *
+   * Swerv fires `card.updated` on FUNDING only, so without this a card's stored
+   * balance would be stale-high from its first spend until the next top-up. That
+   * matters beyond display: `cards/withdrawal.ts` uses `virtual_cards.balance` as
+   * the atomic authority for how much may be withdrawn, so a stale balance becomes
+   * the number a withdrawal is validated against the moment money movement is
+   * enabled.
+   *
+   * Only settled movements adjust it — a DECLINED or FAILED transaction moved no
+   * money — and the update is a relative, floored SQL expression rather than a
+   * read-modify-write, so two concurrent events cannot lose one another's effect
+   * and a balance can never go negative.
+   */
+  const settles = status === "SUCCESS" || status === "REVERSED";
+  if (settles && amount > 0) {
+    // A reversal of a debit returns money to the card; a plain credit adds to it.
+    const direction = type === "CREDIT" || status === "REVERSED" ? 1 : -1;
+    const delta = (direction * amount).toFixed(2);
+    await db
+      .update(virtualCards)
+      .set({
+        balance: sql`GREATEST(0, ${virtualCards.balance} + ${delta}::numeric)`,
+        statusSyncedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(virtualCards.cardId, providerCardId));
+  }
+
+  console.log(
+    `[Swerv Webhook] card.transaction recorded ${type}/${status} ` +
+      `${amount} ${currency} on ${providerCardId} (ref=${providerRef ?? "none"})`,
+  );
+  return { status: "processed", note: `${type}/${status} ${amount} ${currency}` };
+}
+
+/**
+ * `card.charges` — a provider fee that Swerv took from the business wallet because
+ * it could not be taken from the card.
+ *
+ * Recorded as a `FEE` row against the card so it is visible and reconcilable.
+ * Deliberately NOT passed on to the customer: whether a Swerv decline fee or
+ * cross-border fee is absorbed by PulsePay or recharged to the cardholder is a
+ * pricing decision, and pricing is explicitly out of scope for this integration.
+ */
+async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<ProcessOutcome> {
+  const data = (envelope.data ?? {}) as SwervCardChargeEventData;
+  const providerCardId = data.card_id ?? data.id;
+  if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
+
+  const card = await findLocalCard(providerCardId);
+  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+
+  const currency = (data.currency ?? card.currency ?? "USD").toUpperCase();
+  const amount = fromWireAmount(data.amount, currency);
+
+  await db.insert(cardTransactions).values({
+    cardId: providerCardId,
+    userId: card.userId,
+    amount: amount.toFixed(4),
+    currency,
+    type: "FEE",
+    status: mapSwervTransactionStatus(data.status ?? "COMPLETED"),
+    description: `Provider charge: ${data.charge_type ?? "unspecified"}` +
+      (data.funding_source ? ` (from ${data.funding_source})` : ""),
+    providerRef: data.reference || data.id || null,
+  });
+
+  console.log(
+    `[Swerv Webhook] card.charges recorded ${data.charge_type} ${amount} ${currency} on ${providerCardId}`,
+  );
+  return { status: "processed", note: `fee ${data.charge_type}: ${amount} ${currency}` };
+}
+
+/**
+ * Look up a card by the issuer's card id, confirming it is actually a Swerv card.
+ *
+ * The issuer check is the point. Matching on `card_id` alone would let a
+ * Swerv-authenticated delivery rewrite the balance and provider status of — or
+ * trigger a provider read against — an Allawee-issued row that happened to share
+ * an id. A collision is improbable given how issuers mint ids, but this is the
+ * same class of cross-provider confusion `provider_customers` exists to prevent,
+ * and the `provider` column makes the guard free.
+ *
+ * A null `provider` is accepted, because rows predating that column cannot be
+ * attributed and refusing them would strand legitimate events.
+ */
+async function findLocalCard(providerCardId: string) {
+  const [card] = await db
+    .select()
+    .from(virtualCards)
+    .where(eq(virtualCards.cardId, providerCardId));
+  if (!card) return null;
+
+  const issuer = (card as { provider?: string | null }).provider;
+  if (issuer && issuer.trim().toLowerCase() !== PROVIDER) {
+    console.warn(
+      `[Swerv Webhook] card ${providerCardId} is recorded as issued by "${issuer}", ` +
+        `not ${PROVIDER} — refusing to act on a Swerv event for another issuer's card`,
+    );
+    return null;
+  }
+  return card;
+}
+
+/**
+ * Normalise the row count from `db.execute`.
+ *
+ * The driver returns `{ rowCount, rows }` in some configurations and a bare array
+ * in others; handling both keeps the claim check correct regardless of the pool
+ * the caller wired up. Getting this wrong in the pessimistic direction would treat
+ * every event as a duplicate and process nothing.
+ */
+function rowCount(result: unknown): number {
+  if (!result) return 0;
+  if (Array.isArray(result)) return result.length;
+  const obj = result as { rowCount?: number; rows?: unknown[] };
+  if (Array.isArray(obj.rows)) return obj.rows.length;
+  return typeof obj.rowCount === "number" ? obj.rowCount : 0;
+}

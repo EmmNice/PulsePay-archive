@@ -1,0 +1,190 @@
+/**
+ * Schema for multi-issuer card provisioning and the Swerv webhook pipeline.
+ *
+ * WHY THIS EXISTS
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Adding Swerv makes PulsePay a two-real-issuer platform for the first time, and
+ * two pieces of the existing schema silently assumed there would only ever be one.
+ *
+ * 1. **A card did not record who issued it.** `virtual_cards` has a `currency` and
+ *    no `provider`, and the issuer was re-derived from the currency on every call
+ *    (`cardProviderNameFor(card.currency)`). That is correct only while a currency
+ *    has exactly one issuer for all time. The moment `PROVIDER_CARD_ISSUING_USD`
+ *    changes from `allawee` to `swerv`, every USD card ever issued starts being
+ *    addressed at Swerv — so freezing an old Allawee card would send
+ *    `POST /cards/{allawee-id}/freeze` to Swerv, get a 404, and mark the card
+ *    FAILED while leaving it spendable at its real issuer. The `provider` column
+ *    pins each card to the issuer that actually holds it.
+ *
+ * 2. **A user's issuer identity had one vendor-named slot.** `users
+ *    .allawee_customer_id` / `allawee_status` are read from about ten places
+ *    including the Allawee webhook's owner lookup. A Swerv customer id written
+ *    there would be found by that handler and treated as an Allawee customer.
+ *    `provider_customers` gives every (user, provider) pair its own row; the legacy
+ *    columns stay authoritative for Allawee so nothing existing has to change.
+ *
+ * It also extends `card_webhook_events` — already the UNIQUE(event_key) mutex the
+ * Allawee handler dedupes against — so the same table can carry the raw event and
+ * its processing outcome, which is what makes a webhook auditable after the fact
+ * rather than just idempotent in the moment.
+ *
+ * Every statement is idempotent: safe on a fresh database, a partially-migrated
+ * one, or one already migrated.
+ *
+ * ORDERING: runs BEFORE `drizzle-kit push`, like the sibling migration scripts.
+ */
+import { pool } from "./db.js";
+
+/** Columns added to `card_webhook_events` for raw-event audit and outcome tracking. */
+export const WEBHOOK_EVENT_COLUMNS: Array<{ name: string; type: string; comment: string }> = [
+  {
+    name: "provider",
+    type: "text",
+    comment: "Issuer that sent this event: allawee | swerv. Null on rows predating multi-issuer support.",
+  },
+  {
+    name: "raw_payload",
+    type: "jsonb",
+    comment:
+      "The delivered event body, for audit and reconciliation. Confidential fields (e.g. contactless activation_code) are redacted before storage.",
+  },
+  {
+    name: "signature_verified",
+    type: "boolean",
+    comment: "Whether the delivery passed shared-secret or HMAC verification. Unverified events are rejected, never processed.",
+  },
+  {
+    name: "process_status",
+    type: "text",
+    comment: "received | processed | ignored | failed — the outcome of handling this event.",
+  },
+  { name: "process_error", type: "text", comment: "Failure reason when process_status = failed." },
+  { name: "processed_at", type: "timestamp", comment: "When handling finished." },
+];
+
+export function addWebhookColumnSql(col: { name: string; type: string }): string {
+  return `ALTER TABLE card_webhook_events ADD COLUMN IF NOT EXISTS ${col.name} ${col.type}`;
+}
+
+/**
+ * `COMMENT ON COLUMN` for one column.
+ *
+ * Interpolated, not bound: `COMMENT ON ... IS $1` is a Postgres syntax error, and
+ * shipping that form once aborted `migrate_card_fx` on its first statement and
+ * broke all USD card funding. Values here are file constants; the quote doubling
+ * guards a future apostrophe.
+ */
+export function commentWebhookColumnSql(col: { name: string; comment: string }): string {
+  return `COMMENT ON COLUMN card_webhook_events.${col.name} IS '${col.comment.replace(/'/g, "''")}'`;
+}
+
+export async function runSwervMigrations(): Promise<void> {
+  // ── 1. provider_customers ──────────────────────────────────────────────────
+  //
+  // No FK to users(id): this table is written from webhook and adapter paths that
+  // must not fail because of a race with user deletion, and the orphan case is
+  // harmless (a row nobody ever looks up again). The UNIQUE index is the important
+  // constraint — it makes saveProviderCustomer's ON CONFLICT upsert safe against
+  // two concurrent card creations for the same user.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS provider_customers (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      provider_customer_id text NOT NULL,
+      status text,
+      tier text,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    )
+  `);
+  await pool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS provider_customers_user_provider_idx
+       ON provider_customers (user_id, provider)`,
+  );
+  // Reverse lookup: webhooks arrive knowing the provider's customer id and have to
+  // resolve it back to a PulsePay user.
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS provider_customers_provider_customer_idx
+       ON provider_customers (provider, provider_customer_id)`,
+  );
+
+  // ── 2. virtual_cards.provider ──────────────────────────────────────────────
+  const { rows: cardsTable } = await pool.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_name = 'virtual_cards'`,
+  );
+  if (cardsTable.length > 0) {
+    await pool.query(`ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS provider text`);
+    await pool.query(
+      `COMMENT ON COLUMN virtual_cards.provider IS ` +
+        `'Issuer holding this card: allawee | swerv | psb. Set at issuance and never changed — ` +
+        `a routing change must not retarget existing cards. Null means legacy; resolve by currency.'`,
+    );
+
+    /*
+     * Backfill.
+     *
+     * Existing rows are attributed by the rule that was in force when they were
+     * created: every card PulsePay has issued so far went to Allawee (9PSB's card
+     * API is unimplemented and every PsbAdapter card method throws), and the
+     * fabricated ones carry a MOCK-/PENDING- prefix and belong to no issuer at all.
+     *
+     * Fabricated cards are deliberately left NULL rather than attributed to
+     * Allawee: they were never created at any provider, and `lifecycle
+     * .isProviderBackedCard` already treats those prefixes as non-provider-backed.
+     * Labelling them would assert an issuer relationship that does not exist.
+     */
+    await pool.query(`
+      UPDATE virtual_cards
+      SET provider = 'allawee'
+      WHERE provider IS NULL
+        AND card_id NOT LIKE 'MOCK-%'
+        AND card_id NOT LIKE 'PENDING-%'
+    `);
+
+    await pool.query(
+      `CREATE INDEX IF NOT EXISTS virtual_cards_provider_idx ON virtual_cards (provider)`,
+    );
+  } else {
+    console.warn(
+      "[Swerv migration] virtual_cards does not exist yet — skipping the provider column. " +
+        "drizzle-kit push will create it from the schema.",
+    );
+  }
+
+  // ── 3. card_webhook_events audit columns ───────────────────────────────────
+  //
+  // Created by migrate_security.ts. If it is not there yet there is nothing to
+  // alter, and failing here would block the boot for no reason.
+  const { rows: eventsTable } = await pool.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_name = 'card_webhook_events'`,
+  );
+  if (eventsTable.length > 0) {
+    // Columns first, with nothing that can throw between them — the load-bearing
+    // work must complete even if annotating fails.
+    for (const col of WEBHOOK_EVENT_COLUMNS) {
+      await pool.query(addWebhookColumnSql(col));
+    }
+    for (const col of WEBHOOK_EVENT_COLUMNS) {
+      try {
+        await pool.query(commentWebhookColumnSql(col));
+      } catch (err) {
+        console.warn(
+          `[Swerv migration] could not comment card_webhook_events.${col.name}: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    await pool.query(
+      `CREATE INDEX IF NOT EXISTS card_webhook_events_provider_idx
+         ON card_webhook_events (provider, received_at DESC)`,
+    );
+  } else {
+    console.warn(
+      "[Swerv migration] card_webhook_events does not exist yet — skipping audit columns. " +
+        "migrate_security.ts creates it.",
+    );
+  }
+
+  console.log("[Swerv migration] provider_customers, virtual_cards.provider and card_webhook_events audit columns are in place.");
+}

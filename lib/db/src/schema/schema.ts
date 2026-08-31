@@ -426,11 +426,85 @@ export const virtualCards = pgTable("virtual_cards", {
   archivedAt: timestamp("archived_at"),
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
+  /**
+   * The issuer that actually holds this card: `allawee` | `swerv` | `psb`.
+   *
+   * Set at issuance and never changed afterwards. Before this column existed the
+   * issuer was re-derived from `currency` on every call
+   * (`cardProviderNameFor(card.currency)`), which is correct only while a currency
+   * has one issuer for all time. It does not: USD issuance is moving from Allawee
+   * to Swerv. Under the old scheme, flipping `PROVIDER_CARD_ISSUING_USD` would
+   * retroactively re-address every USD card ever issued — so freezing a legacy
+   * Allawee card would send its Allawee card id to Swerv, take a 404, and mark the
+   * card FAILED while leaving it perfectly spendable at Allawee.
+   *
+   * NULL means "issued before this column existed" and callers should fall back to
+   * resolving by currency. Fabricated `MOCK-`/`PENDING-` cards are deliberately
+   * left NULL: they exist at no issuer, which is exactly what
+   * `lifecycle.isProviderBackedCard` already assumes.
+   */
+  provider: text("provider"),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (t) => ({
   /** GET /api/cards — one query per card screen, previously a full scan. */
   byUser: index("virtual_cards_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /** Reconciliation and admin views that sweep one issuer's estate. */
+  byProvider: index("virtual_cards_provider_idx").on(t.provider),
 }));
+
+/**
+ * A PulsePay user's identity at a card issuer.
+ *
+ * ## Why this is a table and not more columns on `users`
+ *
+ * Issuer identity used to live in two vendor-named columns, `users
+ * .allawee_customer_id` and `users.allawee_status`, read from roughly ten places
+ * including the Allawee webhook's `WHERE allaweeCustomerId = ...` owner lookup.
+ * With one issuer that was merely ugly. With two it is wrong: a Swerv customer id
+ * written into `allawee_customer_id` would be found by the Allawee handler and
+ * treated as an Allawee customer, and a user with an identity at both issuers has
+ * nowhere to put the second.
+ *
+ * The legacy columns remain the storage for Allawee specifically — see
+ * `payment/providerCustomers.ts`, which dual-writes them — so no existing reader
+ * changes. New providers use this table only.
+ *
+ * ## PulsePay user ids stay primary
+ *
+ * `users.id` is the only identifier PulsePay reasons about internally. A provider
+ * customer id is a foreign identifier, looked up when we need to address that
+ * provider. Hence the key order: (user_id, provider) → provider_customer_id.
+ *
+ * No FK to `users`: this is written from adapter and webhook paths that must not
+ * fail on a race with account deletion, and an orphaned row is inert.
+ */
+export const providerCustomers = pgTable("provider_customers", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  /** `allawee` | `swerv` | `psb` — matches ProviderName. */
+  provider: text("provider").notNull(),
+  /** The id this user has at that provider. */
+  providerCustomerId: text("provider_customer_id").notNull(),
+  /** Provider-reported status, verbatim. Null when never reported. */
+  status: text("status"),
+  /** Provider-reported KYC tier, verbatim. Null when the provider has no tiers. */
+  tier: text("tier"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * One identity per user per provider. This is also the concurrency control:
+   * `saveProviderCustomer` upserts through `ON CONFLICT (user_id, provider)`, so
+   * two simultaneous card creations for the same user cannot create two customers.
+   */
+  uniqueUserProvider: uniqueIndex("provider_customers_user_provider_idx").on(t.userId, t.provider),
+  /** Reverse lookup for webhooks, which know the provider's id and not ours. */
+  byProviderCustomer: index("provider_customers_provider_customer_idx").on(
+    t.provider,
+    t.providerCustomerId,
+  ),
+}));
+export type ProviderCustomer = typeof providerCustomers.$inferSelect;
 
 // ── Pulse Vault (savings pots) ───────────────────────────────────────────────
 export const vaultSavings = pgTable("vault_savings", {

@@ -327,7 +327,11 @@ describe("PaymentService.checkAllProviders", () => {
     allaweeMock.setResponse("checkProviderHealth", { ...fixture_healthUnhealthy, provider: "allawee" });
 
     const results = await PaymentService.checkAllProviders();
-    expect(results).toHaveLength(3);
+    // psb, flutterwave, allawee, swerv. Swerv joined the registry as the USD card
+    // issuer; it is not mocked here, so it reports itself unconfigured rather than
+    // being absent — which is the correct health answer for a provider with no
+    // credentials set.
+    expect(results).toHaveLength(4);
 
     const psbHealth = results.find((r) => r.provider === "psb");
     const allaweeHealth = results.find((r) => r.provider === "allawee");

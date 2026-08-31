@@ -68,6 +68,7 @@ import {
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
+import { PaymentError } from "../payment/types/errors";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
 import { timingReport, timingTotals } from "../requestTiming";
@@ -84,6 +85,7 @@ import { timingReport, timingTotals } from "../requestTiming";
 const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
+import { handleSwervWebhook } from "../webhooks/swervWebhook";
 import {
   getInboundWebhookProvider,
   listInboundWebhookProviders,
@@ -5699,6 +5701,37 @@ export async function registerRoutes(
     }
   });
 
+  /*
+   * POST /api/webhooks/swerv — Swerv card events.
+   *
+   * Registered here, ahead of the generic `/api/webhooks/:provider` handler
+   * further down this file, because Express matches in registration order and the
+   * generic handler would otherwise swallow it.
+   *
+   * The handler is a thin delegate: authentication, idempotency and event
+   * processing all live in `webhooks/swervWebhook.ts` so that none of Swerv's
+   * semantics leak into this file. That is the same boundary the architecture
+   * requirement asks for on the outbound side — card service → adapter → API — and
+   * it applies just as much to the inbound direction.
+   */
+  app.post("/api/webhooks/swerv", async (req: any, res) => {
+    try {
+      await handleSwervWebhook(req, res);
+    } catch (e: any) {
+      // handleSwervWebhook records its own failures and answers 2xx; reaching here
+      // means it threw before it could, so answer explicitly rather than hanging
+      // the delivery until Swerv times out.
+      console.error("[Swerv Webhook] handler threw:", e?.message ?? e);
+      if (!res.headersSent) res.status(200).json({ ok: true, result: "handler_error" });
+    }
+  });
+
+  /** Liveness probe for the Swerv webhook URL, matching the pattern used by the
+   *  other providers' `/ping` endpoints. Returns no configuration detail. */
+  app.get("/api/webhooks/swerv/ping", (_req, res) => {
+    res.json({ ok: true, provider: "swerv" });
+  });
+
   // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
   app.post("/api/webhooks/allawee", async (req: any, res) => {
     try {
@@ -7758,7 +7791,13 @@ export async function registerRoutes(
       let cvvVal: string | null = null;
       try {
         // Live cards only: ask the issuer. Mock cards have no issuer to ask.
-        const live = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+        // Read from the issuer that holds THIS card (virtual_cards.provider), not
+        // whichever provider the currency happens to route to right now.
+        const live = await cardAdapter.getCard(
+          cardId,
+          (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+          (card as any).provider ?? null,
+        );
         cvvVal = (live as any)?.cvv ?? null;
       } catch {
         cvvVal = null;
@@ -8010,18 +8049,40 @@ export async function registerRoutes(
        * precondition must reach it too — the two decisions have to agree or
        * creation fails at a step that had no reason to run.
        */
-      if (cardIssuer.cardIssuingConfigured() && !cardAdapter.CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
+      /*
+       * Resolved per (user, ISSUER) rather than per user.
+       *
+       * This condition used to be `!user.allaweeCustomerId`, which asks "does this
+       * user have an Allawee id?" — the wrong question the moment a currency can
+       * be routed to a different issuer. A user who already held an Allawee card
+       * would satisfy it and be skipped, so their first card at a new issuer would
+       * fail with "no customer id at this provider" and nothing would explain why.
+       *
+       * `ensureCardCustomer` asks the right question and records the answer in
+       * `provider_customers`, keyed by the issuer actually about to be called. For
+       * Allawee it also dual-writes the legacy `users.allawee_*` columns, so the
+       * KYC routes and the Allawee webhook's owner lookup keep working unchanged.
+       */
+      if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
           const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
-          const customer = await cardIssuer.registerCardCustomer({
-            firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
-            bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+          const ensured = await cardIssuer.ensureCardCustomer({
+            userId,
+            currency: normalizedCurrency,
+            profile: {
+              firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
+              bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+            },
           });
-          await db.update(users).set({ allaweeCustomerId: customer.customerId, allaweeStatus: "VERIFIED", updatedAt: new Date() }).where(eq(users.id, userId));
-          // Refresh user object
-          (user as any).allaweeCustomerId = customer.customerId;
-          console.log(`[Cards] Card-issuer customer created on-demand before card: ${customer.customerId}`);
+          // Keep the in-memory user object consistent for the rest of this request
+          // on the Allawee path, where other code still reads this field.
+          if (ensured.provider === "allawee") (user as any).allaweeCustomerId = ensured.customerId;
+          if (ensured.created) {
+            console.log(
+              `[Cards] Card-issuer customer created on-demand before card at ${ensured.provider}: ${ensured.customerId}`,
+            );
+          }
         } catch (err: any) {
           /*
            * The customer keeps the generic sentence — a provider's rejection
@@ -8031,9 +8092,13 @@ export async function registerRoutes(
            * registration and there was previously no way to tell the two apart
            * without server logs.
            */
-          recordProviderFailure(cardIssuer.cardIssuerName("USD"), err?.operation ?? "POST /customers", err);
+          recordProviderFailure(
+            cardIssuer.cardIssuerName(normalizedCurrency),
+            err?.operation ?? "POST /customers",
+            err,
+          );
           console.error(
-            `[Cards] Allawee customer creation failed — cannot create card:`,
+            `[Cards] Card-issuer customer registration failed at ${cardIssuer.cardIssuerName(normalizedCurrency)} — cannot create card:`,
             err?.status ?? "",
             err?.message,
             err?.detail ?? "",
@@ -8143,6 +8208,17 @@ export async function registerRoutes(
           balance: card.balance,
           nameOnCard,
           status: card.status,
+          /*
+           * Pin the card to the issuer that just created it.
+           *
+           * Fabricated cards deliberately record no provider: they exist at no
+           * issuer, which is exactly what `lifecycle.isProviderBackedCard`
+           * already assumes from their MOCK-/PENDING- prefix. Writing "allawee"
+           * on one would assert a relationship that does not exist.
+           */
+          provider: cardAdapter.CARDS_ARE_FABRICATED
+            ? undefined
+            : cardIssuer.cardIssuerName(normalizedCurrency),
         } as any);
       } catch (persistErr) {
         await refundIssuanceFee("card record could not be saved");
@@ -8177,6 +8253,31 @@ export async function registerRoutes(
       if (e instanceof AllaweeError) {
         recordProviderFailure("allawee", e.operation, e);
         console.error(`[Cards] Issuer refused card creation:`, e.status, e.message, e.detail ?? "");
+        res.status(502).json({
+          code: "ISSUER_REJECTED",
+          message: "The card issuer could not create this card right now. Please try again later or contact support.",
+        });
+        return;
+      }
+      /*
+       * Every other issuer reports failure as a `PaymentError`.
+       *
+       * This branch used to test only `AllaweeError`, so an issuer that maps its
+       * failures through the unified hierarchy — which the adapter contract
+       * requires, and which Swerv's adapter does — produced an unclassified 500
+       * with no `recordProviderFailure` entry. That is precisely the blindness
+       * docs/allawee-integration-gap.md was written about: a provider refusing
+       * every card while the diagnostics showed nothing.
+       *
+       * The customer still gets the generic sentence. A provider's rejection reason
+       * is not theirs to act on and can echo their own data back at them.
+       */
+      if (e instanceof PaymentError) {
+        recordProviderFailure(e.provider, "POST /cards", e);
+        console.error(
+          `[Cards] Issuer refused card creation [${e.code}] via ${e.provider}:`,
+          e.message,
+        );
         res.status(502).json({
           code: "ISSUER_REJECTED",
           message: "The card issuer could not create this card right now. Please try again later or contact support.",
@@ -8621,7 +8722,12 @@ export async function registerRoutes(
       );
 
       try {
-        await cardAdapter.fundCardUsdAtIssuer({ cardId, amountUsd: quote.amountUsd });
+        await cardAdapter.fundCardUsdAtIssuer({
+          cardId,
+          amountUsd: quote.amountUsd,
+          // The issuer that holds this card, not whoever the currency routes to now.
+          issuedBy: (card as any).provider ?? null,
+        });
       } catch (issuerErr: any) {
         /*
          * The issuer refused after we took the money. Put it back.
@@ -9381,7 +9487,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (!card) { res.status(404).json({ message: "Card not found." }); return; }
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
 
-      const tokens = await cardAdapter.getMerchantTokens(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const tokens = await cardAdapter.getMerchantTokens(
+        cardId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
       res.json(tokens);
     } catch (e: any) { internalError(res, e); }
   });
@@ -9399,7 +9509,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (card.status === "terminated") { res.status(400).json({ message: "Card is terminated." }); return; }
       if (card.status === "frozen") { res.status(400).json({ message: "Unfreeze your card before revoking merchant access." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const result = await cardAdapter.revokeMerchantToken(
+        cardId,
+        tokenId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
 
       // PCI DSS / CBN Security audit event — log masked merchant identity, never card credentials
       logSecurityEvent("card_token_revoked", {
@@ -9431,7 +9546,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, targetUserId)));
       if (!card) { res.status(404).json({ message: "Card not found for this user." }); return; }
 
-      const result = await cardAdapter.revokeMerchantToken(cardId, tokenId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+      const result = await cardAdapter.revokeMerchantToken(
+        cardId,
+        tokenId,
+        (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+        (card as any).provider ?? null,
+      );
 
       // Security event: admin override with both admin ID and user ID
       logSecurityEvent("card_token_revoked", {

@@ -26,6 +26,7 @@ import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
 import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
+import { runSwervMigrations } from "./migrate_swerv";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
@@ -521,6 +522,22 @@ app.use("/api/", generalApiLimiter);
     await runCardFxMigrations();
   } catch (e) {
     logger.error({ err: e }, "Card FX migration FAILED — conversions will not record the rate they used");
+  }
+  /*
+   * Multi-issuer card provisioning: provider_customers, virtual_cards.provider and
+   * the card_webhook_events audit columns.
+   *
+   * Logged rather than fatal, because nothing currently routed depends on it: USD
+   * cards still resolve to Allawee by default and the Allawee path uses the legacy
+   * users.allawee_customer_id columns, which this migration does not touch. What a
+   * failure DOES mean is that Swerv card issuance cannot work — the adapter needs
+   * provider_customers to resolve a customer_id — so it fails visibly at the first
+   * Swerv card request rather than silently.
+   */
+  try {
+    await runSwervMigrations();
+  } catch (e) {
+    logger.error({ err: e }, "Swerv/multi-issuer migration FAILED — Swerv card issuance will not work");
   }
   /*
    * Staged onboarding columns + contact_verifications, and the backfill that puts

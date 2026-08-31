@@ -67,6 +67,7 @@ import {
   canTransition,
   customerMayUnfreeze,
   isPendingStatus,
+  isProvisioningStatus,
   normalizeProviderCardStatus,
   targetOf,
   type CardStatus,
@@ -286,7 +287,7 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
     })
     .where(eq(virtualCards.cardId, cardId));
 
-  // ── 2. Call Allawee ──────────────────────────────────────────────────────
+  // ── 2. Call the issuer ───────────────────────────────────────────────────
   const providerBacked = isProviderBackedCard(cardId);
   let providerOutcome: "SUCCESS" | "FAILED" | "SKIPPED" | "UNKNOWN" = "SKIPPED";
   let providerResponse: string | null = null;
@@ -295,10 +296,18 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
   if (providerBacked) {
     try {
       const cardCurrency = (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN";
+      /*
+       * The issuer recorded on the card, not the one the currency currently routes
+       * to. A card lives at whichever provider created it, and re-resolving by
+       * currency would send this card's id to a provider that has never heard of
+       * it the moment PROVIDER_CARD_ISSUING_* changes — a 404 that would be
+       * recorded as a FAILED freeze on a card still live at its real issuer.
+       */
+      const issuedBy = (card as { provider?: string | null }).provider ?? null;
       const result =
-        action === "FREEZE" ? await cardAdapter.freezeCard(cardId, cardCurrency)
-        : action === "UNFREEZE" ? await cardAdapter.unfreezeCard(cardId, cardCurrency)
-        : await cardAdapter.terminateCard(cardId, cardCurrency);
+        action === "FREEZE" ? await cardAdapter.freezeCard(cardId, cardCurrency, issuedBy)
+        : action === "UNFREEZE" ? await cardAdapter.unfreezeCard(cardId, cardCurrency, issuedBy)
+        : await cardAdapter.terminateCard(cardId, cardCurrency, issuedBy);
       providerOutcome = "SUCCESS";
       providerResponse = truncate(result ?? { ok: true });
     } catch (e: any) {
@@ -460,7 +469,12 @@ export async function reconcileCard(cardId: string): Promise<ReconcileOutcome> {
 
   let providerCard: any;
   try {
-    providerCard = await cardAdapter.getCard(cardId, (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN");
+    // Same reasoning as the transition path: ask the issuer that holds the card.
+    providerCard = await cardAdapter.getCard(
+      cardId,
+      (card.currency === "NGN" ? "NGN" : "USD") as "USD" | "NGN",
+      (card as { provider?: string | null }).provider ?? null,
+    );
   } catch (e: any) {
     await db.update(virtualCards)
       .set({
@@ -526,6 +540,45 @@ export async function reconcileCard(cardId: string): Promise<ReconcileOutcome> {
       previousStatus: card.status, newStatus: reported,
       providerOperation: `GET /cards/${cardId}`, providerOutcome: "SUCCESS",
       providerResponse: truncate({ status: reportedRaw }), syncStatus: "CONFIRMED",
+    });
+    return { cardId, result: "settled", localStatus: reported, providerStatus: reportedRaw };
+  }
+
+  /*
+   * The card has finished being issued.
+   *
+   * This is a normal activation, not the issuer disagreeing with us: a card in
+   * `pending` was never claimed to be in any other state. Before this branch
+   * existed the settle fell through to the divergence handler below, which logged
+   * a HIGH-severity `card_state_diverged` event and an audit row reading "Local
+   * state corrected to match the issuer" for every single asynchronously-issued
+   * card. Routine issuance would then have been the dominant source of an alert
+   * that exists to catch a genuinely unexpected issuer-side change — and an alert
+   * channel full of routine traffic stops being read.
+   */
+  // No `reported !== card.status` guard: `reported` is a SettledCardStatus and
+  // `card.status` is narrowed to "pending" here, so they can never be equal. The
+  // compiler rejects the comparison for exactly that reason.
+  if (isProvisioningStatus(card.status)) {
+    await db.update(virtualCards)
+      .set({
+        status: reported,
+        syncStatus: "CONFIRMED",
+        providerStatus: String(reportedRaw).slice(0, 64),
+        statusSyncedAt: new Date(),
+        pendingOperation: null,
+        syncAttempts: 0,
+        syncLastError: null,
+        syncNextRetryAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(virtualCards.cardId, cardId));
+    await recordEvent({
+      cardId, userId: card.userId, action: "RECONCILE", actorType: "ISSUER_WEBHOOK", actorId: "SYSTEM",
+      previousStatus: card.status, newStatus: reported,
+      providerOperation: `GET /cards/${cardId}`, providerOutcome: "SUCCESS",
+      providerResponse: truncate({ status: reportedRaw }), syncStatus: "CONFIRMED",
+      note: "Issuance completed at the issuer.",
     });
     return { cardId, result: "settled", localStatus: reported, providerStatus: reportedRaw };
   }

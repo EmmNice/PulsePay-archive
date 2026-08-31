@@ -348,8 +348,11 @@ describe("core logic does not compare provider names", () => {
 describe("provider names are validated against the closed union", () => {
   it("knows exactly the providers the factory can resolve", () => {
     // Kept closed deliberately: a bad name should fail the build, not a payment.
+    // `swerv` was added 2026-08-31 as the USD card issuer. Updating this list is
+    // the intended cost of adding a provider — it forces the addition to be
+    // deliberate and reviewed rather than incidental.
     expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(
-      ["allawee", "flutterwave", "mock", "psb"].sort(),
+      ["allawee", "flutterwave", "mock", "psb", "swerv"].sort(),
     );
   });
 

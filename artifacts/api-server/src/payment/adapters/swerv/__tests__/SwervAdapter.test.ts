@@ -1,0 +1,786 @@
+/**
+ * SwervAdapter — DTO mapping, scope boundaries, and the money-movement gate.
+ *
+ * The `SwervClient` transport is mocked, so these tests are about the adapter's
+ * judgement rather than HTTP: what it refuses, what it maps, and what it does when
+ * the provider answers incompletely.
+ *
+ * Two behaviours here are load-bearing and easy to get wrong:
+ *
+ *   - `POST /cards` returns ONLY `{ card_id, message }`, and issuance is
+ *     asynchronous. The adapter must never throw after a successful creation just
+ *     because the read-back is not ready, because that would orphan a real card at
+ *     the provider with its id discarded.
+ *   - fund and withdraw must fail closed. The transport exists; the authorisation
+ *     to move customer money under undefined ledger rules does not.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createCipheriv } from "node:crypto";
+import { SwervAdapter } from "../../SwervAdapter.js";
+import { UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
+import type { SwervVirtualCard } from "../types.js";
+
+const BUSINESS_ID = "bus_mviuNSMKi74vTY8yvfP6nQ";
+const PAN = "5412750112345678";
+const CVV = "123";
+
+// ── Mock the client and the customer mapping ─────────────────────────────────
+
+const request = vi.fn();
+vi.mock("../SwervClient.js", async () => {
+  const actual = await vi.importActual<typeof import("../SwervClient.js")>("../SwervClient.js");
+  return {
+    ...actual,
+    swervClient: {
+      request: (...args: unknown[]) => request(...args),
+      describeToken: () => ({ cached: false, expiresInMs: null }),
+      resetToken: () => {},
+      get configured() {
+        return true;
+      },
+    },
+  };
+});
+
+const getProviderCustomerId = vi.fn();
+vi.mock("../../../providerCustomers.js", () => ({
+  getProviderCustomerId: (...args: unknown[]) => getProviderCustomerId(...args),
+  saveProviderCustomer: vi.fn(),
+  getProviderCustomer: vi.fn(),
+  findUserByProviderCustomerId: vi.fn(),
+}));
+
+function encryptAsSwerv(payload: unknown): string {
+  const key = Buffer.from(BUSINESS_ID.slice(0, 16), "utf8");
+  const iv = Buffer.from(BUSINESS_ID.slice(-16), "utf8");
+  const cipher = createCipheriv("aes-128-cbc", key, iv);
+  return Buffer.concat([
+    cipher.update(JSON.stringify(payload), "utf8"),
+    cipher.final(),
+  ]).toString("base64");
+}
+
+const swervCard = (over: Partial<SwervVirtualCard> = {}): SwervVirtualCard => ({
+  id: "card_123456789",
+  currency: "USD",
+  issuer: "VISA",
+  type: "DEFAULT",
+  status: "ACTIVE",
+  freeze: false,
+  balance: 25,
+  masked_pan: "•••• •••• •••• 5678",
+  name_on_card: "JANE DOE",
+  expiry: "12/28",
+  ...over,
+});
+
+let adapter: SwervAdapter;
+
+beforeEach(() => {
+  process.env.SWERV_BUSINESS_ID = BUSINESS_ID;
+  process.env.SWERV_SECRET_KEY = "sk_test_value";
+  process.env.SWERV_BASE_URL = "https://sandbox.swervpay.co/api/v1";
+  vi.clearAllMocks();
+  getProviderCustomerId.mockResolvedValue("cus_swerv_001");
+  adapter = new SwervAdapter();
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  for (const k of [
+    "SWERV_BUSINESS_ID",
+    "SWERV_SECRET_KEY",
+    "SWERV_BASE_URL",
+    "SWERV_ALLOW_MONEY_MOVEMENT",
+    "SWERV_USD_CARD_ISSUER",
+    "SWERV_USD_CARD_TYPE",
+    "SWERV_AMOUNT_UNIT",
+  ]) {
+    delete process.env[k];
+  }
+  vi.restoreAllMocks();
+});
+
+// ── Identity ─────────────────────────────────────────────────────────────────
+
+describe("provider identity", () => {
+  it("identifies itself as swerv", () => {
+    expect(adapter.providerName).toBe("swerv");
+  });
+});
+
+// ── Card issuance ────────────────────────────────────────────────────────────
+
+describe("createVirtualCard", () => {
+  it("sends the customer id, currency, issuer and type Swerv requires", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1", message: "ok" })
+      .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
+
+    await adapter.createVirtualCard({
+      userId: "user-1",
+      currency: "USD",
+      nameOnCard: "JANE DOE",
+    });
+
+    const [method, path, body] = request.mock.calls[0];
+    expect(method).toBe("POST");
+    expect(path).toBe("/cards");
+    expect(body).toMatchObject({
+      currency: "USD",
+      customer_id: "cus_swerv_001",
+      issuer: "VISA",
+      type: "DEFAULT",
+      name_on_card: "JANE DOE",
+    });
+  });
+
+  it("does not send an amount unless funding was explicitly requested", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1" })
+      .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+
+    expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
+  });
+
+  it("refuses to pre-fund at creation while money movement is disabled", async () => {
+    await expect(
+      adapter.createVirtualCard({
+        userId: "u",
+        currency: "USD",
+        nameOnCard: "N",
+        fundingAmountUsd: 10,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedOperationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("reads the card back so the caller gets populated details", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1" })
+      .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
+
+    const card = await adapter.createVirtualCard({
+      userId: "u",
+      currency: "USD",
+      nameOnCard: "JANE DOE",
+    });
+
+    expect(request.mock.calls[1][0]).toBe("GET");
+    expect(request.mock.calls[1][1]).toBe("/cards/card_new_1");
+    expect(card.cardId).toBe("card_new_1");
+    expect(card.status).toBe("active");
+  });
+
+  it("returns a pending card rather than throwing when the read-back fails", async () => {
+    // The card exists at Swerv now. Throwing here would discard its id and orphan
+    // a real payment instrument.
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1" })
+      .mockRejectedValueOnce(new Error("not ready yet"));
+
+    const card = await adapter.createVirtualCard({
+      userId: "u",
+      currency: "USD",
+      nameOnCard: "JANE DOE",
+    });
+
+    expect(card.cardId).toBe("card_new_1");
+    expect(card.status).toBe("pending");
+    expect(card.maskedNumber).toBe("•••• •••• •••• ••••");
+    expect(card.isMock).toBe(false);
+  });
+
+  it("fabricates nothing on the pending path", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_1" })
+      .mockRejectedValueOnce(new Error("not ready"));
+
+    const card = await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+
+    expect(card.fullCardNumber).toBeUndefined();
+    expect(card.cvv).toBeUndefined();
+    expect(card.expiryMonth).toBe("");
+    expect(card.balance).toBe(0);
+  });
+
+  it("fails clearly when the user has no Swerv customer id", async () => {
+    getProviderCustomerId.mockResolvedValue(null);
+
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("names the missing precondition rather than letting Swerv reject it", async () => {
+    getProviderCustomerId.mockResolvedValue(null);
+    await expect(
+      adapter.createVirtualCard({ userId: "user-42", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toThrow(/customer/i);
+  });
+
+  it("throws when Swerv returns no card_id", async () => {
+    request.mockResolvedValueOnce({ message: "queued" });
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe("currency / issuer / type validation", () => {
+  it("uses VERVE/DEFAULT for NGN, the only legal NGN combination", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_ngn" })
+      .mockResolvedValueOnce(swervCard({ id: "card_ngn", currency: "NGN", issuer: "VERVE" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
+  });
+
+  it("rejects MASTERCARD/DEFAULT, which Swerv does not offer", async () => {
+    // Swerv supports USD+MASTERCARD only as LITE.
+    process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
+    process.env.SWERV_USD_CARD_TYPE = "DEFAULT";
+
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("explains that LITE needs fields PulsePay does not send", async () => {
+    process.env.SWERV_USD_CARD_TYPE = "LITE";
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toThrow(/document/i);
+  });
+
+  it("explains that COOPERATE needs company data", async () => {
+    process.env.SWERV_USD_CARD_TYPE = "COOPERATE";
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toThrow(/rc_number|company/i);
+  });
+
+  it("refuses a currency Swerv does not issue", async () => {
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+// ── Card retrieval and mapping ───────────────────────────────────────────────
+
+describe("getVirtualCard mapping", () => {
+  it("maps Swerv's `issuer` onto PulsePay's `cardType`", async () => {
+    // Swerv calls the scheme `issuer`; PulsePay calls it `cardType`.
+    request.mockResolvedValueOnce(swervCard({ issuer: "MASTERCARD" }));
+    const card = await adapter.getVirtualCard("card_123456789");
+    expect(card.cardType).toBe("MASTERCARD");
+  });
+
+  it("reports a frozen card as frozen even though Swerv says status ACTIVE", async () => {
+    request.mockResolvedValueOnce(swervCard({ status: "ACTIVE", freeze: true }));
+    const card = await adapter.getVirtualCard("card_123456789");
+    expect(card.status).toBe("frozen");
+  });
+
+  it("decrypts the AES envelope to supply the PAN and CVV", async () => {
+    request.mockResolvedValueOnce(
+      swervCard({
+        encrypted_details: encryptAsSwerv({ card_number: PAN, cvv: CVV, expiry: "09/29" }),
+        masked_pan: undefined,
+      }),
+    );
+
+    const card = await adapter.getVirtualCard("card_123456789");
+
+    expect(card.fullCardNumber).toBe(PAN);
+    expect(card.cvv).toBe(CVV);
+    expect(card.expiryMonth).toBe("09");
+    expect(card.expiryYear).toBe("2029");
+    expect(card.maskedNumber).toBe("•••• •••• •••• 5678");
+  });
+
+  it("falls back to the plaintext fields when there is no envelope", async () => {
+    request.mockResolvedValueOnce(swervCard({ card_number: PAN, cvv: CVV }));
+    const card = await adapter.getVirtualCard("card_123456789");
+    expect(card.fullCardNumber).toBe(PAN);
+    expect(card.cvv).toBe(CVV);
+  });
+
+  it("still returns status and balance when the envelope cannot be decrypted", async () => {
+    // Degrading to "details unavailable" is right; making the card vanish from the
+    // customer's list is not.
+    request.mockResolvedValueOnce(
+      swervCard({ encrypted_details: "bm90LXZhbGlkLWNpcGhlcnRleHQ=", balance: 42 }),
+    );
+
+    const card = await adapter.getVirtualCard("card_123456789");
+
+    expect(card.status).toBe("active");
+    expect(card.balance).toBe(42);
+    expect(card.fullCardNumber).toBeUndefined();
+  });
+
+  it("reports an unrecognised status as pending, never as active", async () => {
+    request.mockResolvedValueOnce(swervCard({ status: "WOBBLE", freeze: false }));
+    const card = await adapter.getVirtualCard("card_123456789");
+    expect(card.status).toBe("pending");
+  });
+
+  it("converts the balance through the amount-unit module", async () => {
+    process.env.SWERV_AMOUNT_UNIT = "minor";
+    request.mockResolvedValueOnce(swervCard({ balance: 2500 }));
+    const card = await adapter.getVirtualCard("card_123456789");
+    expect(card.balance).toBe(25);
+  });
+
+  it("never claims a Swerv card is a mock", async () => {
+    request.mockResolvedValueOnce(swervCard());
+    expect((await adapter.getVirtualCard("card_123456789")).isMock).toBe(false);
+  });
+
+  it("raises NotFoundError when Swerv returns nothing usable", async () => {
+    request.mockResolvedValueOnce({});
+    await expect(adapter.getVirtualCard("card_missing")).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("URL-encodes the card id", async () => {
+    request.mockResolvedValueOnce(swervCard({ id: "card/with slash" }));
+    await adapter.getVirtualCard("card/with slash");
+    expect(request.mock.calls[0][1]).toBe("/cards/card%2Fwith%20slash");
+  });
+});
+
+// ── Lifecycle ────────────────────────────────────────────────────────────────
+
+describe("freeze / unfreeze / terminate", () => {
+  it.each([
+    ["freezeVirtualCard", "freeze", "frozen"],
+    ["unfreezeVirtualCard", "unfreeze", "active"],
+  ])("%s posts to /%s and reports %s", async (method, path, status) => {
+    request.mockResolvedValueOnce({ message: "ok" });
+
+    const result = await (adapter as unknown as Record<string, (id: string) => Promise<{ status: string }>>)[
+      method
+    ]("card_1");
+
+    expect(request).toHaveBeenCalledWith("POST", `/cards/card_1/${path}`);
+    expect(result.status).toBe(status);
+  });
+
+  it("terminateVirtualCard posts to /terminate", async () => {
+    request.mockResolvedValueOnce({ message: "ok" });
+    await adapter.terminateVirtualCard("card_1");
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_1/terminate");
+  });
+
+  it("surfaces a provider refusal as a PaymentError rather than swallowing it", async () => {
+    const { SwervApiError } = await import("../SwervClient.js");
+    request.mockRejectedValueOnce(
+      new SwervApiError({ message: "card already terminated", status: 400, operation: "POST /cards/c/freeze" }),
+    );
+    await expect(adapter.freezeVirtualCard("card_1")).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe("setCardPin", () => {
+  it("PATCHes the PIN for a Verve card", async () => {
+    request.mockResolvedValueOnce({ message: "ok" });
+    await adapter.setCardPin("card_1", "1234");
+    expect(request).toHaveBeenCalledWith("PATCH", "/cards/card_1/pin", { pin: "1234" });
+  });
+
+  it.each(["123", "12345", "abcd", "", "12 4"])("rejects %o before calling Swerv", async (pin) => {
+    await expect(adapter.setCardPin("card_1", pin)).rejects.toBeInstanceOf(ValidationError);
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+// ── Transactions ─────────────────────────────────────────────────────────────
+
+describe("getCardTransactions", () => {
+  it("maps the provider's transaction shape onto the DTO", async () => {
+    request.mockResolvedValueOnce([
+      {
+        id: "txn_1",
+        reference: "ref_1",
+        amount: 12.5,
+        currency: "USD",
+        type: "DEBIT",
+        category: "Transaction",
+        status: "APPROVED",
+        merchant_name: "Google Inc",
+        created_at: "2026-08-31T10:00:00Z",
+        description: "Google Cloud",
+      },
+    ]);
+
+    const [txn] = await adapter.getCardTransactions("card_1");
+
+    expect(txn).toEqual({
+      id: "txn_1",
+      type: "DEBIT",
+      amount: 12.5,
+      currency: "USD",
+      description: "Google Cloud",
+      merchantName: "Google Inc",
+      date: "2026-08-31T10:00:00Z",
+      status: "SUCCESS",
+    });
+  });
+
+  it("records Swerv's REVERSE as REVERSED", async () => {
+    request.mockResolvedValueOnce([{ id: "t", amount: 1, currency: "USD", status: "REVERSE" }]);
+    expect((await adapter.getCardTransactions("card_1"))[0].status).toBe("REVERSED");
+  });
+
+  it("keeps DECLINED distinct from FAILED", async () => {
+    request.mockResolvedValueOnce([
+      { id: "a", amount: 1, currency: "USD", status: "DECLINED" },
+      { id: "b", amount: 1, currency: "USD", status: "FAILED" },
+    ]);
+    const txns = await adapter.getCardTransactions("card_1");
+    expect(txns[0].status).toBe("DECLINED");
+    expect(txns[1].status).toBe("FAILED");
+  });
+
+  it("treats a FUNDING row as a credit to the card", async () => {
+    request.mockResolvedValueOnce([
+      { id: "t", amount: 50, currency: "USD", type: "DEBIT", category: "FUNDING", status: "COMPLETED" },
+    ]);
+    expect((await adapter.getCardTransactions("card_1"))[0].type).toBe("CREDIT");
+  });
+
+  it("paginates explicitly rather than relying on the provider's default", async () => {
+    request.mockResolvedValueOnce([]);
+    await adapter.getCardTransactions("card_1");
+    expect(request.mock.calls[0][3]).toMatchObject({ query: { page: 1, limit: 50 } });
+  });
+
+  it("returns an empty list when the provider sends a non-array", async () => {
+    request.mockResolvedValueOnce({ message: "no transactions" });
+    expect(await adapter.getCardTransactions("card_1")).toEqual([]);
+  });
+});
+
+// ── Customers ────────────────────────────────────────────────────────────────
+
+describe("createCustomer", () => {
+  it("creates the customer and then submits tier-1 KYC, because Swerv splits them", async () => {
+    request
+      .mockResolvedValueOnce({ id: "cus_1", first_name: "Jane", last_name: "Doe", email: "j@d.co", status: "ACTIVE" })
+      .mockResolvedValueOnce({ message: "ok" });
+
+    const customer = await adapter.createCustomer({
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "j@d.co",
+      bvn: "22222222222",
+      dateOfBirth: "1994-04-12",
+      phone: "08012345678",
+    });
+
+    expect(request.mock.calls[0][1]).toBe("/customers");
+    expect(request.mock.calls[0][2]).toMatchObject({ firstname: "Jane", lastname: "Doe", email: "j@d.co" });
+    // POST /customers has no BVN field at all — identity goes in the second call.
+    expect(request.mock.calls[0][2]).not.toHaveProperty("bvn");
+
+    expect(request.mock.calls[1][1]).toBe("/customers/cus_1/kyc");
+    expect(request.mock.calls[1][2]).toMatchObject({
+      tier: "1",
+      information: { bvn: "22222222222", date_of_birth: "1994-04-12", phone_number: "08012345678" },
+    });
+
+    expect(customer.customerId).toBe("cus_1");
+    expect(customer.status).toBe("ACTIVE");
+  });
+
+  it("keeps the customer id when the KYC leg fails, so a retry does not duplicate", async () => {
+    // The customer exists at Swerv now. Throwing would lose the id and the next
+    // attempt would create a second customer.
+    request
+      .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
+      .mockRejectedValueOnce(new Error("kyc rejected"));
+
+    const customer = await adapter.createCustomer({
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "j@d.co",
+      bvn: "22222222222",
+      dateOfBirth: "1994-04-12",
+      phone: "08012345678",
+    });
+
+    expect(customer.customerId).toBe("cus_1");
+    expect(customer.status).toBe("PENDING");
+  });
+
+  it("never logs the BVN", async () => {
+    const errorSpy = vi.spyOn(console, "error");
+    request
+      .mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE" })
+      .mockRejectedValueOnce(new Error("kyc rejected"));
+
+    await adapter.createCustomer({
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "j@d.co",
+      bvn: "22222222222",
+      dateOfBirth: "1994-04-12",
+      phone: "08012345678",
+    });
+
+    const logged = errorSpy.mock.calls.flat().join(" ");
+    expect(logged).not.toContain("22222222222");
+  });
+
+  it("throws when Swerv returns no customer id", async () => {
+    request.mockResolvedValueOnce({ message: "queued" });
+    await expect(
+      adapter.createCustomer({
+        firstName: "J", lastName: "D", email: "j@d.co",
+        bvn: "1", dateOfBirth: "1990-01-01", phone: "080",
+      }),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe("verifyCustomerAddress", () => {
+  it("submits the address through the KYC endpoint and re-reads the customer", async () => {
+    request
+      .mockResolvedValueOnce({ message: "ok" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", first_name: "Jane" });
+
+    const customer = await adapter.verifyCustomerAddress({
+      customerId: "cus_1",
+      address: "12 Admiralty Way",
+      city: "Lagos",
+      state: "Lagos",
+      documentType: "NIN",
+      documentUrl: "https://example.com/doc.jpg",
+    });
+
+    expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
+    expect(request.mock.calls[0][2]).toMatchObject({
+      information: { address: "12 Admiralty Way", city: "Lagos", state: "Lagos", country: "NG" },
+      document: { document: "https://example.com/doc.jpg", document_type: "NIN" },
+    });
+    // Status is Swerv's opinion, read back, not our assumption that it worked.
+    expect(customer.status).toBe("APPROVED");
+  });
+});
+
+describe("customer status mapping", () => {
+  it.each([
+    ["ACTIVE", "ACTIVE"],
+    ["APPROVED", "APPROVED"],
+    ["verified", "APPROVED"],
+    ["FAILED", "FAILED"],
+    ["rejected", "FAILED"],
+  ])("maps %o to %o", async (raw, expected) => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: raw });
+    expect((await adapter.getCustomer("cus_1")).status).toBe(expected);
+  });
+
+  it("maps a blacklisted customer to FAILED whatever the status says", async () => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: "ACTIVE", is_blacklisted: true });
+    expect((await adapter.getCustomer("cus_1")).status).toBe("FAILED");
+  });
+
+  it("maps an unknown or absent status to PENDING, not to eligible", async () => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: "WOBBLE" });
+    expect((await adapter.getCustomer("cus_1")).status).toBe("PENDING");
+    request.mockResolvedValueOnce({ id: "cus_1" });
+    expect((await adapter.getCustomer("cus_1")).status).toBe("PENDING");
+  });
+});
+
+// ── The money-movement gate ──────────────────────────────────────────────────
+
+describe("fund and withdraw fail closed", () => {
+  it("refuses fundVirtualCard by default and makes no provider call", async () => {
+    await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("refuses withdrawFromVirtualCard by default", async () => {
+    await expect(adapter.withdrawFromVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("explains that the ledger rules, not the transport, are missing", async () => {
+    await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toThrow(
+      /SWERV_ALLOW_MONEY_MOVEMENT/,
+    );
+  });
+
+  it("calls Swerv once explicitly enabled", async () => {
+    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "true";
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+
+    await adapter.fundVirtualCard("card_123456789", 10);
+
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 10 });
+  });
+
+  it("converts the amount through the unit module when enabled", async () => {
+    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "true";
+    process.env.SWERV_AMOUNT_UNIT = "minor";
+    request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
+
+    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+
+    expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 1000 });
+  });
+
+  it.each(["false", "TRUE", "1", "yes", ""])(
+    "stays disabled for the value %o, so a near-miss cannot enable money movement",
+    async (value) => {
+      process.env.SWERV_ALLOW_MONEY_MOVEMENT = value;
+      await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
+        UnsupportedOperationError,
+      );
+    },
+  );
+});
+
+// ── Scope boundaries ─────────────────────────────────────────────────────────
+
+describe("operations Swerv cannot serve", () => {
+  it("refuses listVirtualCards rather than returning an empty list", async () => {
+    // Swerv's GET /cards is business-wide and its card object has no customer id,
+    // so "[]" would be a false statement that the user owns no cards.
+    await expect(adapter.listVirtualCards("user-1")).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+  });
+
+  it("explains that virtual_cards is the authority for card ownership", async () => {
+    await expect(adapter.listVirtualCards("user-1")).rejects.toThrow(/virtual_cards/);
+  });
+
+  it("refuses merchant token operations, which Swerv does not document", async () => {
+    await expect(adapter.listMerchantTokens("card_1")).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+    await expect(adapter.revokeMerchantToken("card_1", "t")).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+  });
+
+  it("refuses bulk customer card termination instead of substituting blacklist", async () => {
+    // Blacklisting is a different action with different consequences.
+    await expect(adapter.terminateCustomerCards("cus_1")).rejects.toBeInstanceOf(
+      UnsupportedOperationError,
+    );
+  });
+});
+
+describe("banking stays with 9PSB", () => {
+  // Swerv's API does offer these. The adapter refuses them anyway, because two
+  // sources of banking truth is a ledger problem and two sources of identity truth
+  // is a compliance problem.
+  const bankingCalls: Array<[string, () => Promise<unknown>]> = [
+    ["createVirtualAccount", () => adapter.createVirtualAccount({ accountReference: "r", accountName: "n", customerEmail: "e", customerName: "c" })],
+    ["getVirtualAccount", () => adapter.getVirtualAccount("r")],
+    ["verifyBvn", () => adapter.verifyBvn({ bvn: "1", name: "n", dateOfBirth: "d", mobileNo: "m" })],
+    ["verifyNin", () => adapter.verifyNin("1")],
+    ["completeIdentityOtp", () => adapter.completeIdentityOtp("r", "1")],
+    ["upgradeWalletTier", () => adapter.upgradeWalletTier({ accountNumber: "a", bvn: "b", nin: "n", accountName: "an", phoneNumber: "p", tier: "2", email: "e" })],
+    ["getBanks", () => adapter.getBanks()],
+    ["verifyBankAccount", () => adapter.verifyBankAccount("a", "b")],
+    ["disburseFunds", () => adapter.disburseFunds({ amount: 1, reference: "r", narration: "n", destinationBankCode: "b", destinationAccountNumber: "a", sourceAccountNumber: "s" })],
+    ["getDisbursementStatus", () => adapter.getDisbursementStatus("r")],
+    ["verifyTransaction", () => adapter.verifyTransaction("r")],
+    ["initializeCardPayment", () => adapter.initializeCardPayment({ email: "e", amountNgn: 1, reference: "r", callbackUrl: "u" })],
+    ["verifyCardPayment", () => adapter.verifyCardPayment("r")],
+  ];
+
+  for (const [name, call] of bankingCalls) {
+    it(`${name} throws UnsupportedOperationError`, async () => {
+      await expect(call()).rejects.toBeInstanceOf(UnsupportedOperationError);
+    });
+  }
+
+  it("makes no HTTP call when refusing", async () => {
+    await expect(adapter.getBanks()).rejects.toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+// ── Webhook parsing and health ───────────────────────────────────────────────
+
+describe("processWebhook", () => {
+  it("maps a card.transaction event onto the standard envelope", async () => {
+    const event = await adapter.processWebhook(
+      {
+        event: "card.transaction",
+        data: {
+          card_id: "card_1", reference: "ref_1", amount: 12.5, currency: "USD",
+          status: "APPROVED", type: "DEBIT", category: "Transaction", merchant_name: "Google Inc",
+        },
+      },
+      "",
+    );
+
+    expect(event.provider).toBe("swerv");
+    expect(event.eventType).toBe("card.transaction");
+    expect(event.reference).toBe("ref_1");
+    expect(event.amount).toBe(12.5);
+    expect(event.currency).toBe("USD");
+    expect(event.status).toBe("APPROVED");
+    expect(event.metadata).toMatchObject({ cardId: "card_1", merchantName: "Google Inc" });
+  });
+
+  it("preserves the raw payload for audit", async () => {
+    const raw = { event: "card.created", data: { id: "card_1" } };
+    expect((await adapter.processWebhook(raw, "")).rawPayload).toBe(raw);
+  });
+
+  it("survives a shapeless payload", async () => {
+    const event = await adapter.processWebhook({}, "");
+    expect(event.eventType).toBe("unknown");
+    expect(event.reference).toBe("");
+  });
+});
+
+describe("checkProviderHealth", () => {
+  it("proves the whole auth chain with an authenticated read", async () => {
+    // Allawee's diagnostics reported authOk:true while every card creation failed,
+    // because nothing checked past authentication.
+    request.mockResolvedValueOnce({ id: "bus_1", name: "PulsePay" });
+    const health = await adapter.checkProviderHealth();
+    expect(request).toHaveBeenCalledWith("GET", "/business");
+    expect(health.healthy).toBe(true);
+    expect(health.message).toBe("sandbox");
+  });
+
+  it("reports unhealthy with the reason when the call fails", async () => {
+    request.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    const health = await adapter.checkProviderHealth();
+    expect(health.healthy).toBe(false);
+    expect(health.message).toContain("ECONNREFUSED");
+  });
+
+  it("reports unconfigured without calling out", async () => {
+    delete process.env.SWERV_BUSINESS_ID;
+    delete process.env.SWERV_SECRET_KEY;
+    const health = await adapter.checkProviderHealth();
+    expect(health.healthy).toBe(false);
+    expect(health.message).toContain("not configured");
+    expect(request).not.toHaveBeenCalled();
+  });
+});

@@ -35,7 +35,31 @@ export type SettledCardStatus = "active" | "frozen" | "terminated";
 /** A state meaning "asked the provider, outcome not yet confirmed". */
 export type PendingCardStatus = "freeze_pending" | "unfreeze_pending" | "termination_pending";
 
-export type CardStatus = SettledCardStatus | PendingCardStatus;
+/**
+ * "The issuer is still bringing this card into existence."
+ *
+ * Distinct from the `*_pending` states above, which are about a change WE
+ * requested to an existing card. This one is about the card not being finished
+ * yet, and it exists because card issuance is asynchronous at some providers:
+ * Swerv's `POST /cards` returns only a card id, and its `card.created` webhook is
+ * what confirms issuance completed.
+ *
+ * It is spelled `pending` because that is the value `VirtualCardStatus` (the DTO
+ * type) already used and what both clients already render as "Activating…".
+ * Naming it here matters for two concrete reasons:
+ *
+ *   - `isUsable` must refuse it. It does, being an allowlist of `active` alone.
+ *   - the reconciler must treat `pending → active` as a normal ACTIVATION, not as
+ *     the issuer disagreeing with us. Without this type, that settle fell through
+ *     to the divergence branch and logged a high-severity `card_state_diverged`
+ *     event for every single card issued — burying real divergence in routine
+ *     traffic, which is how an alert channel stops being read.
+ */
+export type ProvisioningCardStatus = "pending";
+
+export const PROVISIONING_STATUS: ProvisioningCardStatus = "pending";
+
+export type CardStatus = SettledCardStatus | PendingCardStatus | ProvisioningCardStatus;
 
 /** Confidence that PulsePay's status matches Allawee's. */
 export type CardSyncStatus =
@@ -106,6 +130,18 @@ export function normalizeProviderCardStatus(raw: unknown): SettledCardStatus | n
 
 export function isPendingStatus(status: string): status is PendingCardStatus {
   return (PENDING_STATUSES as readonly string[]).includes(status);
+}
+
+/**
+ * True when the card has not finished being issued.
+ *
+ * Deliberately NOT folded into `isPendingStatus`: that predicate drives the
+ * reconciler's "we asked for a change and are awaiting the outcome" retry path,
+ * which would re-issue a freeze/unfreeze/terminate operation. A provisioning card
+ * has no such operation to retry — it is simply not ready yet.
+ */
+export function isProvisioningStatus(status: string): status is ProvisioningCardStatus {
+  return status === PROVISIONING_STATUS;
 }
 
 export function isSettledStatus(status: string): status is SettledCardStatus {
@@ -204,6 +240,9 @@ export function customerLabel(status: string): string {
     case "freeze_pending": return "Freezing…";
     case "unfreeze_pending": return "Unfreezing…";
     case "termination_pending": return "Terminating…";
+    // The issuer has not finished creating the card. Both clients already render
+    // this state as "Activating…"; saying "Unknown" here contradicted them.
+    case "pending": return "Activating…";
     default: return "Unknown";
   }
 }
@@ -222,6 +261,8 @@ export function customerStatusMessage(status: string): string {
       return "We're unfreezing your card with the issuer. It stays protected until they confirm.";
     case "termination_pending":
       return "We're terminating this card with the issuer. It cannot be used for payments.";
+    case "pending":
+      return "Your card is being activated by the issuer. It usually takes a moment, and you'll be able to use it as soon as they confirm.";
     default: return "We're checking this card's status.";
   }
 }

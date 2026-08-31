@@ -55,12 +55,22 @@ export type { HealthCheckDTO };
  *                 above. Allawee's own integration has separately never worked
  *                 even for USD (docs/allawee-integration-gap.md); that gap is
  *                 unrelated to and unaffected by the currency-provider split.
+ *   swerv       — virtual USD cards. Added 2026-08-31 as the intended
+ *                 replacement for Allawee on USD, integrated against Swerv's
+ *                 published OpenAPI document rather than assumed shapes. Card
+ *                 issuance, retrieval, freeze/unfreeze/terminate, transaction
+ *                 retrieval and webhooks are implemented; every banking method
+ *                 throws UnsupportedOperationError even though Swerv's API
+ *                 offers payouts and wallets, because 9PSB owns banking here.
+ *                 Card fund/withdraw transport exists but is gated behind
+ *                 SWERV_ALLOW_MONEY_MOVEMENT (default off) pending PulsePay's
+ *                 ledger and fee rules. See docs/swerv-card-integration.md.
  *   flutterwave — FALLBACK, scoped to ATM/debit-card wallet funding and bills.
  *   mock        — tests only.
  *
  * Monnify and Paystack were removed entirely on 2026-08-12.
  */
-export type ProviderName = "psb" | "allawee" | "flutterwave" | "mock";
+export type ProviderName = "psb" | "allawee" | "swerv" | "flutterwave" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */

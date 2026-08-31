@@ -130,7 +130,15 @@ export async function withdrawFromCard(params: {
   const fxBase = (await cardFx.getFxConfig(db)).baseRate;
   let amountNgn: number;
   try {
-    ({ amountNgn } = await cardAdapter.withdrawFromCard({ cardId, currency, amount, fxBaseRate: fxBase }));
+    ({ amountNgn } = await cardAdapter.withdrawFromCard({
+      cardId,
+      currency,
+      amount,
+      fxBaseRate: fxBase,
+      // The issuer that holds this card. Resolving by currency instead would send
+      // a legacy card's id to whichever provider the currency routes to today.
+      issuedBy: (card as { provider?: string | null }).provider ?? null,
+    }));
   } catch (issuerErr: any) {
     // The card was debited locally but the issuer refused. Put the balance back.
     try {

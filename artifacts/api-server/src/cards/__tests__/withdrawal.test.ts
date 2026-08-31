@@ -133,6 +133,8 @@ beforeAll(async () => {
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
+      -- virtual_cards.provider: the issuer that holds this card.
+      provider text,
       updated_at timestamp DEFAULT now()
     );
     CREATE TABLE card_transactions (

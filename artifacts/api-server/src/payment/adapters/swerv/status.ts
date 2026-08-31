@@ -1,0 +1,198 @@
+/**
+ * Mapping Swerv's card state onto PulsePay's card status vocabulary.
+ *
+ * ## Why this is not a one-line cast
+ *
+ * Swerv reports card state across **two** independent fields on
+ * `TypesBusinessVirtualCard`:
+ *
+ *   status: string    — lifecycle ("ACTIVE" is the only value any documented
+ *                       sample shows; the spec does not enumerate the rest)
+ *   freeze: boolean   — whether the card is currently frozen
+ *
+ * A frozen Swerv card is, per the provider's own webhook samples, still
+ * `status: "ACTIVE"` — the freeze lives entirely in the boolean. So the obvious
+ * `normalizeProviderCardStatus(card.status)` reports a frozen card as `active`,
+ * which is precisely the failure `cards/status.ts` was written to prevent: a card
+ * PulsePay believes is spendable while the issuer is refusing transactions on it,
+ * or worse, the reverse — a card the customer froze that we then show as active
+ * and let them fund.
+ *
+ * `mapSwervCardStatus` therefore reads both fields, in a defined precedence.
+ *
+ * ## Precedence, and why it is this order
+ *
+ * 1. **Terminated wins over everything.** Termination is irreversible in
+ *    PulsePay's state machine (`canTransition` makes it terminal). A terminated
+ *    card that also carries `freeze: true` is terminated, not frozen — reporting
+ *    it as frozen would offer the customer an "Unfreeze" button for a card that
+ *    no longer exists.
+ * 2. **`freeze: true` wins over an ACTIVE status.** This is the case above.
+ * 3. **A recognised settled status.** Delegated to `normalizeProviderCardStatus`
+ *    so PulsePay has one vocabulary table, not two.
+ * 4. **A recognised in-progress status → `pending`.** Swerv's issuance is
+ *    asynchronous: `POST /cards` returns only a `card_id`, and the Set Card PIN
+ *    page states that the `card.created` webhook is what confirms issuance
+ *    completed. A card read in that window is genuinely not yet usable, and
+ *    `pending` is the status both PulsePay clients already render as
+ *    "Activating…".
+ * 5. **Anything else → `null`.** Never guess. A null tells the caller to log the
+ *    raw value and change nothing, which is what `cards/lifecycle.ts`'s
+ *    reconciler already does with an unrecognised provider status.
+ */
+
+import {
+  normalizeProviderCardStatus,
+  type SettledCardStatus,
+} from "../../../cards/status.js";
+import type { VirtualCardStatus } from "../../types/dtos.js";
+import type { SwervVirtualCard } from "./types.js";
+
+/**
+ * Provider vocabulary meaning "this card is still being brought into existence".
+ *
+ * Separators are stripped before comparison, matching the normalisation in
+ * `cards/status.ts`, so "in-progress", "in progress" and "inprogress" all match.
+ */
+const IN_PROGRESS = new Set([
+  "pending",
+  "processing",
+  "inprogress",
+  "initiated",
+  "initiating",
+  "creating",
+  "created",
+  "queued",
+  "new",
+  "awaitingactivation",
+  "provisioning",
+]);
+
+function canonical(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+}
+
+/**
+ * True when the provider's status string means "not finished issuing yet".
+ *
+ * Exported for the webhook handler, which sees the same vocabulary on
+ * `card.created` payloads.
+ */
+export function isSwervInProgressStatus(raw: unknown): boolean {
+  return IN_PROGRESS.has(canonical(raw));
+}
+
+/**
+ * Map a Swerv card object onto a PulsePay card status.
+ *
+ * Returns `null` when Swerv's `status` is a value we do not recognise **and**
+ * `freeze` does not settle the question. Callers must treat null as "leave local
+ * state alone and record the raw value".
+ *
+ * @param card the card object from `GET /cards/{id}` or `GET /cards`
+ */
+export function mapSwervCardStatus(card: SwervVirtualCard): VirtualCardStatus | null {
+  const settled = normalizeProviderCardStatus(card.status);
+
+  // 1. Termination is final and outranks the freeze flag.
+  if (settled === "terminated") return "terminated";
+
+  // 2. The freeze boolean is authoritative for frozen-ness, because Swerv leaves
+  //    `status` as ACTIVE on a frozen card.
+  if (card.freeze === true) return "frozen";
+
+  // 3. A recognised settled status. `freeze === false` at this point, so an
+  //    issuer-reported "frozen"/"blocked" status still maps to frozen — the two
+  //    fields disagreeing is worth honouring in the protective direction.
+  if (settled) return settled;
+
+  // 4. Still being issued.
+  if (isSwervInProgressStatus(card.status)) return "pending";
+
+  // 5. Unknown. Say so.
+  return null;
+}
+
+/**
+ * The same mapping for the freeze/unfreeze/terminate confirmations, which return
+ * only `{ message }` and therefore carry no status at all.
+ *
+ * PulsePay's `cards/lifecycle.ts` already models "we asked, we do not yet know"
+ * as a `*_pending` local status with a `syncStatus`, and settles it either from
+ * the call's success or from the reconciler. So the adapter reports the status it
+ * *intended* on a successful call, and the lifecycle layer decides how much to
+ * trust that. This helper exists to make that intent explicit at each call site
+ * rather than repeating a literal.
+ */
+export function intendedStatusAfter(
+  operation: "freeze" | "unfreeze" | "terminate",
+): SettledCardStatus {
+  switch (operation) {
+    case "freeze":
+      return "frozen";
+    case "unfreeze":
+      return "active";
+    case "terminate":
+      return "terminated";
+  }
+}
+
+/**
+ * Normalise a Swerv card *transaction* status onto a stable vocabulary for
+ * PulsePay's `card_transactions.status` column.
+ *
+ * Swerv's documented values are APPROVED, DECLINED, COMPLETED, FAILED and
+ * REVERSE — note `REVERSE`, not `REVERSED`, which is the provider's spelling and
+ * the reason a naive `=== "REVERSED"` check would never fire.
+ *
+ * The mapping is deliberately conservative: an unrecognised status becomes
+ * `"UNKNOWN"` rather than being assumed successful. A transaction wrongly
+ * recorded as SUCCESS is a ledger entry nobody will revisit.
+ */
+export function mapSwervTransactionStatus(raw: unknown): string {
+  switch (canonical(raw)) {
+    case "approved":
+    case "completed":
+    case "success":
+    case "successful":
+      return "SUCCESS";
+    case "declined":
+      return "DECLINED";
+    case "failed":
+      return "FAILED";
+    case "reverse":
+    case "reversed":
+    case "reversal":
+      return "REVERSED";
+    case "pending":
+    case "processing":
+      return "PENDING";
+    default:
+      return "UNKNOWN";
+  }
+}
+
+/**
+ * Map a Swerv transaction `type` (DEBIT | CREDIT) and `category`
+ * (FUNDING | WITHDRAW | Transaction) onto PulsePay's `card_transactions.type`
+ * vocabulary (DEBIT | CREDIT | FEE | REVERSAL).
+ *
+ * Category is checked before type because a FUNDING row is a credit to the card
+ * regardless of how the provider signs it, and because `Transaction` — Swerv's
+ * label for ordinary card spend — is the case that must land on DEBIT.
+ */
+export function mapSwervTransactionType(rawType: unknown, rawCategory: unknown): string {
+  const category = canonical(rawCategory);
+  const type = canonical(rawType);
+
+  if (category === "funding") return "CREDIT";
+  if (category === "withdraw" || category === "withdrawal") return "DEBIT";
+
+  if (type === "credit") return "CREDIT";
+  if (type === "debit") return "DEBIT";
+
+  // Unknown pairing: DEBIT is the safe default for a card ledger, because
+  // treating an unknown movement as money leaving understates the balance rather
+  // than inventing spendable funds.
+  return "DEBIT";
+}

@@ -1157,6 +1157,16 @@ export class DatabaseStorage implements IStorage {
     balance?: number;
     nameOnCard?: string;
     status?: string;
+    /**
+     * The issuer that holds this card. Recorded at issuance and never changed.
+     *
+     * Without it the issuer is re-derived from `currency` on every later call, so
+     * changing `PROVIDER_CARD_ISSUING_USD` would retroactively re-address every
+     * existing USD card at the new provider — sending an Allawee card id to Swerv,
+     * taking a 404, and marking a perfectly live card FAILED. Callers should always
+     * pass it; null is tolerated only for rows predating the column.
+     */
+    provider?: string;
   }): Promise<VirtualCard> {
     const [card] = await db.insert(virtualCards).values({
       userId: params.userId,
@@ -1170,6 +1180,7 @@ export class DatabaseStorage implements IStorage {
       balance: (params.balance ?? 0).toFixed(2),
       nameOnCard: params.nameOnCard,
       status: params.status ?? "active",
+      provider: params.provider,
     }).returning();
     return card;
   }
