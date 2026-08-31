@@ -36,7 +36,7 @@
  * next funds. That is also the exit from a threshold freeze.
  */
 
-import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, or, sql } from "drizzle-orm";
 import { cardFailures, virtualCards, wallets, transactions } from "@workspace/db";
 import { db } from "../db";
 import { runningBalance } from "../money";
@@ -58,8 +58,15 @@ import { logSecurityEvent } from "../securityTelemetry";
 export interface RecordFailureInput {
   cardId: string;
   provider: string;
-  /** Swerv's transaction reference — the idempotency key. */
+  /** The provider's unique transaction id — the idempotency key. */
   providerEventKey: string;
+  /**
+   * The provider's `reference`, when it differs from the key.
+   *
+   * Stored so a `card.charges` event that names the reference rather than the transaction
+   * id can still be matched back to this failure. See the column comment in the schema.
+   */
+  providerReference?: string | null;
   /** The provider's own reason text. */
   providerReason?: string | null;
   amount?: number | null;
@@ -135,6 +142,7 @@ export async function recordCardFailure(
       userId: card.userId,
       provider: input.provider,
       providerEventKey: input.providerEventKey,
+      providerReference: input.providerReference ?? null,
       providerReason: input.providerReason ?? null,
       category,
       billability,
@@ -243,7 +251,19 @@ export async function confirmFailureBillable(args: {
     .where(
       and(
         eq(cardFailures.provider, args.provider),
-        eq(cardFailures.providerEventKey, args.providerEventKey),
+        /*
+         * Either identifier. Swerv confirmed `transaction_id` identifies a
+         * `card.transaction`, but the `card.charges` event that confirms billability is
+         * documented with only a `reference`, so which of the two links a charge to its
+         * transaction is not established. Matching on either means the promotion works
+         * whichever one Swerv sends — and getting this wrong in the other direction would
+         * mean a decline fee we were charged never promotes, so the customer is never
+         * billed for a failure the provider confirmed.
+         */
+        or(
+          eq(cardFailures.providerEventKey, args.providerEventKey),
+          eq(cardFailures.providerReference, args.providerEventKey),
+        ),
         eq(cardFailures.billability, "UNKNOWN"),
       ),
     )

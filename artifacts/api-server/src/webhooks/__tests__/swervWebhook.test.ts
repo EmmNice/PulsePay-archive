@@ -91,6 +91,11 @@ const USER_ID = "user-1";
 
 async function resetDb() {
   await client.exec(`
+    DROP TABLE IF EXISTS card_withdrawals;
+    DROP TABLE IF EXISTS card_failures;
+    DROP TABLE IF EXISTS card_settings;
+    DROP TABLE IF EXISTS transactions;
+    DROP TABLE IF EXISTS wallets;
     DROP TABLE IF EXISTS card_transactions;
     DROP TABLE IF EXISTS card_webhook_events;
     DROP TABLE IF EXISTS virtual_cards;
@@ -173,7 +178,91 @@ async function resetDb() {
       created_at timestamp DEFAULT now()
     );
 
+    /*
+     * The tables the transaction handler now reaches into: a DECLINED event records a
+     * failure, and a WITHDRAW settlement resolves a pending withdrawal and credits a
+     * wallet. They were absent, which meant those deliveries were failing on a missing
+     * relation and being answered 503 while the assertions — which only looked at
+     * card_transactions — still passed.
+     */
+    CREATE TABLE wallets (
+      id serial PRIMARY KEY,
+      user_id text NOT NULL UNIQUE,
+      balance numeric(10,2) NOT NULL DEFAULT '0.00',
+      currency text NOT NULL DEFAULT 'NGN'
+    );
+    CREATE TABLE transactions (
+      id serial PRIMARY KEY,
+      wallet_transaction_reference uuid NOT NULL DEFAULT gen_random_uuid(),
+      gateway_transaction_reference text,
+      from_wallet_id integer,
+      to_wallet_id integer,
+      amount numeric(10,2) NOT NULL,
+      available_balance_before numeric(12,2),
+      available_balance_after numeric(12,2),
+      type text NOT NULL,
+      direction text,
+      status text NOT NULL DEFAULT 'completed',
+      note text,
+      created_at timestamp DEFAULT now(),
+      assigned_admin_id text,
+      transfer_note text
+    );
+    CREATE TABLE card_settings (
+      id serial PRIMARY KEY, key text NOT NULL UNIQUE, value text NOT NULL,
+      description text, updated_at timestamp, updated_by text
+    );
+    CREATE TABLE card_failures (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text NOT NULL,
+      provider_event_key text NOT NULL,
+      provider_reference text,
+      provider_reason text,
+      category text NOT NULL,
+      billability text NOT NULL,
+      counts_towards_protection boolean NOT NULL DEFAULT false,
+      amount numeric(14,4),
+      currency text,
+      merchant_name text,
+      provider_charge_amount numeric(14,4),
+      customer_fee_usd numeric(10,2),
+      fee_transaction_id integer,
+      outstanding_fee_ngn numeric(14,2),
+      recovered_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_failures_provider_event_idx
+      ON card_failures (provider, provider_event_key);
+    CREATE TABLE card_withdrawals (
+      id serial PRIMARY KEY,
+      card_id text NOT NULL,
+      user_id varchar NOT NULL,
+      provider text,
+      amount numeric(14,4) NOT NULL,
+      currency text NOT NULL,
+      provider_settled_amount numeric(14,4),
+      status text NOT NULL DEFAULT 'PENDING',
+      fx_base_rate numeric(14,4),
+      fx_markup_rate numeric(10,6),
+      gross_ngn numeric(14,2),
+      fee_ngn numeric(14,2),
+      net_ngn numeric(14,2) NOT NULL,
+      provider_ref text,
+      card_transaction_id integer,
+      wallet_transaction_id integer,
+      failure_reason text,
+      confirmed_at timestamp,
+      failed_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX card_withdrawals_one_pending_per_card_idx
+      ON card_withdrawals (card_id) WHERE status = 'PENDING';
+
     INSERT INTO users (id) VALUES ('${USER_ID}');
+    INSERT INTO wallets (user_id, balance) VALUES ('${USER_ID}', '0.00');
     INSERT INTO virtual_cards (user_id, card_id, currency, status, provider, balance)
     VALUES ('${USER_ID}', '${CARD_ID}', 'USD', 'active', 'swerv', '10.00');
   `);
@@ -899,5 +988,273 @@ describe("card.created backfills the details async issuance could not supply", (
       makeRes().res,
     );
     expect(getCardCalls).toHaveLength(0);
+  });
+});
+
+
+// ── Withdrawal settlement ────────────────────────────────────────────────────
+
+/**
+ * Swerv named the authoritative confirmation of a card withdrawal exactly (2026-08-31):
+ * `category: WITHDRAW`, `status: COMPLETED`, `type: DEBIT`. This is the event that credits
+ * the customer's naira wallet, so the three conditions are asserted individually — each of
+ * them is the difference between paying somebody and not.
+ */
+describe("a WITHDRAW settlement credits the customer", () => {
+  const FX_BASE = 1650;
+  const FX_MARKUP = 0.015;
+  /** $3 → gross ₦4,950, fee ₦74.25, net ₦4,875.75. */
+  const NET_NGN = 4875.75;
+
+  const withdrawEvent = (over: Record<string, unknown> = {}) =>
+    transactionEvent({
+      category: "WITHDRAW",
+      status: "COMPLETED",
+      type: "DEBIT",
+      transaction_id: "swerv_txn_w1",
+      reference: "swerv_ref_w1",
+      // $3.00 in minor units.
+      amount: 300,
+      ...over,
+    });
+
+  /** A withdrawal PulsePay has authorised and is waiting on. */
+  async function pendWithdrawal(amount = 3, netNgn = NET_NGN): Promise<number> {
+    await client.exec(`
+      UPDATE virtual_cards SET balance = balance - ${amount} WHERE card_id = '${CARD_ID}';
+      INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, description)
+        VALUES ('${CARD_ID}', '${USER_ID}', '${amount}', 'USD', 'DEBIT', 'PENDING', 'Withdraw to wallet');
+      INSERT INTO card_withdrawals
+        (card_id, user_id, provider, amount, currency, status, fx_base_rate, fx_markup_rate,
+         gross_ngn, fee_ngn, net_ngn, card_transaction_id)
+        VALUES ('${CARD_ID}', '${USER_ID}', 'swerv', '${amount}', 'USD', 'PENDING',
+                '${FX_BASE}', '${FX_MARKUP}', '${(amount * FX_BASE).toFixed(2)}',
+                '${(amount * FX_BASE * FX_MARKUP).toFixed(2)}', '${netNgn}',
+                (SELECT id FROM card_transactions ORDER BY id DESC LIMIT 1));
+    `);
+    const [row] = await rows(`SELECT id FROM card_withdrawals ORDER BY id DESC LIMIT 1`);
+    return Number(row.id);
+  }
+
+  async function walletBalance(): Promise<number> {
+    const [w] = await rows(`SELECT balance FROM wallets WHERE user_id = '${USER_ID}'`);
+    return parseFloat(String(w.balance));
+  }
+
+  it("credits the naira wallet and confirms the withdrawal", async () => {
+    const id = await pendWithdrawal();
+    const { res, captured } = makeRes();
+
+    await handleSwervWebhook(makeReq(withdrawEvent()), res);
+
+    expect(captured.status).toBe(200);
+    expect(await walletBalance()).toBe(NET_NGN);
+
+    const [row] = await rows(`SELECT * FROM card_withdrawals WHERE id = ${id}`);
+    expect(row.status).toBe("CONFIRMED");
+    expect(row.confirmed_at).not.toBeNull();
+    expect(row.wallet_transaction_id).not.toBeNull();
+  });
+
+  it("settles the PENDING card ledger row instead of adding a second one", async () => {
+    // The withdrawal already wrote its own card-ledger row when it took the hold.
+    // Appending another here would double-book the card's history.
+    await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+
+    const txns = await rows(`SELECT * FROM card_transactions ORDER BY id`);
+    expect(txns).toHaveLength(1);
+    expect(txns[0].status).toBe("SUCCESS");
+  });
+
+  it("does not debit the card balance again — the hold already did", async () => {
+    await pendWithdrawal(3);
+    // 10 - 3 (the hold) = 7. The generic settlement path would take another 3.
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    expect(Number(card.balance)).toBe(7);
+  });
+
+  it("credits once when Swerv redelivers the settlement", async () => {
+    await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    expect(await walletBalance()).toBe(NET_NGN);
+    expect(await rows(`SELECT * FROM transactions WHERE type = 'card_withdrawal'`)).toHaveLength(1);
+  });
+
+  it("credits once when the redelivery carries a refreshed updated_at", async () => {
+    /*
+     * The event key is `event + transaction_id + status` and nothing else, so a redelivery
+     * whose `updated_at` moved is still recognised as the same event. An earlier key that
+     * included `updated_at` would have derived a second key here and paid twice.
+     */
+    await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(withdrawEvent({ updated_at: "2026-09-01T09:00:00Z" })),
+      makeRes().res,
+    );
+    expect(await walletBalance()).toBe(NET_NGN);
+  });
+
+  it("credits nothing for a WITHDRAW that is still PENDING at Swerv", async () => {
+    await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent({ status: "PENDING" })), makeRes().res);
+    expect(await walletBalance()).toBe(0);
+    const [row] = await rows(`SELECT * FROM card_withdrawals`);
+    expect(row.status).toBe("PENDING");
+  });
+
+  it("credits nothing when the type is not DEBIT", async () => {
+    // Swerv's confirmation is specifically type DEBIT. A WITHDRAW/COMPLETED reporting
+    // CREDIT is not the event described, and is not grounds to pay anybody.
+    await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent({ type: "CREDIT" })), makeRes().res);
+    expect(await walletBalance()).toBe(0);
+    const [row] = await rows(`SELECT * FROM card_withdrawals`);
+    expect(row.status).toBe("PENDING");
+  });
+
+  it("releases the hold and credits nothing when Swerv refuses the withdrawal", async () => {
+    await pendWithdrawal(3);
+    await handleSwervWebhook(makeReq(withdrawEvent({ status: "FAILED" })), makeRes().res);
+
+    expect(await walletBalance()).toBe(0);
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    expect(Number(card.balance)).toBe(10); // the hold went back
+    const [row] = await rows(`SELECT * FROM card_withdrawals`);
+    expect(row.status).toBe("FAILED");
+  });
+
+  it("does not charge the customer a decline fee for a refused withdrawal", async () => {
+    /*
+     * The $1.00 fee is for declined SPEND that Swerv may have charged us for. A withdrawal
+     * PulsePay instructed and Swerv refused is our request failing; billing the customer
+     * for it would be charging them for our own instruction.
+     */
+    await pendWithdrawal(3);
+    await handleSwervWebhook(makeReq(withdrawEvent({ status: "DECLINED" })), makeRes().res);
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(0);
+    expect(await rows(`SELECT * FROM transactions WHERE type = 'card_failed_txn_fee'`)).toHaveLength(0);
+  });
+
+  it("confirms a settlement reported net of Swerv's own withdrawal fee", async () => {
+    /*
+     * Swerv returns funds "net of any configured withdrawal fee", so the settled figure can
+     * be smaller than what left the card. A strict equality match would refuse every real
+     * settlement and every withdrawal would time out — a total failure that would look like
+     * a Swerv outage rather than an assumption of ours.
+     */
+    const id = await pendWithdrawal(3);
+    // $3 left the card; $2.50 reached the business balance.
+    await handleSwervWebhook(makeReq(withdrawEvent({ amount: 250 })), makeRes().res);
+
+    const [row] = await rows(`SELECT * FROM card_withdrawals WHERE id = ${id}`);
+    expect(row.status).toBe("CONFIRMED");
+    // The customer is paid the quote for the $3 that left THEIR card.
+    expect(await walletBalance()).toBe(NET_NGN);
+    // And what Swerv actually settled is recorded, so the spread is reconcilable.
+    expect(parseFloat(String(row.provider_settled_amount))).toBe(2.5);
+  });
+
+  it("refuses to confirm when more came back than went out", async () => {
+    const id = await pendWithdrawal(3);
+    await handleSwervWebhook(makeReq(withdrawEvent({ amount: 5000 })), makeRes().res);
+
+    const [row] = await rows(`SELECT * FROM card_withdrawals WHERE id = ${id}`);
+    expect(row.status).toBe("PENDING"); // left for the sweeper and a human
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("records the provider reference for reconciliation", async () => {
+    const id = await pendWithdrawal();
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    const [row] = await rows(`SELECT * FROM card_withdrawals WHERE id = ${id}`);
+    expect(row.provider_ref).toBe("swerv_ref_w1");
+  });
+
+  it("treats a WITHDRAW with nothing pending as ordinary card history", async () => {
+    // A withdrawal made outside PulsePay's flow. It still belongs in the card ledger.
+    await handleSwervWebhook(makeReq(withdrawEvent()), makeRes().res);
+    const txns = await rows(`SELECT * FROM card_transactions`);
+    expect(txns).toHaveLength(1);
+    expect(await walletBalance()).toBe(0);
+  });
+});
+
+// ── A declined SPEND still records a failure, end to end ─────────────────────
+
+describe("a declined spend is recorded, and the delivery succeeds", () => {
+  it("answers 200 and writes a failure row keyed on transaction_id", async () => {
+    /*
+     * This suite previously had no `card_failures` table, so this path was failing on a
+     * missing relation and being answered 503 — while the assertions, which only looked at
+     * `card_transactions`, still passed. Asserting the response code is what makes the test
+     * honest about whether the delivery actually worked.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          status: "DECLINED",
+          reason: "Insufficient funds",
+          transaction_id: "swerv_txn_d1",
+          reference: "swerv_ref_d1",
+          // $0.50 in minor units — Swerv's own decline fee, per their confirmation, and
+          // the evidence that this decline was billable to us.
+          charges: 50,
+        }),
+      ),
+      res,
+    );
+
+    expect(captured.status).toBe(200);
+    const [failure] = await rows("SELECT * FROM card_failures");
+    // Keyed on the transaction id Swerv confirmed is unique...
+    expect(failure.provider_event_key).toBe("swerv_txn_d1");
+    // ...with the reference kept alongside, so a card.charges event naming either can
+    // still promote this failure to billable.
+    expect(failure.provider_reference).toBe("swerv_ref_d1");
+    expect(failure.category).toBe("INSUFFICIENT_FUNDS");
+    expect(failure.billability).toBe("BILLABLE");
+    expect(parseFloat(String(failure.provider_charge_amount))).toBe(0.5);
+  });
+
+  it("does NOT bill the customer for a decline whose reason we cannot classify", async () => {
+    /*
+     * Swerv confirmed a billable decline costs us $0.50 whether it comes off the card or
+     * the business wallet. That is not sufficient reason to pass a $1.00 fee to the
+     * customer: with no interpretable reason the failure is `OTHER`, which the policy floor
+     * never bills. PulsePay absorbs the $0.50 rather than charging a customer for a
+     * refusal it cannot explain to them.
+     */
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          status: "DECLINED",
+          transaction_id: "swerv_txn_d3",
+          charges: 50,
+        }),
+      ),
+      makeRes().res,
+    );
+
+    const [failure] = await rows("SELECT * FROM card_failures");
+    expect(failure.category).toBe("OTHER");
+    expect(failure.billability).toBe("NOT_BILLABLE");
+    expect(failure.customer_fee_usd).toBeNull();
+    expect(await rows(`SELECT * FROM transactions WHERE type = 'card_failed_txn_fee'`)).toHaveLength(0);
+  });
+
+  it("records one failure when the decline is redelivered", async () => {
+    const event = transactionEvent({
+      status: "DECLINED",
+      transaction_id: "swerv_txn_d2",
+      reference: "swerv_ref_d2",
+    });
+    await handleSwervWebhook(makeReq(event), makeRes().res);
+    await handleSwervWebhook(makeReq(event), makeRes().res);
+    expect(await rows("SELECT * FROM card_failures")).toHaveLength(1);
   });
 });

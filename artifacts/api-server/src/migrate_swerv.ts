@@ -274,6 +274,7 @@ export async function runSwervMigrations(): Promise<void> {
       user_id varchar NOT NULL,
       provider text NOT NULL,
       provider_event_key text NOT NULL,
+      provider_reference text,
       provider_reason text,
       category text NOT NULL,
       billability text NOT NULL,
@@ -302,6 +303,20 @@ export async function runSwervMigrations(): Promise<void> {
   await pool.query(
     `CREATE INDEX IF NOT EXISTS card_failures_outstanding_idx
        ON card_failures (user_id, recovered_at)`,
+  );
+  /*
+   * Added after Swerv confirmed `transaction_id` is the transaction identifier while the
+   * decline-fee event is documented with only a `reference`. Both identifiers are stored so
+   * a promotion matches on either — see the column comment in the schema. Written as an
+   * ADD COLUMN as well as being in the CREATE above, for databases that already have the
+   * table from an earlier deploy.
+   */
+  await pool.query(
+    `ALTER TABLE card_failures ADD COLUMN IF NOT EXISTS provider_reference text`,
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS card_failures_provider_reference_idx
+       ON card_failures (provider, provider_reference)`,
   );
 
   // ── 7. Failure-policy settings ─────────────────────────────────────────────
@@ -343,6 +358,7 @@ export async function runSwervMigrations(): Promise<void> {
       provider text,
       amount numeric(14,4) NOT NULL,
       currency text NOT NULL,
+      provider_settled_amount numeric(14,4),
       status text NOT NULL DEFAULT 'PENDING',
       fx_base_rate numeric(14,4),
       fx_markup_rate numeric(10,6),

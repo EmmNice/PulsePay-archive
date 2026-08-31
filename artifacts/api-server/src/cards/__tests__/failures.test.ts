@@ -117,6 +117,7 @@ async function resetDb() {
       user_id varchar NOT NULL,
       provider text NOT NULL,
       provider_event_key text NOT NULL,
+      provider_reference text,
       provider_reason text,
       category text NOT NULL,
       billability text NOT NULL,
@@ -323,6 +324,78 @@ describe("promoting an unknown failure once Swerv confirms the charge", () => {
     const [row] = await rows("SELECT * FROM card_failures");
     expect(row.billability).toBe("BILLABLE");
     expect(row.counts_towards_protection).toBe(true);
+  });
+
+  it("promotes when the charge event names the reference rather than the transaction id", async () => {
+    /*
+     * Swerv confirmed `transaction_id` identifies a `card.transaction`, but documents the
+     * `card.charges` event — the one that confirms a decline was billable — with only a
+     * `reference`. Which of the two links a charge to its transaction is therefore not
+     * established, so both are recorded on the failure and the promotion matches on either.
+     *
+     * Getting this wrong would be quiet and one-directional: a decline fee Swerv charged us
+     * would never promote, and the customer would never be billed for a failure the
+     * provider confirmed.
+     */
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+    expect(await walletBalance()).toBe(50000);
+
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      // The charge event only knew the reference.
+      providerEventKey: "swerv_ref_1",
+      chargeAmount: 0.5,
+    });
+
+    expect(promoted.promoted).toBe(true);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("promotes when the charge event names the transaction id", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+
+    const promoted = await failures.confirmFailureBillable({
+      provider: "swerv",
+      providerEventKey: "swerv_txn_1",
+      chargeAmount: 0.5,
+    });
+
+    expect(promoted.promoted).toBe(true);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("promotes once even though both identifiers would match", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("swerv_txn_1"),
+      providerReference: "swerv_ref_1",
+      providerCharges: null,
+    });
+    await failures.confirmFailureBillable({ provider: "swerv", providerEventKey: "swerv_txn_1" });
+    await failures.confirmFailureBillable({ provider: "swerv", providerEventKey: "swerv_ref_1" });
+    // One fee, not two.
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+  });
+
+  it("does not promote another provider's failure sharing an identifier", async () => {
+    await failures.recordCardFailure({
+      ...billableNsf("shared_id"),
+      providerReference: "shared_id",
+      providerCharges: null,
+    });
+    const promoted = await failures.confirmFailureBillable({
+      provider: "allawee",
+      providerEventKey: "shared_id",
+    });
+    expect(promoted.promoted).toBe(false);
+    expect(await walletBalance()).toBe(50000);
   });
 
   it("promotes once, so two charge events apply one fee", async () => {

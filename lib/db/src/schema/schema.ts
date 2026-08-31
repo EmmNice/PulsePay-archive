@@ -633,8 +633,24 @@ export const cardFailures = pgTable("card_failures", {
   cardId: text("card_id").notNull(),
   userId: varchar("user_id").notNull(),
   provider: text("provider").notNull(),
-  /** Swerv's transaction reference — the idempotency and reconciliation key. */
+  /**
+   * The provider's unique transaction identifier — the idempotency key.
+   *
+   * For Swerv this is `transaction_id`, confirmed 2026-08-31 as the unique transaction id.
+   */
   providerEventKey: text("provider_event_key").notNull(),
+  /**
+   * The provider's `reference`, kept alongside the key rather than instead of it.
+   *
+   * Swerv confirmed `transaction_id` identifies a `card.transaction`, and that `reference`
+   * is "retained for reconciliation" — but the `card.charges` event that CONFIRMS a
+   * decline was billable is documented with only a `reference`. Which of the two links a
+   * charge back to its transaction is therefore not established, so both are stored and
+   * `confirmFailureBillable` matches on either. Recording both costs a column; guessing
+   * wrong would mean a decline fee we were charged never promotes, and the customer is
+   * never billed for a failure Swerv confirmed.
+   */
+  providerReference: text("provider_reference"),
   /** The provider's own reason text, verbatim, for audit and for improving the mapping. */
   providerReason: text("provider_reason"),
   /** INSUFFICIENT_FUNDS | INVALID_DETAILS | EXPIRED_CARD | UNSUPPORTED_MERCHANT | TIMEOUT | LIMIT_EXCEEDED | FRAUD | OTHER */
@@ -673,6 +689,11 @@ export const cardFailures = pgTable("card_failures", {
   byCardWindow: index("card_failures_card_created_idx").on(t.cardId, t.createdAt.desc()),
   /** The recovery query: who owes what. */
   byOutstanding: index("card_failures_outstanding_idx").on(t.userId, t.recoveredAt),
+  /** The promotion lookup, when a charge event names the reference rather than the id. */
+  byProviderReference: index("card_failures_provider_reference_idx").on(
+    t.provider,
+    t.providerReference,
+  ),
 }));
 export type CardFailure = typeof cardFailures.$inferSelect;
 
@@ -709,6 +730,16 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
   /** Amount taken off the card, in the CARD's currency. */
   amount: numeric("amount", { precision: 14, scale: 4 }).notNull(),
   currency: text("currency").notNull(),
+  /**
+   * The amount the provider's settling event actually reported.
+   *
+   * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance "net of
+   * any configured withdrawal fee", so this can legitimately be LESS than `amount`. The
+   * difference is Swerv's fee — our cost, not the customer's — and storing the reported
+   * figure is what makes that spread reconcilable instead of an unexplained gap between
+   * the card debit and the business credit.
+   */
+  providerSettledAmount: numeric("provider_settled_amount", { precision: 14, scale: 4 }),
   /**
    * PENDING — authorised, card debited, awaiting the provider.
    * CONFIRMED — provider confirmed; the wallet has been credited.

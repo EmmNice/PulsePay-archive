@@ -337,6 +337,91 @@ describe("what must and must not collide", () => {
     expect(a.eventKey).not.toBe(b.eventKey);
   });
 
+  /*
+   * Swerv specified the key on 2026-08-31: `event + transaction_id + status`.
+   *
+   * The two assertions below are about the DIRECTION of the error. A key built from more
+   * fields than that is more unique, so a redelivery that differs in any of them derives a
+   * new key, misses the duplicate check and is processed twice. For an event that credits
+   * a customer's wallet, under-deduplicating is the dangerous direction.
+   */
+  it("keys a transaction on transaction_id, not on reference", () => {
+    const a = derive({
+      event: "card.transaction",
+      data: { card_id: "c", transaction_id: "txn_1", reference: "ref_1", status: "COMPLETED" },
+    });
+    const b = derive({
+      event: "card.transaction",
+      data: { card_id: "c", transaction_id: "txn_1", reference: "ref_2", status: "COMPLETED" },
+    });
+    // Same transaction, different reference — one event.
+    expect(a.eventKey).toBe(b.eventKey);
+  });
+
+  it("gives a redelivery the same key even if amount or updated_at were refreshed", () => {
+    const first = derive({
+      event: "card.transaction",
+      data: {
+        card_id: "c",
+        transaction_id: "txn_1",
+        status: "COMPLETED",
+        amount: 1000,
+        updated_at: "2026-08-31T10:00:00Z",
+      },
+    });
+    const redelivered = derive({
+      event: "card.transaction",
+      data: {
+        card_id: "c",
+        transaction_id: "txn_1",
+        status: "COMPLETED",
+        amount: 950,
+        updated_at: "2026-08-31T11:30:00Z",
+      },
+    });
+    // Both are the same state change. An earlier version keyed on amount and updated_at
+    // too, so this pair derived two keys and the withdrawal would have been confirmed —
+    // and the customer credited — twice.
+    expect(first.eventKey).toBe(redelivered.eventKey);
+  });
+
+  it("still separates PENDING from COMPLETED for one transaction", () => {
+    // A withdrawal legitimately reports twice as it settles. Both must be processed.
+    const pending = derive({
+      event: "card.transaction",
+      data: { card_id: "c", transaction_id: "txn_1", status: "PENDING" },
+    });
+    const completed = derive({
+      event: "card.transaction",
+      data: { card_id: "c", transaction_id: "txn_1", status: "COMPLETED" },
+    });
+    expect(pending.eventKey).not.toBe(completed.eventKey);
+  });
+
+  it("separates two charges of different types on one transaction", () => {
+    const decline = derive({
+      event: "card.charges",
+      data: { card_id: "c", transaction_id: "txn_1", charge_type: "CARD_DECLINE_FEE" },
+    });
+    const other = derive({
+      event: "card.charges",
+      data: { card_id: "c", transaction_id: "txn_1", charge_type: "CARD_MAINTENANCE_FEE" },
+    });
+    expect(decline.eventKey).not.toBe(other.eventKey);
+  });
+
+  it("keeps a transaction and a charge sharing one id distinct", () => {
+    const txn = derive({
+      event: "card.transaction",
+      data: { card_id: "c", transaction_id: "txn_1", status: "DECLINED" },
+    });
+    const charge = derive({
+      event: "card.charges",
+      data: { card_id: "c", transaction_id: "txn_1", charge_type: "CARD_DECLINE_FEE", status: "DECLINED" },
+    });
+    expect(txn.eventKey).not.toBe(charge.eventKey);
+  });
+
   it("distinguishes two fundings that differ only by resulting balance", () => {
     // card.updated fires on funding; updated_at has second granularity and can
     // collide, so balance is part of the identity.

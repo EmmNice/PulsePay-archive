@@ -482,6 +482,14 @@ export async function withdrawFromCard(params: {
 export async function confirmWithdrawal(args: {
   withdrawalId: number;
   providerRef?: string | null;
+  /**
+   * What the provider's settling event reported, when it differs from what left the card.
+   *
+   * Swerv settles net of its own withdrawal fee, so this is recorded for reconciliation.
+   * It deliberately does NOT change what the customer is paid: they are paid the quote
+   * locked against the amount that left their card.
+   */
+  providerSettledAmount?: number | null;
 }): Promise<{ ok: boolean; alreadyConfirmed?: boolean; amountNgn?: number }> {
   try {
     /*
@@ -512,6 +520,10 @@ export async function confirmWithdrawal(args: {
         .set({
           status: "CONFIRMED",
           providerRef: args.providerRef ?? undefined,
+          providerSettledAmount:
+            args.providerSettledAmount === null || args.providerSettledAmount === undefined
+              ? undefined
+              : String(args.providerSettledAmount),
           confirmedAt: new Date(),
           updatedAt: new Date(),
         })
@@ -750,34 +762,73 @@ export async function findConfirmedWithdrawalByProviderRef(provider: string, pro
   return row ?? null;
 }
 
+/** The outcome of trying to line a settling provider event up with a pending withdrawal. */
+export type WithdrawalMatch =
+  | { matched: true; row: NonNullable<Awaited<ReturnType<typeof pendingWithdrawalForCard>>>; providerFeeNgnEquivalent: number }
+  | { matched: false; reason: "NO_PENDING" | "AMOUNT_EXCEEDS_EXPECTED" };
+
 /**
  * Match a settling provider event to the withdrawal it settles.
  *
- * Card plus amount, because Swerv's withdraw call gives us no reference to match on. The
- * amount check is what stops an unrelated event confirming a withdrawal, and the
- * one-pending-per-card index is what makes card-plus-amount unambiguous.
+ * ## What identifies the withdrawal
  *
- * A mismatched amount returns null rather than confirming the nearest candidate: paying
- * out against an event that was about something else is worse than paying out late.
+ * The **event's category** and the **card**, not the amount. Swerv's withdraw call returns
+ * no reference of its own, so there is nothing to correlate on at authorisation time; what
+ * makes card-plus-category sufficient is that only one withdrawal per card may be in
+ * flight at once, which a partial unique index enforces. The caller has already
+ * established the category is `WITHDRAW`, which is what distinguishes a settlement from
+ * ordinary card spend — an unrelated purchase is also a DEBIT of an arbitrary amount.
+ *
+ * ## Why the amount is corroboration and not the key
+ *
+ * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance **net of
+ * any configured withdrawal fee**. So the settling event's amount can legitimately be
+ * SMALLER than the amount that left the card, and a strict equality check would reject
+ * every real settlement the moment Swerv configures a withdrawal fee — leaving every
+ * withdrawal to time out into `NEEDS_REVIEW`. That failure would be total and would look
+ * like a Swerv outage rather than an arithmetic assumption.
+ *
+ * So the amount is read as evidence, and the two directions are treated differently:
+ *
+ *   · reported ≤ expected — consistent with a provider fee deducted en route. Confirmed,
+ *     and the shortfall is recorded as the provider's fee so the spread is reconcilable.
+ *   · reported > expected — inexplicable. More money came back than left the card, which
+ *     means this event is not what we think it is. NOT confirmed; it escalates instead.
+ *
+ * The customer is paid the quote locked against what left THEIR card, in both cases.
+ * Swerv's withdrawal fee is our cost of doing business, exactly like their decline fee.
  */
 export async function matchPendingWithdrawal(args: {
   cardId: string;
   amount: number;
-  /** Tolerance in the card's currency, for a provider that reports a rounded figure. */
+  /** Rounding tolerance in the card's currency. */
   tolerance?: number;
-}) {
+}): Promise<WithdrawalMatch> {
   const row = await pendingWithdrawalForCard(args.cardId);
-  if (!row) return null;
+  if (!row) return { matched: false, reason: "NO_PENDING" };
+
   const expected = parseFloat(String(row.amount));
   const tolerance = args.tolerance ?? 0.01;
-  if (Math.abs(expected - args.amount) > tolerance) {
-    console.warn(
-      `[CardWithdraw] a settling event for card ${args.cardId} reported ${args.amount} but the ` +
-        `pending withdrawal is for ${expected} — not treating it as a confirmation`,
+  const reported = Number.isFinite(args.amount) ? args.amount : expected;
+
+  if (reported > expected + tolerance) {
+    console.error(
+      `[CardWithdraw] a WITHDRAW settlement for card ${args.cardId} reported ${reported} but ` +
+        `the pending withdrawal only took ${expected} from the card. More cannot come back ` +
+        `than went out — not confirming, leaving withdrawal ${row.id} for review.`,
     );
-    return null;
+    return { matched: false, reason: "AMOUNT_EXCEEDS_EXPECTED" };
   }
-  return row;
+
+  const providerFee = parseFloat(Math.max(0, expected - reported).toFixed(4));
+  if (providerFee > tolerance) {
+    console.log(
+      `[CardWithdraw] withdrawal ${row.id}: card was debited ${expected} and the provider ` +
+        `settled ${reported} — a provider withdrawal fee of ${providerFee}. The customer is ` +
+        `paid the quote for ${expected}, as authorised.`,
+    );
+  }
+  return { matched: true, row, providerFeeNgnEquivalent: providerFee };
 }
 
 // ── Reconciliation ───────────────────────────────────────────────────────────

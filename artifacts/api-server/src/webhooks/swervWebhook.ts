@@ -611,9 +611,14 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   const type = mapSwervTransactionType(data.type, data.category);
   const status = mapSwervTransactionStatus(data.status);
 
-  // The provider's own reference is the reconciliation key. Falling back to the
-  // payload id keeps a row matchable even if `reference` is absent.
-  const providerRef = data.reference || data.id || null;
+  /*
+   * `transaction_id` is the transaction's unique identifier; `reference` is retained
+   * alongside it for reconciliation. Both confirmed by Swerv on 2026-08-31 — before that
+   * the sample payload's duplicated `id`/`card_id` made it look as though the transaction
+   * had no identifier of its own, and `reference` was used as the key.
+   */
+  const providerTxnId = data.transaction_id || data.reference || data.id || null;
+  const providerRef = data.reference || data.transaction_id || data.id || null;
 
   /*
    * Is this Swerv settling one of OUR pending withdrawals?
@@ -632,6 +637,7 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       providerCardId,
       amount,
       status,
+      rawType: data.type,
       providerRef,
       reason:
         (data as { reason?: string; description?: string }).reason ??
@@ -691,9 +697,13 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     const failure = await recordCardFailure({
       cardId: providerCardId,
       provider: PROVIDER,
-      // Swerv's own reference is the idempotency key. Falling back to the payload id
-      // keeps a reference-less event de-duplicated rather than repeatedly processed.
-      providerEventKey: data.reference || data.id || `${providerCardId}:${data.updated_at ?? ""}`,
+      // Swerv's transaction id is the idempotency key. Falling back to the reference and
+      // then the payload id keeps an id-less event de-duplicated rather than reprocessed.
+      providerEventKey:
+        providerTxnId || `${providerCardId}:${data.updated_at ?? ""}`,
+      // Kept alongside the key so a card.charges event naming the reference rather than
+      // the transaction id can still promote this failure to billable.
+      providerReference: data.reference ?? null,
       providerReason:
         (data as { reason?: string; description?: string; report_message?: string }).reason ??
         (data as { description?: string }).description ??
@@ -763,6 +773,8 @@ async function settlePendingWithdrawal(args: {
   providerCardId: string;
   amount: number;
   status: string;
+  /** Swerv's raw `type`. The authoritative confirmation requires DEBIT specifically. */
+  rawType?: string | null;
   providerRef: string | null;
   reason?: string | null;
 }): Promise<ProcessOutcome | null> {
@@ -792,16 +804,56 @@ async function settlePendingWithdrawal(args: {
     };
   }
 
-  const pending = await cardWithdrawal.matchPendingWithdrawal({
+  const match = await cardWithdrawal.matchPendingWithdrawal({
     cardId: providerCardId,
     amount,
   });
-  if (!pending) return null;
+  if (!match.matched) {
+    if (match.reason === "AMOUNT_EXCEEDS_EXPECTED") {
+      /*
+       * More came back than went out. Recorded as processed rather than retried — a
+       * redelivery would reach the same conclusion — but the withdrawal is deliberately
+       * left pending so the sweeper escalates it and a human looks at it.
+       */
+      return {
+        status: "processed",
+        note: `WITHDRAW settlement amount ${amount} exceeds the pending withdrawal — left for review`,
+      };
+    }
+    return null;
+  }
+  const pending = match.row;
 
   if (status === "SUCCESS") {
+    /*
+     * Swerv named the authoritative confirmation exactly (2026-08-31):
+     * `category: WITHDRAW`, `status: COMPLETED`, `type: DEBIT`. Category is checked by the
+     * caller and COMPLETED maps to SUCCESS, so this is the third leg.
+     *
+     * Checked against the RAW type rather than the mapped one, because
+     * `mapSwervTransactionType` returns DEBIT for anything in the WITHDRAW category — so
+     * asserting the mapped value would be asserting nothing. A WITHDRAW that reports
+     * CREDIT is not the event Swerv described, and paying a customer out on it would be
+     * paying out on something we do not understand.
+     */
+    const rawType = (args.rawType ?? "").trim().toUpperCase();
+    if (rawType && rawType !== "DEBIT") {
+      console.error(
+        `[Swerv Webhook] WITHDRAW/COMPLETED on ${providerCardId} carried type=${rawType}, not ` +
+          `DEBIT. Not confirming withdrawal ${pending.id} — leaving it for review.`,
+      );
+      return {
+        status: "processed",
+        note: `WITHDRAW settlement had type ${rawType}, not DEBIT — left for review`,
+      };
+    }
+
     const result = await cardWithdrawal.confirmWithdrawal({
       withdrawalId: pending.id,
       providerRef,
+      // What Swerv actually returned to the business balance, which is net of its own
+      // withdrawal fee. Recorded for reconciliation; it does not change the payout.
+      providerSettledAmount: amount,
     });
     if (!result.ok) {
       /*
@@ -895,7 +947,20 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
    * for one failure apply one fee.
    */
   if ((data.charge_type ?? "").trim().toUpperCase() === "CARD_DECLINE_FEE") {
-    const reference = data.reference || data.id;
+    /*
+     * `transaction_id` first, then `reference`.
+     *
+     * Swerv confirmed `transaction_id` identifies a `card.transaction`, but documents this
+     * event with only a `reference`, so which identifier links a charge to the transaction
+     * it belongs to is not established. `confirmFailureBillable` matches on either of the
+     * two identifiers recorded on the failure, so whichever Swerv sends resolves.
+     *
+     * Answer 5 also confirms the fee may be taken from the CARD instead of the business
+     * wallet, in which case there is no `card.charges` event at all and billability was
+     * already established by `charges` on the transaction itself. Both routes are covered;
+     * neither is assumed.
+     */
+    const reference = data.transaction_id || data.reference || data.id;
     if (reference) {
       const promoted = await confirmFailureBillable({
         provider: PROVIDER,

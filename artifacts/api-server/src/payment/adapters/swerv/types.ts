@@ -385,10 +385,23 @@ export interface SwervCardUpdatedEventData extends SwervCardStateEventData {
 
 /** `data` for card.transaction. */
 export interface SwervCardTransactionEventData {
-  /** Per the documented sample this repeats the card id; see ./webhookEvents.ts. */
+  /**
+   * Per the documented sample this repeats the card id, which is why
+   * `transaction_id` below — not this — is the transaction's identifier.
+   */
   id?: string;
+  /**
+   * The transaction's own unique identifier.
+   *
+   * Swerv confirmed (2026-08-31) that this is the unique transaction id and that the
+   * idempotency key should be `event + transaction_id + status`. It is absent from the
+   * published sample payload, which is what made the `id`/`card_id` duplication look like
+   * the transaction id was missing entirely.
+   */
+  transaction_id?: string;
   card_id?: string;
   business_id?: string;
+  /** Retained for reconciliation. NOT the idempotency key — `transaction_id` is. */
   reference?: string;
   amount?: number;
   charges?: number;
@@ -410,6 +423,15 @@ export interface SwervCardTransactionEventData {
 /** `data` for card.charges. */
 export interface SwervCardChargeEventData {
   id?: string;
+  /**
+   * Present when the charge names the transaction it belongs to.
+   *
+   * Undocumented for this event — Swerv confirmed `transaction_id` for
+   * `card.transaction` but the charge sample shows only `reference`. Read
+   * opportunistically: `cards/failures.ts` records both identifiers on a failure and
+   * matches a promotion against either, so this being absent costs nothing.
+   */
+  transaction_id?: string;
   card_id?: string;
   business_id?: string;
   reference?: string;

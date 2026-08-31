@@ -205,6 +205,7 @@ beforeAll(async () => {
       provider text,
       amount numeric(14,4) NOT NULL,
       currency text NOT NULL,
+      provider_settled_amount numeric(14,4),
       status text NOT NULL DEFAULT 'PENDING',
       fx_base_rate numeric(14,4),
       fx_markup_rate numeric(10,6),
@@ -597,6 +598,83 @@ describe("an issuer that confirms asynchronously", () => {
 
     // Not 13. A second release would invent value on the card.
     expect(await cardBalance()).toBe(10);
+  });
+
+  /*
+   * Swerv confirmed (2026-08-31) that withdrawn funds reach the business balance "net of
+   * any configured withdrawal fee". So the settling event's amount can be SMALLER than the
+   * amount that left the card, and a strict equality match would reject every real
+   * settlement the moment Swerv configures a fee — every withdrawal would time out into
+   * NEEDS_REVIEW and it would look like a Swerv outage rather than an assumption of ours.
+   */
+  describe("matching a settlement whose amount is net of the provider's fee", () => {
+    it("confirms when the provider settled less than left the card", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+
+      // $10 left the card; Swerv returned $9.50 after its own withdrawal fee.
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 9.5 });
+      expect(match.matched).toBe(true);
+      if (!match.matched) throw new Error("expected a match");
+      expect(match.providerFeeNgnEquivalent).toBeCloseTo(0.5, 4);
+    });
+
+    it("pays the customer the quote for what left THEIR card, not the net figure", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+
+      await withdrawal.confirmWithdrawal({
+        withdrawalId: result.withdrawalId,
+        providerRef: "txn_1",
+        providerSettledAmount: 9.5,
+      });
+
+      // The customer authorised $10 leaving their card and is paid for $10. Swerv's
+      // withdrawal fee is our cost, exactly like their decline fee.
+      expect(await walletBalance()).toBe(expectedNgn(10));
+    });
+
+    it("records what the provider actually settled, so the spread is reconcilable", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+      await withdrawal.confirmWithdrawal({
+        withdrawalId: result.withdrawalId,
+        providerRef: "txn_1",
+        providerSettledAmount: 9.5,
+      });
+
+      const r: any = await client.query(`SELECT * FROM card_withdrawals`);
+      expect(parseFloat(r.rows[0].amount)).toBe(10);
+      expect(parseFloat(r.rows[0].provider_settled_amount)).toBe(9.5);
+    });
+
+    it("confirms on an exact match, with no implied provider fee", async () => {
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 10 });
+      if (!result.ok) throw new Error("expected success");
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 10 });
+      if (!match.matched) throw new Error("expected a match");
+      expect(match.providerFeeNgnEquivalent).toBe(0);
+    });
+
+    it("refuses to confirm when MORE came back than went out", async () => {
+      // Inexplicable, so it is not a confirmation. Escalating is right; paying out on an
+      // event we cannot account for is not.
+      const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
+      if (!result.ok) throw new Error("expected success");
+
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 30 });
+      expect(match.matched).toBe(false);
+      if (match.matched) throw new Error("expected no match");
+      expect(match.reason).toBe("AMOUNT_EXCEEDS_EXPECTED");
+      expect(await walletBalance()).toBe(0);
+    });
+
+    it("reports NO_PENDING when there is nothing in flight", async () => {
+      const match = await withdrawal.matchPendingWithdrawal({ cardId: CARD, amount: 3 });
+      expect(match.matched).toBe(false);
+      if (match.matched) throw new Error("expected no match");
+      expect(match.reason).toBe("NO_PENDING");
+    });
   });
 
   it("will not confirm a withdrawal that has already failed", async () => {

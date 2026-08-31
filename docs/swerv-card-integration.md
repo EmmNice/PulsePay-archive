@@ -5,8 +5,9 @@ sandbox-ready, not routed by default.** Card infrastructure, proactive KYC
 synchronisation, customer-facing pricing and FX, the decline/fee taxonomy and the
 authorise-then-confirm withdrawal flow are all in place. See
 [Still open](#11-still-open-with-swerv) for the conflicts that remain deliberately
-unresolved — **question 5 now has a working assumption the withdrawal flow depends on, and
-should be confirmed with Swerv before production traffic.**
+unresolved. **Swerv's second round of answers closed the withdrawal-settlement question and
+corrected a real bug in how a settlement was matched** — see
+[The net-settlement trap](#the-net-settlement-trap).
 
 ## Confirmed directly by Swerv, 2026-08-31
 
@@ -20,6 +21,18 @@ These take precedence over the documentation where they differ from it.
 | 4 | **Access tokens expire after 1 hour** | `FALLBACK_TOKEN_TTL_MS` and `MAX_TOKEN_TTL_MS` in `SwervClient` are both one hour |
 | 5 | **Visa and Mastercard for USD**; Verve for NGN | Both networks accepted. Mastercard USD is `LITE` per the Create Card page, and `LITE` is now supported because PulsePay holds the verified phone and document it requires |
 | 6 | **Full KYC required for the USD virtual card** | The whole of §5 — proactive tiered KYC sync, and eligibility gated on it |
+
+## Confirmed directly by Swerv, second round
+
+These closed four of the remaining open questions and corrected one of our assumptions.
+
+| # | Confirmation | Where it lands |
+|---|---|---|
+| 7 | **A 200 from Withdraw means accepted and processing, NOT settled.** Settlement is the `card.transaction` webhook with `category: WITHDRAW`, `status: COMPLETED`, `type: DEBIT` — sent after the funds reach the Swerv business USD balance | §6a. Our assumption was right; all three conditions are now asserted individually, because each is the difference between paying a customer and not |
+| 8 | **`transaction_id` is the unique transaction identifier**; `card_id` identifies the card. Idempotency key: **`event + transaction_id + status`**. `reference` retained for reconciliation | `deriveSwervEventKey` implements exactly that triple. This closed the `id`/`card_id` sample confusion — it *was* a documentation error |
+| 9 | **Standard card webhooks are shared-secret only** (`X-SWERV-SECRET` over HTTPS), compared securely against the key issued at webhook creation. No HMAC for standard events | `constantTimeEquals` already hashes both sides to 32 bytes before `timingSafeEqual`. Replay resistance therefore rests entirely on the idempotency key, which is why #8 matters as much as it does |
+| 10 | **Each card has an independent balance** — a $0 card declines even with a funded business wallet. A billable decline is charged to the card, or to the **business wallet** if the card cannot cover it while keeping its minimum. At a $0.50 configured fee, the wallet debit is $0.50 | Confirms the two-evidence billability model: `charges` on the transaction covers the card route, a `card.charges` event with `funding_source: BUSINESS_WALLET` covers the other. Both were already treated as evidence |
+| 11 | **Withdrawn funds reach the business balance NET of any configured withdrawal fee** | ⚠️ **This corrected a real bug** — see [The net-settlement trap](#the-net-settlement-trap) |
 
 Everything below was written against
 [Swerv's OpenAPI document](https://docs.swervpay.co/api-reference/openapi.json) and
@@ -576,14 +589,61 @@ indeterminate case takes the recoverable error.
 The 15-minute sweeper escalates withdrawals that were never confirmed. It does **not**
 release their holds, for the same reason: silence from an issuer is not evidence.
 
+### The authoritative confirmation
+
+Swerv confirmed the exact triple:
+
+```
+category: WITHDRAW   +   status: COMPLETED   +   type: DEBIT
+```
+
+All three are checked, individually, because each is the difference between paying a
+customer and not. `type` is checked against Swerv's **raw** value rather than PulsePay's
+mapped one — `mapSwervTransactionType` returns `DEBIT` for anything in the `WITHDRAW`
+category, so asserting the mapped value would be asserting nothing.
+
+A `WITHDRAW` event that is still `PENDING`, or that reports `CREDIT`, changes nothing.
+
+### The net-settlement trap
+
+Swerv confirmed that withdrawn funds reach the business balance **net of any configured
+withdrawal fee**. So the settling event's amount can legitimately be *smaller* than the
+amount that left the card.
+
+The first implementation matched a settlement to a pending withdrawal on card **+ exact
+amount**. That would have refused every real settlement the moment Swerv configured a
+withdrawal fee — every withdrawal timing out into `NEEDS_REVIEW`, looking exactly like a
+Swerv outage rather than an arithmetic assumption of ours. It is the kind of bug that is
+invisible in sandbox and total in production.
+
+The fix separates identity from corroboration:
+
+- **Identity** is the event's `category` plus the card, which the one-pending-per-card index
+  makes unambiguous. An ordinary purchase is also a `DEBIT` of an arbitrary amount, so
+  `category` is what distinguishes a settlement from spend.
+- **Amount** is corroboration, read directionally:
+  - reported **≤** expected → confirmed. The shortfall is Swerv's withdrawal fee and is
+    stored in `provider_settled_amount` so the spread is reconcilable.
+  - reported **>** expected → **not** confirmed. More cannot come back than went out, so
+    this event is not what we think it is; it escalates rather than paying out.
+
+The customer is paid the quote locked against what left **their** card, either way. Swerv's
+withdrawal fee is our cost of doing business, exactly like their $0.50 decline fee — and
+the same reasoning applies in the other direction: we charge the customer $1.00 for a
+billable decline and pay Swerv $0.50.
+
 ### One in-flight withdrawal per card
 
 `card_withdrawals_one_pending_per_card_idx`, a partial unique index. Load-bearing, not
-hygiene: Swerv's withdraw call returns no reference, so the confirming webhook can only be
-matched back by card + amount — ambiguous the moment two are in flight on one card. The
-index makes that state unreachable instead of resolving it by guesswork, and it is also what
-makes "no conflicting pending withdrawal" a database guarantee rather than a check that
-races. See open question 5: a reference in the response would let this be relaxed.
+hygiene: **the withdraw call's response carries no identifier** — `transaction_id` exists on
+the settling *webhook*, but there is nothing to correlate on at authorisation time. So the
+confirming event can only be matched back by card + category, which is ambiguous the moment
+two withdrawals are in flight on one card. The index makes that state unreachable instead of
+resolving it by guesswork, and it is also what makes "no conflicting pending withdrawal" a
+database guarantee rather than a check that races.
+
+**This is the one restriction still worth trying to lift with Swerv**: a `transaction_id` in
+the withdraw response would let two withdrawals run concurrently on a card.
 
 ### The rate is locked at authorisation
 
@@ -857,51 +917,69 @@ issuance live. Use a dedicated test PulsePay account, and expect the startup log
 
 ## 11. Still open with Swerv
 
-Seven of the original ten are resolved (see the table at the top, plus amount units below).
-These remain, each handled
-by a conservative assumption named so the fix is a single change. **None has been silently
-guessed.**
+**Five of the original ten remain**, and none of them blocks the integration. Every item
+below is either resolved (struck through, kept for the reasoning) or handled by a named
+conservative assumption whose fix is a single change. **Nothing has been silently guessed.**
+
+Three asks are still worth putting to Swerv, none urgent:
+
+1. **HMAC on the money-relevant standard events** (item 4). Shared-secret auth is replayable
+   by construction; today the idempotency key is the only thing standing between a captured
+   delivery and a duplicate wallet credit.
+2. **A `transaction_id` in the withdraw response** (item 5). It is the only reason a card is
+   restricted to one in-flight withdrawal.
+3. **Which identifier links a `card.charges` event to its transaction** (item 2). Handled by
+   storing both, so this is tidiness rather than risk.
 
 1. ~~**Amount units.**~~ **RESOLVED** — Swerv confirmed amounts are in the **smallest
    currency unit**. `toWireAmount`/`fromWireAmount` convert by default; `SWERV_AMOUNT_UNIT=major`
    remains only as a no-deploy escape hatch, because a wrong answer here is a 100× error.
 
-2. **`card.transaction` identifiers.** The documented sample shows `id` and `card_id` with
-   the same value (`card_123456789`), which looks like a copy-paste error. Which field
-   carries the transaction's own id, and is `reference` unique per transaction or shared
-   between an authorisation and its reversal? *(We treat `reference` as the transaction key
-   and include `status` in the dedupe identity, so a shared reference is safe either way.)*
+2. ~~**`card.transaction` identifiers.**~~ **RESOLVED** — `transaction_id` is the unique
+   transaction identifier and `card_id` identifies the card; the sample's duplicated
+   `id`/`card_id` was a documentation error. `reference` is retained for reconciliation only.
 
-3. **Webhook event identity.** Confirmation 2 says the webhook requirements are confirmed,
-   but not the specific answer we asked for: standard events carry no `id` and no
-   `X-SWERV-Event-Id`, and the shared-secret header is constant. Is there a per-delivery
-   identifier we should deduplicate on? Is a redelivery guaranteed byte-identical?
-   *(We synthesise a key from event type plus identifying fields including status.)*
+   One thing this did NOT settle, and which `card_failures` now works around: the
+   `card.charges` event that confirms a decline was billable is documented with only a
+   `reference`, so it is unknown which identifier links a charge back to its transaction.
+   Both are stored on the failure row and the promotion matches on either — see
+   `provider_reference` in §7.
 
-4. **Webhook signing for standard events.** Is HMAC signing — as used for
-   `card.contactless.activation` — available for all card events? A static shared secret is
-   replayable by construction, and we would prefer signatures on the money-relevant events.
+3. ~~**Webhook event identity.**~~ **RESOLVED** — the key is `event + transaction_id + status`.
 
-5. **Settlement semantics for withdrawal.** ⚠️ **Still open, and the withdrawal flow now
-   depends on the answer.** When `POST /cards/{id}/withdraw` returns 200, have funds settled
-   to the business account, or is a subsequent `card.transaction` with `category: WITHDRAW`
-   the settlement confirmation?
+   Worth recording *why* this mattered more than it looked: our synthesised key had included
+   `amount` and `updated_at` as well. Extra fields make a key MORE unique, so a redelivery
+   carrying a refreshed `updated_at` would have derived a new key, missed the duplicate
+   check, and been processed twice — crediting a customer's wallet twice for one withdrawal.
+   Narrowing to exactly Swerv's three fields fixed that. `webhookEvents.test.ts` pins it.
 
-   *Assumption taken:* the response only ACCEPTS the instruction, and the `card.transaction`
-   event is the settlement. `SwervAdapter.withdrawalSettlement = "CONFIRMED_BY_WEBHOOK"`, so
-   the customer's wallet is credited by that webhook and not by the call returning. This is
-   the safe reading — `{ message }` cannot carry the stronger meaning — but it is an
-   assumption, not a confirmation.
+4. ~~**Webhook signing for standard events.**~~ **ANSWERED — no.** Standard card webhooks
+   are shared-secret only (`X-SWERV-SECRET` over HTTPS), compared securely against the key
+   issued when the webhook was created; HMAC remains specific to
+   `card.contactless.activation`.
 
-   *Two things to confirm with Swerv:*
-   - Does a settling `card.transaction` with `category: WITHDRAW` **always** follow a
-     successful withdraw call? If it does not, every Swerv withdrawal will sit pending for
-     an hour and then escalate to `NEEDS_REVIEW`. The sweeper makes that visible rather than
-     silent, but it would be visible on every withdrawal.
-   - Does the withdraw response, or that event, carry a reference we can correlate on?
-     Because it does not today, PulsePay correlates on **card + amount** and therefore
-     allows only **one in-flight withdrawal per card** (a partial unique index). A reference
-     in the response would let that restriction be lifted.
+   Accepted, with the consequence stated plainly: **a static shared secret is replayable by
+   construction**, so replay resistance rests entirely on the idempotency key and the
+   `UNIQUE(event_key)` constraint behind it. That is why question 3 was not a cosmetic
+   detail. `constantTimeEquals` hashes both sides to 32 bytes before `timingSafeEqual`, so
+   the comparison is constant-time and cannot throw on a length mismatch. **Still worth
+   asking for**: HMAC on the money-relevant events would make this defence in depth rather
+   than the only line.
+
+5. ~~**Settlement semantics for withdrawal.**~~ **RESOLVED** — a 200 means accepted and
+   processing. The authoritative confirmation is the `card.transaction` webhook with
+   `category: WITHDRAW`, `status: COMPLETED`, `type: DEBIT`, sent once the funds have reached
+   the Swerv business USD balance. The assumption the withdrawal flow was built on was
+   correct; all three conditions are now checked explicitly.
+
+   The same round added a fact that **corrected a real bug**: withdrawn funds arrive net of
+   any configured withdrawal fee, so the settling amount can be less than what left the
+   card. Matching on exact amount would have refused every real settlement. See
+   [The net-settlement trap](#the-net-settlement-trap).
+
+   *Still worth asking:* can the withdraw **response** carry a `transaction_id`? Nothing
+   correlates a withdrawal at authorisation time today, which is the only reason PulsePay
+   restricts a card to one in-flight withdrawal.
 
 6. **A withdrawal reversal after the customer has spent the proceeds.** Not a Swerv
    question — a PulsePay policy one, surfaced by building this. If Swerv reverses a
@@ -951,12 +1029,16 @@ guessed.**
    `skipped` rows — the latter will include anyone whose identity is `SIMULATED`.
 6. Work through the sandbox list in §10.
 7. Open a Swerv live test account and work through the live-only list in §10.
-8. Resolve questions 2 and 7 before production traffic. **Question 5 is the one to raise
-   first**: USD withdrawals now wait for a `card.transaction` confirmation before crediting
-   anybody, so if that event does not reliably arrive, every withdrawal will sit pending for
-   an hour and then escalate. Watch `card_withdrawals` for `NEEDS_REVIEW` during the live
-   test — an empty set there is the evidence the assumption holds.
-9. Point `SWERV_BASE_URL` at production once Swerv's own go-live checklist is complete.
+8. During the live card test, watch two tables specifically. **`card_withdrawals`** should
+   show no `NEEDS_REVIEW` rows — those are withdrawals Swerv never confirmed — and
+   `provider_settled_amount` will reveal Swerv's own withdrawal fee, which is the figure to
+   reconcile the business balance against. **`card_failures`** should show `provider_reason`
+   values that classify to something other than `OTHER`; a run of `OTHER` means Swerv's real
+   decline reasons are not being matched, and PulsePay is absorbing $0.50 fees it could
+   legitimately pass on. Both are cheap to check and expensive to discover later.
+9. Remaining items in §11 (card status vocabulary, USD Mastercard `DEFAULT`, Swerv's KYC tier
+   ceiling) are worth closing before heavy production traffic but none blocks go-live.
+10. Point `SWERV_BASE_URL` at production once Swerv's own go-live checklist is complete.
 
 ### Monitoring
 

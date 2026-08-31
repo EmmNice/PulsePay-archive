@@ -29,14 +29,17 @@
  * dashboard and the Retry API). Without an event id there is nothing from the
  * provider to deduplicate on.
  *
- * So `deriveSwervEventKey` synthesises one. The key is a hash of the event name
- * plus the fields that identify *this state change* — deliberately including the
- * mutable ones:
+ * **Swerv confirmed the key to use (2026-08-31): `event + transaction_id + status`.**
+ * `transaction_id` is the transaction's own unique identifier — `reference` is retained
+ * for reconciliation but is not the key, and the sample payload's duplicated
+ * `id`/`card_id` was indeed a documentation error. `deriveSwervEventKey` implements that
+ * for `card.transaction` and `card.charges`; the remaining event types still have no
+ * provider identifier, so they keep a synthesised key:
  *
- *   - `card.transaction` includes `status`, because the same `reference` legitimately
- *     arrives twice as APPROVED and then REVERSE. Keying on reference alone would
- *     silently discard the reversal, which is the single worst outcome available
- *     here: money moves and the ledger never hears about it.
+ *   - `card.transaction` / `card.charges` use Swerv's prescribed identity and NOTHING
+ *     more. Adding fields would make the key more unique, which under-deduplicates: a
+ *     redelivery carrying a refreshed `updated_at` would derive a new key and be
+ *     processed a second time.
  *   - the card state events include `status` and `updated_at`, so a genuine
  *     freeze → unfreeze → freeze sequence produces three distinct keys while a
  *     replay of any one of them produces a collision.
@@ -263,25 +266,37 @@ export function deriveSwervEventKey(args: {
 function identifyingFields(event: string, data: Record<string, unknown>): string | null {
   switch (event) {
     case "card.transaction": {
-      // reference is the transaction's own identifier; status is included because
-      // APPROVED and REVERSE for one reference are two distinct events that must
-      // both be processed.
-      const ref = str(data.reference) || str(data.id);
-      if (!ref) return null;
-      return [
-        "txn",
-        str(data.card_id),
-        ref,
-        str(data.status),
-        str(data.amount),
-        str(data.updated_at),
-      ].join("|");
+      /*
+       * `event + transaction_id + status`, exactly as Swerv specified (2026-08-31).
+       *
+       * `status` is part of it because one transaction legitimately arrives more than
+       * once as its state advances — PENDING, then COMPLETED, then possibly REVERSE — and
+       * every one of those is a distinct event that must be processed. Keying on
+       * `transaction_id` alone would discard the settlement, which is the single worst
+       * outcome available here: money moves and the ledger never hears about it.
+       *
+       * And nothing MORE than those three fields. An earlier version also hashed `amount`
+       * and `updated_at`, which looks harmless but is the dangerous direction: extra
+       * fields make the key *more* unique, so a redelivery of one event with a refreshed
+       * `updated_at` would derive a NEW key, miss the duplicate check, and be processed
+       * twice. Under-deduplicating is worse than over-deduplicating when processing
+       * credits a customer's wallet.
+       */
+      const txnId = str(data.transaction_id) || str(data.reference) || str(data.id);
+      if (!txnId) return null;
+      return ["txn", txnId, str(data.status)].join("|");
     }
 
     case "card.charges": {
-      const ref = str(data.reference) || str(data.id);
+      /*
+       * Same shape. `transaction_id` is preferred where the charge carries one, so a
+       * decline fee keys off the transaction it belongs to; `reference` is the documented
+       * fallback. `charge_type` is included because a single transaction can attract more
+       * than one kind of charge, and those are different events.
+       */
+      const ref = str(data.transaction_id) || str(data.reference) || str(data.id);
       if (!ref) return null;
-      return ["charge", str(data.card_id), ref, str(data.charge_type), str(data.amount)].join("|");
+      return ["charge", ref, str(data.charge_type), str(data.status)].join("|");
     }
 
     case "card.updated": {
