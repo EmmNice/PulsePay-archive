@@ -41,6 +41,12 @@
  */
 
 import { isProduction, testModeAllowed } from "../../env";
+/*
+ * The Swerv amount-unit rule lives in ONE place and this file asks it rather than
+ * re-deriving it — see the note in `logPaymentProviderStatus`. `amounts.ts` has no imports
+ * of its own, so there is no cycle here.
+ */
+import { describeAmountUnit, swervAmountUnit } from "../adapters/swerv/amounts";
 
 export const paymentConfig = Object.freeze({
   // ── 9PSB WAAS (PRIMARY banking provider) ───────────────────────────────────
@@ -263,13 +269,36 @@ export function logPaymentProviderStatus(): void {
   console.log(
     `[PaymentConfig] Allawee (virtual cards): ${allawee.enabled ? (allawee.isLive ? "LIVE" : "sandbox/test") : "❌ disabled"} (effectiveMock=${allawee.effectiveMock})`,
   );
+  /*
+   * The amount unit is read from `swervAmountUnit()`, NOT re-derived here.
+   *
+   * This line used to compute it independently as
+   * `process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major"`, which is the exact
+   * inverse of the real default. `amounts.ts` sends MINOR units unless explicitly
+   * overridden — Swerv confirmed the smallest-currency-unit convention — so with the
+   * variable unset, as it is in every environment, the startup log announced "major" while
+   * the adapter multiplied by 100.
+   *
+   * That is the worst possible field to be wrong about in a log. A wrong unit is a
+   * hundred-fold money error, this line is the thing an operator reads to check it, and it
+   * confidently stated the opposite of the truth. Two copies of one rule is how that
+   * happens; there is now one copy and the log asks it.
+   */
+  const swervUnit = swervAmountUnit();
   console.log(
     `[PaymentConfig] Swerv (USD virtual cards): ${
       swerv.enabled ? (swerv.isLive ? "LIVE" : "sandbox") : "❌ disabled"
-    } (${swerv.usdCardIssuer}/${swerv.usdCardType}, amountUnit=${
-      process.env.SWERV_AMOUNT_UNIT === "minor" ? "minor" : "major"
-    })`,
+    } (${swerv.usdCardIssuer}/${swerv.usdCardType}, amountUnit=${swervUnit})`,
   );
+  if (swerv.enabled && swervUnit === "major") {
+    /*
+     * Only reachable by setting SWERV_AMOUNT_UNIT=major explicitly, which contradicts what
+     * Swerv have confirmed. It exists as a no-deploy escape hatch in case they change or
+     * were wrong, so it must not be silent — every amount on the wire is then 100× smaller
+     * than the conversion Swerv expect.
+     */
+    console.warn(`[PaymentConfig] ⚠ Swerv amounts: ${describeAmountUnit()}`);
+  }
   if (swerv.enabled && swerv.webhookUnverifiable) {
     console.warn(
       "[PaymentConfig] ⚠ SWERV_WEBHOOK_SECRET is not set — Swerv webhooks will be REJECTED.",
