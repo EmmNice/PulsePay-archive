@@ -239,6 +239,69 @@ const EXPECTATIONS = [
     expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
     detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
   },
+  {
+    /*
+     * ── Support AI centre ───────────────────────────────────────────────────
+     *
+     * `support_kb_entries` is the assistant's trainable corpus and `support_handoffs` is
+     * the queue of customers waiting for a person.
+     *
+     * Both fail quietly if absent, which is why they are asserted here. `findCuratedAnswers`
+     * is deliberately written never to throw — an unreadable corpus degrades to the built-in
+     * knowledge, because a support question answered from slightly stale documentation is
+     * better than a support chat that returns a 500. That is the right behaviour at runtime
+     * and it means a missing table produces no error anywhere: the assistant simply answers
+     * as though nobody had ever trained it, and the admin console's saved entries appear to
+     * have no effect.
+     *
+     * The handoff table failing is worse and just as quiet. A customer taps "Talk to a
+     * human", and the only signal that nobody was told is the absence of a reply.
+     */
+    what: "support AI tables (kb entries, handoff queue)",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name IN ('support_kb_entries','support_handoffs')`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2`,
+  },
+  {
+    /*
+     * That migrate_support_ai created them. Same reasoning as the Fin marker above: the
+     * marker is evidence only the migration can produce. If SUPPORT_AI_MIGRATION_MARKER
+     * changes in src/migrate_support_ai.ts, change the prefix here.
+     */
+    what: "support AI tables annotated by migrate_support_ai",
+    sql: `SELECT count(*)::int AS n
+            FROM pg_class c
+            JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
+           WHERE c.relname IN ('support_kb_entries','support_handoffs')
+             AND d.description LIKE 'Support AI centre: ensured by migrate_support_ai.ts%'`,
+    expect: (r) => r.n === 2,
+    detail: (r) =>
+      `${r.n} of 2 annotated — the tables exist but migrate_support_ai did not put them there`,
+  },
+  {
+    /*
+     * The reference is what the customer quotes and what an agent searches for. Without
+     * UNIQUE this does not fail on insert; it fails the day two handoffs collide and an
+     * agent opens somebody else's request believing it is the one they were sent.
+     */
+    what: "a handoff reference identifies exactly one request",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'support_handoffs_reference_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * The queue read is "who is still waiting, oldest first", polled by the admin panel.
+     * Not a correctness risk — a sequential scan returns the same rows — but it is the
+     * hottest read in the support console and the one that grows without bound.
+     */
+    what: "the handoff queue can be read without a full scan",
+    sql: `SELECT count(*)::int AS n FROM pg_indexes
+           WHERE indexname = 'support_handoffs_status_idx'`,
+    expect: (r) => r.n === 1,
+    detail: (r) => `found ${r.n} of 1`,
+  },
 ];
 
 const child = spawn(process.execPath, [entry], {

@@ -12441,43 +12441,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // ── PulseAssist AI Chat ──────────────────────────────────────────────────
-  app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
-    try {
-      // `history` is accepted by older clients and deliberately ignored — the thread is the
-      // server's record, not the caller's claim.
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const userId = getUserId(req);
-      const [u] = await db.select({
-        firstName: users.firstName,
-        kycTier: users.kycTier,
-        bvnVerified: users.bvnVerified,
-        ninVerified: users.ninVerified,
-      }).from(users).where(eq(users.id, userId));
-
-      if (!u) { res.status(404).json({ reply: "Account not found." }); return; }
-
-      // Build rich context for PulseAssist
-      const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN verified)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
-      const context = [
-        `User: ${u.firstName || "User"}`,
-        `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
-        `BVN verified: ${u.bvnVerified ? "Yes" : "No"}`,
-        `NIN verified: ${u.ninVerified ? "Yes" : "No"}`,
-      ].join(" | ");
-
-      const result = await AIService.askGeneralAssistant({
-        message,
-        context,
-        isAuthenticated: true,
-      });
-      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
-    } catch (e: any) {
-      console.error("[PulseAssist] Error:", e.message);
-      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please use our live chat for immediate help." });
-    }
-  });
+  /*
+   * ── PulseAssist AI Chat — REMOVED ───────────────────────────────────────
+   *
+   * `POST /api/ai/chat` lived here. It was superseded by `POST /api/support/chat`
+   * (support/routes.ts) and had no caller left: the two web widgets that used it,
+   * AiChatWidget.tsx and ChatWidget.tsx, were deleted in 162102e, and the mobile app
+   * has never referenced it in any released version. Deleting it is not a compatibility
+   * risk for sideloaded APKs for that reason.
+   *
+   * It was actively harmful to leave mounted. The support knowledge base
+   * (`support_kb_entries`, edited from the admin console) is consulted in
+   * `/api/support/chat` via findCuratedAnswers. This route called askGeneralAssistant
+   * directly, so it answered from the compiled-in knowledge only. A second entry point
+   * that ignores the corpus means support can correct an answer, watch it work, and still
+   * have a live URL serving the wrong one — the failure would look like "training does
+   * nothing sometimes", which is close to undiagnosable from the outside.
+   *
+   * It also still contained the "please use our live chat" fallback, i.e. the exact dead
+   * end that RULE 5 in prompts/general.ts now forbids the model from producing.
+   *
+   * The rule this encodes: ONE HTTP entry point per assistant. Anything that reaches
+   * askGeneralAssistant must go through findCuratedAnswers first — asserted by
+   * src/support/__tests__/assistantEntryPoints.test.ts.
+   */
 
   /*
    * GET /api/ai/status — is the assistant actually usable right now?
@@ -13677,16 +13664,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
-  app.post("/api/ai/chat/public", async (req, res) => {
-    try {
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const result = await AIService.askGeneralAssistant({ message, isAuthenticated: false });
-      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
-    } catch (e: any) {
-      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please email support@pulsepay.com.ng and our team will pick it up." });
-    }
-  });
+  /*
+   * ── /api/ai/chat/public — REMOVED ───────────────────────────────────────
+   *
+   * An unauthenticated POST that called a paid model on every request, with no rate
+   * limit. The `aiChatLimiter` declared immediately below was never applied to it — it
+   * guards /api/ai/money-chat only — so there was nothing between the open internet and
+   * our per-token model spend. That is a billing hole, not just dead code.
+   *
+   * Its only caller was the landing-page chat widget deleted in 162102e.
+   *
+   * Beyond cost, it could not answer correctly any more. The prompt now opens by telling
+   * the model it IS the in-app support chat and that the customer is inside the app
+   * (prompts/general.ts, "WHERE THIS CONVERSATION IS HAPPENING"), because that is true of
+   * every remaining caller. A website visitor with no account is the one case where that
+   * is false, and where the escalation in RULE 4 cannot work either: handoff needs a user
+   * to attach the case to. Serving an anonymous visitor a prompt that assumes both would
+   * produce confidently wrong instructions.
+   *
+   * Unauthenticated visitors are served by the public contact form
+   * (POST /api/support/contact), which creates a real case a person answers.
+   */
 
   // ── Fin — financial intelligence chat ────────────────────────────────────
   const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });

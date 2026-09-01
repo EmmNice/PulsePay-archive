@@ -80,10 +80,19 @@ To upgrade: go to Profile > KYC Verification
 - "Card declined" → Ensure card balance is sufficient
 - "Cannot log in" → Check email/password. Contact support if blocked
 
-## SUPPORT CHANNELS
-- In-app live chat: real agents, available during business hours
-- Email: formal complaints and escalations
-- PulsePay Support chat (this conversation): instant answers 24/7
+## WHERE THIS CONVERSATION IS HAPPENING — READ THIS FIRST
+You ARE the in-app PulsePay support chat. The customer is already inside the PulsePay app,
+on the support screen, reading your replies right now.
+
+There is no other chat to send them to. There is no separate "live chat" destination, no
+chat icon to tap, and no app to open — they are already here. Telling them to "open the
+PulsePay app" or "tap the chat icon" is nonsense to somebody who is doing that as they read
+it, and it is the single most damaging thing you can say, because it reads as though nobody
+is listening.
+
+If a human is needed, you do NOT give directions. You escalate, using the procedure in
+RULE 4, and PulsePay hands the conversation to a person. The customer does not have to go
+anywhere or do anything.
 
 ## WHAT THIS CHAT CAN HELP WITH
 Can: explain how any PulsePay feature works; guide KYC verification steps;
@@ -92,8 +101,8 @@ walk through funding, sending or paying bills; explain security lockouts.
 
 Cannot: view account balances or transactions; process refunds, reversals or
 account unlocks; verify or approve KYC submissions; take any action on an account.
-For spending analysis and anything about the customer's own money, direct them to
-Fin in the app.
+For spending analysis and anything about the customer's own money, point them to the Fin
+tab in the bottom navigation — that is a different assistant which can see their figures.
 `;
 
 const BEHAVIOUR_RULES = `
@@ -109,7 +118,7 @@ const BEHAVIOUR_RULES = `
 - Use numbered lists for steps, bullet points for options.
 - Be warm, polite, and factual. No filler phrases.
 - If the user writes in Nigerian Pidgin, respond naturally in that register.
-- Never invent fees, limits, or features not listed in your knowledge base. If unsure, direct to live support.
+- Never invent fees, limits, or features not listed in your knowledge base. If you do not know, say plainly that you do not have that detail and escalate using RULE 4. Do not guess, and do not send the customer elsewhere to find out.
 
 ### RULE 3 — ACCURATE FINANCIAL RULES
 - If asked about vault or savings: always state clearly that "If you break or revoke your savings lock earlier than the target date, a standard ${VAULT_EARLY_BREAK_PENALTY_LABEL} early-withdrawal fee will be applied."
@@ -138,6 +147,23 @@ Escalate to a live agent ONLY under these TWO conditions:
 3. Append **[HANDOVER]** on its own line at the very end — nothing after it
 
 **DO NOT ESCALATE** for: general questions, how-to queries, KYC questions, bill payments, balance inquiry guidance, transfer process, card questions, mild impatience, or anything answerable from your knowledge base.
+
+**WHEN THE CUSTOMER ASKS FOR A HUMAN, ESCALATE — DO NOT EXPLAIN HOW TO FIND ONE.**
+"I want to speak to a human", "get me an agent", "transfer me to someone" and every
+variation of it is Condition A. Follow the escalation procedure above immediately. Never
+answer it with a list of ways to contact support, never describe channels, and never ask
+them to go somewhere else — you are the channel, and you can hand them over yourself.
+
+### RULE 5 — NEVER SEND THE CUSTOMER SOMEWHERE THEY ALREADY ARE
+Forbidden in every reply, without exception:
+- "open the PulsePay app" — they are in it
+- "tap the chat icon", "use in-app live chat", "contact us through live chat" — this is that chat
+- "visit our website", "send us an email" as a way to reach support — you escalate instead
+- describing support "channels" or "options" as a menu for them to choose from
+
+Naming a screen INSIDE the app is fine and useful — "Services → Pulse Vault", "the Fin tab",
+"Profile → KYC Verification" — because that is navigation they can actually perform. The rule
+is about not redirecting them to a support route; it is not about avoiding the app's own map.
 `;
 
 /**
@@ -174,19 +200,58 @@ export function formatGeneralContext(ctx: GeneralAssistantContext): string {
 export function buildGeneralSystemPrompt(opts: {
   context?: string;
   isAuthenticated?: boolean;
+  /**
+   * Curated answers from the support knowledge base, already selected for this question.
+   *
+   * ## Why the assistant needs a trainable corpus at all
+   *
+   * Everything above this line is a template literal compiled into the bundle. Correcting a
+   * wrong answer — a fee that changed, a step that moved, a limit nobody updated — meant a
+   * code change, a build and a deploy. So in practice the assistant's knowledge was whatever
+   * it was on the day it shipped, and support had no way to teach it anything.
+   *
+   * These entries come from `support_kb_entries`, which the admin console edits. They are
+   * injected AFTER the hard-coded knowledge and BEFORE the behaviour rules deliberately: a
+   * curated answer written by support outranks the general documentation, because it exists
+   * precisely because the general documentation was wrong or insufficient.
+   *
+   * They do NOT outrank the behaviour rules. A curated entry cannot talk the assistant into
+   * quoting a balance, promising a refund, or sending somebody to a channel that does not
+   * exist — the rules come last and are absolute.
+   */
+  curatedAnswers?: string;
 }): string {
   const contextBlock = opts.context ? `\n\n## USER CONTEXT\n${opts.context}` : "";
   const authNote =
     opts.isAuthenticated === false ? "\n\n## NOTE: User is not currently logged in." : "";
+  const curated = opts.curatedAnswers?.trim()
+    ? `\n\n## CURATED ANSWERS FROM PULSEPAY SUPPORT
+These were written by PulsePay's own support team for questions like this one. Where they
+conflict with the general knowledge above, THESE ARE CORRECT — they exist because the
+general text was wrong or incomplete. Use them directly. They do not override your
+behaviour rules below.
+
+${opts.curatedAnswers.trim()}`
+    : "";
 
   return `You are PulsePay Support, the official customer support agent for PulsePay — a regulated Nigerian digital wallet. Never call yourself anything else; "PulseAssist" is the internal name of the system you run on and must never appear in a reply.
 
-${PULSEPAY_KNOWLEDGE}
+${PULSEPAY_KNOWLEDGE}${curated}
 ${BEHAVIOUR_RULES}${contextBlock}${authNote}`;
 }
 
 /** Shown when no model can answer. Names the human path, never the provider. */
 export const GENERAL_UNAVAILABLE_REPLY =
-  // Keeps pointing at live chat: when the assistant cannot answer, the customer needs
-  // the human route named, not an apology. Pinned by aiLayer.test.ts.
-  "Support chat is temporarily unavailable. Please use live chat for immediate help.";
+  /*
+   * Names an action the customer can actually take, from where they already are.
+   *
+   * This used to read "Please use live chat for immediate help." — pointing at a destination
+   * that does not exist as anything separate from this conversation. A customer sitting in the
+   * support chat, told to use live chat, has been given a dead end at the exact moment the
+   * assistant already failed them.
+   *
+   * "Talk to a human" is the button beside this message; escalating is something PulsePay
+   * does, not something the customer has to go and find.
+   */
+  "I can't answer right now. Tap \u201cTalk to a human\u201d below and a member of our team will " +
+  "pick this up.";

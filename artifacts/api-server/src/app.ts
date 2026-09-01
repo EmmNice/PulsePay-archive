@@ -47,6 +47,7 @@ import { runTxnBiometricMigration } from "./migrate_txn_biometric";
 import { runRequestSigningMigration } from "./migrate_request_signing";
 import { runWebauthnMigration } from "./migrate_webauthn";
 import { runFinMigration } from "./migrate_fin";
+import { runSupportAiMigration } from "./migrate_support_ai";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -870,6 +871,24 @@ app.use("/api/", generalApiLimiter);
     await runPushDevicesMigration();
   } catch (e) {
     logger.error({ err: e }, "Push devices migration failed — notifications will not be delivered, continuing to serve");
+  }
+
+  try {
+    /*
+     * support_kb_entries, support_handoffs — the AI support centre.
+     *
+     * Non-fatal, in the same category as push and Fin rather than the five that guard money.
+     * No payment, transfer, card or KYC path reads either table: a failure costs the support
+     * assistant its trainable answers and the handoff queue, and refusing to serve a customer
+     * their balance because a knowledge-base table could not be created would be the wrong
+     * trade. The assistant degrades to its built-in knowledge, which is what it had before.
+     */
+    await runSupportAiMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Support AI migration failed — the assistant will fall back to built-in knowledge and handoffs cannot be recorded, continuing to serve",
+    );
   }
 
   try {

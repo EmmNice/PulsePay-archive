@@ -124,6 +124,13 @@ export const AIService = {
     message: string;
     context?: GeneralAssistantContext | string;
     isAuthenticated?: boolean;
+    /**
+     * Curated answers from `support_kb_entries`, already selected for this question.
+     *
+     * Passed in rather than fetched here so this service stays free of database access, and
+     * so the caller owns the retrieval decision. See `support/kbLookup.ts`.
+     */
+    curatedAnswers?: string;
   }): Promise<AssistantReply> {
     const contextText =
       typeof params.context === "string"
@@ -143,6 +150,7 @@ export const AIService = {
         systemPrompt: buildGeneralSystemPrompt({
           context: contextText,
           isAuthenticated: params.isAuthenticated,
+          curatedAnswers: params.curatedAnswers,
         }),
         messages: [{ role: "user", text: safeMessage }],
         operation: "askGeneralAssistant",

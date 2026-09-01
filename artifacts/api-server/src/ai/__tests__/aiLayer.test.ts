@@ -235,7 +235,12 @@ describe("AIService.askGeneralAssistant", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("RATE_LIMITED");
     expect(result.reply).not.toMatch(/throttl/i);
-    expect(result.reply).toMatch(/live chat/i);
+    // The fallback names the escalation button that sits directly beneath this message.
+    expect(result.reply).toMatch(/talk to a human/i);
+    // It must NOT say "live chat". This assertion used to require that wording, which was
+    // wrong: the customer reading the fallback IS in the live chat. Pointing them at it is a
+    // dead end handed over at the exact moment the assistant has already failed them.
+    expect(result.reply).not.toMatch(/live chat/i);
   });
 
   it("does not put balances or transactions in the general assistant's context", async () => {
