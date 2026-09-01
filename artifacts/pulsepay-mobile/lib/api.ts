@@ -184,13 +184,29 @@ interface RequestOptions extends RequestInit {
    * defeats the point.
    */
   idempotencyKey?: string;
+  /**
+   * Override the request timeout. Rarely needed — the default is sized for the slowest
+   * legitimate call. Raising it for a debit does not make the outcome more certain; it only
+   * moves the moment at which the app has to admit it does not know yet.
+   */
+  timeoutMs?: number;
 }
+
+/**
+ * How long any single request may take before it is aborted.
+ *
+ * See the note at the `fetch` call for why this exists at all. Sized for the slowest
+ * legitimate call in the app — a bill payment, which is held open across a provider round
+ * trip — because a ceiling that cuts off work about to succeed creates ambiguity rather
+ * than removing it.
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
 
 export async function apiFetch(
   path: string,
   options: RequestOptions = {},
 ): Promise<Response> {
-  const { idempotencyKey, ...init } = options;
+  const { idempotencyKey, timeoutMs: _timeoutMs, ...init } = options;
   const session = await getStoredSession();
   const provided = (init.headers as Record<string, string>) ?? {};
   const isFormData =
@@ -274,7 +290,43 @@ export async function apiFetch(
     /* not fatal — see above */
   }
 
-  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  /*
+   * Every request is bounded. This was a bare `await fetch(...)` with no timeout.
+   *
+   * A customer bought ₦200 of airtime, entered their PIN, and the screen never changed.
+   * The purchase had SUCCEEDED — wallet debited, delivered at 9PSB, `completed` in the
+   * ledger, HTTP 201 sent — but the response never arrived on the handset, so this promise
+   * stayed pending forever. `loading` stayed true, neither the success nor the error branch
+   * ever ran, and the app showed a keypad that looked idle. The customer had no way to know
+   * whether their money had gone.
+   *
+   * An unbounded request cannot fail, and something that cannot fail cannot be handled. A
+   * timeout converts an invisible hang into an outcome the caller can reason about — which
+   * is the whole point, because for a debit "we do not know yet" is a legitimate answer that
+   * must be shown honestly (see INDETERMINATE_DEBIT_MESSAGE in lib/errors.ts) rather than
+   * guessed at in either direction.
+   *
+   * 45 seconds because a bill payment is held open for a real provider round trip: the
+   * airtime route debits, then awaits 9PSB VAS with a Flutterwave fallback, then records
+   * revenue, and only then responds. A shorter ceiling would abort purchases that were about
+   * to succeed and manufacture the very ambiguity this exists to bound.
+   */
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      // A caller's own signal wins; otherwise the timeout owns it.
+      signal: init.signal ?? controller.signal,
+    });
+  } finally {
+    // Cleared on both paths: a pending timer holds this closure alive for its full duration
+    // on every successful request.
+    clearTimeout(timer);
+  }
   await persistCookieFromResponse(response.headers);
   return response;
 }

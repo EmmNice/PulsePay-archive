@@ -59,6 +59,7 @@ import {
   LOGIN_ATTEMPT_LIMIT,
   LOGIN_BLOCK_DURATION_MS,
   clearLoginAttempts,
+  attemptStateFromAccountCount,
   failedPasswordMessage,
   recordFailedLogin,
 } from "./loginAttempts";
@@ -1059,7 +1060,18 @@ export function registerLocalAuthRoutes(app: Express) {
          * makes the two responses indistinguishable.
          */
         const newAttempts = await countFailedPasswordAttempt(user.id);
-        const state = await recordFailedLogin(normalisedEmail);
+        /*
+         * Still recorded, because the per-email row is what rate-limits attempts against
+         * addresses that have no account — but its return value is deliberately NOT what the
+         * customer is shown any more.
+         *
+         * Keeping the two counters "in step" was the previous intent and nothing enforced it.
+         * They drifted, and the symptom was a countdown that never moved: "2 attempts
+         * remaining", then "2 attempts remaining" again. See attemptStateFromAccountCount for
+         * the evidence and the reasoning.
+         */
+        await recordFailedLogin(normalisedEmail);
+        const state = attemptStateFromAccountCount(newAttempts, user.loginBlockedUntil ?? null);
 
         if (newAttempts >= LOGIN_ATTEMPT_LIMIT) {
           const blockedUntil = new Date(Date.now() + LOGIN_BLOCK_DURATION_MS);

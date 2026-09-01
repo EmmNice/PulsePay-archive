@@ -13,8 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
+import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -50,6 +52,7 @@ export default function AirtimeScreen() {
    * chip bought MTN airtime. Detected from the prefix as they type instead, and left
    * null when the prefix is unknown so the choice is visibly theirs to make.
    */
+  const queryClient = useQueryClient();
   const [network, setNetwork] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [amount, setAmount] = useState('');
@@ -73,6 +76,35 @@ export default function AirtimeScreen() {
   const [pinError, setPinError] = useState('');
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
+  /**
+   * Set when the debit was sent and no answer came back.
+   *
+   * A customer bought ₦200 of airtime, entered their PIN, and the screen never changed. The
+   * purchase had SUCCEEDED — wallet debited, delivered at 9PSB, `completed` in the ledger,
+   * 201 returned — but the response was lost, `await api.post(...)` never settled, and
+   * neither the success nor the error branch ran. They were left on a keypad that looked
+   * idle, with no idea whether their money had gone.
+   *
+   * There are three outcomes after a debit is sent, not two: succeeded, failed, and unknown.
+   * This is the third, and it gets its own screen because reporting it as either of the
+   * others is the actual harm — "failed" invites a retry that debits twice, "succeeded"
+   * hides a real failure.
+   */
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  /**
+   * One idempotency key per purchase INTENT, reused across every attempt at it.
+   *
+   * Minted when the customer reaches the PIN step and held until the purchase resolves, so a
+   * wrong PIN followed by the right one is still one intent. Without a client key the server
+   * derives one from a fingerprint of {network, phoneNumber, amount} that expires — so the
+   * identical purchase retried after that window is allowed through and debits AGAIN, while
+   * the same retry inside the window silently replays the stored receipt. Neither is a
+   * property to leave to a TTL when the customer is buying the same amount for the same
+   * number twice on purpose.
+   */
+  const [purchaseKey, setPurchaseKey] = useState<string | null>(null);
+
   const handlePhoneChange = (text: string) => {
     const cleaned = text.replace(/\D/g, '').slice(0, 11);
     setPhoneNumber(cleaned);
@@ -89,6 +121,8 @@ export default function AirtimeScreen() {
     setError('');
     setPinError('');
     setAttemptsLeft(null);
+    // One key for this intent, minted before anything is sent. See `purchaseKey`.
+    setPurchaseKey(`airtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     setStep('pin');
   };
 
@@ -106,16 +140,42 @@ export default function AirtimeScreen() {
     setLoading(true);
     try {
       // Backend: { network (enum), phoneNumber (string), amount (string) }
-      await api.post('/api/airtime/topup', {
-        network,
-        phoneNumber: phoneNumber.trim(),
-        amount: String(amt),
-        ...(pin ? { pin } : {}),
-        ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      await api.post(
+        '/api/airtime/topup',
+        {
+          network,
+          phoneNumber: phoneNumber.trim(),
+          amount: String(amt),
+          ...(pin ? { pin } : {}),
+          ...(biometricAuthorization ? { biometricAuthorization } : {}),
+        },
+        // Carried so a retry of THIS intent replays the receipt instead of debiting again.
+        purchaseKey ? { idempotencyKey: purchaseKey } : undefined,
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
     } catch (err: unknown) {
+      /*
+       * Checked BEFORE the PIN outcome, because this is not a PIN problem and must not be
+       * described as one.
+       *
+       * A transport failure means the request was sent and we never learned what happened to
+       * it. `describePinOutcome` would fall through to its default branch, close the keypad,
+       * and tell the customer "if you were debited, the amount is returned automatically" —
+       * which is exactly the sentence that would have been false for the purchase that
+       * prompted all of this. It had completed.
+       */
+      if (isTransportFailure(err)) {
+        /*
+         * Refresh what we can before showing the screen, so "check your transaction history"
+         * is advice the customer can act on immediately rather than in a minute.
+         */
+        void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+        setStep('form');
+        setUnconfirmed(true);
+        return;
+      }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
         // Wrong PIN, or no PIN set yet. Keep the keypad up with the reason on it
@@ -134,6 +194,36 @@ export default function AirtimeScreen() {
       setLoading(false);
     }
   };
+
+  /*
+   * The third outcome: sent, and we do not know.
+   *
+   * Deliberately NOT styled as an error, and deliberately does not offer "try again". The
+   * purchase may well have succeeded — the one that caused this had — so the honest actions
+   * are to look at the ledger, which holds the truth, or to leave. Offering a retry here is
+   * what turns one debit into two.
+   */
+  if (unconfirmed) {
+    return (
+      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
+        <View style={[styles.successIcon, { backgroundColor: `${colors.warning}18` }]}>
+          <Feather name="help-circle" size={48} color={colors.warning} />
+        </View>
+        <Text style={[styles.successTitle, { color: colors.foreground }]}>Not confirmed yet</Text>
+        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
+          {INDETERMINATE_DEBIT_MESSAGE}
+        </Text>
+        <Button
+          title="View my transactions"
+          onPress={() => router.replace('/transactions')}
+          style={{ marginTop: 16, width: '80%' }}
+        />
+        <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={{ paddingVertical: 14 }}>
+          <Text style={[styles.successSub, { color: colors.mutedForeground }]}>Back to home</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   if (success) {
     return (

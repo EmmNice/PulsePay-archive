@@ -588,11 +588,15 @@ function FinBubble({
             {message.sending ? 'Sending…' : timeLabel(message.ts)}
           </Text>
           {message.failed && <Text style={[styles.msgTime, { color: colors.destructive }]}>Not delivered</Text>}
-          {!isUser && !message.sending && (
-            <TouchableOpacity onPress={copy} hitSlop={8} accessibilityLabel="Copy this reply">
-              <Feather name="copy" size={12} color={colors.mutedForeground} />
-            </TouchableOpacity>
-          )}
+          {/*
+            No copy affordance on Fin's replies.
+
+            It sat under every single message, doubling the height of the meta row and putting
+            a control next to a timestamp on a screen whose whole job is to be read. Nobody
+            copies financial advice out of a chat — and if they want to, the text is
+            `selectable`, which is the platform's own answer to this and costs no pixels.
+            Removed on request.
+          */}
           {message.degraded && (
             <Text style={[styles.msgTime, { color: colors.warning }]}>from your records</Text>
           )}

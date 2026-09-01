@@ -261,7 +261,23 @@ export default function CreateCardScreen() {
             return (
               <TouchableOpacity
                 key={c.id}
-                onPress={() => !held && setCurrency(c.id)}
+                /*
+                  Switching currency CLEARS the error. It did not, and that was the bug.
+                  
+                  Every failure reachable here is specific to one currency — the issuer's card
+                  profile, an FX price change, one-card-per-currency — but `error` was a single
+                  string with no currency attached, so a failed USD attempt left its red banner
+                  sitting under the NGN tile. A customer who then tapped NGN was told their
+                  card profile was still being set up when nothing about NGN had been tried.
+                  
+                  Reported as "the error for USD shouldn't appear when I click NGN", which is
+                  exactly right: these are separate products and their failures are not shared.
+                */
+                onPress={() => {
+                  if (held) return;
+                  setError('');
+                  setCurrency(c.id);
+                }}
                 disabled={held}
                 activeOpacity={0.8}
                 accessibilityRole="radio"

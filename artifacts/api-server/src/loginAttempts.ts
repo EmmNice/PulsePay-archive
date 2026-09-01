@@ -171,6 +171,43 @@ export async function clearLoginAttempts(email: string): Promise<void> {
  * the app-unlock route both use it. The message never names the account, so it
  * reads the same for an address with no account behind it.
  */
+/**
+ * The attempt state for a KNOWN account, derived from the account's own counter.
+ *
+ * ## Why the displayed number must come from here and not from the per-email row
+ *
+ * A customer typed a wrong password and was told "2 attempts remaining". They typed another
+ * wrong password and were told "2 attempts remaining" again. The number never moved.
+ *
+ * Two counters advance on a failed login: `users.password_attempts`, which decides whether
+ * the account is locked, and the `login_attempt_counters` row, which produced the message.
+ * Keeping them "in step" was the intent and nothing enforced it, so they drifted — and the
+ * evidence was plain in production: two consecutive failures for one login landed in two
+ * DIFFERENT counter rows, one created fresh at 1 and another incremented 2→3 eight seconds
+ * later. The per-email row is keyed by `HMAC(SESSION_SECRET, email)` and is not reset by a
+ * successful sign-in, so a stale row from a previous month can also be picked up mid-count.
+ * `recordFailedLogin` additionally FAILS OPEN to a hard-coded full allowance on any database
+ * error, which reports the same number on every attempt by construction.
+ *
+ * So the number now comes from the counter that actually governs the lock. The message can no
+ * longer disagree with the outcome it is warning about — "1 attempt remaining" is true
+ * because the next failure is the one that locks the account. The per-email row keeps its
+ * real job: rate-limiting attempts against addresses that have no account, where there is no
+ * account counter to consult.
+ */
+export function attemptStateFromAccountCount(
+  attempts: number,
+  blockedUntil: Date | null = null,
+): LoginAttemptState {
+  const blocked = blockedUntil !== null && blockedUntil.getTime() > Date.now();
+  return {
+    attempts,
+    attemptsRemaining: blocked ? 0 : Math.max(0, LOGIN_ATTEMPT_LIMIT - attempts),
+    blockedUntil,
+    blocked,
+  };
+}
+
 export function failedPasswordMessage(state: LoginAttemptState): string {
   if (state.blocked) {
     return "Too many failed attempts. Sign-in is locked for 24 hours.";

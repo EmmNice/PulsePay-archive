@@ -44,10 +44,67 @@ export type ErrorContext =
   | 'load'
   | 'support';
 
+/**
+ * What to say when a debit was sent and no answer came back.
+ *
+ * ## Why this cannot reuse the ordinary bill message
+ *
+ * A customer bought ₦200 of airtime and the screen never changed. The purchase had
+ * SUCCEEDED — debited, delivered, `completed` in the ledger, 201 returned — but the response
+ * was lost in transit. Had the request been bounded at the time, the app would have fallen
+ * through to the generic bill copy and told them "if you were debited, the amount is
+ * returned automatically", which was flatly false: they had been debited and the airtime had
+ * been delivered.
+ *
+ * There are three possible states after a debit request is sent, not two — succeeded, failed,
+ * and unknown — and a bank must never report the third as either of the first two. Guessing
+ * "failed" invites a retry that debits twice; guessing "succeeded" hides a real failure. The
+ * honest answer is to say what is and is not known, and to point at the ledger, which is the
+ * one place that holds the truth.
+ *
+ * It deliberately does NOT tell the customer to try again. Retrying is exactly the wrong
+ * instinct while the outcome is unknown.
+ */
+export const INDETERMINATE_DEBIT_MESSAGE =
+  'We sent your payment but did not get a confirmation back, so we cannot say yet whether it ' +
+  'went through. Do not try again — check your transaction history in a moment, and it will ' +
+  'show there if it completed.';
+
+/**
+ * Did this request fail below HTTP — a timeout, an abort, or a dropped connection?
+ *
+ * The distinction matters only for money. For a read it is just an error; for a debit it is
+ * the difference between "declined" and "we do not know", and those must not share a message.
+ * An `ApiError` is excluded by definition: it means the server answered, so the outcome is
+ * known even when it is a failure.
+ */
+export function isTransportFailure(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  /*
+   * Duck-typed on `status` rather than `instanceof ApiError`, because `lib/api.ts` imports
+   * this module and importing it back would make the cycle real. An error carrying an HTTP
+   * status came FROM the server, so the outcome is known even when it is a failure — which is
+   * the only property being tested here.
+   */
+  if (typeof (err as { status?: unknown }).status === 'number') return false;
+  // `AbortError` is what our own timeout raises; the rest are React Native's fetch surface.
+  return (
+    err.name === 'AbortError' ||
+    err.name === 'TimeoutError' ||
+    /network request failed|timed? ?out|aborted|connection/i.test(err.message)
+  );
+}
+
 const FALLBACKS: Record<ErrorContext, string> = {
   generic: 'Something went wrong on our side. Please try again in a moment.',
   transfer:
     'We could not complete this transfer. No money has left your account. Please try again.',
+  /*
+   * Only for a payment the SERVER refused. The bill routes auto-refund a failed delivery, so
+   * the refund promise is true here — but it is a lie for a request whose outcome we never
+   * learned, and that case now has its own message below. Saying "you were refunded" to
+   * somebody whose purchase actually completed is worse than saying nothing.
+   */
   bill: 'We could not complete this payment. If you were debited, the amount is returned automatically.',
   card: 'We could not complete that card action. Please try again in a moment.',
   kyc: 'We could not verify your details right now. Please check the information and try again.',
