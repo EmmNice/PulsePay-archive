@@ -43,7 +43,6 @@ export default function TicketDetailScreen() {
   const qc = useQueryClient();
   const { reference } = useLocalSearchParams<{ reference: string }>();
 
-  const [reply, setReply] = useState('');
   const [assistQuestion, setAssistQuestion] = useState('');
   const [showAssist, setShowAssist] = useState(false);
   const [reopenReason, setReopenReason] = useState('');
@@ -64,15 +63,6 @@ export default function TicketDetailScreen() {
   const onError = (e: unknown) =>
     setActionError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
 
-  const sendReply = useMutation({
-    mutationFn: () => api.post(`/api/support/tickets/${reference}/messages`, { body: reply.trim() }),
-    onSuccess: () => {
-      setReply('');
-      setActionError(null);
-      refresh();
-    },
-    onError,
-  });
 
   const askAssistant = useMutation({
     mutationFn: () =>
@@ -307,40 +297,27 @@ export default function TicketDetailScreen() {
             ))}
           </View>
 
-          {isClosed ? (
-            <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
-              <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
-                This case is closed. Its history stays here for your records — create a new ticket if
-                you need anything else.
-              </Text>
-            </View>
-          ) : (
-            <View style={[styles.replyRow, { borderTopColor: colors.border }]}>
-              <TextInput
-                value={reply}
-                onChangeText={setReply}
-                placeholder="Add a message to this case…"
-                placeholderTextColor={colors.mutedForeground}
-                style={[styles.replyInput, { backgroundColor: colors.background, borderColor: colors.border, color: colors.foreground }]}
-                multiline
-              />
-              <TouchableOpacity
-                onPress={() => sendReply.mutate()}
-                disabled={!reply.trim() || sendReply.isPending}
-                style={[
-                  styles.sendBtn,
-                  { backgroundColor: colors.primaryFill, opacity: !reply.trim() || sendReply.isPending ? 0.5 : 1 },
-                ]}
-                accessibilityLabel="Send message"
-              >
-                {sendReply.isPending ? (
-                  <ActivityIndicator size="small" color={colors.primaryForeground} />
-                ) : (
-                  <Feather name="send" size={18} color={colors.primaryForeground} />
-                )}
-              </TouchableOpacity>
-            </View>
-          )}
+          {/*
+            A case is now READ-ONLY for the customer.
+
+            The composer here let somebody add messages to their own case, which sounds
+            helpful and was not. PulsePay is powered by a bank: a duplicate charge or a stuck
+            credit is resolved on 9PSB's queue, and a customer typing into a thread nobody is
+            watching for new input believes they are being heard while nothing changes. The
+            two support routes are now deliberately separate — this one is a CASE you follow,
+            and the assistant is where a conversation happens.
+
+            Support can still write to this thread; `TicketService.reply` is unchanged and an
+            agent message appears above exactly as it did. What has gone is the illusion of a
+            two-way chat on a case whose progress is not ours to promise.
+          */}
+          <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
+            <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
+              {isClosed
+                ? 'This case is closed. Its history stays here for your records — open a new case if you need anything else.'
+                : "You'll see every update on this case here. If we need anything from you, we'll ask in this thread."}
+            </Text>
+          </View>
         </View>
 
         {/* Assistance */}

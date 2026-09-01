@@ -155,22 +155,37 @@ describe("evaluating an open case", () => {
 });
 
 describe("what the customer is told", () => {
-  it("quotes the target while it still applies", () => {
+  /*
+   * These three used to assert the OPPOSITE — that the message quoted "24", counted down in
+   * minutes, and said "we haven't replied within our target time". That was the behaviour,
+   * and it was wrong for this product.
+   *
+   * PulsePay is powered by a bank. A duplicate bill charge, a stuck NUBAN credit, a failed
+   * disbursement — those are resolved on 9PSB's queue, not ours. Quoting four hours on
+   * somebody else's work manufactures a second complaint on top of the one the customer
+   * arrived with, and the customer in the report was reading exactly that promise while their
+   * case sat with the bank.
+   *
+   * The internal SLA is untouched: `evaluateSla` still measures it and the breach watcher
+   * still fires, because knowing a case is late is how support leads do their job. What the
+   * CUSTOMER is told is now only what we can guarantee.
+   */
+  it("never quotes a reply time, because the queue is not always ours", () => {
+    for (const priority of ["urgent", "high", "normal", "low"] as const) {
+      const msg = customerSlaMessage({ status: "RECEIVED", priority, createdAt: ago(1 * HOUR) }, now);
+      expect(msg, priority).not.toMatch(/\b\d+\s*(hour|hours|minute|minutes)\b/i);
+      expect(msg, priority).not.toMatch(/we aim to reply|within \d/i);
+    }
+  });
+
+  it("promises only what it can keep — that every update appears in the app", () => {
     const msg = customerSlaMessage({ status: "RECEIVED", priority: "normal", createdAt: ago(1 * HOUR) }, now);
-    expect(msg).toContain("24");
+    expect(msg).toMatch(/update/i);
   });
 
-  it("never restates a target that has already passed", () => {
-    // "We'll reply within 4 hours" on a nine-hour-old case turns one complaint
-    // into two.
-    const msg = customerSlaMessage({ status: "UNDER_REVIEW", priority: "high", createdAt: ago(9 * HOUR) }, now);
-    expect(msg).not.toMatch(/within 4 hours/);
-    expect(msg).toMatch(/haven't replied|flagged/i);
-  });
-
-  it("counts down in minutes when the deadline is close", () => {
+  it("does not count down in minutes as a deadline approaches", () => {
     const msg = customerSlaMessage({ status: "RECEIVED", priority: "urgent", createdAt: ago(35 * MIN) }, now);
-    expect(msg).toMatch(/minutes/);
+    expect(msg).not.toMatch(/minutes/);
   });
 
   it("says it is waiting on the customer when it is", () => {
@@ -187,11 +202,14 @@ describe("what the customer is told", () => {
   });
 
   it("acknowledges a slow case rather than pretending it is fine", () => {
+    // Still acknowledged — dropping the target does not mean dropping the honesty. It just
+    // no longer implies we had a deadline of our own that we missed.
     const msg = customerSlaMessage(
       { status: "UNDER_REVIEW", priority: "normal", createdAt: ago(200 * HOUR), firstRespondedAt: ago(199 * HOUR) },
       now,
     );
-    expect(msg).toMatch(/longer than we expected/i);
+    expect(msg).toMatch(/longer than usual/i);
+    expect(msg).toMatch(/prioritised/i);
   });
 });
 

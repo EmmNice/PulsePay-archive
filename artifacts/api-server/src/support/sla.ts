@@ -168,23 +168,34 @@ export function evaluateSla(ticket: {
  * "we'll reply within 4 hours" on a case that is nine hours old is the sort of
  * thing that turns one complaint into two.
  */
+/*
+ * ## Why this no longer promises a time
+ *
+ * PulsePay is powered by a bank. A duplicate bill charge, a failed disbursement, a stuck
+ * NUBAN credit — the resolution of those sits with 9PSB, not with us. We cannot commit to
+ * four hours on somebody else's queue, and a promise we do not control is a second complaint
+ * waiting to happen: the customer who was told "within 4 hours" and hears nothing for a day
+ * has been given a grievance we manufactured ourselves on top of the one they came with.
+ *
+ * The honest position is that we are working on it and they will see every update here. That
+ * is true regardless of whose queue the case is sitting in, and it is the only promise we can
+ * actually keep.
+ */
 export function customerSlaMessage(ticket: Parameters<typeof evaluateSla>[0], now: Date = new Date()): string {
   const sla = evaluateSla(ticket, now);
-  const target = slaFor(ticket.priority);
 
   if (ticket.status === "RESOLVED") return "This case has been resolved.";
   if (ticket.status === "CLOSED") return "This case is closed.";
   if (ticket.status === "ACTION_REQUIRED") return "We're waiting for your reply before we can continue.";
 
-  if (sla.responded) {
-    return sla.resolutionBreached
-      ? "This case is taking longer than we expected. It has been prioritised and our team will update you shortly."
-      : "Our team is working on this and will keep you updated here.";
+  /*
+   * The internal SLA still exists and is still measured — `evaluateSla` and the breach
+   * watcher are untouched, because knowing when a case is running late is how support leads
+   * do their job. What changed is that the customer is no longer QUOTED a target, only told
+   * the truth about where their case stands.
+   */
+  if (sla.resolutionBreached || sla.firstResponseBreached) {
+    return "This one is taking longer than usual. It has been prioritised, and you'll see every update here.";
   }
-  if (sla.firstResponseBreached) {
-    return "We haven't replied within our target time. Your case has been flagged to our support leads.";
-  }
-  const mins = sla.minutesToFirstResponse ?? 0;
-  if (mins <= 60) return `We aim to reply within the next ${Math.max(1, mins)} minutes.`;
-  return `We aim to reply ${target.label} of you reporting this.`;
+  return "We're looking into this. You'll see every update here as soon as we have it.";
 }

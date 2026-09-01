@@ -177,28 +177,33 @@ async function email(ticket: NotifiableTicket, subject: string, html: string): P
  */
 const INTERNAL_SUBJECT_PATTERN = /^(?:escalated|forwarded|auto|system|internal|assistant)\b/i;
 
+/**
+ * A case was opened.
+ *
+ * ## In-app only. No email, and no promised reply time.
+ *
+ * Two emails used to land within seconds of each other — "we've received your report" and
+ * "your case has been prioritised" — both quoting a target we do not control. PulsePay is
+ * powered by a bank: a duplicate charge or a stuck credit is resolved on 9PSB's queue, not
+ * ours. Promising four hours on somebody else's work manufactures a second complaint on top
+ * of the one the customer arrived with.
+ *
+ * So the case section in the app is the single place a customer follows their case, and it is
+ * always current. The one email that survives is the RESOLVED one — see `notifyResolved` —
+ * because that is the only moment worth interrupting somebody for, and it is the only
+ * statement we can make with certainty.
+ */
 export async function notifyTicketCreated(ticket: NotifiableTicket): Promise<void> {
-  const target = slaFor(ticket.priority);
   const title = "We've received your report";
   const subject = (ticket.subject ?? "").trim();
   const line =
     subject && !INTERNAL_SUBJECT_PATTERN.test(subject)
-      ? `We're looking into "${subject}" and aim to reply ${target.label}.`
-      : `We're looking into your report and aim to reply ${target.label}.`;
+      ? `We're looking into "${subject}". You'll see every update here.`
+      : "We're looking into your report. You'll see every update here.";
 
   await inApp(ticket, title, `${line} Reference ${ticket.reference}.`);
-  await email(
-    ticket,
-    `PulsePay — we've received your report (${ticket.reference})`,
-    shell(
-      title,
-      `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
-       <p style="font-size:14px;line-height:1.6">${line}</p>
-       <p style="font-size:14px;line-height:1.6">You don't need to do anything right now — we'll update you here and in the app.</p>`,
-      ticket.reference,
-    ),
-  );
 }
+
 
 /** An agent has replied. */
 export async function notifyAgentReply(ticket: NotifiableTicket, preview: string): Promise<void> {
@@ -278,21 +283,20 @@ export async function notifyResolved(
 }
 
 /** Escalated to a specialist. */
+/**
+ * Escalated to a specialist. In-app only, for the same reason as `notifyTicketCreated`.
+ *
+ * This was the second of the two emails that arrived together, and it was the one quoting
+ * "within 4 hours" — the promise the customer in the report was reading while their case sat
+ * with the bank. Escalation is real and still recorded; it is simply not a reason to email
+ * somebody a commitment we cannot honour.
+ */
 export async function notifyEscalated(ticket: NotifiableTicket): Promise<void> {
   const title = "Your case has been prioritised";
   const line = customerSlaMessage({ ...ticket, status: "ESCALATED" });
   await inApp(ticket, title, `${ticket.reference}: ${line}`);
-  await email(
-    ticket,
-    `PulsePay — your case has been prioritised (${ticket.reference})`,
-    shell(
-      title,
-      `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
-       <p style="font-size:14px;line-height:1.6">"${ticket.subject}" has been passed to a specialist. ${line}</p>`,
-      ticket.reference,
-    ),
-  );
 }
+
 
 /**
  * Alert the support leads that a case has missed its target.
