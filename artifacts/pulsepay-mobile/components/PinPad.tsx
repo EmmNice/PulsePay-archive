@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -35,14 +35,32 @@ export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }:
       const next = pin + key;
       setPin(next);
       if (next.length === PIN_LENGTH) {
-        setTimeout(() => {
-          onComplete(next);
-          setPin('');
-        }, 100);
+        /*
+         * The dots STAY FILLED. This used to `setPin('')` immediately after handing the PIN
+         * over, so the instant the request went out the screen showed four EMPTY dots — the
+         * same thing an untouched prompt shows. Combined with `if (loading) return` swallowing
+         * every subsequent key, the app told the customer nothing had been entered and then
+         * ignored them. Retyping the PIN is the only reasonable response to that, and it is
+         * how somebody ends up authorising a payment twice.
+         *
+         * They are cleared by the effect below, on an error, which is the only case where
+         * retyping is the right thing to do. On success the screen navigates away.
+         */
+        setTimeout(() => onComplete(next), 100);
       }
     },
     [pin, loading, onComplete],
   );
+
+  /*
+   * Clear on a rejected PIN, so the next attempt starts from empty.
+   *
+   * Keyed on the error text rather than on `loading` going false: a wrong PIN is the one
+   * outcome that leaves the customer on this screen needing to type again.
+   */
+  useEffect(() => {
+    if (error) setPin('');
+  }, [error]);
 
   const keys = [
     ['1', '2', '3'],
@@ -85,8 +103,18 @@ export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }:
               ) : (
                 <TouchableOpacity
                   key={ki}
-                  style={[styles.key, { backgroundColor: key === 'del' ? 'transparent' : colors.card }]}
+                  style={[
+                    styles.key,
+                    { backgroundColor: key === 'del' ? 'transparent' : colors.card },
+                    // Visibly inert while the request is in flight. It was already inert —
+                    // `handleKey` returned early — but it LOOKED tappable, which is what made
+                    // the app feel frozen rather than busy.
+                    loading ? styles.keyDisabled : null,
+                  ]}
                   onPress={() => handleKey(key)}
+                  // Also disabled at the touchable, not only inside the handler, so the press
+                  // feedback animation does not fire either.
+                  disabled={loading}
                   activeOpacity={0.7}
                 >
                   {key === 'del' ? (
@@ -148,6 +176,14 @@ const styles = StyleSheet.create({
   keyPlaceholder: {
     width: 80,
     height: 64,
+  },
+  /*
+   * Dimmed while a request is in flight. Paired with `disabled` on the touchable so the
+   * keypad both looks and behaves inert — previously it behaved inert and looked live, which
+   * is the combination that reads as a frozen app.
+   */
+  keyDisabled: {
+    opacity: 0.35,
   },
   keyText: {
     fontFamily: 'Outfit_500Medium',

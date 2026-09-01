@@ -65,11 +65,48 @@ describe('the catalogue is coherent', () => {
 });
 
 describe('the two brand mistakes that shipped', () => {
-  it('never labels 9mobile "T2"', () => {
+  /*
+   * ── This assertion used to be the opposite, and it was wrong ───────────────
+   *
+   * It read `never labels 9mobile "T2"` and required the label to be "9mobile", on the
+   * assumption that a "T2" found in the screens was a bug. It was not: the network rebranded
+   * to T2, and `airtime.tsx` and `data-plans.tsx` both said so in prose that was read past.
+   *
+   * Recorded rather than quietly flipped, because the failure mode is the interesting part —
+   * an assumption was written into a test, which then protected the mistake from being noticed.
+   * A test that pins a brand name has to be traceable to something other than what the author
+   * expected to see.
+   */
+  it('labels 9mobile as T2, because that is the network\'s name now', () => {
     const nine = brandFor('9mobile');
     expect(nine).toBeTruthy();
-    expect(nine!.label).toBe('9mobile');
-    for (const b of ALL_BRANDS) expect(b.label).not.toBe('T2');
+    expect(nine!.label).toBe('T2');
+    expect(nine!.mark).toBe('T2');
+  });
+
+  it('keeps the id "9mobile" while the label changes', () => {
+    /*
+     * The load-bearing half. The id is what the purchase endpoint and `detectNetwork()` use;
+     * renaming it to match the brand would be a payment failure discovered only after the
+     * customer has entered a number and an amount. Brand names change, wire values do not.
+     */
+    expect(brandFor('9mobile')!.id).toBe('9mobile');
+    expect(NETWORK_BRANDS.map((b) => b.id)).toContain('9mobile');
+    expect(NETWORK_BRANDS.map((b) => b.id)).not.toContain('T2');
+  });
+
+  it('gives T2 its own colour rather than 9mobile\'s old green', () => {
+    // The rebrand is a colour change as well as a name change; keeping the green would leave a
+    // customer looking for an orange tile.
+    const t2 = brandFor('9mobile')!;
+    const glo = brandFor('Glo')!;
+    expect(t2.bg.toUpperCase()).not.toBe(glo.bg.toUpperCase());
+    const r = parseInt(t2.bg.slice(1, 3), 16);
+    const g = parseInt(t2.bg.slice(3, 5), 16);
+    const b = parseInt(t2.bg.slice(5, 7), 16);
+    // Orange: red dominant, green mid, blue low.
+    expect(r).toBeGreaterThan(g);
+    expect(g).toBeGreaterThan(b);
   });
 
   it('gives GOtv its green, not Airtel\'s red', () => {

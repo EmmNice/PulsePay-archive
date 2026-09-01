@@ -33,7 +33,18 @@ export const NETWORK_COLORS: Record<NetworkId, { fg: string; bg: string }> = {
   MTN: { fg: "#FFC403", bg: "#FFF8DC" },
   Glo: { fg: "#00A651", bg: "#E6F7EE" },
   Airtel: { fg: "#E4002B", bg: "#FDE8EC" },
-  "9mobile": { fg: "#0A8B3C", bg: "#E7F5EC" },
+  /*
+   * T2's orange, not 9mobile's old green.
+   *
+   * The network rebranded, and `pages/Airtime.tsx` and `pages/DataTopup.tsx` already label it
+   * "T2" with `#FF6B00` — this table still had the green, so the same network rendered orange
+   * on the tile and green in the mark on the same screen. Matched to those two and to the
+   * mobile app's brand table.
+   *
+   * The KEY stays "9mobile": it is the backend enum value the purchase endpoints validate.
+   * Only the presentation is the brand.
+   */
+  "9mobile": { fg: "#FF6B00", bg: "#FFF0E6" },
 };
 
 function MtnMark({ className }: { className?: string }) {
@@ -106,23 +117,35 @@ function AirtelMark({ className }: { className?: string }) {
   );
 }
 
+/**
+ * T2 — formerly 9mobile.
+ *
+ * This drew a green circle with a "9" and a lime dot, while its own `aria-label` already said
+ * "T2". So the accessible name and the picture disagreed: a screen reader announced the new
+ * brand and the screen showed the old one. Half a rename is worse than none, because nothing
+ * looks broken.
+ *
+ * Now the orange wordmark, matching `NETWORK_COLORS` above, `pages/Airtime.tsx`,
+ * `pages/DataTopup.tsx` and the mobile app's brand table — five places that have to agree
+ * about one network. The component name stays `NineMobileMark` because the switch above keys
+ * on the `"9mobile"` id, which is the backend enum value and does not change.
+ */
 function NineMobileMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 48 48" className={className} role="img" aria-label="T2">
-      <circle cx="24" cy="24" r="24" fill="#0A8B3C" />
+      <circle cx="24" cy="24" r="24" fill="#FF6B00" />
       <text
         x="24"
         y="30.5"
         textAnchor="middle"
         fontFamily="Arial, Helvetica, sans-serif"
         fontWeight="700"
-        fontSize="19"
+        fontSize="18"
+        letterSpacing="-0.5"
         fill="#FFFFFF"
       >
-        9
+        T2
       </text>
-      {/* The trailing dot distinguishes it from a bare numeral. */}
-      <circle cx="33" cy="29" r="2.1" fill="#B4D62E" />
     </svg>
   );
 }

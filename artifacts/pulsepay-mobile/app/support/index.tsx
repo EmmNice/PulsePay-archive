@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -8,7 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -40,7 +40,27 @@ export default function SupportHomeScreen() {
     queryKey: ['support', 'tickets'],
     queryFn: () => api.get<{ tickets: SupportTicket[] }>('/api/support/tickets'),
     retry: 1,
+    /*
+     * An agent can change a case's status at any moment, and this list is where the customer
+     * looks to see it. Without a poll it showed whatever the 30-second global staleTime had
+     * cached and then never moved while somebody sat here waiting — which is most of the
+     * reported "Under review doesn't show on the app".
+     *
+     * 20 seconds, matching the detail screen, so the two cannot disagree about the same case.
+     */
+    refetchInterval: 20_000,
   });
+
+  /*
+   * And immediately on focus. The poll only helps somebody already on the screen; arriving
+   * from elsewhere would otherwise render the cached statuses first. expo-router keeps this
+   * screen mounted across navigation, so on focus rather than on mount.
+   */
+  useFocusEffect(
+    useCallback(() => {
+      void refetch();
+    }, [refetch]),
+  );
 
   const tickets = useMemo(() => data?.tickets ?? [], [data]);
   const { open, past } = useMemo(() => partitionTickets(tickets), [tickets]);

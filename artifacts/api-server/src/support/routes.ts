@@ -99,11 +99,17 @@ function toCustomerTicket(ticket: any) {
           }
         : null,
     /*
-     * The assistant is offered only while the case is live. Inviting a customer
-     * to chat about a closed case sets up a conversation nobody is going to
-     * answer.
+     * `assistantAvailable` was here and is gone.
+     *
+     * It told the client to render an "Ask PulsePay Support" box and a "Talk to a human"
+     * button on the case. The box posted to /api/support/tickets/:reference/assist, which this
+     * server hard-disabled with HTTP 410 — so the flag advertised a feature that could only
+     * fail, on the screen a customer opens when a transfer has already gone wrong. The button
+     * asked for the human every case already gets: creation routes every ticket to an agent.
+     *
+     * Removed from the DTO rather than just from the screens, so no client can render it again
+     * by reading a field the server still sends.
      */
-    assistantAvailable: !["RESOLVED", "CLOSED"].includes(ticket.status),
     transaction: ticket.transactionReference
       ? {
           reference: ticket.transactionReference,

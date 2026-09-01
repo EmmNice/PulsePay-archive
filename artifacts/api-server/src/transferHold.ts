@@ -33,6 +33,7 @@ import { logSecurityEvent } from "./securityTelemetry.js";
 import { revokeBiometricToken } from "./biometricAuth.js";
 import { revokeTxnBiometricToken } from "./biometricPin.js";
 import { revokeWebauthnCredential } from "./webauthn.js";
+import { notifyUser } from "./notifications/notifyUser.js";
 
 /**
  * How long outgoing transfers are held.
@@ -255,6 +256,44 @@ export async function applyTransferHold(
     userId,
     ipAddress: opts.ip ?? null,
     details: `Outgoing transfers held until ${effective.toISOString()} because ${REASON_COPY[reason]}`,
+  }).catch(() => {});
+
+  /*
+   * ── Tell the customer their fingerprint just turned off ────────────────────
+   *
+   * The three revocations above are correct and stay. What was missing is that they were
+   * SILENT, and that is a real defect rather than a rough edge.
+   *
+   * Reported symptom: "I set my fingerprint for login and transaction, I don't know why it
+   * disappeared after I login again." Confirmed against production — the customer's
+   * transaction credential was gone server-side while the login one survived. Nothing had
+   * malfunctioned: they changed their transaction PIN, which applied this hold, which
+   * revoked the shortcut. Exactly as designed, and invisible.
+   *
+   * From the customer's side an unexplained security setting that switches itself off is
+   * worse than the inconvenience. It reads as the app losing their data, which is precisely
+   * the impression a bank cannot afford — and the natural response is to stop trusting the
+   * toggle rather than to re-enable it.
+   *
+   * So the hold now says what it turned off and how to get it back. Sent AFTER the security
+   * event so the audit record exists even if this fails, and `void`-ed because a missed
+   * notification must never be able to discard the hold — the hold is the control.
+   *
+   * `dedupeKey` is the hold's own expiry plus the reason: two different credential changes
+   * legitimately notify twice, but one change cannot notify twice however many times a
+   * caller retries.
+   */
+  void notifyUser({
+    userId,
+    type: "warning",
+    channelId: "security",
+    title: "Fingerprint sign-in and payments turned off",
+    body:
+      `Because ${REASON_COPY[reason]}, we switched off fingerprint and Face ID for signing in ` +
+      `and for approving payments. Nothing is wrong with your account. Turn them back on in ` +
+      `Security whenever you like — it takes one PIN entry.`,
+    data: { url: "/security" },
+    dedupeKey: `transfer-hold-${userId}-${reason}-${effective.getTime()}`,
   }).catch(() => {});
 
   return effective;

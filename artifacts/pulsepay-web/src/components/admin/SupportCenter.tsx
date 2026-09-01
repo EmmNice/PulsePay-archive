@@ -216,8 +216,6 @@ function TicketWorkspace({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [reply, setReply] = useState("");
-  const [internal, setInternal] = useState(false);
-  const [requestInfo, setRequestInfo] = useState(false);
   const [resolution, setResolution] = useState("");
 
   const key = ["/api/admin/support/tickets", reference];
@@ -238,14 +236,26 @@ function TicketWorkspace({
     mutationFn: async () =>
       apiRequest("POST", `/api/admin/support/tickets/${reference}/messages`, {
         body: reply.trim(),
-        internal,
-        requestInformation: requestInfo,
+        /*
+         * Pinned true, not defaulted true.
+         *
+         * The customer's side of a case is read-only, so a customer-facing reply created a
+         * thread where an agent could ask a question nobody could answer. The one thing the
+         * customer is told is the resolution. Hard-coding this means the composer cannot post
+         * to them even if a future edit reintroduces a toggle.
+         */
+        internal: true,
+        /*
+         * Always false now: `requestInformation` moved the case to ACTION_REQUIRED, which is a
+         * status meaning "waiting on the customer". Nothing can be waited for from somebody who
+         * cannot reply, so setting it would strand the case in a state it can never leave.
+         */
+        requestInformation: false,
       }),
     onSuccess: () => {
       setReply("");
-      setRequestInfo(false);
       refresh();
-      toast({ title: internal ? "Note added" : "Reply sent" });
+      toast({ title: "Note added" });
     },
     onError: fail,
   });
@@ -358,35 +368,40 @@ function TicketWorkspace({
               ))}
             </div>
 
+            {/*
+              ── The composer is INTERNAL ONLY ─────────────────────────────────
+              The "Reply to the customer" mode and the "I'm asking the customer for
+              information" option are gone, along with the checkbox that switched between
+              them.
+
+              A case is not a chat. The customer's side is read-only — they cannot type back —
+              so a free-text reply created a thread where an agent could ask a question the
+              customer had no way to answer. That is worse than not asking: it looks like a
+              conversation and behaves like a wall.
+
+              The single customer-facing message on a case is now the RESOLUTION, below. One
+              statement, written when there is something definite to say.
+
+              Internal notes stay, unchanged and unchangeable: agents need to annotate a case
+              for each other, and `internal` is now pinned true rather than defaulted true, so
+              nothing here can post to the customer even by mistake.
+            */}
             <div className="space-y-2 border-t border-border/60 p-4">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <StickyNote className="h-3.5 w-3.5" />
+                Internal note — the customer never sees this
+              </div>
               <Textarea
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 rows={3}
-                placeholder={internal ? "Internal note — the customer never sees this" : "Reply to the customer…"}
+                placeholder="Context for whoever picks this up next…"
                 data-testid="input-admin-reply"
               />
               <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={internal}
-                    onChange={(e) => setInternal(e.target.checked)}
-                    data-testid="checkbox-internal-note"
-                  />
-                  <StickyNote className="h-3.5 w-3.5" /> Internal note
-                </label>
-                {!internal && (
-                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={requestInfo}
-                      onChange={(e) => setRequestInfo(e.target.checked)}
-                      data-testid="checkbox-request-info"
-                    />
-                    I'm asking the customer for information
-                  </label>
-                )}
+                <span className="text-[11px] text-muted-foreground">
+                  To tell the customer something, use Mark resolved.
+                </span>
                 <Button
                   size="sm"
                   className="ml-auto"
@@ -399,7 +414,7 @@ function TicketWorkspace({
                   ) : (
                     <>
                       <Send className="mr-1.5 h-3.5 w-3.5" />
-                      {internal ? "Add note" : "Send reply"}
+                      Add note
                     </>
                   )}
                 </Button>
