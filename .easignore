@@ -201,3 +201,30 @@ artifacts/mockup-sandbox/
 # the two drift. Both are rendered artefacts of `preview:statement`, regenerated on demand.
 artifacts/api-server/statement-preview.pdf
 .preview/
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Throwaway directories used to run a module against a real environment.
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Mirrors the block at the end of .gitignore, and here it matters MORE than there.
+#
+# .easignore REPLACES .gitignore when EAS builds the archive, so a rule that exists only
+# in .gitignore does not merely fail to protect the build — it is actively misleading,
+# because the directory looks ignored everywhere a developer would check while still being
+# uploaded to Expo's servers on every build.
+#
+# These directories hold provider credentials while they exist: the 9PSB WAAS password and
+# client secret, fetched from the deployment so a diagnostic script can authenticate. That
+# is the last thing that should be shipped to a third-party build worker.
+#
+# Caught by lib/__tests__/easignore.test.ts, which compares the two files rule for rule
+# rather than spot-checking the paths somebody happened to think of.
+.probe/
+**/.probe/
+.tmpdir*/
+**/.tmpdir*/
+.verify/
+**/.verify/
+.exportcheck/
+**/.exportcheck/
