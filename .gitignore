@@ -103,3 +103,6 @@ aws-credentials*
 # regenerating it is for.
 artifacts/api-server/statement-preview.pdf
 .preview/
+
+# Vercel CLI local project link — not source.
+.vercel
