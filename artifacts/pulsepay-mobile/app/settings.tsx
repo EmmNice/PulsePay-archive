@@ -536,19 +536,41 @@ export default function SettingsScreen() {
   );
 }
 
+/**
+ * A read-only label/value row — KYC tier, tag, referral code.
+ *
+ * ## It was invisible in dark mode
+ *
+ * This component had its own StyleSheet with the colours written in as literals — `#64748B`
+ * for the label, `#0F172A` for the value, `#E2E8F0` for the divider — and, unlike every
+ * other row on this screen, no `colors.*` override at the use site.
+ *
+ * `#0F172A` on the dark card's `#191C21` is a contrast ratio of roughly 1.05:1. So in dark
+ * mode a customer's KYC tier, their @tag and their referral code were rendered in
+ * near-black on near-black: present, occupying space, and unreadable. On a Settings screen,
+ * on the three rows that tell somebody who they are.
+ *
+ * It reads from the theme now, like the rest of the screen.
+ */
 function InfoRow({ label, value }: { label: string; value: string }) {
+  const colors = useColors();
   return (
-    <View style={infoStyles.row}>
-      <Text style={infoStyles.label}>{label}</Text>
-      <Text style={infoStyles.value}>{value}</Text>
+    <View style={[infoStyles.row, { borderBottomColor: colors.border }]}>
+      <Text style={[infoStyles.label, { color: colors.mutedForeground }]}>{label}</Text>
+      <Text style={[infoStyles.value, { color: colors.foreground }]}>{value}</Text>
     </View>
   );
 }
 
 const infoStyles = StyleSheet.create({
-  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0' },
-  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, color: '#64748B' },
-  value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, color: '#0F172A' },
+  /*
+   * Geometry only. Every colour comes from the theme at the use site above — that separation
+   * is what stops this rot recurring, because a rule with no colour in it cannot be wrong in
+   * one of the two themes.
+   */
+  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
 });
 
 const styles = StyleSheet.create({

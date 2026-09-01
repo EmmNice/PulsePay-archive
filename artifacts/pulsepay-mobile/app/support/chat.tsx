@@ -128,6 +128,25 @@ export default function SupportChatScreen() {
       return;
     }
 
+    /*
+     * Known to be down: answer locally rather than spending a round trip to be told so.
+     *
+     * The composer stays enabled on purpose even when the assistant is offline — a disabled
+     * text box gives the customer nothing to do and no explanation. Typing still works, and
+     * the reply names the escalation that does work.
+     */
+    if (aiAvailable === false) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: "I'm offline at the moment, so I can't answer that myself. Tap “Talk to a human” and a member of our team will pick it up.",
+        },
+      ]);
+      return;
+    }
+
     setSending(true);
 
     try {
@@ -163,7 +182,7 @@ export default function SupportChatScreen() {
     } finally {
       setSending(false);
     }
-  }, [input, sending, messages, openHandoff]);
+  }, [input, sending, messages, openHandoff, aiAvailable]);
 
   const renderMessage = useCallback(
     ({ item }: { item: ChatMessage }) => {
@@ -226,44 +245,42 @@ export default function SupportChatScreen() {
       */}
       <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
 
-      {aiAvailable === null ? (
-        // Loading AI status
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
-      ) : aiAvailable === false ? (
-        // AI unavailable state
-        <View style={styles.centered}>
-          <Feather name="alert-circle" size={40} color={colors.mutedForeground} />
-          <Text style={[styles.unavailableTitle, { color: colors.foreground }]}>
-            Support chat is unavailable
-          </Text>
-          {/*
-            This used to offer "Go back" and nothing else — a dead end at the one moment a
-            person is most clearly needed. The assistant being down is not a reason to make
-            the customer go and find another way in; it is the strongest possible reason to
-            hand them straight to somebody.
-          */}
-          <Text style={[styles.unavailableText, { color: colors.mutedForeground }]}>
-            The assistant is offline right now. You can still reach a member of our team.
+      {/*
+        The chat renders immediately. It is not gated on /api/ai/status.
+
+        It used to be: `aiAvailable === null` painted a full-screen spinner, so opening
+        support meant watching a spinner until a network round trip finished before the
+        composer even existed. On a slow Nigerian connection that is seconds of nothing on a
+        screen somebody has opened because they already have a problem — and the probe is not
+        load-bearing. Nothing about typing a question requires knowing the model's health in
+        advance; the send itself finds out, and the handoff path needs no model at all.
+
+        When the probe does come back negative it shows as a banner above the conversation
+        rather than replacing it, so "the assistant is down" never removes the customer's
+        ability to reach a person.
+      */}
+      {aiAvailable === false && (
+        <View
+          style={[
+            styles.offlineBanner,
+            { backgroundColor: `${colors.warning}14`, borderColor: `${colors.warning}40` },
+          ]}
+          testID="banner-assistant-offline"
+        >
+          <Feather name="alert-circle" size={14} color={colors.warning} />
+          <Text style={[styles.offlineBannerText, { color: colors.foreground }]}>
+            The assistant is offline. You can still reach a member of our team.
           </Text>
           <TouchableOpacity
             onPress={() => openHandoff()}
-            style={[styles.backButton, { backgroundColor: colors.primary }]}
             accessibilityRole="button"
             testID="button-handoff-from-unavailable"
           >
-            <Text style={[styles.backButtonText, { color: colors.primaryForeground }]}>
-              Talk to a human
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.back()} style={styles.secondaryAction}>
-            <Text style={[styles.secondaryActionText, { color: colors.mutedForeground }]}>
-              Go back
-            </Text>
+            <Text style={[styles.offlineBannerAction, { color: colors.primary }]}>Talk to a human</Text>
           </TouchableOpacity>
         </View>
-      ) : (
+      )}
+
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -355,7 +372,6 @@ export default function SupportChatScreen() {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
-      )}
 
       <TalkToHumanSheet
         visible={handoffVisible}
@@ -423,39 +439,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  centered: {
-    flex: 1,
+  /*
+   * The full-screen "unavailable" styles that lived here — centered, unavailableTitle,
+   * unavailableText, backButton, backButtonText, secondaryAction, secondaryActionText —
+   * were removed with the blocking states they belonged to. The chat no longer replaces
+   * itself with a spinner or an error page; it renders immediately and degrades to the
+   * banner below.
+   */
+  offlineBanner: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 32,
+    gap: 8,
+    marginHorizontal: 16,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  unavailableTitle: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 17,
-    marginTop: 16,
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  unavailableText: {
+  offlineBannerText: {
+    flex: 1,
     fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: 'center',
-    marginBottom: 20,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
-  backButton: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 10,
-  },
-  backButtonText: {
+  offlineBannerAction: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 14,
-  },
-  secondaryAction: { paddingVertical: 12, marginTop: 4 },
-  secondaryActionText: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 13.5,
+    fontSize: 12.5,
   },
   handoffBar: {
     flexDirection: 'row',
