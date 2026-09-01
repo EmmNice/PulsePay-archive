@@ -317,9 +317,46 @@ function Sequence({
    * screen's own logo will be, so the two read as one object being set down rather than
    * a big logo swapped for a small one.
    */
+  /*
+   * Computed HERE, on the JS thread, and captured by the worklet below as a plain number.
+   *
+   * This line is load-bearing and the reason is not obvious, so: it used to read
+   * `interpolate(exit.value, [0, 1], [1, handoffScale()])` — calling `handoffScale()`
+   * from INSIDE the worklet. That crashed the app on launch, hard, on every Android
+   * release build.
+   *
+   * `react-native-worklets/plugin` workletizes the inline arrow passed to
+   * `useAnimatedStyle`, but it cannot workletize a function IMPORTED from another module,
+   * and `handoffScale` (in @workspace/launch-sequence) has no `'worklet'` directive — it
+   * cannot have one, because that package is shared with the web app. So it stayed an
+   * ordinary JS function captured in the worklet's closure, and an ordinary function
+   * cannot be cloned into the UI runtime; it arrives as a non-callable stub.
+   *
+   * The failure is invisible in development and fatal in release. In `__DEV__` Reanimated
+   * checks and throws a readable ReanimatedError. In a release Hermes build that check is
+   * stripped, so the UI runtime simply invokes something that is not callable and aborts
+   * the process — SIGABRT on the UI thread, which surfaces as Android's "PulsePay keeps
+   * stopping" with no JS stack, no ErrorBoundary and no crash report.
+   *
+   * It also could not be caught by anything downstream. `useAnimatedStyle` runs its
+   * worklet once on the JS runtime when the hook is called (where `handoffScale` is a
+   * real function and returns 36/56, so nothing looks wrong), then re-runs it on the UI
+   * thread at the FIRST FRAME COMMIT — before `onLayout`, before any `useEffect`, and
+   * therefore before the launch breadcrumb or any network call could record that the app
+   * had even started.
+   *
+   * The value was never the problem. The call was. Hoisting it makes the worklet capture
+   * a number, which serialises to the UI runtime the same way `LAUNCH_MARK_SIZE` does in
+   * `rakeStyle` below — the pattern every other worklet in this file already followed.
+   *
+   * `lib/__tests__/workletSafety.test.ts` now fails the build if any worklet in this app
+   * calls an imported function again.
+   */
+  const handoffTo = handoffScale();
+
   const lockupStyle = useAnimatedStyle(() => ({
     transform: [
-      { scale: interpolate(exit.value, [0, 1], [1, handoffScale()]) },
+      { scale: interpolate(exit.value, [0, 1], [1, handoffTo]) },
       // A few pixels up as it goes, toward where the auth header sits.
       { translateY: interpolate(exit.value, [0, 1], [0, -18]) },
     ],

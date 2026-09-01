@@ -141,16 +141,31 @@ export function AnimatedPulsePayMark({
 }) {
   return (
     <View style={{ width: size, height: size }}>
-      {MARK_PLANES.map((name, i) => (
-        <Plane
-          key={name}
-          name={name}
-          size={size}
-          bright={bright}
-          deep={deep}
-          progress={planeProgress[i]}
-        />
-      ))}
+      {/*
+        Planes without a shared value are SKIPPED rather than rendered.
+
+        `planeProgress` is indexed positionally against `MARK_PLANES`, and the two agree
+        today (three each). If a fourth plane were ever added to `MARK_PLANES` without a
+        fourth shared value being created in `LaunchReveal`, `planeProgress[i]` would be
+        `undefined` and `progress.value` inside `Plane`'s worklet would read a property of
+        undefined ON THE UI THREAD — which does not throw a catchable error, it aborts the
+        process. That is precisely how the launch crash fixed in this commit behaved.
+
+        A missing plane is a visual defect. A dead process is not, so the arity mismatch
+        degrades to the former. `finMarkGeometry.test.ts` asserts the two stay in step.
+      */}
+      {MARK_PLANES.map((name, i) =>
+        planeProgress[i] ? (
+          <Plane
+            key={name}
+            name={name}
+            size={size}
+            bright={bright}
+            deep={deep}
+            progress={planeProgress[i]}
+          />
+        ) : null,
+      )}
     </View>
   );
 }
