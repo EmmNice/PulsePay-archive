@@ -129,6 +129,18 @@ const SSL_PINNING_ENABLED = ["1", "true", "on"].includes(
   (process.env.EXPO_PUBLIC_SSL_PINNING ?? "").trim().toLowerCase(),
 );
 
+/**
+ * Is pinning switched on in THIS build?
+ *
+ * Exported for the on-device diagnostics screen. Whether pinning is enforced is the single
+ * most useful fact when an app cannot reach its own API and everything else on the phone
+ * works — and it was previously impossible to determine from a handset, which is why the
+ * same failure was diagnosed twice from the outside and wrongly the first time.
+ */
+export function isPinningEnabled(): boolean {
+  return SSL_PINNING_ENABLED;
+}
+
 /*
  * ## The two failures that put the flag above there, in order
  *

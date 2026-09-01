@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { useSystemColors } from '@/hooks/useSystemColors';
 import { checkCompromisedDevice, initializeAppTransportSecurity } from '@/lib/appHardening';
 import { recordLaunchStage } from '@/lib/launchDiagnostics';
+import { recordPinningResult } from '@/lib/diagnostics';
 
 /**
  * Blocks the app entirely on a rooted or jailbroken device, and turns on
@@ -70,6 +71,9 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
          * root-detection call is the remaining suspect. See lib/launchDiagnostics.ts.
          */
         recordLaunchStage('pinning_started');
+        // Whatever pinning decides is recorded for the diagnostics screen. This value was
+        // previously discarded, which is why a handset could not report whether pinning was
+        // the reason it could not reach the API.
 
         // Pinning first: even the compromised-device check itself makes no
         // network calls today, but initialising the transport layer before ANY
@@ -78,7 +82,7 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
         // Internally bounded by PIN_INIT_TIMEOUT_MS — see the note there. An unbounded
         // await at this point in the tree is one dropped native promise away from an app
         // that renders the placeholder below forever.
-        await initializeAppTransportSecurity();
+        recordPinningResult(await initializeAppTransportSecurity());
         recordLaunchStage('pinning_settled');
 
         const result = checkCompromisedDevice();

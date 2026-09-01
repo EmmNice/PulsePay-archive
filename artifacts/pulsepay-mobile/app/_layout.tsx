@@ -96,6 +96,11 @@ function RootLayoutNav() {
       <Stack.Screen name="account" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
       {/*
+        Reachable from the sign-in screen and from the failed-session screen, both of which
+        a customer can be stuck on with no way to tell us why. See app/diagnostics.tsx.
+      */}
+      <Stack.Screen name="diagnostics" options={{ headerShown: false, presentation: 'modal' }} />
+      {/*
         KYC is a card stack rather than a modal: it is a multi-step flow that a
         customer can be pushed into from a blocked action, and a modal presentation
         makes the intermediate steps dismissable by a downward swipe. Losing a

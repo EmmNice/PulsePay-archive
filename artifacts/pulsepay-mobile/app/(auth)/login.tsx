@@ -345,6 +345,29 @@ export default function LoginScreen() {
             </View>
           ) : null}
 
+          {/*
+            Offered ONLY for a transport failure, and that condition is the point.
+            
+            "Network request failed" is React Native's message for any failure below HTTP,
+            and it is the same string whether the phone has no signal, DNS failed, or the app
+            is refusing the server's certificate. The last of those actually happened here
+            and cost three build-and-reinstall cycles to identify, because from this screen
+            it is indistinguishable from bad signal.
+            
+            A wrong password or a locked account produces a real message from the server, and
+            a diagnostics link under those would just be noise — so it is not shown.
+          */}
+          {error && /network request failed|could not reach|timed? out/i.test(error) ? (
+            <TouchableOpacity
+              onPress={() => router.push('/diagnostics')}
+              style={styles.forgotRow}
+              hitSlop={8}
+              testID="button-login-diagnostics"
+            >
+              <Text style={[styles.link, { color: colors.primary }]}>Why can't it connect?</Text>
+            </TouchableOpacity>
+          ) : null}
+
           <Button
             title="Sign In"
             onPress={handleLogin}

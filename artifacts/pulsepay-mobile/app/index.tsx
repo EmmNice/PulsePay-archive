@@ -118,6 +118,28 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
           Sign in instead
         </Text>
       </TouchableOpacity>
+      {/*
+        The way out of a diagnosis loop.
+
+        "Check your connection and try again" is the right thing to tell somebody whose
+        connection is genuinely down, and useless when it is not — and it was not: the phone
+        had working internet and this app alone could not reach its own API, because
+        certificate pinning was refusing a rotated certificate. From here that looked
+        identical to a lost signal, so three builds were spent guessing at it.
+
+        `/diagnostics` distinguishes the two on the device, in a form somebody can
+        photograph. Placed last and styled quietly: most people who see this screen really
+        do just have bad signal, and should press the button above.
+      */}
+      <TouchableOpacity
+        onPress={() => router.push('/diagnostics')}
+        style={styles.secondary}
+        testID="button-open-diagnostics"
+      >
+        <Text style={[styles.secondaryText, { color: colors.primary }]}>
+          Why can't it connect?
+        </Text>
+      </TouchableOpacity>
     </View>
   );
 }
