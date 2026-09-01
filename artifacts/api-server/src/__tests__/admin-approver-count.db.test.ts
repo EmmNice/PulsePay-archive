@@ -46,16 +46,22 @@ vi.mock("../db", () => ({
 }));
 
 const { countOtherActiveAdmins } = await import("../adminApprovers");
+const { canApprove } = await import("../fourEyes");
+type ApproverRole = "super" | "finance" | "compliance";
 
 /** The real function, against the real planner. */
-const count = (actorId: string) => countOtherActiveAdmins(actorId, testDb as any);
+const count = (actorId: string, role?: ApproverRole | null) =>
+  countOtherActiveAdmins(actorId, role, testDb as any);
 
 beforeAll(async () => {
   await client.exec(`
     CREATE TABLE users (
       id text PRIMARY KEY,
       is_admin boolean NOT NULL DEFAULT false,
-      is_suspended boolean NOT NULL DEFAULT false
+      is_suspended boolean NOT NULL DEFAULT false,
+      is_super_admin boolean NOT NULL DEFAULT false,
+      is_finance_admin boolean NOT NULL DEFAULT false,
+      is_compliance_admin boolean NOT NULL DEFAULT false
     );
   `);
 });
@@ -185,6 +191,116 @@ describe("the direction of failure is the safe one", () => {
   });
 });
 
+describe("an approver who cannot approve is not an approver", () => {
+  /*
+   * The production defect. Two admins existed: a super admin, and one account with
+   * `is_admin = true` and no role flags. Counting "anybody else" returned 1, so dual
+   * control applied — and then `canApprove` refused the only candidate for
+   * `insufficient_role`. The draft could never be approved by anyone, so manual
+   * balance adjustment was not restricted but impossible, and it failed by silently
+   * queueing a row nobody could act on.
+   */
+  beforeEach(async () => {
+    await client.exec(`
+      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('super', true, true);
+      INSERT INTO users (id, is_admin) VALUES ('roleless', true);
+    `);
+  });
+
+  it("REGRESSION: a role-less peer does not make a finance action look approvable", async () => {
+    // The exact production shape. Before the fix this returned 1 and deadlocked.
+    expect(await count("super", "finance")).toBe(0);
+  });
+
+  it("but that same peer IS an approver for an action with no required role", async () => {
+    // USER_UNSUSPEND has no approverRole, so any other admin genuinely can approve it
+    // and dual control must still be enforced. The fix must not have relaxed that.
+    expect(await count("super", null)).toBe(1);
+    expect(await count("super")).toBe(1);
+  });
+
+  it("granting Finance Admin to the existing peer restores dual control, with no config", async () => {
+    await client.query(`UPDATE users SET is_finance_admin = true WHERE id = 'roleless'`);
+    expect(await count("super", "finance")).toBe(1);
+  });
+
+  it("a second super admin can approve anything, so the control applies again", async () => {
+    await client.query(`UPDATE users SET is_super_admin = true WHERE id = 'roleless'`);
+    expect(await count("super", "finance")).toBe(1);
+    expect(await count("super", "compliance")).toBe(1);
+    expect(await count("super", "super")).toBe(1);
+  });
+
+  it("a finance admin cannot stand in for a compliance or super approver", async () => {
+    await client.query(`UPDATE users SET is_finance_admin = true WHERE id = 'roleless'`);
+    expect(await count("super", "compliance")).toBe(0);
+    expect(await count("super", "super")).toBe(0);
+  });
+
+  it("a suspended eligible approver still does not count", async () => {
+    // Role and reachability are separate conditions; holding the role is not enough.
+    await client.query(
+      `UPDATE users SET is_finance_admin = true, is_suspended = true WHERE id = 'roleless'`,
+    );
+    expect(await count("super", "finance")).toBe(0);
+  });
+});
+
+describe("this query and canApprove agree on every case", () => {
+  /*
+   * The two halves of "eligible" live in different modules — `canApprove` in
+   * database-free fourEyes.ts, `holdsApproverRole` in SQL here — because neither can
+   * do the other's job. Their disagreement IS the bug above, so agreement is pinned
+   * exhaustively rather than described in a comment.
+   */
+  const roles: (ApproverRole | null)[] = [null, "finance", "compliance", "super"];
+  const flagCombos = [
+    { isSuperAdmin: false, isFinanceAdmin: false, isComplianceAdmin: false },
+    { isSuperAdmin: false, isFinanceAdmin: true, isComplianceAdmin: false },
+    { isSuperAdmin: false, isFinanceAdmin: false, isComplianceAdmin: true },
+    { isSuperAdmin: false, isFinanceAdmin: true, isComplianceAdmin: true },
+    { isSuperAdmin: true, isFinanceAdmin: false, isComplianceAdmin: false },
+    { isSuperAdmin: true, isFinanceAdmin: true, isComplianceAdmin: true },
+  ];
+
+  for (const role of roles) {
+    for (const flags of flagCombos) {
+      const label = `role=${role ?? "none"} peer=${JSON.stringify(flags)}`;
+      it(`agrees for ${label}`, async () => {
+        await client.exec(`
+          INSERT INTO users (id, is_admin, is_super_admin) VALUES ('actor', true, true);
+          INSERT INTO users (id, is_admin, is_super_admin, is_finance_admin, is_compliance_admin)
+          VALUES ('peer', true, ${flags.isSuperAdmin}, ${flags.isFinanceAdmin}, ${flags.isComplianceAdmin});
+        `);
+
+        const sqlSaysEligible = (await count("actor", role)) === 1;
+        const canApproveSaysEligible = canApprove(
+          { requestedBy: "actor", approverRole: role },
+          { id: "peer", ...flags },
+        ).ok;
+
+        expect(sqlSaysEligible).toBe(canApproveSaysEligible);
+      });
+    }
+  }
+});
+
+describe("an unrecognised role fails towards the jam, not the bypass", () => {
+  it("counts every peer rather than none", async () => {
+    /*
+     * If a fourth role is added to the union and this module is not updated, the
+     * default branch must over-report (deadlock: visible, safe) and never
+     * under-report to 0 (silent dual-control bypass on a deployment that has
+     * witnesses). Asserted with a deliberately invalid role.
+     */
+    await client.exec(`
+      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('actor', true, true);
+      INSERT INTO users (id, is_admin) VALUES ('peer', true);
+    `);
+    expect(await count("actor", "treasury" as any)).toBe(1);
+  });
+});
+
 describe("the middleware and this query agree on what 0 means", () => {
   it("bypasses only on a strict numeric 0", async () => {
     /*
@@ -206,7 +322,9 @@ describe("the middleware and this query agree on what 0 means", () => {
         claimForExecution: async () => true,
       } as any,
       actorOf: () => ({ id: "solo" }),
-      countEligibleApprovers: (actorId: string) => count(actorId),
+      // Wired exactly as routes.ts wires it, role included — passing only the actor id
+      // is the mistake that caused the production deadlock.
+      countEligibleApprovers: (actorId, role) => count(actorId, role),
       onSoleAdministrator: () => { bypassed = true; },
     });
 
@@ -227,16 +345,14 @@ describe("the middleware and this query agree on what 0 means", () => {
     expect(created).toHaveLength(0);
   });
 
-  it("enforces once a second administrator exists, through the same real query", async () => {
+  /** The three deployment shapes that matter, driven through the real middleware. */
+  const runBalanceAdjust = async (seed: string) => {
     const { requireDualControl, DUAL_CONTROL_ACTIONS } = await import("../fourEyes");
-
-    await client.exec(`
-      INSERT INTO users (id, is_admin) VALUES ('solo', true);
-      INSERT INTO users (id, is_admin) VALUES ('peer', true);
-    `);
+    await client.exec(seed);
 
     const created: any[] = [];
     let bypassed = false;
+    let soleAdminRole: string | undefined | null = "unset";
     const middleware = requireDualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST, {
       store: {
         create: async (i: any) => { created.push(i); return 1; },
@@ -244,8 +360,8 @@ describe("the middleware and this query agree on what 0 means", () => {
         claimForExecution: async () => true,
       } as any,
       actorOf: () => ({ id: "solo" }),
-      countEligibleApprovers: (actorId: string) => count(actorId),
-      onSoleAdministrator: () => { bypassed = true; },
+      countEligibleApprovers: (actorId, role) => count(actorId, role),
+      onSoleAdministrator: ({ approverRole }) => { bypassed = true; soleAdminRole = approverRole; },
     });
 
     let nexted = false;
@@ -260,10 +376,48 @@ describe("the middleware and this query agree on what 0 means", () => {
       res as any,
       () => { nexted = true; },
     );
+    return { created, bypassed, nexted, res, soleAdminRole };
+  };
 
-    expect(bypassed).toBe(false);
-    expect(nexted).toBe(false);
-    expect(res.statusCode).toBe(202);
-    expect(created).toHaveLength(1);
+  it("REGRESSION: production's shape — a role-less peer — no longer deadlocks", async () => {
+    /*
+     * The end-to-end assertion for the reported bug, through the real middleware and
+     * the real query: one super admin, one admin with no role flags. This previously
+     * returned 202 and wrote a draft that nobody on the deployment could approve.
+     */
+    const r = await runBalanceAdjust(`
+      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
+      INSERT INTO users (id, is_admin) VALUES ('peer', true);
+    `);
+    expect(r.bypassed).toBe(true);
+    expect(r.nexted).toBe(true);
+    expect(r.created).toHaveLength(0);
+    // The audit event must be able to say a *role* was missing, not a person.
+    expect(r.soleAdminRole).toBe("finance");
+  });
+
+  it("enforces once a peer who can actually approve exists, through the same real query", async () => {
+    const r = await runBalanceAdjust(`
+      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
+      INSERT INTO users (id, is_admin, is_finance_admin) VALUES ('peer', true, true);
+    `);
+    expect(r.bypassed).toBe(false);
+    expect(r.nexted).toBe(false);
+    expect(r.res.statusCode).toBe(202);
+    expect(r.created).toHaveLength(1);
+  });
+
+  it("a super admin is NOT exempt: a finance peer binds them exactly as before", async () => {
+    /*
+     * The guard on the fix. The request was "remove the restriction for the super
+     * admin", and this asserts that is not what was built: the moment a real approver
+     * exists, the super admin is subject to dual control again, automatically.
+     */
+    const r = await runBalanceAdjust(`
+      INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
+      INSERT INTO users (id, is_admin, is_finance_admin) VALUES ('peer', true, true);
+    `);
+    expect(r.res.statusCode).toBe(202);
+    expect(r.created[0].actionKey).toBe("USER_BALANCE_ADJUST");
   });
 });

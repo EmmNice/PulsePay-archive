@@ -997,25 +997,35 @@ export async function registerRoutes(
        * money-moving admin action proceeds with no second pair of eyes — the one
        * place where "it looks right" is not good enough.
        */
-      countEligibleApprovers: (actorId: string) => countOtherActiveAdmins(actorId),
-      onSoleAdministrator: ({ actionKey, actorId, ip }) => {
+      countEligibleApprovers: (actorId, approverRole) =>
+        countOtherActiveAdmins(actorId, approverRole),
+      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip }) => {
         /*
-         * The action went through without a second pair of eyes, because there is no
-         * second administrator. Recorded at CRITICAL severity — not because something
+         * The action went through without a second pair of eyes, because nobody else
+         * could have approved it. Recorded at CRITICAL severity — not because something
          * went wrong, but because this is the one circumstance in which a
          * balance adjustment has no witness, and that fact belongs in the audit trail
          * rather than being inferred later from the absence of an approval row.
          *
-         * It stops as soon as a second administrator is invited.
+         * The remedy differs depending on WHY there was no approver, so the event says
+         * which: "no other admin at all" is solved by inviting one, whereas "no admin
+         * holds Finance Admin" is solved by granting that role to an admin who already
+         * exists — and an operator reading only the first message would go looking for
+         * a second account that is already there.
          */
+        const remedy = approverRole
+          ? `Grant the ${approverRole} admin role to a second administrator to restore ` +
+            `dual control on this action.`
+          : `Invite a second administrator to restore dual control.`;
         logSecurityEvent("admin_dual_control_sole_administrator", {
           severity: "critical",
           userId: actorId,
           ipAddress: ip ?? null,
           details:
             `${actionKey} was performed without a second approver because no other active ` +
-            `administrator account exists. Invite a second administrator to restore dual ` +
-            `control — it re-applies automatically, including to super-admins.`,
+            `administrator account could approve it` +
+            (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
+            `. ${remedy} It re-applies automatically, including to super-admins.`,
         }).catch(() => {});
       },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
