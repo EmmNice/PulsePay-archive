@@ -253,6 +253,63 @@ describe('root layout: the gate runs before anything that could need it', () => 
   });
 });
 
+describe('certificate pinning is NOT enforced by default', () => {
+  const src = codeOnly(read('lib/appHardening.ts'));
+
+  it('requires an explicit build-time flag to enable', () => {
+    /*
+     * The reason this is the default, stated once so it is not "tidied" back:
+     *
+     * pulsepay.com.ng's certificate is provisioned by the hosting platform. On 2026-09-01
+     * at 06:42 UTC it was reissued by a DIFFERENT certificate authority — Let's Encrypt
+     * (leaf → YR2 → Root YR → ISRG Root X1, RSA) to Google Trust Services
+     * (leaf → WE1 → GTS Root R4, EC). Every pinned key became invalid at once, and because
+     * `initializeSslPinning` validates nothing against the live chain, the app reported
+     * success and then failed every request. Customers could not sign in.
+     *
+     * We do not choose that CA, are not told when it changes, and cannot pin a key we will
+     * not be told about. Correcting the pins fixes one morning and guarantees the same
+     * outage on the next rotation — and a pinned build that locks customers out cannot be
+     * recovered remotely, only by every customer reinstalling.
+     */
+    expect(src).toContain('SSL_PINNING_ENABLED');
+    expect(src).toMatch(/EXPO_PUBLIC_SSL_PINNING/);
+  });
+
+  it('returns "disabled" and touches nothing when the flag is unset', () => {
+    const fn = src.slice(src.indexOf('export async function initializeAppTransportSecurity'));
+    const body = fn.slice(0, fn.indexOf('} catch'));
+    expect(body).toMatch(/if \(!SSL_PINNING_ENABLED\)/);
+    expect(body).toMatch(/reason: "disabled"/);
+  });
+
+  it('checks the flag BEFORE importing the native module or replacing the client', () => {
+    /*
+     * Ordering matters, not just the outcome. `initializeSslPinning` replaces React
+     * Native's OkHttp client factory, and that replacement is what made every request fail
+     * once the pins stopped matching. "Initialise, then decide" would still have swapped
+     * the client. Off must mean untouched.
+     */
+    const fn = src.slice(src.indexOf('export async function initializeAppTransportSecurity'));
+    const flagAt = fn.indexOf('SSL_PINNING_ENABLED');
+    const importAt = fn.indexOf('react-native-ssl-public-key-pinning');
+    const initAt = fn.indexOf('initializeSslPinning(');
+    expect(flagAt).toBeGreaterThan(-1);
+    expect(flagAt).toBeLessThan(importAt);
+    expect(flagAt).toBeLessThan(initAt);
+  });
+
+  it('accepts only explicit affirmative values, so a typo means off', () => {
+    // A control that fails closed on an unclear value. "off"/"no"/"" must not enable it.
+    const decl = src.slice(src.indexOf('const SSL_PINNING_ENABLED'));
+    const list = decl.slice(0, decl.indexOf(']'));
+    expect(list).toContain('"1"');
+    expect(list).toContain('"true"');
+    expect(list).not.toContain('"0"');
+    expect(list).not.toContain('"false"');
+  });
+});
+
 describe('SSL pin values match the live certificate chain', () => {
   const src = codeOnly(read('lib/appHardening.ts'));
   const pins = (() => {
@@ -270,10 +327,23 @@ describe('SSL pin values match the live certificate chain', () => {
    * that was actually observed, which is precisely what was missing before.
    */
   const OBSERVED = {
-    'YR2 (issuing intermediate)': 'nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=',
-    'Root YR (newer trust anchor)': 'fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=',
-    'ISRG Root X1 (older trust anchor)': 'C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=',
+    // Google Trust Services — the chain served from 2026-09-01 06:42 UTC.
+    'WE1 (current issuing intermediate)': 'kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=',
+    'GTS Root R4 (current anchor)': 'mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=',
+    // Let's Encrypt — the previous chain, retained so a staggered rollout strands nobody.
+    'YR2 (previous intermediate)': 'nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=',
+    'Root YR (previous anchor)': 'fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=',
+    'ISRG Root X1 (previous anchor)': 'C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=',
   };
+
+  it('covers BOTH certificate authorities, because the CA changed under us', () => {
+    /*
+     * The list spans two CAs on purpose. A pin set covering only the current chain would
+     * lock out any device still reaching an edge that serves the previous certificate
+     * during a rollout — and the rollout is the moment pinning is most likely to bite.
+     */
+    expect(pins.length).toBeGreaterThanOrEqual(4);
+  });
 
   for (const [name, pin] of Object.entries(OBSERVED)) {
     it(`pins ${name}`, () => {

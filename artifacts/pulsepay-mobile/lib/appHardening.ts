@@ -60,66 +60,107 @@ import { Platform } from "react-native";
  * emergency release.
  */
 const PULSEPAY_PUBLIC_KEY_HASHES = [
-  /*
-   * Issuing intermediate CA — the certificate that signs pulsepay.com.ng's leaf.
-   * Subject CN "YR2", issued by "Root YR".
-   */
+  // ── Google Trust Services, the chain served from 2026-09-01 ──────────────────
+  /** Issuing intermediate, CN "WE1" (EC P-256), expires 2029-02-20. */
+  "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
+  /** CN "GTS Root R4" (EC P-384), expires 2028-01-28. */
+  "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=",
+
+  // ── Let's Encrypt, the chain served until 2026-09-01 ────────────────────────
+  // Retained so a device that reaches an edge still serving the previous
+  // certificate is not locked out during a staggered rollout.
+  /** CN "YR2". */
   "nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
-  /*
-   * The intermediate's own issuer, CN "Root YR" (expires 2032-09-02), cross-signed by
-   * ISRG Root X1. This is the anchor a NEWER Android trust store terminates the chain at.
-   */
+  /** CN "Root YR". */
   "fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
-  /*
-   * ISRG Root X1 (expires 2035-06-04) — the anchor an OLDER trust store terminates at,
-   * reached via the cross-signature above.
-   */
+  /** ISRG Root X1. */
   "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
 ] as const;
 
+/**
+ * Is pinning ENFORCED? Off unless explicitly switched on. This is the important part.
+ *
+ * ## Why a banking app ships with certificate pinning disabled
+ *
+ * Not because pinning is worthless. Because pinning a certificate we do not control is a
+ * scheduled outage, and this has now been demonstrated twice on this app inside one day:
+ *
+ * 1. The pin set was wrong from the start — the "issuing intermediate" constant matched no
+ *    certificate in the chain at all, leaving the app effectively single-pinned on a root
+ *    that newer Android trust stores never reach.
+ * 2. Then, on 2026-09-01 at 06:42 UTC, the certificate for pulsepay.com.ng was reissued by
+ *    a DIFFERENT CERTIFICATE AUTHORITY. It went from Let's Encrypt
+ *    (leaf → YR2 → Root YR → ISRG Root X1, RSA) to Google Trust Services
+ *    (leaf → WE1 → GTS Root R4, EC P-256). Not one pinned key survived. Every HTTPS
+ *    request from the app failed instantly, and customers could not sign in — including,
+ *    by definition, the crash report that would have explained it, because that travels
+ *    over the same pinned host.
+ *
+ * `pulsepay.com.ng` is served by Railway, which provisions and renews its certificate
+ * automatically. We do not choose the CA, are not notified of a change, and cannot pin a
+ * key we will not be told about. A hard-coded pin set against that host is a device that
+ * bricks the app whenever the platform decides to rotate — and recovery requires shipping
+ * a new binary to every handset, which for a sideloaded APK means every customer manually
+ * reinstalling. The file's own header warned about "bricking the banking app on a schedule
+ * the certificate authority controls, not us". That is exactly what happened.
+ *
+ * ## What still protects the connection
+ *
+ * Ordinary certificate validation, which is real TLS and is what every bank's web app
+ * relies on. On top of that this app already has HMAC request signing, so a party who
+ * broke TLS still could not forge or tamper with a request; session cookies are
+ * `Secure`/`HttpOnly`; and money movement additionally requires the transaction PIN or a
+ * biometric grant. Pinning hardened an already-authenticated, already-encrypted,
+ * already-signed channel. Losing it narrows defence in depth; losing the ability to sign
+ * in loses the product.
+ *
+ * ## What it would take to turn this back on
+ *
+ * Own the certificate lifecycle, then pin deliberately:
+ *   - terminate TLS somewhere PulsePay controls, or use a CA PulsePay chooses; and
+ *   - pin the ROOT (they rotate in years, not weeks), with at least one backup pin; and
+ *   - hold a written rotation procedure that re-derives pins BEFORE a certificate changes,
+ *     via `scripts/print-pins.mjs`, and ships the new build first.
+ *
+ * Until all three exist, this stays off. Set `EXPO_PUBLIC_SSL_PINNING=1` at build time to
+ * enable it, and re-verify the pins above against a live handshake first.
+ */
+const SSL_PINNING_ENABLED = ["1", "true", "on"].includes(
+  (process.env.EXPO_PUBLIC_SSL_PINNING ?? "").trim().toLowerCase(),
+);
+
 /*
- * ## These values were WRONG, and the way they were wrong is worth recording
+ * ## The two failures that put the flag above there, in order
  *
- * The first entry used to be `LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=`, described in
- * this file as the issuing intermediate "extracted from a live TLS handshake against the
- * production host, not invented". It was not in the chain at all. A handshake against
- * pulsepay.com.ng returns exactly four certificates, and their SPKI pins are:
+ * **First, the pin set was simply wrong.** The list used to be
+ * `LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=` plus ISRG Root X1, and this file described
+ * the first value as the issuing intermediate "extracted from a live TLS handshake against
+ * the production host, not invented". It matched no certificate in the chain at all. Only
+ * the ISRG Root X1 entry ever matched, so the app was effectively pinned on a SINGLE
+ * certificate — precisely the configuration the header says a second pin exists to avoid.
  *
- *   leaf  CN=pulsepay.com.ng   gLlSPN71JnuzNN/nIyhPJub1ysxJkV7ZjgbH7qPKi5E=
- *   int   CN=YR2               nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=
- *   int   CN=Root YR           fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=
- *   root  CN=ISRG Root X1      C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=
+ * **Then the certificate authority changed.** On 2026-09-01 at 06:42 UTC the certificate for
+ * pulsepay.com.ng was reissued, and not merely renewed — it moved CA:
  *
- * `LoMHBott…` matches none of them. Only the ISRG Root X1 entry ever matched, which means
- * the app was effectively pinned on a SINGLE certificate — the exact configuration the
- * comment above says a second pin exists to avoid — and pinned on the one certificate the
- * device is least likely to present, because a trust store that ships "Root YR" terminates
- * the cleaned chain there and never reaches ISRG Root X1. On those devices no pin matched
- * and every HTTPS request to pulsepay.com.ng failed with a pinning error.
+ *   before   leaf → YR2 → Root YR → ISRG Root X1        (Let's Encrypt, RSA)
+ *   after    leaf → WE1 → GTS Root R4 → GlobalSign      (Google Trust Services, EC P-256)
  *
- * That also explains a silence: the app reports crashes to `POST /api/client-error` over
- * this same pinned host, so on an affected device the report of the failure could not be
- * delivered either.
+ * Every pinned key became invalid at once. `initializeSslPinning` still reported success,
+ * because it validates nothing against the live chain, so the app believed it was healthy
+ * and then failed every request with a pinning error. Customers saw "Network request
+ * failed" on the sign-in screen and "Can't reach PulsePay" on the session check.
  *
- * ## Why three pins now, and two of them roots
+ * The second failure is the instructive one. The first was a mistake and could be corrected;
+ * the second cannot be, because nothing about it was in our control. Railway provisions the
+ * certificate, chose the new CA, and told us nothing. Correcting the pins would have fixed
+ * that morning and guaranteed the same outage on whatever morning it rotates next — and a
+ * pinned build that locks customers out cannot be recovered remotely, only by every
+ * customer reinstalling an APK.
  *
- * Pinning is "at least one of these keys must appear in the verified chain", so additional
- * pins only ever increase availability. The trade is real but small here: this is
- * defence-in-depth layered over ordinary certificate validation, which still applies.
- *
- * Roots are pinned in preference to the leaf because the leaf renews every 60–90 days with
- * a new key, and an app that pins it breaks itself on the CA's schedule. Both anchors are
- * pinned rather than one because which of them terminates the chain is a property of the
- * DEVICE's trust store, not of our server — that is the assumption whose failure caused
- * this bug. The intermediate is kept as well so the set still matches if a device presents
- * a chain that stops short of an anchor.
- *
- * ## How to re-derive these, rather than trusting this comment
- *
- * `scripts/print-pins.mjs` in this package prints the live set for a host. Run it against
- * pulsepay.com.ng and confirm every value below still appears before shipping a build; the
- * unit test asserts the constants match that script's committed expectations, but only a
- * live handshake can tell you the SERVER has not changed.
+ * The pins above are kept, current, and covering BOTH chains so a staggered rollout cannot
+ * strand anyone — but they are not enforced. `scripts/print-pins.mjs` re-derives them from a
+ * live handshake; that script is the only trustworthy source, because a comment claiming
+ * where a value came from is what produced the first failure.
  */
 
 /**
@@ -204,7 +245,12 @@ export type SslPinningInitResult =
   | { enabled: true }
   | {
       enabled: false;
-      reason: "unsupported_platform" | "native_module_unavailable" | "timeout" | "error";
+      reason:
+        | "disabled"
+        | "unsupported_platform"
+        | "native_module_unavailable"
+        | "timeout"
+        | "error";
       error?: unknown;
     };
 
@@ -217,6 +263,21 @@ export type SslPinningInitResult =
  * refresh) does not re-initialise or throw.
  */
 export async function initializeAppTransportSecurity(): Promise<SslPinningInitResult> {
+  /*
+   * FIRST, before the native module is even imported.
+   *
+   * When pinning is off, nothing here should touch the transport layer at all — the point
+   * is that the OkHttp/TrustKit client is left exactly as React Native configured it. An
+   * "initialise, then decide" ordering would still have replaced the client factory, which
+   * is the thing that broke every request when the pins stopped matching.
+   *
+   * See SSL_PINNING_ENABLED for why this is off by default on a host whose certificate is
+   * provisioned by the hosting platform.
+   */
+  if (!SSL_PINNING_ENABLED) {
+    return { enabled: false, reason: "disabled" };
+  }
+
   if (Platform.OS === "web") {
     // No native TLS stack to pin on web; the browser's own certificate
     // validation is what web relies on, same as any other web page.

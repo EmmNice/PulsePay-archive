@@ -38,10 +38,32 @@ import crypto from 'node:crypto';
 const host = process.argv[2] ?? 'pulsepay.com.ng';
 const port = Number(process.argv[3] ?? 443);
 
+/**
+ * SPKI pin for a certificate, from its raw DER.
+ *
+ * Parsed via `X509Certificate` rather than `createPublicKey({ key: cert.pubkey, ... })`.
+ * The latter is what this script used first, and it threw
+ * `error:0688010A:asn1 encoding routines::nested asn1 error` the moment the host started
+ * serving an EC certificate — which is exactly when the script was needed, because that
+ * change of key type came with a change of certificate authority. A diagnostic that fails
+ * on the case it exists to diagnose is worse than no diagnostic.
+ *
+ * `X509Certificate` also gives the key type and curve, which is worth printing: an RSA →
+ * EC switch is a strong signal that the CA changed rather than the certificate merely
+ * having been renewed.
+ */
 const spkiPin = (cert) => {
-  const pub = crypto.createPublicKey({ key: cert.pubkey, format: 'der', type: 'spki' });
-  const der = pub.export({ format: 'der', type: 'spki' });
-  return crypto.createHash('sha256').update(der).digest('base64');
+  const x509 = new crypto.X509Certificate(cert.raw);
+  const der = x509.publicKey.export({ format: 'der', type: 'spki' });
+  return {
+    pin: crypto.createHash('sha256').update(der).digest('base64'),
+    keyType: x509.publicKey.asymmetricKeyType,
+    keyDetail:
+      x509.publicKey.asymmetricKeyDetails?.namedCurve ??
+      (x509.publicKey.asymmetricKeyDetails?.modulusLength
+        ? `${x509.publicKey.asymmetricKeyDetails.modulusLength}-bit`
+        : ''),
+  };
 };
 
 await new Promise((resolve, reject) => {
@@ -60,22 +82,38 @@ await new Promise((resolve, reject) => {
     () => {
       console.log(`\n${host}:${port} — certificate chain\n${'='.repeat(60)}`);
 
+      console.log(`    verified by the system trust store: ${socket.authorized}`);
+      if (!socket.authorized) console.log(`    reason: ${socket.authorizationError}`);
+
       let cert = socket.getPeerCertificate(true);
       const seen = new Set();
       let depth = 0;
       const pins = [];
 
-      while (cert && cert.pubkey && !seen.has(cert.fingerprint256)) {
+      // Guarded on `cert.raw`, which is what the pin is actually derived from.
+      while (cert && cert.raw && !seen.has(cert.fingerprint256)) {
         seen.add(cert.fingerprint256);
-        const pin = spkiPin(cert);
         const cn = cert.subject?.CN ?? JSON.stringify(cert.subject ?? {});
         const role = depth === 0 ? 'leaf' : cert.issuerCertificate === cert ? 'root' : 'int';
-        pins.push({ depth, role, cn, pin, expires: cert.valid_to });
 
-        console.log(`\n[${depth}] ${role.toUpperCase()}  CN=${cn}`);
-        console.log(`    issuer : ${cert.issuer?.CN ?? '(self)'}`);
-        console.log(`    expires: ${cert.valid_to}`);
-        console.log(`    pin    : ${pin}`);
+        try {
+          const { pin, keyType, keyDetail } = spkiPin(cert);
+          pins.push({ depth, role, cn, pin, expires: cert.valid_to });
+          console.log(`\n[${depth}] ${role.toUpperCase()}  CN=${cn}`);
+          console.log(`    issuer : ${cert.issuer?.CN ?? '(self)'}`);
+          console.log(`    key    : ${keyType} ${keyDetail}`);
+          console.log(`    valid  : ${cert.valid_from} -> ${cert.valid_to}`);
+          console.log(`    pin    : ${pin}`);
+        } catch (err) {
+          /*
+           * Reported and skipped, never fatal. One certificate whose key this Node build
+           * cannot parse must not stop the other three being printed — the whole point is
+           * to see the chain during a change, and a change is when something unparseable
+           * is most likely to appear.
+           */
+          console.log(`\n[${depth}] ${role.toUpperCase()}  CN=${cn}`);
+          console.log(`    pin    : COULD NOT DERIVE — ${err.message}`);
+        }
 
         depth += 1;
         if (cert.issuerCertificate === cert) break;
