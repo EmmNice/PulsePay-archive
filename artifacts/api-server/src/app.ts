@@ -46,6 +46,7 @@ import { runBiometricLoginMigration } from "./migrate_biometric_login";
 import { runTxnBiometricMigration } from "./migrate_txn_biometric";
 import { runRequestSigningMigration } from "./migrate_request_signing";
 import { runWebauthnMigration } from "./migrate_webauthn";
+import { runFinMigration } from "./migrate_fin";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -870,6 +871,34 @@ app.use("/api/", generalApiLimiter);
   } catch (e) {
     logger.error({ err: e }, "Push devices migration failed — notifications will not be delivered, continuing to serve");
   }
+
+  try {
+    /*
+     * fin_budgets, fin_goals, fin_memory, fin_alerts_sent.
+     *
+     * These four were the only tables in the codebase created solely by runtime DDL on
+     * first use (`ensureFinPlanningSchema`, 13 call sites) with nothing on the deploy path
+     * asserting them — not `verify-migrations.mjs`, and not the Drizzle schema, which
+     * omits them deliberately. On a fresh database the first customer to open the Fin tab
+     * was the migration.
+     *
+     * Non-fatal, in the same category as push above rather than the five that guard money:
+     * no payment, transfer, card or KYC path reads these tables, and `fin/schema.ts` is
+     * still there to create them lazily if this fails. Losing the Fin tab is not worth
+     * refusing to serve a customer their balance.
+     *
+     * BEFORE registerRoutes and therefore before the Fin watch cron is scheduled below —
+     * that cron calls the lazy path, so running after it would make this migration's own
+     * verification meaningless.
+     */
+    await runFinMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Fin planning migration failed — budgets/goals/memory will fall back to lazy creation on first use, continuing to serve",
+    );
+  }
+
   await registerRoutes(httpServer, app);
 
   /*

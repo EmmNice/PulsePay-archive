@@ -171,6 +171,74 @@ const EXPECTATIONS = [
     expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
     detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
   },
+  {
+    /*
+     * Fin's four planning tables.
+     *
+     * These were created ONLY by runtime DDL on first use until `migrate_fin.ts` was
+     * added — `ensureFinPlanningSchema()` from 13 call sites — which meant nothing on the
+     * deploy path knew whether they existed. They are also absent from the Drizzle schema
+     * on purpose (see the docblock in src/fin/schema.ts), so `push` would not have caught
+     * it either. On a fresh database the first customer to open the Fin tab was the
+     * migration, and a failure there showed up as a broken screen rather than a red deploy.
+     */
+    what: "fin planning tables (budgets, goals, memory, alerts)",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name IN ('fin_budgets','fin_goals','fin_memory','fin_alerts_sent')`,
+    expect: (r) => r.n === 4,
+    detail: (r) => `found ${r.n} of 4`,
+  },
+  {
+    /*
+     * That the MIGRATION created them, not the lazy path.
+     *
+     * This distinction is the whole point of asserting anything here. `runFinWatch()` is
+     * scheduled during boot and calls `ensureFinPlanningSchema()`, so the four tables can
+     * appear during this very run even if `runFinMigration()` threw on its first statement
+     * — and a bare existence check above would pass while the migration was broken.
+     *
+     * `migrate_fin.ts` annotates each table with FIN_MIGRATION_MARKER and the lazy path in
+     * `fin/schema.ts` never sets a comment, so the annotation is the one piece of evidence
+     * only the migration can produce. If the marker text changes there, change it here.
+     */
+    what: "fin tables annotated by migrate_fin (not created lazily)",
+    sql: `SELECT count(*)::int AS n
+            FROM pg_class c
+            JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
+           WHERE c.relname IN ('fin_budgets','fin_goals','fin_memory','fin_alerts_sent')
+             AND d.description LIKE 'Fin planning: ensured by migrate_fin.ts%'`,
+    expect: (r) => r.n === 4,
+    detail: (r) =>
+      `${r.n} of 4 annotated — the tables exist but migrate_fin did not put them there`,
+  },
+  {
+    /*
+     * `budgets.ts` upserts with ON CONFLICT (user_id, category), which is a syntax error
+     * without this index — and without UNIQUE, "set my food budget to X" said twice becomes
+     * two budgets and the customer is measured against whichever one is read first.
+     */
+    what: "one budget per category per customer",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'fin_budgets_user_category'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    what: "one memory row per kind per customer",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'fin_memory_user_kind'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * Fin's alert dedupe. The INSERT is the claim, so without UNIQUE two overlapping
+     * sweeps both see no previous send and the customer is notified twice about the same
+     * overspend — the exact failure `fin_alerts_sent` exists to prevent.
+     */
+    what: "one Fin alert per situation",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'fin_alerts_sent_dedupe'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
 ];
 
 const child = spawn(process.execPath, [entry], {

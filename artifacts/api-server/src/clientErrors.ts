@@ -69,6 +69,21 @@ const KINDS = new Set([
   "chunk_load",
   /* An unhandled promise rejection or window error, reported outside the boundary. */
   "unhandled",
+  /*
+   * The PREVIOUS launch of the mobile app never finished starting up.
+   *
+   * Its own kind because it is the only report not sent by the run that failed. A native
+   * crash — a faulting native module, a killed process — takes the JS context with it, so
+   * there is nobody left to call this endpoint. `lib/launchDiagnostics.ts` writes a
+   * breadcrumb as launch progresses and clears it once the app is running; a breadcrumb
+   * still present at the NEXT launch means the previous one died, and the stage recorded in
+   * it is how far it got.
+   *
+   * That distinction matters to whoever reads these: a `launch_failed` report has no stack,
+   * because there was no caught exception. The stage name is the evidence, and it is the
+   * only evidence a crash below the JS layer can leave behind.
+   */
+  "launch_failed",
 ]);
 
 /**

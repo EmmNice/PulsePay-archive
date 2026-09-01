@@ -61,15 +61,37 @@ function localImports(src: string): string[] {
 
 const layout = read('app/_layout.tsx');
 
-/** Component names appearing between the outermost element and <ThemeProvider>. */
+/**
+ * Component names appearing between the outermost element of `RootLayout`'s tree and
+ * `<ThemeProvider>`.
+ *
+ * Anchored on the START OF THE TREE, not on a named component. It used to start at
+ * `<DeviceIntegrityGate>`, which quietly made the assertion conditional on that component
+ * being outermost — so when the ErrorBoundary was moved ABOVE the gate (deliberately: the
+ * gate is the one place the app calls third-party native modules before any React error
+ * handling exists) the boundary fell outside the slice and stopped being checked, which is
+ * the opposite of what this file is for.
+ *
+ * `RootLayout` is located by name first because `RootLayoutNav` above it also has a
+ * `return (`.
+ */
 const abovePr0vider = (() => {
-  const start = layout.indexOf('<DeviceIntegrityGate>');
-  const end = layout.indexOf('<ThemeProvider>');
-  expect(start, 'DeviceIntegrityGate not found in the root layout').toBeGreaterThan(-1);
-  expect(end, 'ThemeProvider not found in the root layout').toBeGreaterThan(-1);
-  expect(start, 'ThemeProvider is no longer below the integrity gate').toBeLessThan(end);
+  const fn = layout.indexOf('export default function RootLayout');
+  expect(fn, 'RootLayout not found in the root layout').toBeGreaterThan(-1);
+  const start = layout.indexOf('return (', fn);
+  const end = layout.indexOf('<ThemeProvider>', start);
+  expect(start, 'RootLayout has no return (').toBeGreaterThan(-1);
+  expect(end, 'ThemeProvider not found below RootLayout').toBeGreaterThan(-1);
   return [...new Set(Array.from(layout.slice(start, end).matchAll(/<([A-Z]\w+)/g), (m) => m[1]))];
 })();
+
+/** Index of a component's opening tag inside `RootLayout`'s tree. */
+const at = (component: string) => {
+  const fn = layout.indexOf('export default function RootLayout');
+  const i = layout.indexOf(`<${component}`, fn);
+  expect(i, `${component} not found in RootLayout`).toBeGreaterThan(-1);
+  return i;
+};
 
 /** Every local file reachable from a component, including itself. */
 function reachableFrom(component: string): string[] {
@@ -93,6 +115,44 @@ describe('the root layout tree', () => {
     // gate provider-independent, NOT to reorder this.
     expect(abovePr0vider).toContain('DeviceIntegrityGate');
     expect(abovePr0vider).toContain('ErrorBoundary');
+  });
+
+  it('wraps the integrity gate IN the error boundary, not the other way round', () => {
+    /*
+     * The gate is the most dangerous component in this tree: it is the only place the app
+     * calls into third-party native modules — certificate pinning and root detection —
+     * during launch. While it sat above the boundary, a throw in it or in anything it
+     * imported was uncatchable, and the app died with no screen and no report. That is
+     * exactly what happened when it read `useColors()` (see this file's header).
+     *
+     * Making the gate provider-independent fixed that instance. This ordering is what makes
+     * the next one survivable.
+     */
+    expect(at('ErrorBoundary')).toBeLessThan(at('DeviceIntegrityGate'));
+  });
+
+  it('still runs the gate before anything that touches the network or storage', () => {
+    /*
+     * The guarantee the gate actually needs, stated directly rather than as "it is
+     * outermost". A request sent before pinning is installed goes out unpinned, and a
+     * Keystore read before the root check happens under a false assumption that the OS
+     * sandbox is intact. These four are the components that do one or the other on mount.
+     *
+     * `SafeAreaProvider` is deliberately NOT in this list — it measures window insets and
+     * does neither, which is why the error boundary (whose fallback needs its insets) may
+     * sit between it and the gate.
+     */
+    for (const consumer of [
+      'QueryClientProvider',
+      'ThemeProvider',
+      'AuthProvider',
+      'AppLockGate',
+    ]) {
+      expect(
+        at('DeviceIntegrityGate'),
+        `${consumer} must mount below DeviceIntegrityGate`,
+      ).toBeLessThan(at(consumer));
+    }
   });
 
   for (const component of ['DeviceIntegrityGate', 'ErrorBoundary']) {

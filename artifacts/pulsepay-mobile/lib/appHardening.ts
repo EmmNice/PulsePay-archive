@@ -60,11 +60,67 @@ import { Platform } from "react-native";
  * emergency release.
  */
 const PULSEPAY_PUBLIC_KEY_HASHES = [
-  // Issuing intermediate CA (the certificate that signs pulsepay.com.ng's leaf).
-  "LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=",
-  // Root CA (ISRG Root X1) — the backstop if the intermediate above is rotated.
+  /*
+   * Issuing intermediate CA — the certificate that signs pulsepay.com.ng's leaf.
+   * Subject CN "YR2", issued by "Root YR".
+   */
+  "nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
+  /*
+   * The intermediate's own issuer, CN "Root YR" (expires 2032-09-02), cross-signed by
+   * ISRG Root X1. This is the anchor a NEWER Android trust store terminates the chain at.
+   */
+  "fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
+  /*
+   * ISRG Root X1 (expires 2035-06-04) — the anchor an OLDER trust store terminates at,
+   * reached via the cross-signature above.
+   */
   "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
 ] as const;
+
+/*
+ * ## These values were WRONG, and the way they were wrong is worth recording
+ *
+ * The first entry used to be `LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=`, described in
+ * this file as the issuing intermediate "extracted from a live TLS handshake against the
+ * production host, not invented". It was not in the chain at all. A handshake against
+ * pulsepay.com.ng returns exactly four certificates, and their SPKI pins are:
+ *
+ *   leaf  CN=pulsepay.com.ng   gLlSPN71JnuzNN/nIyhPJub1ysxJkV7ZjgbH7qPKi5E=
+ *   int   CN=YR2               nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=
+ *   int   CN=Root YR           fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=
+ *   root  CN=ISRG Root X1      C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=
+ *
+ * `LoMHBott…` matches none of them. Only the ISRG Root X1 entry ever matched, which means
+ * the app was effectively pinned on a SINGLE certificate — the exact configuration the
+ * comment above says a second pin exists to avoid — and pinned on the one certificate the
+ * device is least likely to present, because a trust store that ships "Root YR" terminates
+ * the cleaned chain there and never reaches ISRG Root X1. On those devices no pin matched
+ * and every HTTPS request to pulsepay.com.ng failed with a pinning error.
+ *
+ * That also explains a silence: the app reports crashes to `POST /api/client-error` over
+ * this same pinned host, so on an affected device the report of the failure could not be
+ * delivered either.
+ *
+ * ## Why three pins now, and two of them roots
+ *
+ * Pinning is "at least one of these keys must appear in the verified chain", so additional
+ * pins only ever increase availability. The trade is real but small here: this is
+ * defence-in-depth layered over ordinary certificate validation, which still applies.
+ *
+ * Roots are pinned in preference to the leaf because the leaf renews every 60–90 days with
+ * a new key, and an app that pins it breaks itself on the CA's schedule. Both anchors are
+ * pinned rather than one because which of them terminates the chain is a property of the
+ * DEVICE's trust store, not of our server — that is the assumption whose failure caused
+ * this bug. The intermediate is kept as well so the set still matches if a device presents
+ * a chain that stops short of an anchor.
+ *
+ * ## How to re-derive these, rather than trusting this comment
+ *
+ * `scripts/print-pins.mjs` in this package prints the live set for a host. Run it against
+ * pulsepay.com.ng and confirm every value below still appears before shipping a build; the
+ * unit test asserts the constants match that script's committed expectations, but only a
+ * live handshake can tell you the SERVER has not changed.
+ */
 
 /**
  * When this pin set stops being enforced.
@@ -84,11 +140,73 @@ const PIN_EXPIRATION_DATE = "2027-06-01";
 /** The hostname actually pinned. Matches `API_BASE`'s default in `lib/api.ts`. */
 const PULSEPAY_HOST = "pulsepay.com.ng";
 
+/**
+ * How long the native pinning call gets before the app stops waiting for it.
+ *
+ * ## Why a timeout is not paranoia here
+ *
+ * `DeviceIntegrityGate` awaits this function before it will render anything, and it is
+ * mounted above the error boundary. A promise from a native module that never settles is
+ * therefore not a slow launch, it is a permanent one: the gate keeps returning its blank
+ * placeholder, the splash has already been handed over, and the customer holds a phone
+ * showing a solid colour with no error, no branding and nothing to report beyond "it does
+ * not open". No `try`/`catch` and no error boundary can see that, because nothing threw.
+ *
+ * That failure mode is reachable. `react-native-ssl-public-key-pinning@1.2.6` decides
+ * whether it is on the New Architecture by reading `global.__turboModuleProxy`, a global
+ * React Native removed; on RN 0.81 bridgeless it is always absent, so the library always
+ * takes its legacy `NativeModules` path and reaches the native module through the interop
+ * layer. That path works, but it is precisely where a promise's settlement semantics are
+ * most likely to differ from what the JS side expects.
+ *
+ * Four seconds because this is a local call that configures an OkHttp/TrustKit client — it
+ * completes in milliseconds on a working device, so any value large enough to avoid a false
+ * positive on a cold start is fine, and anything a customer would notice is already far too
+ * long to make them wait for a defence-in-depth layer.
+ */
+const PIN_INIT_TIMEOUT_MS = 4_000;
+
 let pinningInitialized = false;
+
+/**
+ * Reject if `work` has not settled within `ms`.
+ *
+ * Deliberately declared outside `initializeAppTransportSecurity` so its `throw` is nowhere
+ * near that function's `catch` — the rule this file is built on is that pinning failures are
+ * swallowed and reported, never propagated, and the tests assert that by reading the source.
+ *
+ * The timer is cleared on both outcomes: a pending `setTimeout` holding a reference into
+ * this closure would keep it alive for the timeout's duration on every successful launch.
+ */
+async function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} did not settle within ${ms}ms`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Did this error come from `withTimeout` rather than from the native module? */
+function isPinInitTimeout(error: unknown): boolean {
+  return error instanceof Error && / did not settle within \d+ms$/.test(error.message);
+}
 
 export type SslPinningInitResult =
   | { enabled: true }
-  | { enabled: false; reason: "unsupported_platform" | "native_module_unavailable" | "error"; error?: unknown };
+  | {
+      enabled: false;
+      reason: "unsupported_platform" | "native_module_unavailable" | "timeout" | "error";
+      error?: unknown;
+    };
 
 /**
  * Turn on certificate pinning for the production API host. Call once, as early
@@ -121,13 +239,26 @@ export async function initializeAppTransportSecurity(): Promise<SslPinningInitRe
       return { enabled: false, reason: "native_module_unavailable" };
     }
 
-    await initializeSslPinning({
-      [PULSEPAY_HOST]: {
-        includeSubdomains: true,
-        publicKeyHashes: [...PULSEPAY_PUBLIC_KEY_HASHES],
-        expirationDate: PIN_EXPIRATION_DATE,
-      },
-    });
+    /*
+     * Bounded, because the caller cannot render until this resolves. See
+     * PIN_INIT_TIMEOUT_MS: an unbounded await here is one dropped native promise away from
+     * an app that never opens and cannot say why.
+     *
+     * A timeout is reported as its own reason rather than folded into "error" so the two
+     * are distinguishable in a report: "the native module rejected" and "the native module
+     * never answered" have different causes and different fixes.
+     */
+    await withTimeout(
+      initializeSslPinning({
+        [PULSEPAY_HOST]: {
+          includeSubdomains: true,
+          publicKeyHashes: [...PULSEPAY_PUBLIC_KEY_HASHES],
+          expirationDate: PIN_EXPIRATION_DATE,
+        },
+      }),
+      PIN_INIT_TIMEOUT_MS,
+      "initializeSslPinning",
+    );
     pinningInitialized = true;
     return { enabled: true };
   } catch (error) {
@@ -139,6 +270,11 @@ export async function initializeAppTransportSecurity(): Promise<SslPinningInitRe
      * disproportionate for a control that hardens an already-secure channel
      * rather than being the only thing securing it.
      */
+    if (isPinInitTimeout(error)) {
+      // Reported separately from a rejection: "never answered" and "said no" have
+      // different causes, and only the first indicates the native bridge itself.
+      return { enabled: false, reason: "timeout", error };
+    }
     return { enabled: false, reason: "error", error };
   }
 }

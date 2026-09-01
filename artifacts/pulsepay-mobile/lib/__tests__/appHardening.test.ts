@@ -21,8 +21,18 @@
  *     "not compromised" rather than
  *     throwing when the native module fails to link;
  *   - the gate component blocks rendering entirely on a compromised device —
- *     no dismissible warning — and is mounted OUTSIDE every other provider in
- *     the root layout, so it runs before any network call or storage read.
+ *     no dismissible warning — and is mounted above everything in the root
+ *     layout that touches the network or storage, so it runs before the first
+ *     request or Keystore read;
+ *   - the ERROR BOUNDARY is above the gate. The gate is the only place the app
+ *     calls third-party native modules during launch, and while it was outermost
+ *     a throw in it was uncatchable — the app died with no screen and no report;
+ *   - the pinned hashes are the ones the production host actually serves. They
+ *     were not: the "issuing intermediate" pin matched none of the four
+ *     certificates in the chain, leaving the app single-pinned on a root that
+ *     newer Android trust stores never reach;
+ *   - the native pinning call is bounded by a timeout, because the gate awaits it
+ *     before rendering and a promise that never settles is an app that never opens.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -202,22 +212,146 @@ describe('DeviceIntegrityGate: blocks rendering, does not warn-and-continue', ()
   });
 });
 
-describe('root layout: the gate is mounted OUTSIDE every other provider', () => {
+describe('root layout: the gate runs before anything that could need it', () => {
   const src = codeOnly(read('app/_layout.tsx'));
+  const at = (component: string) => {
+    const i = src.indexOf(`<${component}`);
+    expect(i, `${component} not found in the root layout`).toBeGreaterThan(-1);
+    return i;
+  };
 
-  it('DeviceIntegrityGate wraps SafeAreaProvider, not the other way round', () => {
-    const gateAt = src.indexOf('<DeviceIntegrityGate>');
-    const safeAreaAt = src.indexOf('<SafeAreaProvider>');
-    expect(gateAt).toBeGreaterThan(-1);
-    expect(safeAreaAt).toBeGreaterThan(-1);
-    expect(gateAt).toBeLessThan(safeAreaAt);
+  it('runs the gate before the first network call or storage read', () => {
+    /*
+     * This used to assert `DeviceIntegrityGate` wrapped `SafeAreaProvider` — i.e. that the
+     * gate was literally outermost. That was a proxy for the real requirement, and the proxy
+     * was costly: being outermost also put the gate ABOVE the error boundary, and the gate
+     * is the only place the app calls third-party native modules during launch. A throw
+     * there was uncatchable and killed the app with no screen and no crash report.
+     *
+     * The actual requirement is stated here instead. A request that goes out before pinning
+     * is installed is unpinned; a Keystore read before the root check assumes a sandbox that
+     * may be gone. These four components do one or the other when they mount, and the gate
+     * is still above all of them.
+     */
+    for (const consumer of ['QueryClientProvider', 'ThemeProvider', 'AuthProvider', 'AppLockGate']) {
+      expect(at('DeviceIntegrityGate'), `${consumer} must be below the gate`).toBeLessThan(
+        at(consumer),
+      );
+    }
   });
 
-  it('is therefore also outside AuthProvider and AppLockGate', () => {
-    const gateAt = src.indexOf('<DeviceIntegrityGate>');
-    const authAt = src.indexOf('<AuthProvider>');
-    const lockAt = src.indexOf('<AppLockGate>');
-    expect(gateAt).toBeLessThan(authAt);
-    expect(gateAt).toBeLessThan(lockAt);
+  it('puts the error boundary ABOVE the gate, so a failure in it is catchable', () => {
+    expect(at('ErrorBoundary')).toBeLessThan(at('DeviceIntegrityGate'));
+  });
+
+  it('keeps the boundary inside SafeAreaProvider, because ErrorFallback needs its insets', () => {
+    // A fallback screen that cannot render is not a fallback. `ErrorFallback` calls
+    // `useSafeAreaInsets()`, so the provider has to be above the boundary — which is the one
+    // and only reason SafeAreaProvider is outside the gate.
+    expect(at('SafeAreaProvider')).toBeLessThan(at('ErrorBoundary'));
+    expect(codeOnly(read('components/ErrorFallback.tsx'))).toContain('useSafeAreaInsets');
+  });
+});
+
+describe('SSL pin values match the live certificate chain', () => {
+  const src = codeOnly(read('lib/appHardening.ts'));
+  const pins = (() => {
+    const match = src.match(/PULSEPAY_PUBLIC_KEY_HASHES\s*=\s*\[([\s\S]*?)\]\s*as const/);
+    expect(match, 'pin array not found').toBeTruthy();
+    return (match![1].match(/"([A-Za-z0-9+/=]{40,})"/g) ?? []).map((h) => h.slice(1, -1));
+  })();
+
+  /*
+   * The chain `scripts/print-pins.mjs` reports for pulsepay.com.ng, leaf excluded.
+   *
+   * Committed as an expectation so a wrong value fails here rather than on a customer's
+   * phone. This CANNOT tell you the server still presents this chain — only a live handshake
+   * does that, which is what the script is for — but it does pin the constants against a set
+   * that was actually observed, which is precisely what was missing before.
+   */
+  const OBSERVED = {
+    'YR2 (issuing intermediate)': 'nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=',
+    'Root YR (newer trust anchor)': 'fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=',
+    'ISRG Root X1 (older trust anchor)': 'C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=',
+  };
+
+  for (const [name, pin] of Object.entries(OBSERVED)) {
+    it(`pins ${name}`, () => {
+      expect(pins).toContain(pin);
+    });
+  }
+
+  it('no longer pins the value that was in no chain at all', () => {
+    /*
+     * `LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=` was described in this file as extracted
+     * from a live handshake against production. It matched none of the four certificates the
+     * host actually serves, which left the app effectively single-pinned on ISRG Root X1 —
+     * and a device whose trust store terminates the chain at "Root YR" never reaches that,
+     * so no pin matched and every HTTPS request to the API failed pinning.
+     *
+     * Including the crash report, which travels over the same pinned host.
+     */
+    expect(pins).not.toContain('LoMHBotttiDko50Gi13uXW71eIy7LAttI+rYT8wXF4w=');
+  });
+
+  it('pins both trust anchors, because which one is used is the DEVICE\'s choice', () => {
+    // The assumption that broke this: which certificate terminates the verified chain is a
+    // property of the trust store, not of our server.
+    expect(pins).toContain('fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=');
+    expect(pins).toContain('C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=');
+  });
+
+  it('does not pin the leaf, which renews every 60-90 days with a new key', () => {
+    expect(pins).not.toContain('gLlSPN71JnuzNN/nIyhPJub1ysxJkV7ZjgbH7qPKi5E=');
+  });
+
+  it('ships the script that re-derives these, so the comment is not the only evidence', () => {
+    const script = read('scripts/print-pins.mjs');
+    expect(script).toContain('createPublicKey');
+    expect(script).toContain('sha256');
+    expect(script).toContain('pulsepay.com.ng');
+  });
+});
+
+describe('pinning cannot hang the launch', () => {
+  const src = codeOnly(read('lib/appHardening.ts'));
+
+  it('bounds the native pinning call with a timeout', () => {
+    /*
+     * `DeviceIntegrityGate` awaits this before it will render anything, above the error
+     * boundary. A native promise that never settles is therefore not a slow launch but a
+     * permanent one: the gate keeps returning its blank placeholder, the splash has already
+     * been handed over, and nothing threw, so no boundary and no catch can see it.
+     *
+     * Reachable: react-native-ssl-public-key-pinning@1.2.6 detects the New Architecture via
+     * `global.__turboModuleProxy`, which RN 0.81 removed, so it always takes its legacy
+     * NativeModules path through the interop layer.
+     */
+    expect(src).toContain('PIN_INIT_TIMEOUT_MS');
+    expect(src).toMatch(/PIN_INIT_TIMEOUT_MS\s*=\s*[\d_]+/);
+    const fn = src.slice(src.indexOf('export async function initializeAppTransportSecurity'));
+    expect(fn).toMatch(/withTimeout\(\s*initializeSslPinning\(/);
+  });
+
+  it('reports a timeout distinctly from a rejection', () => {
+    // "Never answered" and "said no" have different causes and different fixes.
+    expect(src).toMatch(/reason:\s*"timeout"/);
+  });
+
+  it('still fails OPEN on timeout — ordinary HTTPS continues to apply', () => {
+    const fn = src.slice(
+      src.indexOf('export async function initializeAppTransportSecurity'),
+      src.indexOf('export type CompromisedDeviceCheck'),
+    );
+    const catchBlock = fn.slice(fn.indexOf('} catch'));
+    expect(catchBlock).toContain('reason: "timeout"');
+    expect(catchBlock).toContain('reason: "error"');
+    expect(catchBlock).not.toMatch(/throw/);
+  });
+
+  it('clears the timer on both outcomes, so a success does not hold the closure alive', () => {
+    const helper = src.slice(src.indexOf('async function withTimeout'));
+    expect(helper).toContain('clearTimeout');
+    expect(helper).toContain('} finally {');
   });
 });

@@ -64,12 +64,26 @@ export function __resetMobileErrorReporterForTests(): void {
   reportsSent = 0;
 }
 
+/**
+ * The categories the server recognises, mirroring `KINDS` in `api-server/src/clientErrors.ts`.
+ *
+ * A closed set there and here: an unrecognised value is silently relabelled `render` by the
+ * server, so a typo would not fail — it would quietly file a launch failure alongside render
+ * crashes and make both harder to read.
+ */
+export type MobileErrorKind = 'render' | 'unhandled' | 'launch_failed';
+
 export interface MobileErrorReport {
   error: unknown;
   componentStack?: string | null;
   ref?: string | null;
   /** The screen the customer was on, when the caller knows it. */
   route?: string | null;
+  /**
+   * What sort of failure this is. Defaults to `render`, which is what the error boundary
+   * sends and what every existing caller means.
+   */
+  kind?: MobileErrorKind;
 }
 
 /**
@@ -86,7 +100,7 @@ export function reportClientError(report: MobileErrorReport): void {
   const error = report.error;
   const body = {
     ref: report.ref ?? null,
-    kind: 'render',
+    kind: report.kind ?? 'render',
     message:
       error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? ''),
     stack: error instanceof Error ? (error.stack ?? null) : null,

@@ -39,6 +39,11 @@ import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { configureNotifications } from '@/lib/notifications';
+import {
+  beginLaunchDiagnostics,
+  completeLaunchDiagnostics,
+  recordLaunchStage,
+} from '@/lib/launchDiagnostics';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
@@ -140,32 +145,77 @@ export default function RootLayout() {
     void configureNotifications();
   }, []);
 
+  /*
+   * Launch diagnostics.
+   *
+   * `beginLaunchDiagnostics` reads the breadcrumb left by the previous launch before
+   * overwriting it, so if that launch died this is where it gets reported — by this run,
+   * because the run that failed is not around to do it. See lib/launchDiagnostics.ts for
+   * why the error boundary cannot cover this: a faulting native module takes the JS
+   * context with it, and a native promise that never settles throws nothing.
+   *
+   * That read-then-write ordering is enforced inside `beginLaunchDiagnostics`, so this
+   * effect's position relative to the others here does not matter.
+   *
+   * It is declared ABOVE the `if (!fontsLoaded)` early return, which does matter: effects
+   * still run on a render that returns null, so a launch that never gets past `useFonts`
+   * is recorded too. A font that fails to decode is a launch failure worth seeing.
+   */
+  useEffect(() => {
+    void beginLaunchDiagnostics();
+  }, []);
+
+  useEffect(() => {
+    if (fontsLoaded || fontError) recordLaunchStage('fonts_ready');
+  }, [fontsLoaded, fontError]);
+
   if (!fontsLoaded && !fontError) return null;
 
   return (
     /*
-     * The OUTERMOST wrapper, before SafeAreaProvider and everything else.
+     * ── Provider order, and why the top two changed ───────────────────────────
      *
-     * See components/DeviceIntegrityGate.tsx: it turns on SSL certificate
-     * pinning and refuses to render anything further on a rooted/jailbroken
-     * device. It has to run before ANY network call or storage read happens
-     * anywhere in the tree — including the ones ThemeProvider and AuthProvider
-     * make on mount — or those calls would go out unpinned / under a false
-     * assumption of OS-level sandboxing for exactly as long as this gate took
-     * to resolve.
+     * `SafeAreaProvider` is outermost, then `ErrorBoundary`, then
+     * `DeviceIntegrityGate`. The gate used to be first, above the boundary.
+     *
+     * The guarantee the gate needs is that nothing performs a NETWORK CALL or a
+     * STORAGE READ before it resolves — otherwise a request goes out unpinned, or
+     * the Keystore is read under a false assumption that the OS sandbox is intact.
+     * `QueryClientProvider`, `ThemeProvider`, `AuthProvider` and `AppLockGate` all
+     * do one or the other on mount, and the gate is still outside every one of
+     * them. `SafeAreaProvider` does neither: it measures window insets. Putting it
+     * above the gate costs nothing the gate was protecting.
+     *
+     * What it buys is that the ERROR BOUNDARY now sits above the gate, and the gate
+     * is the single most dangerous component in this tree. It is the only place the
+     * app calls into third-party native modules — certificate pinning and root
+     * detection — before any React error handling exists. While it was outermost, a
+     * throw anywhere in it, or in anything it imports, was uncatchable: the app died
+     * at launch with no screen and no report. That has already happened once, when
+     * this component read `useColors()` and threw because ThemeProvider was below it
+     * (see the note in DeviceIntegrityGate.tsx). The fix then was to stop it reading
+     * that context; the fix now is to make the class of failure survivable.
+     *
+     * `ErrorFallback` calls `useSafeAreaInsets()`, which is why the boundary goes
+     * INSIDE `SafeAreaProvider` rather than above it — a fallback screen that cannot
+     * render is not a fallback.
      */
-    <DeviceIntegrityGate>
-      <SafeAreaProvider>
-        {/*
-          `onError` reports the crash to the server.
-          
-          The boundary has always accepted this callback and nothing ever passed one, so a
-          caught crash went as far as `componentStack` and then stopped — no error, no
-          screen, no build reached us. That is worse on mobile than on web: there is no
-          console to ask a customer to open, and a crash nobody can name stays in the store
-          build until the next release.
-        */}
-        <ErrorBoundary onError={reportBoundaryError}>
+    <SafeAreaProvider>
+      {/*
+        `onError` reports the crash to the server.
+
+        The boundary has always accepted this callback and nothing ever passed one, so a
+        caught crash went as far as `componentStack` and then stopped — no error, no
+        screen, no build reached us. That is worse on mobile than on web: there is no
+        console to ask a customer to open, and a crash nobody can name stays in the store
+        build until the next release.
+
+        Note what this still cannot see, and what `lib/launchDiagnostics.ts` exists to
+        cover: a native module that faults takes the JS context with it, and a native
+        promise that never settles throws nothing at all. No boundary catches either.
+      */}
+      <ErrorBoundary onError={reportBoundaryError}>
+        <DeviceIntegrityGate>
           <QueryClientProvider client={queryClient}>
             <GestureHandlerRootView style={{ flex: 1 }}>
               <KeyboardProvider>
@@ -202,14 +252,41 @@ export default function RootLayout() {
                         <RootLayoutNav />
                       </AppLockGate>
                       <LaunchReveal />
+                      {/*
+                        Marks the launch as successful, and must be a SIBLING of AppLockGate
+                        rather than inside it.
+
+                        Inside, it would only mount once the lock was satisfied, so a
+                        customer who opened the app and left it on the lock screen would be
+                        recorded as a failed launch and reported as one on their next open.
+                        Here it mounts as soon as every provider above has, which is the
+                        actual condition being asserted: the app started.
+                      */}
+                      <LaunchDiagnosticsComplete />
                     </View>
                   </AuthProvider>
                 </ThemeProvider>
               </KeyboardProvider>
             </GestureHandlerRootView>
           </QueryClientProvider>
-        </ErrorBoundary>
-      </SafeAreaProvider>
-    </DeviceIntegrityGate>
+        </DeviceIntegrityGate>
+      </ErrorBoundary>
+    </SafeAreaProvider>
   );
+}
+
+/**
+ * Renders nothing; clears the launch breadcrumb on mount.
+ *
+ * A component rather than an effect in `RootLayout` because it has to run at a point in the
+ * TREE, not at a point in time: the guarantee wanted is "every provider mounted and the
+ * navigator is rendering", and the only way to express that is to be a descendant of all of
+ * them. An effect in `RootLayout` would fire while the gate below it was still deciding.
+ */
+function LaunchDiagnosticsComplete() {
+  useEffect(() => {
+    recordLaunchStage('first_screen');
+    completeLaunchDiagnostics();
+  }, []);
+  return null;
 }

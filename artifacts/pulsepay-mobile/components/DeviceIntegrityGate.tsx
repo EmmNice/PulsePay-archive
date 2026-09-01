@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSystemColors } from '@/hooks/useSystemColors';
 import { checkCompromisedDevice, initializeAppTransportSecurity } from '@/lib/appHardening';
+import { recordLaunchStage } from '@/lib/launchDiagnostics';
 
 /**
  * Blocks the app entirely on a rooted or jailbroken device, and turns on
@@ -54,12 +55,34 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
   useEffect(() => {
     void (async () => {
       try {
+        /*
+         * Breadcrumbs around each native call, because this is the part of launch that can
+         * fail in a way nothing here can observe.
+         *
+         * Both calls below reach a third-party native module, and both are made before the
+         * error boundary exists in the tree. A module that faults kills the process; a
+         * promise that never settles throws nothing. Neither leaves anything behind, which
+         * is why a build that failed on launch could only be reported by a person.
+         *
+         * Recording the stage on either side of the pinning call is what makes the two
+         * distinguishable afterwards: a leftover `pinning_started` means it was entered and
+         * never returned, `pinning_settled` means pinning is exonerated and the
+         * root-detection call is the remaining suspect. See lib/launchDiagnostics.ts.
+         */
+        recordLaunchStage('pinning_started');
+
         // Pinning first: even the compromised-device check itself makes no
         // network calls today, but initialising the transport layer before ANY
         // other work in the app is what guarantees nothing downstream can race it.
+        //
+        // Internally bounded by PIN_INIT_TIMEOUT_MS — see the note there. An unbounded
+        // await at this point in the tree is one dropped native promise away from an app
+        // that renders the placeholder below forever.
         await initializeAppTransportSecurity();
+        recordLaunchStage('pinning_settled');
 
         const result = checkCompromisedDevice();
+        recordLaunchStage('integrity_checked');
         if (result.compromised) setBlocked(result.reason);
       } finally {
         /*
