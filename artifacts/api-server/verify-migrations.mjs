@@ -239,6 +239,114 @@ const EXPECTATIONS = [
     expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
     detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
   },
+  {
+    /*
+     * ── The Tier 2 pending clock ────────────────────────────────────────────
+     *
+     * Without `identity_pending_since` the reconciler falls back to `updated_at`, and that
+     * fallback is exactly the bug that let a customer sit on "Under review" for a week:
+     * `updated_at` is written by dozens of unrelated updates, each of which pushed the row
+     * back inside the 30-minute poll cutoff AND reset the 72-hour stale alert. The customer
+     * was therefore neither polled nor reported, and nothing looked broken.
+     *
+     * Asserted here because a missing column produces no error anywhere — the fallback is
+     * silent by design, so the only symptom is a customer nobody hears about.
+     */
+    what: "the Tier 2 pending clock (users.identity_pending_since)",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'users' AND column_name = 'identity_pending_since'`,
+    expect: (r) => r.n === 1,
+    detail: (r) =>
+      `found ${r.n} of 1 — the reconciler will fall back to updated_at, which can defer both polling and the stuck-upgrade alert`,
+  },
+  {
+    /*
+     * Partial index on the candidate read. PENDING is a handful of rows out of the whole
+     * user table, and this is polled on a schedule with nobody watching the query plan.
+     */
+    what: "the pending-upgrade candidate index",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'users_identity_pending_idx'`,
+    expect: (r) => Boolean(r?.indexdef),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * Every open upgrade must have a clock. A PENDING row with no
+     * `identity_pending_since` is the precise state that made the original bug
+     * undiagnosable — so rather than trusting the backfill ran, this counts.
+     *
+     * The reconciler now treats a missing clock as "very old" rather than excluding it, so
+     * this is no longer fatal to the customer. It is still a sign the backfill missed rows.
+     */
+    what: "no open Tier 2 upgrade is missing its clock",
+    sql: `SELECT count(*)::int AS n FROM users
+           WHERE identity_status = 'PENDING' AND identity_pending_since IS NULL`,
+    expect: (r) => r.n === 0,
+    detail: (r) => `${r.n} PENDING upgrade(s) have no identity_pending_since`,
+  },
+  {
+    /*
+     * ── Support AI centre ───────────────────────────────────────────────────
+     *
+     * `support_kb_entries` is the assistant's trainable corpus and `support_handoffs` is
+     * the queue of customers waiting for a person.
+     *
+     * Both fail quietly if absent, which is why they are asserted here. `findCuratedAnswers`
+     * is deliberately written never to throw — an unreadable corpus degrades to the built-in
+     * knowledge, because a support question answered from slightly stale documentation is
+     * better than a support chat that returns a 500. That is the right behaviour at runtime
+     * and it means a missing table produces no error anywhere: the assistant simply answers
+     * as though nobody had ever trained it, and the admin console's saved entries appear to
+     * have no effect.
+     *
+     * The handoff table failing is worse and just as quiet. A customer taps "Talk to a
+     * human", and the only signal that nobody was told is the absence of a reply.
+     */
+    what: "support AI tables (kb entries, handoff queue)",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name IN ('support_kb_entries','support_handoffs')`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2`,
+  },
+  {
+    /*
+     * That migrate_support_ai created them. Same reasoning as the Fin marker above: the
+     * marker is evidence only the migration can produce. If SUPPORT_AI_MIGRATION_MARKER
+     * changes in src/migrate_support_ai.ts, change the prefix here.
+     */
+    what: "support AI tables annotated by migrate_support_ai",
+    sql: `SELECT count(*)::int AS n
+            FROM pg_class c
+            JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = 0
+           WHERE c.relname IN ('support_kb_entries','support_handoffs')
+             AND d.description LIKE 'Support AI centre: ensured by migrate_support_ai.ts%'`,
+    expect: (r) => r.n === 2,
+    detail: (r) =>
+      `${r.n} of 2 annotated — the tables exist but migrate_support_ai did not put them there`,
+  },
+  {
+    /*
+     * The reference is what the customer quotes and what an agent searches for. Without
+     * UNIQUE this does not fail on insert; it fails the day two handoffs collide and an
+     * agent opens somebody else's request believing it is the one they were sent.
+     */
+    what: "a handoff reference identifies exactly one request",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'support_handoffs_reference_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * The queue read is "who is still waiting, oldest first", polled by the admin panel.
+     * Not a correctness risk — a sequential scan returns the same rows — but it is the
+     * hottest read in the support console and the one that grows without bound.
+     */
+    what: "the handoff queue can be read without a full scan",
+    sql: `SELECT count(*)::int AS n FROM pg_indexes
+           WHERE indexname = 'support_handoffs_status_idx'`,
+    expect: (r) => r.n === 1,
+    detail: (r) => `found ${r.n} of 1`,
+  },
 ];
 
 const child = spawn(process.execPath, [entry], {

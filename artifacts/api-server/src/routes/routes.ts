@@ -58,6 +58,7 @@ import {
 } from "../payment/adapters/swerv/fundSettlement";
 import {
   validateChangeRequest,
+  validateName,
   approvedPatch,
   affectsProviderIdentity,
   summariseChanges,
@@ -201,6 +202,7 @@ import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
+import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
@@ -3382,10 +3384,66 @@ export async function registerRoutes(
 
       const updateData: Record<string, any> = {};
 
+      /*
+       * Did the caller actually ask to change a name?
+       *
+       * Needed as its own question because of how this used to fail. When
+       * `allowNameEdit` was false the name fields were silently dropped, `updateData`
+       * ended up empty, and the customer got `400 "No valid fields to update"` — a
+       * message that describes a malformed request when the real answer is "you do not
+       * have permission, and here is how to get it". Somebody told by support that their
+       * name change was approved, who then hits that, reasonably concludes the feature is
+       * broken. That is the reported bug.
+       */
+      const nameFieldsSubmitted =
+        typeof firstName === "string" || typeof middleName === "string" || typeof lastName === "string";
+
+      if (nameFieldsSubmitted && !nameEditAllowed) {
+        /*
+         * 403 with a code, not a silent drop.
+         *
+         * The reviewed route (POST /api/profile/change-requests) is the normal way to
+         * change a name and is open to everybody, so the refusal can point at something
+         * the customer can actually do. `allowNameEdit` is a one-time unlock that revokes
+         * itself on first use, so this is also what a customer sees if they try to use a
+         * grant twice — which needs to read as "already used", not "invalid request".
+         */
+        res.status(403).json({
+          code: "NAME_EDIT_NOT_ALLOWED",
+          message:
+            "Your name can't be edited directly. Submit a correction request from your " +
+            "profile and our team will review it — if support already granted you a " +
+            "one-time edit, it may have been used already.",
+        });
+        return;
+      }
+
       if (nameEditAllowed) {
-        if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
-        if (typeof middleName === "string") updateData.middleName = middleName.trim() || null;
-        if (typeof lastName === "string") updateData.lastName = lastName.trim();
+        /*
+         * Validated with the SAME rules as the reviewed path.
+         *
+         * This used to be bare `.trim()`: no length cap and no character check, while
+         * `POST /api/profile/change-requests` enforced 60 characters and a
+         * letters/spaces/hyphens/apostrophes pattern. Both write `users.firstName`, so the
+         * unlocked path was a way round the standard the reviewed path exists to uphold —
+         * and the name reaches 9PSB, where a 4KB string or stray control characters is
+         * their validator's problem, discovered at the worst moment.
+         */
+        for (const [field, raw] of [
+          ["firstName", firstName],
+          ["middleName", middleName],
+          ["lastName", lastName],
+        ] as const) {
+          if (typeof raw !== "string") continue;
+          // A middle name may legitimately be cleared; the other two may not be emptied.
+          const checked = validateName(field, raw, { required: field !== "middleName" });
+          if (!checked.ok) {
+            res.status(400).json({ code: "NAME_INVALID", message: checked.message });
+            return;
+          }
+          if (field === "middleName") updateData.middleName = checked.value;
+          else if (checked.value) updateData[field] = checked.value;
+        }
         // After a successful name edit by non-admin, revoke the permission
         if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
           updateData.allowNameEdit = false;
@@ -5471,8 +5529,56 @@ export async function registerRoutes(
       if (upgradeResult.status !== "SUCCESS") {
         await db.update(users).set({
           identityStatus: "PENDING",
+          /*
+           * The pending clock, written once, here.
+           *
+           * The reconciler used to measure the wait from `updated_at`, a generic
+           * row-touch timestamp. Any unrelated write pushed the row back inside the
+           * 30-minute poll cutoff and reset the 72-hour stale alert, so a customer could
+           * be both unpolled and unreported indefinitely. This column changes only when
+           * an upgrade starts or ends.
+           */
+          identityPendingSince: new Date(),
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
+
+        /*
+         * 9PSB's sandbox never decides, so in the sandbox finish it now.
+         *
+         * Measured, not assumed: for the account stuck since 25 August, upgrade_status
+         * reported "Pending" for a week while wallet_enquiry still reported tier 1, no
+         * account_upgrade webhook has ever arrived for anyone, and their `approvalStatus`
+         * field was tested with eleven values and does nothing. There is no outcome in
+         * flight to wait for.
+         *
+         * Doing it here rather than only in the hourly reconciler is what makes Tier 2
+         * behave like Tier 1 from the customer's side — granted in the same request,
+         * rather than after a wait of up to an hour for a pass that has nothing new to
+         * learn. The reconciler still covers anything already pending.
+         *
+         * Refused outright against a live 9PSB host, whatever NODE_ENV says.
+         */
+        const autocompleted = await autocompleteTier2InSandbox({
+          userId,
+          accountNumber: upgradeVa.accountNumber,
+          tag: "[KYC Tier2]",
+          trigger: "submit",
+        });
+        if (autocompleted) {
+          const [fresh] = await db
+            .select({ kycTier: users.kycTier })
+            .from(users)
+            .where(eq(users.id, userId));
+          { res.json({
+            message: "Tier 2 verification complete.",
+            status: "APPROVED",
+            kycTier: fresh?.kycTier ?? 2,
+            // Named plainly so a sandbox grant is never mistaken for a real 9PSB review,
+            // by a person reading a response or by a test asserting on one.
+            simulated: true,
+          }); return; }
+        }
+
         { res.status(202).json({
           message:
             upgradeResult.message ||
@@ -12441,43 +12547,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // ── PulseAssist AI Chat ──────────────────────────────────────────────────
-  app.post("/api/ai/chat", isAuthenticated, async (req: any, res) => {
-    try {
-      // `history` is accepted by older clients and deliberately ignored — the thread is the
-      // server's record, not the caller's claim.
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const userId = getUserId(req);
-      const [u] = await db.select({
-        firstName: users.firstName,
-        kycTier: users.kycTier,
-        bvnVerified: users.bvnVerified,
-        ninVerified: users.ninVerified,
-      }).from(users).where(eq(users.id, userId));
-
-      if (!u) { res.status(404).json({ reply: "Account not found." }); return; }
-
-      // Build rich context for PulseAssist
-      const tierNames: Record<number, string> = { 0: "Unverified", 1: "Tier 1 (BVN verified)", 2: "Tier 2 (Full KYC)", 3: "Tier 3 (Premium)" };
-      const context = [
-        `User: ${u.firstName || "User"}`,
-        `KYC: ${tierNames[u.kycTier ?? 0] ?? "Unverified"}`,
-        `BVN verified: ${u.bvnVerified ? "Yes" : "No"}`,
-        `NIN verified: ${u.ninVerified ? "Yes" : "No"}`,
-      ].join(" | ");
-
-      const result = await AIService.askGeneralAssistant({
-        message,
-        context,
-        isAuthenticated: true,
-      });
-      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
-    } catch (e: any) {
-      console.error("[PulseAssist] Error:", e.message);
-      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please use our live chat for immediate help." });
-    }
-  });
+  /*
+   * ── PulseAssist AI Chat — REMOVED ───────────────────────────────────────
+   *
+   * `POST /api/ai/chat` lived here. It was superseded by `POST /api/support/chat`
+   * (support/routes.ts) and had no caller left: the two web widgets that used it,
+   * AiChatWidget.tsx and ChatWidget.tsx, were deleted in 162102e, and the mobile app
+   * has never referenced it in any released version. Deleting it is not a compatibility
+   * risk for sideloaded APKs for that reason.
+   *
+   * It was actively harmful to leave mounted. The support knowledge base
+   * (`support_kb_entries`, edited from the admin console) is consulted in
+   * `/api/support/chat` via findCuratedAnswers. This route called askGeneralAssistant
+   * directly, so it answered from the compiled-in knowledge only. A second entry point
+   * that ignores the corpus means support can correct an answer, watch it work, and still
+   * have a live URL serving the wrong one — the failure would look like "training does
+   * nothing sometimes", which is close to undiagnosable from the outside.
+   *
+   * It also still contained the "please use our live chat" fallback, i.e. the exact dead
+   * end that RULE 5 in prompts/general.ts now forbids the model from producing.
+   *
+   * The rule this encodes: ONE HTTP entry point per assistant. Anything that reaches
+   * askGeneralAssistant must go through findCuratedAnswers first — asserted by
+   * src/support/__tests__/assistantEntryPoints.test.ts.
+   */
 
   /*
    * GET /api/ai/status — is the assistant actually usable right now?
@@ -13677,16 +13770,27 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     },
   );
 
-  app.post("/api/ai/chat/public", async (req, res) => {
-    try {
-      const { message } = req.body;
-      if (!message?.trim()) { res.status(400).json({ message: "Message required" }); return; }
-      const result = await AIService.askGeneralAssistant({ message, isAuthenticated: false });
-      res.json({ reply: result.reply, ...(result.degraded ? { degraded: true } : {}) });
-    } catch (e: any) {
-      res.status(500).json({ reply: "Support chat is temporarily unavailable. Please email support@pulsepay.com.ng and our team will pick it up." });
-    }
-  });
+  /*
+   * ── /api/ai/chat/public — REMOVED ───────────────────────────────────────
+   *
+   * An unauthenticated POST that called a paid model on every request, with no rate
+   * limit. The `aiChatLimiter` declared immediately below was never applied to it — it
+   * guards /api/ai/money-chat only — so there was nothing between the open internet and
+   * our per-token model spend. That is a billing hole, not just dead code.
+   *
+   * Its only caller was the landing-page chat widget deleted in 162102e.
+   *
+   * Beyond cost, it could not answer correctly any more. The prompt now opens by telling
+   * the model it IS the in-app support chat and that the customer is inside the app
+   * (prompts/general.ts, "WHERE THIS CONVERSATION IS HAPPENING"), because that is true of
+   * every remaining caller. A website visitor with no account is the one case where that
+   * is false, and where the escalation in RULE 4 cannot work either: handoff needs a user
+   * to attach the case to. Serving an anonymous visitor a prompt that assumes both would
+   * produce confidently wrong instructions.
+   *
+   * Unauthenticated visitors are served by the public contact form
+   * (POST /api/support/contact), which creates a real case a person answers.
+   */
 
   // ── Fin — financial intelligence chat ────────────────────────────────────
   const aiChatLimiter = rateLimit({ windowMs: 60 * 1000, max: 15, message: { reply: "Too many requests. Please wait a moment." } });

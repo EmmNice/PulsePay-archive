@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -34,6 +34,7 @@ import {
   validateNameDraft,
 } from '@/lib/profileLogic';
 import {
+  approvedChangeNotYetVisible,
   changedFields,
   draftFromCurrent,
   pendingRequest,
@@ -150,6 +151,32 @@ export default function ProfileScreen() {
   const lastDecided = changeRequestsQuery.data?.requests?.find(
     (r) => r.status === 'APPROVED' || r.status === 'REJECTED',
   );
+
+  /*
+   * Pull the new name through once an approval lands.
+   *
+   * Approval happens server-side, out of band — an administrator reviews the request and the
+   * server writes users.firstName itself. This screen was never told, and invalidating only
+   * the change-request list left the cached auth user untouched. The result was "Approved —
+   * This change has been applied" rendered directly above the OLD name, indefinitely.
+   *
+   * That is the reported bug. The change had been applied; the app was showing a stale copy
+   * and asserting success next to the evidence against it.
+   *
+   * Guarded by the request id so this runs at most once per approval. Without that, a
+   * mismatch the server has genuinely not applied would refresh on every render for ever.
+   */
+  const staleApproval = approvedChangeNotYetVisible(
+    changeRequestsQuery.data?.requests,
+    currentDetails,
+  );
+  const refreshedForRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!staleApproval) return;
+    if (refreshedForRequest.current === staleApproval.id) return;
+    refreshedForRequest.current = staleApproval.id;
+    void refreshUser();
+  }, [staleApproval, refreshUser]);
   const draftProblem = validateDraft(requestDraft, currentDetails);
   const draftedChanges = changedFields(requestDraft, currentDetails);
 

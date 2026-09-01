@@ -23,6 +23,8 @@ import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
 import { maskPhone } from "../piiMask.js";
+import { findCuratedAnswers, recordCuratedUse } from "./kbLookup.js";
+import { registerSupportAiRoutes } from "./aiCentreRoutes.js";
 
 /**
  * Support case routes: customer, public and admin.
@@ -122,6 +124,16 @@ function actorFromUser(user: any, fallbackName = "Customer"): Actor {
 
 export function registerSupportRoutes(app: Express, deps: Deps): void {
   const { isAuthenticated, isAdminMiddleware, checkSuspension, getUserId, auditLog } = deps;
+
+  /*
+   * The AI support centre — the trainable answer corpus and the human-handoff queue — is
+   * registered from its own module.
+   *
+   * Kept apart from the case routes above because they are separate products and conflating
+   * them is the confusion this was built to remove: a case is a record you follow, the
+   * assistant is a conversation that can hand you to a person. See support/aiCentreRoutes.ts.
+   */
+  registerSupportAiRoutes(app, { isAuthenticated, isAdminMiddleware, getUserId });
 
   /** Resolve a ticket the caller owns, or answer for us. */
   async function loadOwnTicket(req: any, res: any) {
@@ -277,11 +289,26 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
       ].join(" | ");
 
+      /*
+       * Curated answers first, so support's own wording outranks the built-in documentation.
+       *
+       * Before this, the assistant's entire knowledge was a template literal compiled into the
+       * bundle: correcting a wrong fee or a moved step meant a code deploy, so the only people
+       * who find out which answers are wrong had no way to fix one. Never throws — a corpus
+       * that cannot be read degrades to the built-in knowledge, which is what it had before.
+       */
+      const curated = await findCuratedAnswers(String(message).trim());
+
       const result = await AIService.askGeneralAssistant({
         message: String(message).trim(),
         context,
         isAuthenticated: true,
+        curatedAnswers: curated.text,
       });
+
+      // Analytics only, and only once the model actually answered: an entry that fed a failed
+      // reply was not "served". Fire-and-forget by design.
+      if (!result.degraded) recordCuratedUse(curated.selected);
 
       // Detect [HANDOVER] signal (pattern from AIService.assistWithTicket)
       const handover = /\[HANDOVER\]\s*$/i.test(result.reply);

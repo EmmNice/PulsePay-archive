@@ -1113,6 +1113,13 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
     .set({
       identityStatus: approved ? "VERIFIED" : "FAILED",
       kycRejectionReason: approved ? null : (evt.upgradeMessage ?? "Upgrade declined by 9PSB"),
+      /*
+       * The upgrade is over either way, so the pending clock stops.
+       *
+       * Left set, it would keep this customer in the reconciler's candidate set — polling
+       * 9PSB hourly about an upgrade that has already concluded, forever.
+       */
+      identityPendingSince: null,
       ...(approved
         ? {
             kycTier: sql`GREATEST(${users.kycTier}, ${grantedTier})`,

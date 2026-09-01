@@ -139,7 +139,19 @@ export function dobIsProviderOwned(profile: CurrentProfile): boolean {
 const NAME_PATTERN = /^[\p{L}][\p{L}\p{M}\s'’.-]*$/u;
 const NAME_MAX_LENGTH = 60;
 
-function validateName(
+/**
+ * Exported so `PATCH /api/auth/profile` can apply the SAME rules.
+ *
+ * That endpoint is the other way a name can change — the one-time `allowNameEdit` unlock —
+ * and it validated nothing at all beyond `.trim()`. So the reviewed path enforced a 60
+ * character cap and a letters/spaces/hyphens/apostrophes pattern, while the unlocked path
+ * would accept a 4KB name full of punctuation and control characters. Two paths writing the
+ * same column to two different standards is not a validation policy.
+ *
+ * Kept here rather than moved to a shared util because this module is already the declared
+ * authority for what a name may be; a second home would be a second thing to drift.
+ */
+export function validateName(
   field: RequestableField,
   raw: unknown,
   { required }: { required: boolean },
