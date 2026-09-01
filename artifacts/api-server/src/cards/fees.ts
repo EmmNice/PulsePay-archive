@@ -397,6 +397,160 @@ export async function issuanceFeeNgn(exec: Executor, currency: "USD" | "NGN"): P
   return toNgn(pricing.issuanceUsd * (await ngnPerUsd(exec)));
 }
 
+/* -------------------------------------------------------------------------- */
+/* Issuance quote                                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * How long an issuance quote is presented as good for.
+ *
+ * ## What this does and does not guarantee
+ *
+ * It is a REFRESH HINT, not a rate lock. There is no quote store anywhere in this codebase
+ * and this does not add one — see the note on `issuanceQuote` for why price agreement is a
+ * strictly better guarantee than a clock.
+ *
+ * Ninety seconds because it has to be long enough to read a confirmation dialog and short
+ * enough that the figure on screen is still the figure being charged. The operator changes the
+ * rate by hand in the admin console, so drift is an occasional event rather than a market
+ * feed — this is about not showing somebody a stale number, not about racing a ticker.
+ */
+export const ISSUANCE_QUOTE_TTL_SECONDS = 90;
+
+/**
+ * What creating a card will cost, broken down.
+ *
+ * `amountUsd`, `baseRate` and `rateSource` are NULL for an NGN card, and that is the honest
+ * shape rather than an inconvenience: an NGN card is priced directly in naira, so there is no
+ * conversion, no rate, and nothing whose movement could change the price. Filling those in
+ * with a rate that was not applied would invite a client to display one.
+ */
+export interface IssuanceQuote {
+  currency: "USD" | "NGN";
+  /** What will actually be debited from the naira wallet. The authoritative figure. */
+  amountNgn: number;
+  /** The price as the customer is quoted it, e.g. `$3` or `₦2,000`. */
+  priced: string;
+  /** The USD price, for a USD card. Null for NGN. */
+  amountUsd: number | null;
+  /**
+   * The rate `amountNgn` was computed at. Null for NGN.
+   *
+   * The WHOLESALE rate, deliberately. `issuanceFeeNgn` converts at `ngnPerUsd` — the base
+   * rate with no markup — because charging the customer FX spread on top of PulsePay's own
+   * fee would be marking up our own price. A quote built from `effectiveRate` would display
+   * a rate 1.5% worse than the one being charged, and worse, a client that then computed the
+   * naira from it would disagree with the debit.
+   */
+  baseRate: number | null;
+  /** Whether that rate came from the operator, the environment, or the compiled fallback. */
+  rateSource: "operator" | "env" | "fallback" | null;
+  quotedAt: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
+/**
+ * Quote the cost of issuing a card, with an expiry.
+ *
+ * ## Why the expiry is advisory and the price check is not
+ *
+ * The obvious design is a stored quote with an id, which the create request then redeems. That
+ * would need a table, a sweeper for abandoned rows, and a decision about what to do when a
+ * redemption arrives one second late — and it would still not protect the customer, because
+ * the thing that hurts them is being charged a price they did not see, not being charged a
+ * price whose timestamp is old.
+ *
+ * So the guarantee lives in the create request instead: the client sends back the naira figure
+ * it displayed, and the server refuses if its own freshly-computed figure disagrees. That is
+ * the same shape as the funding route's `expectedUsd` → `409 FX_RATE_CHANGED` guard, and it is
+ * strictly stronger than a clock in both directions:
+ *
+ *   · A quote that is technically stale but whose price has not moved is harmless, and
+ *     rejecting it would make customers re-confirm for nothing.
+ *   · A quote that is seconds old but whose price HAS moved is rejected, which a TTL alone
+ *     would have let through.
+ *
+ * `expiresAt` therefore exists so the client knows when to re-fetch and can stop presenting a
+ * figure it no longer trusts. It is not a promise that the server will honour it.
+ *
+ * Reads through `cardPricing` and `getFxConfig` — the operator's price and the operator's rate
+ * — so an admin edit moves this quote, the debit and the ledger note together.
+ */
+export async function issuanceQuote(
+  exec: Executor,
+  currency: "USD" | "NGN",
+  now: Date = new Date(),
+): Promise<IssuanceQuote> {
+  const pricing = await cardPricing(exec);
+  const quotedAt = new Date(now.getTime());
+  const expiresAt = new Date(now.getTime() + ISSUANCE_QUOTE_TTL_SECONDS * 1000);
+
+  const common = {
+    currency,
+    quotedAt: quotedAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+    expiresInSeconds: ISSUANCE_QUOTE_TTL_SECONDS,
+  };
+
+  if (currency === "NGN") {
+    return {
+      ...common,
+      currency: "NGN",
+      amountNgn: toNgn(pricing.issuanceNgn),
+      priced: `₦${pricing.issuanceNgn.toLocaleString("en-NG")}`,
+      amountUsd: null,
+      baseRate: null,
+      rateSource: null,
+    };
+  }
+
+  const fx = await getFxConfig(exec);
+  return {
+    ...common,
+    currency: "USD",
+    /*
+     * Computed from the same two inputs `issuanceFeeNgn` uses, in the same order.
+     *
+     * NOT a call to `issuanceFeeNgn`, because that would read `cardPricing` and `getFxConfig`
+     * a second time — and a rate change landing between the two reads would make the quote
+     * disagree with itself: a naira figure from one rate presented next to a different rate.
+     * One read of each, shared.
+     */
+    amountNgn: toNgn(pricing.issuanceUsd * fx.baseRate),
+    priced: formatUsdPrice(pricing.issuanceUsd),
+    amountUsd: pricing.issuanceUsd,
+    baseRate: fx.baseRate,
+    rateSource: fx.source,
+  };
+}
+
+/**
+ * Whether a naira figure the client displayed still matches what will be charged.
+ *
+ * One kobo of tolerance. The comparison is between two values that both came from
+ * `toNgn`, so they are already rounded to kobo and an exact match would normally hold —
+ * the tolerance is there because the figure makes a round trip through JSON and a client's
+ * float, and refusing a payment over a rounding artefact would be its own bug.
+ *
+ * Returns false only for a REAL disagreement, which is a price the customer did not agree to.
+ */
+export function issuancePriceAgrees(displayedNgn: number, actualNgn: number): boolean {
+  /*
+   * Deliberately redundant, and kept anyway.
+   *
+   * `Math.abs(NaN - x) < 0.01` is already `false`, so the comparison below rejects `NaN` and
+   * `Infinity` on its own — mutation-testing this line confirms removing it changes no
+   * behaviour. It stays because that safety is an accident of IEEE-754 comparison semantics
+   * rather than something this function states, and the direction of the accident matters: a
+   * mangled body must fail CLOSED. Anyone who later rewrites the comparison — an epsilon
+   * helper, a kobo-integer compare, a `<=` — would silently inherit the opposite default
+   * without this line to stop them.
+   */
+  if (!Number.isFinite(displayedNgn)) return false;
+  return Math.abs(displayedNgn - actualNgn) < 0.01;
+}
+
 /** Only USD cards carry a recurring maintenance fee. */
 export function attractsMaintenanceFee(currency: string | null | undefined): boolean {
   return (currency ?? "USD").toUpperCase() === "USD";

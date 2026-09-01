@@ -588,6 +588,24 @@ function CardNotifications({ cardId }: { cardId: number }) {
   );
 }
 
+/**
+ * `GET /api/cards/issuance-quote` — what creating a card costs right now, with the rate.
+ *
+ * `amountUsd`, `baseRate` and `rateSource` are null for an NGN card, which is priced directly in
+ * naira and therefore has no conversion and no rate. The UI must not invent one.
+ */
+interface IssuanceQuote {
+  currency: "USD" | "NGN";
+  amountNgn: number;
+  priced: string;
+  amountUsd: number | null;
+  baseRate: number | null;
+  rateSource: "operator" | "env" | "fallback" | null;
+  quotedAt: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
 export default function VirtualCards() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -875,8 +893,39 @@ export default function VirtualCards() {
   const maintenancePriced = pricing ? pricing.maintenance[newCurrency].priced : null;
   const maintenanceEveryDays = pricing ? pricing.maintenance[newCurrency].everyDays : null;
 
+  /*
+   * The live issuance quote for the currency on screen.
+   *
+   * Separate from `["/api/cards/pricing"]`, which is a cached price list. This is the figure the
+   * customer is about to be charged, so it is re-fetched rather than cached: `staleTime: 0` and a
+   * refresh inside the server's TTL, so the number on screen and the number in the wallet debit
+   * cannot drift apart while a confirmation dialog sits open.
+   *
+   * Keyed on the selected currency, so switching NGN↔USD re-quotes rather than briefly showing
+   * the other card's price.
+   */
+  const { data: issuanceQuote, isLoading: quoteLoading } = useQuery<IssuanceQuote>({
+    queryKey: ["/api/cards/issuance-quote", newCurrency],
+    queryFn: async () =>
+      (await apiRequest("GET", `/api/cards/issuance-quote?currency=${newCurrency}`)).json(),
+    staleTime: 0,
+    refetchInterval: 60_000,
+  });
+
   const createMutation = useMutation({
-    mutationFn: () => apiRequest("POST", "/api/cards/create", { currency: newCurrency }).then((r) => r.json()),
+    mutationFn: () =>
+      apiRequest("POST", "/api/cards/create", {
+        currency: newCurrency,
+        /*
+         * What we showed the customer, in naira.
+         *
+         * The server recomputes independently and refuses with 409 CARD_PRICE_CHANGED if it
+         * disagrees, so a rate change between preview and confirmation cannot charge a price
+         * nobody saw. A check, not an instruction — the server never uses this value as the
+         * amount. Same contract as `expectedUsd` on the funding path.
+         */
+        ...(issuanceQuote ? { expectedNgn: issuanceQuote.amountNgn } : {}),
+      }).then((r) => r.json()),
     onSuccess: (card) => {
       invalidate();
       const charged = Number(card?.issuanceFeeNgn ?? 0);
@@ -888,7 +937,27 @@ export default function VirtualCards() {
       });
       setView({ screen: "detail", card });
     },
-    onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" }),
+    onError: (e: any) => {
+      /*
+       * The price moved between preview and confirmation.
+       *
+       * Handled distinctly because the fix is "look at the new number", not "try again" — the
+       * generic retry copy would have the customer re-submitting against a price that will keep
+       * being rejected. Mirrors the FX_RATE_CHANGED branch on the funding mutation.
+       */
+      if (e?.code === "CARD_PRICE_CHANGED") {
+        setConfirmCreate(false);
+        queryClient.invalidateQueries({ queryKey: ["/api/cards/issuance-quote"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/cards/pricing"] });
+        toast({
+          title: "The price changed",
+          description: "Please check the new amount and confirm again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Failed", description: toUserMessage(e, "card"), variant: "destructive" });
+    },
   });
 
   const freezeMutation = useMutation({
@@ -2659,6 +2728,46 @@ export default function VirtualCards() {
                       : `₦${issuanceFeeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </span>
             </div>
+
+            {/*
+              ── The naira cost and the rate it converts at ───────────────────────
+              
+              A USD card is PRICED in dollars but PAID in naira, and the naira figure was
+              deliberately removed from this row once because "it moves with the rate, so it
+              dates the moment it is rendered". That objection was right about a static number
+              and is answered by a live one: this re-quotes on an interval, and the create
+              request refuses a price the customer did not see, so the figure cannot go stale
+              without either refreshing or being rejected.
+              
+              Its own rows rather than appended to the price, which is what made that row wrap
+              onto three lines.
+            */}
+            {newCurrency === "USD" && (
+              <>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <p className="text-xs text-muted-foreground">You pay</p>
+                  <span
+                    className="text-sm font-bold tabular-nums whitespace-nowrap text-foreground"
+                    data-testid="text-issuance-ngn"
+                  >
+                    {quoteLoading || !issuanceQuote
+                      ? "…"
+                      : `₦${issuanceQuote.amountNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <p className="text-xs text-muted-foreground">Rate applied</p>
+                  <span
+                    className="text-xs tabular-nums whitespace-nowrap text-muted-foreground"
+                    data-testid="text-issuance-rate"
+                  >
+                    {quoteLoading || !issuanceQuote || issuanceQuote.baseRate === null
+                      ? "…"
+                      : `₦${issuanceQuote.baseRate.toLocaleString("en-NG", { minimumFractionDigits: 2 })} = $1`}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           {/*
@@ -2759,9 +2868,19 @@ export default function VirtualCards() {
                   <p className="font-bold">
                     Create your {newCurrency} card?
                   </p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
+                  {/*
+                    The naira figure, because naira is what leaves the wallet.
+                    
+                    "$3 will be debited" was true about the price and silent about the amount —
+                    the customer confirmed a dollar figure and a different-looking number left
+                    their account. The dollar price is still named, because that is what they are
+                    buying and what an admin edit changes.
+                  */}
+                  <p className="text-xs text-muted-foreground mt-0.5" data-testid="text-confirm-amount">
                     {newCurrency === "USD"
-                      ? `${issuancePriced} will be debited from your wallet now.`
+                      ? issuanceQuote
+                        ? `₦${issuanceQuote.amountNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} will be debited from your wallet now (${issuancePriced}).`
+                        : `${issuancePriced} will be debited from your wallet now.`
                       : `₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })} will be debited from your wallet now.`}
                   </p>
                 </div>
@@ -2802,7 +2921,9 @@ export default function VirtualCards() {
                 >
                   {createMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                   {newCurrency === "USD"
-                    ? `Confirm & Pay ${issuancePriced}`
+                    ? issuanceQuote
+                      ? `Confirm & Pay ₦${issuanceQuote.amountNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
+                      : `Confirm & Pay ${issuancePriced}`
                     : `Confirm & Pay ₦${issuanceFeeNgn!.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
                 </Button>
               </div>

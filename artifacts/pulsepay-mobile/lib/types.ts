@@ -230,6 +230,33 @@ export interface CardReveal {
 }
 
 /** GET /api/cards/pricing — what a card costs, before the customer commits. */
+/**
+ * `GET /api/cards/issuance-quote` — what creating a card costs right now, with the rate.
+ *
+ * Distinct from `CardPricing`, which is a cached price LIST. This is the figure a customer is
+ * about to be charged, so it carries the rate it was computed at and an expiry.
+ *
+ * `amountUsd`, `baseRate` and `rateSource` are null for an NGN card: it is priced directly in
+ * naira, so there is no conversion and no rate. The UI must not invent one.
+ *
+ * Mirrors the web declaration in pulsepay-web/src/pages/VirtualCards.tsx — there is no shared
+ * package between the two clients, which is the established arrangement in this repo.
+ */
+export interface IssuanceQuote {
+  currency: 'USD' | 'NGN';
+  /** What will actually be debited from the naira wallet. The authoritative figure. */
+  amountNgn: number;
+  /** The price as quoted, e.g. `$3` or `₦2,000`. */
+  priced: string;
+  amountUsd: number | null;
+  /** The WHOLESALE rate the naira was computed at — no markup on our own fee. Null for NGN. */
+  baseRate: number | null;
+  rateSource: 'operator' | 'env' | 'fallback' | null;
+  quotedAt: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
 export interface CardPricing {
   ngnPerUsd?: number | null;
   issuance: Record<string, { amountNgn: number; priced: string }>;

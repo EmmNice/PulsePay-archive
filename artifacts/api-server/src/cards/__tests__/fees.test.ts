@@ -183,6 +183,143 @@ describe("issuance pricing", () => {
   });
 });
 
+/*
+ * ── The issuance quote ──────────────────────────────────────────────────────
+ *
+ * A USD card is PRICED in dollars and PAID in naira, and until now the naira figure appeared for
+ * the first time on the statement, after the money had gone. The create screen showed `$3` and
+ * charged whatever `$3` happened to convert to.
+ *
+ * The quote is what lets the customer see the actual charge and the rate before confirming. Its
+ * expiry is a refresh hint, NOT a rate lock — the guarantee is `issuancePriceAgrees`, checked at
+ * confirm. See the docblock on `issuanceQuote` for why price agreement beats a clock.
+ */
+describe("the issuance quote", () => {
+  const NOW = new Date("2026-09-01T12:00:00Z");
+
+  it("quotes the naira, the dollars and the rate together", async () => {
+    await client.exec(`DELETE FROM card_settings;
+      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1700');`);
+    const q = await fees.issuanceQuote(testDb as any, "USD", NOW);
+    expect(q.currency).toBe("USD");
+    expect(q.amountNgn).toBe(5_100); // $3 * 1700
+    expect(q.amountUsd).toBe(3);
+    expect(q.baseRate).toBe(1700);
+    expect(q.priced).toBe("$3");
+  });
+
+  it("agrees with issuanceFeeNgn, which is what actually debits the wallet", async () => {
+    /*
+     * The load-bearing invariant. The quote is shown to the customer and `issuanceFeeNgn`'s
+     * inputs are what the create handler charges — if these two ever disagree, the screen is
+     * lying about the price. They must be computed from the same price and the same rate.
+     */
+    for (const rate of ["1500", "1650", "1700.55", "2000"]) {
+      await client.exec(`DELETE FROM card_settings;
+        INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '${rate}');`);
+      const q = await fees.issuanceQuote(testDb as any, "USD", NOW);
+      expect(q.amountNgn, `rate ${rate}`).toBe(await fees.issuanceFeeNgn(testDb as any, "USD"));
+    }
+  });
+
+  it("uses the WHOLESALE rate — no markup on our own fee", async () => {
+    /*
+     * Funding converts at `effectiveRate` (base + spread) because that is a customer conversion.
+     * Our own fee converts at `baseRate`, because charging spread on top of our own price would
+     * be marking up our own product. A quote built from `effectiveRate` would display a rate
+     * 1.5% worse than the one being charged AND disagree with the debit.
+     */
+    await client.exec(`DELETE FROM card_settings;
+      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','1600'), ('fx_markup_rate','0.5');`);
+    const q = await fees.issuanceQuote(testDb as any, "USD", NOW);
+    expect(q.baseRate).toBe(1600);
+    expect(q.amountNgn).toBe(4_800); // 3 * 1600, NOT 3 * 2400
+  });
+
+  it("reports where the rate came from, so a silent fallback is visible", async () => {
+    await client.exec(`DELETE FROM card_settings;
+      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1700');`);
+    expect((await fees.issuanceQuote(testDb as any, "USD", NOW)).rateSource).toBe("operator");
+
+    await client.exec(`DELETE FROM card_settings;`);
+    delete process.env.NGN_USD_RATE;
+    expect((await fees.issuanceQuote(testDb as any, "USD", NOW)).rateSource).toBe("fallback");
+  });
+
+  it("carries no rate at all for an NGN card, rather than an unused one", async () => {
+    /*
+     * An NGN card is priced directly in naira: no conversion, no rate, nothing whose movement
+     * could change the price. Nulls rather than a rate that was not applied — a populated
+     * `baseRate` would invite a client to display one.
+     */
+    await client.exec(`DELETE FROM card_settings;
+      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '9999');`);
+    const q = await fees.issuanceQuote(testDb as any, "NGN", NOW);
+    expect(q.amountNgn).toBe(2_000);
+    expect(q.priced).toBe("₦2,000");
+    expect(q.amountUsd).toBeNull();
+    expect(q.baseRate).toBeNull();
+    expect(q.rateSource).toBeNull();
+  });
+
+  it("stamps an expiry the client can refresh against", async () => {
+    const q = await fees.issuanceQuote(testDb as any, "USD", NOW);
+    expect(q.quotedAt).toBe(NOW.toISOString());
+    expect(new Date(q.expiresAt).getTime() - NOW.getTime()).toBe(
+      fees.ISSUANCE_QUOTE_TTL_SECONDS * 1000,
+    );
+    expect(q.expiresInSeconds).toBe(fees.ISSUANCE_QUOTE_TTL_SECONDS);
+  });
+
+  it("has a TTL long enough to read a dialog and short enough to still be true", () => {
+    expect(fees.ISSUANCE_QUOTE_TTL_SECONDS).toBeGreaterThanOrEqual(30);
+    expect(fees.ISSUANCE_QUOTE_TTL_SECONDS).toBeLessThanOrEqual(300);
+  });
+
+  it("moves with the operator's price as well as the rate", async () => {
+    await client.exec(`DELETE FROM card_settings;
+      INSERT INTO card_settings (key, value) VALUES
+        ('fx_base_rate', '1000'), ('card_issuance_fee_usd', '5');`);
+    const q = await fees.issuanceQuote(testDb as any, "USD", NOW);
+    expect(q.amountUsd).toBe(5);
+    expect(q.amountNgn).toBe(5_000);
+    expect(q.priced).toBe("$5");
+  });
+});
+
+describe("the confirm-time price check", () => {
+  it("accepts the figure that was displayed", () => {
+    expect(fees.issuancePriceAgrees(5_100, 5_100)).toBe(true);
+  });
+
+  it("tolerates a sub-kobo rounding artefact from the JSON round trip", () => {
+    /*
+     * Both sides come from `toNgn`, so they are already kobo-rounded and should match exactly.
+     * The tolerance is for the trip through JSON and a client float — refusing a payment over a
+     * floating-point artefact would be its own bug.
+     */
+    expect(fees.issuancePriceAgrees(5_100.001, 5_100)).toBe(true);
+    expect(fees.issuancePriceAgrees(5_099.999, 5_100)).toBe(true);
+  });
+
+  it("refuses a real disagreement, which is a price the customer did not agree to", () => {
+    expect(fees.issuancePriceAgrees(5_100, 5_200)).toBe(false);
+    expect(fees.issuancePriceAgrees(5_100, 5_100.5)).toBe(false);
+    // One kobo IS a disagreement — the tolerance is strictly below it.
+    expect(fees.issuancePriceAgrees(5_100, 5_100.01)).toBe(false);
+  });
+
+  it("refuses a non-numeric claim rather than treating it as agreement", () => {
+    /*
+     * The direction that matters. `NaN` from a mangled body must not read as "matches", or a
+     * client sending rubbish would bypass the check entirely.
+     */
+    expect(fees.issuancePriceAgrees(NaN, 5_100)).toBe(false);
+    expect(fees.issuancePriceAgrees(Infinity, 5_100)).toBe(false);
+    expect(fees.issuancePriceAgrees(parseFloat("nonsense"), 5_100)).toBe(false);
+  });
+});
+
 // ── Billing cycles ──────────────────────────────────────────────────────────
 
 describe("billing cycles", () => {

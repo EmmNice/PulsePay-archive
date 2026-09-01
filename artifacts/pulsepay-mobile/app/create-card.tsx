@@ -6,11 +6,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { AppDialog } from '@/components/AppDialog';
 import { toUserMessage } from '@/lib/errors';
-import type { Card, CardPricing } from '@/lib/types';
+import type { Card, CardPricing, IssuanceQuote } from '@/lib/types';
 
 /**
  * Create a virtual card — a close port of web's create screen.
@@ -108,7 +108,23 @@ export default function CreateCardScreen() {
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
   const selectedHeld = heldCurrencies.has(currency);
 
+  /*
+   * The live issuance quote for the selected currency.
+   *
+   * Separate from `['cards-pricing']`, which is a price list cached for five minutes — the right
+   * behaviour for a price list and the wrong behaviour for a figure somebody is about to be
+   * charged. `staleTime: 0` and a refresh inside the server's TTL, keyed on the currency so
+   * switching NGN↔USD re-quotes.
+   */
+  const quoteQ = useQuery<IssuanceQuote>({
+    queryKey: ['cards-issuance-quote', currency],
+    queryFn: () => api.get<IssuanceQuote>(`/api/cards/issuance-quote?currency=${currency}`),
+    staleTime: 0,
+    refetchInterval: 60_000,
+  });
+
   const pricing = pricingQ.data;
+  const quote = quoteQ.data;
   const issuance = pricing?.issuance?.[currency];
   const maintenance = pricing?.maintenance?.[currency];
 
@@ -129,15 +145,34 @@ export default function CreateCardScreen() {
       currency === 'USD' && maintenance?.priced && maintenance.everyDays
         ? `USD Virtual Cards incur a ${maintenance.priced} monthly maintenance fee charged every ${maintenance.everyDays} days starting from creation.`
         : null;
+    /*
+     * The naira figure, because naira is what leaves the wallet.
+     *
+     * "$3 will be debited" was true about the price and silent about the amount: the customer
+     * confirmed a dollar figure and a different-looking number left their account. Both are named
+     * now — the dollars because that is what they are buying, the naira because that is what they
+     * pay. For an NGN card there is no conversion, so `priced` is already naira and the quote adds
+     * nothing.
+     */
+    const debitLine =
+      currency === 'USD' && quote
+        ? `${naira(quote.amountNgn)} will be debited from your wallet now (${priced}).`
+        : priced
+          ? `${priced} will be debited from your wallet now.`
+          : null;
+    const rateLine =
+      currency === 'USD' && quote?.baseRate !== null && quote?.baseRate !== undefined
+        ? `Rate applied: ${naira(quote.baseRate)} = $1.`
+        : null;
     setConfirm({
       title: currency === 'USD' ? 'Create your USD card?' : 'Create your NGN card?',
-      message: [
-        priced ? `${priced} will be debited from your wallet now.` : null,
-        recurring,
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-      confirmLabel: priced ? `Confirm & Pay ${priced}` : 'Confirm',
+      message: [debitLine, rateLine, recurring].filter(Boolean).join('\n\n'),
+      confirmLabel:
+        currency === 'USD' && quote
+          ? `Confirm & Pay ${naira(quote.amountNgn)}`
+          : priced
+            ? `Confirm & Pay ${priced}`
+            : 'Confirm',
     });
   };
 
@@ -145,13 +180,35 @@ export default function CreateCardScreen() {
     setError('');
     setLoading(true);
     try {
-      await api.post('/api/cards/create', { currency });
+      await api.post('/api/cards/create', {
+        currency,
+        /*
+         * What we showed the customer, in naira. The server recomputes and refuses with
+         * 409 CARD_PRICE_CHANGED if it disagrees, so a rate change between preview and
+         * confirmation cannot charge a price nobody saw. A check, not an instruction.
+         */
+        ...(quote ? { expectedNgn: quote.amountNgn } : {}),
+      });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       // The list and the wallet both changed — the issuance fee was just debited.
       await queryClient.invalidateQueries({ queryKey: ['cards'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet'] });
       router.replace('/(tabs)/cards');
     } catch (err: any) {
+      /*
+       * The price moved between preview and confirmation.
+       *
+       * The fix is "look at the new number", not "try again", so this re-quotes and says so
+       * rather than showing the generic card error — which would have the customer re-submitting
+       * against a price that will keep being rejected. Matches card-detail.tsx's FX_RATE_CHANGED
+       * branch: invalidate the rate query, set an inline error, no toast.
+       */
+      if (err instanceof ApiError && err.code === 'CARD_PRICE_CHANGED') {
+        await queryClient.invalidateQueries({ queryKey: ['cards-issuance-quote'] });
+        await queryClient.invalidateQueries({ queryKey: ['cards-pricing'] });
+        setError('The price changed. Please check the new amount and confirm again.');
+        return;
+      }
       setError(toUserMessage(err, 'card'));
     } finally {
       setLoading(false);
@@ -165,7 +222,7 @@ export default function CreateCardScreen() {
     if (selectedHeld) return `You already have a ${currency} card`;
     if (!issuance || issuance.amountNgn === 0) return `Create ${currency} Card`;
     return currency === 'USD'
-      ? `Create USD Card — ${issuance.priced}`
+      ? `Create USD Card — ${quote ? naira(quote.amountNgn) : issuance.priced}`
       : `Create NGN Card — ${naira(issuance.amountNgn)}`;
   };
 
@@ -266,22 +323,49 @@ export default function CreateCardScreen() {
               <Text style={[styles.feeLabel, { color: colors.foreground }]}>Card creation</Text>
               <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>One-off</Text>
             </View>
+            {/*
+              The DOLLAR price only, on this row.
+              
+              This row once showed `$3 (≈ ₦4,950.00)` and the naira was removed, because a static
+              naira figure "dates the moment it is rendered" and because appending it wrapped a
+              two-word row onto three lines. Both objections still stand and both are respected:
+              the naira has NOT come back to this row. It has its own row below, fed by a live
+              quote that re-fetches and that the create request will reject if it goes stale — so
+              it cannot date, and it cannot wrap.
+            */}
             <Text style={[styles.feeValue, { color: colors.foreground }]}>
-              {pricingQ.isLoading
-                ? '…'
-                : !issuance
-                  ? 'Unavailable'
-                  : /*
-                     * A USD card is priced in dollars, full stop.
-                     *
-                     * This showed `$3 (≈ ₦4,950.00)`. The naira figure moves with the rate,
-                     * so it dates the moment it is rendered, and it made a two-word row wrap
-                     * onto three lines. The customer sees the naira cost at the point they
-                     * actually pay it — funding and withdrawal, where a live quote belongs.
-                     */
-                    issuance.priced}
+              {pricingQ.isLoading ? '…' : !issuance ? 'Unavailable' : issuance.priced}
             </Text>
           </View>
+
+          {/*
+            What actually leaves the wallet, and the rate that got there.
+            
+            A USD card is priced in dollars and paid in naira, and until now the naira figure
+            appeared for the first time on the statement after the money had gone.
+          */}
+          {currency === 'USD' && (
+            <>
+              <View style={[styles.feeRow, { borderTopColor: colors.border, borderTopWidth: 1 }]}>
+                <View style={styles.feeLabelWrap}>
+                  <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>You pay</Text>
+                </View>
+                <Text style={[styles.feeValue, { color: colors.foreground }]} testID="text-issuance-ngn">
+                  {quoteQ.isLoading || !quote ? '…' : naira(quote.amountNgn)}
+                </Text>
+              </View>
+              <View style={[styles.feeRow, { borderTopColor: colors.border, borderTopWidth: 1 }]}>
+                <View style={styles.feeLabelWrap}>
+                  <Text style={[styles.feeSub, { color: colors.mutedForeground }]}>Rate applied</Text>
+                </View>
+                <Text style={[styles.feeSub, { color: colors.mutedForeground }]} testID="text-issuance-rate">
+                  {quoteQ.isLoading || !quote || quote.baseRate === null
+                    ? '…'
+                    : `${naira(quote.baseRate)} = $1`}
+                </Text>
+              </View>
+            </>
+          )}
         </View>
 
         {/*

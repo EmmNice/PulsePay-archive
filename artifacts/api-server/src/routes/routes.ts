@@ -8456,6 +8456,37 @@ export async function registerRoutes(
    */
   registerOnboardingRoutes(app, isAuthenticated, getUserId);
 
+  /**
+   * GET /api/cards/issuance-quote?currency=USD — what creating a card will cost, right now.
+   *
+   * ## Why this is separate from /api/cards/pricing
+   *
+   * `/pricing` answers "what are the prices" — both currencies, issuance and maintenance and
+   * the non-payment schedule — and both clients cache it, mobile for five minutes. That is the
+   * right behaviour for a price list and the wrong behaviour for a figure somebody is about to
+   * be charged.
+   *
+   * This answers a narrower question about one currency, carries the rate it was computed at
+   * and an expiry, and is meant to be re-fetched rather than cached. Bolting an expiry onto
+   * `/pricing` would have made every existing consumer of a cached price list responsible for
+   * honouring it.
+   *
+   * The expiry is a refresh hint, not a rate lock — see `issuanceQuote`. The actual protection
+   * is that `POST /api/cards/create` re-computes and refuses a price the customer did not see.
+   */
+  app.get("/api/cards/issuance-quote", isAuthenticated, async (req: any, res) => {
+    try {
+      const raw = String(req.query.currency ?? "USD").toUpperCase();
+      // Anything that is not NGN is USD, matching the create handler's own normalisation —
+      // two different readings of the same parameter is how a quote ends up for a different
+      // card than the one being created.
+      const currency = raw === "NGN" ? "NGN" : "USD";
+      res.json(await cardFees.issuanceQuote(db, currency));
+    } catch (e: any) {
+      internalError(res, e, "Could not quote the card price");
+    }
+  });
+
   app.get("/api/cards/fx", isAuthenticated, async (req: any, res) => {
     try {
       const config = await cardFx.getFxConfig(db);
@@ -8700,10 +8731,45 @@ export async function registerRoutes(
        */
       const feeWallet = await getOrCreateWallet(userId);
       const issuancePricing = await cardFees.cardPricing(db);
-      const issuanceFee = await cardFees.issuanceFeeNgn(db, normalizedCurrency);
-      const feeLabel = normalizedCurrency === "NGN"
-        ? `₦${issuancePricing.issuanceNgn.toLocaleString("en-NG")}`
-        : cardFees.formatUsdPrice(issuancePricing.issuanceUsd);
+      /*
+       * ONE quote, used for the drift check, the debit and the ledger snapshot.
+       *
+       * This was `issuanceFeeNgn(db, currency)`, which recomputes the naira from the price and
+       * the rate and returns only the total. That was fine while nothing else needed to know
+       * what rate had been applied — but the customer is now shown a rate before confirming,
+       * and the ledger row records it afterwards, so the figure and the rate that produced it
+       * have to be the same read. Deriving them separately would let an operator rate change
+       * land in between and produce a row whose naira and whose rate disagree.
+       */
+      const issuance = await cardFees.issuanceQuote(db, normalizedCurrency);
+      const issuanceFee = issuance.amountNgn;
+      const feeLabel = issuance.priced;
+
+      /*
+       * ── PRICE-DRIFT GUARD ─────────────────────────────────────────────────────
+       *
+       * The client shows a naira cost and a rate before the customer confirms. For a USD card
+       * that figure is a conversion, so an operator rate change between the preview and the
+       * confirmation would charge a price the customer never saw.
+       *
+       * The same shape as the funding route's `expectedUsd` guard, and for the same reason.
+       * Optional, so older clients and non-browser callers keep working — its absence means
+       * "no preview was shown", not "any price is acceptable".
+       *
+       * Compared in NAIRA rather than dollars because naira is what leaves the wallet. The USD
+       * price only moves when an admin edits it; the naira moves whenever the rate does, which
+       * is the case this exists for.
+       */
+      const expectedNgn =
+        req.body?.expectedNgn === undefined ? null : parseFloat(String(req.body.expectedNgn));
+      if (expectedNgn !== null && !cardFees.issuancePriceAgrees(expectedNgn, issuanceFee)) {
+        res.status(409).json({
+          code: "CARD_PRICE_CHANGED",
+          message: "The price changed while you were confirming. Please review the new amount.",
+          quote: issuance,
+        });
+        return;
+      }
 
       let feeCharged = false;
       if (issuanceFee > 0) {
@@ -8810,6 +8876,34 @@ export async function registerRoutes(
           type: "FEE",
           status: "SUCCESS",
           description: "Card issuance fee",
+          /*
+           * The conversion, snapshotted — the columns already existed and issuance never wrote
+           * them.
+           *
+           * A USD issuance row stored `-3.00` in dollars and nothing else, so the naira the
+           * customer actually paid and the rate it was converted at were both unrecoverable
+           * from the row. Funding has snapshotted this since the FX columns were added, for the
+           * reason its comment gives: without it a historical conversion silently re-prices
+           * itself whenever the operator moves the rate.
+           *
+           * `fxRate` and `fxBaseRate` are the SAME value, and `fxMarkupRate` is an explicit
+           * zero, because `issuanceFeeNgn` converts at the wholesale rate — charging FX spread
+           * on top of our own fee would be marking up our own price. Storing both, equal, and a
+           * zero spread records that as a decision rather than leaving a reader to wonder
+           * whether a markup was forgotten. Same treatment as the maintenance fee.
+           *
+           * Null for an NGN card: it is priced directly in naira, so there is no conversion and
+           * no rate. A zero would read as "converted at a rate of nothing".
+           */
+          ...(issuance.baseRate !== null
+            ? {
+                sourceAmountNgn: issuanceFee.toFixed(2),
+                fxRate: issuance.baseRate.toFixed(4),
+                fxBaseRate: issuance.baseRate.toFixed(4),
+                fxMarkupRate: "0.000000",
+                fxSpreadNgn: "0.00",
+              }
+            : {}),
         }).catch((e: any) => console.error(`[Cards] issuance fee card-tx insert failed for ${card.cardId}:`, e.message));
       }
 
