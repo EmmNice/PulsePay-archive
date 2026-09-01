@@ -14,8 +14,10 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { TalkToHumanSheet } from '@/components/TalkToHumanSheet';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
+import { wantsHuman } from '@/lib/humanHandoffIntent';
 
 interface ChatMessage {
   id: string;
@@ -52,6 +54,32 @@ export default function SupportChatScreen() {
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [handoffVisible, setHandoffVisible] = useState(false);
+  const [handoffReason, setHandoffReason] = useState('');
+
+  /**
+   * The conversation, formatted for an agent to read.
+   *
+   * Sent with a handoff so whoever picks it up already knows what was tried. Being made to
+   * explain the whole problem a second time is the actual complaint people have about being
+   * transferred; the waiting is secondary.
+   */
+  const buildTranscript = useCallback(
+    (extra?: string) =>
+      [
+        ...messages
+          .filter((m) => m.id !== 'welcome')
+          .map((m) => `${m.role === 'user' ? 'Customer' : 'PulsePay Support'}: ${m.text}`),
+        ...(extra ? [`Customer: ${extra}`] : []),
+      ].join('\n'),
+    [messages],
+  );
+
+  /** Opens the handoff form, recording what prompted it. */
+  const openHandoff = useCallback((reason?: string) => {
+    setHandoffReason(reason?.trim() ?? '');
+    setHandoffVisible(true);
+  }, []);
 
   // Check AI availability before allowing chat
   useEffect(() => {
@@ -74,6 +102,32 @@ export default function SupportChatScreen() {
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+
+    /*
+     * A request for a person is answered by fetching a person, not by asking the model what
+     * it thinks about that.
+     *
+     * This is checked before the request is sent, and returns without sending it. The old
+     * behaviour was to hand "I want to speak to a human" to the assistant and hope it chose
+     * to emit [HANDOVER]; when it did not, the customer was given a list of support channels —
+     * one of which was this very chat — and no person was ever told.
+     *
+     * Intercepting is also simply faster and cheaper: no round trip, no model spend, and the
+     * form opens in the same frame as the message appears.
+     */
+    if (wantsHuman(text)) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: "Of course. I just need to confirm a couple of details and I'll pass you to a member of our team.",
+        },
+      ]);
+      openHandoff(text);
+      return;
+    }
+
     setSending(true);
 
     try {
@@ -101,13 +155,15 @@ export default function SupportChatScreen() {
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          text: "Sorry, I'm having trouble right now. Please try again or report an issue from the support page.",
+          // Names the button directly below this message rather than sending the customer off
+          // to another screen to start again.
+          text: "Sorry, I'm having trouble right now. Try again in a moment, or tap “Talk to a human” below and our team will pick this up.",
         },
       ]);
     } finally {
       setSending(false);
     }
-  }, [input, sending, messages]);
+  }, [input, sending, messages, openHandoff]);
 
   const renderMessage = useCallback(
     ({ item }: { item: ChatMessage }) => {
@@ -182,14 +238,27 @@ export default function SupportChatScreen() {
           <Text style={[styles.unavailableTitle, { color: colors.foreground }]}>
             Support chat is unavailable
           </Text>
+          {/*
+            This used to offer "Go back" and nothing else — a dead end at the one moment a
+            person is most clearly needed. The assistant being down is not a reason to make
+            the customer go and find another way in; it is the strongest possible reason to
+            hand them straight to somebody.
+          */}
           <Text style={[styles.unavailableText, { color: colors.mutedForeground }]}>
-            Chat is not available right now. Please report your issue from the support page and our team will pick it up.
+            The assistant is offline right now. You can still reach a member of our team.
           </Text>
           <TouchableOpacity
-            onPress={() => router.back()}
+            onPress={() => openHandoff()}
             style={[styles.backButton, { backgroundColor: colors.primary }]}
+            accessibilityRole="button"
+            testID="button-handoff-from-unavailable"
           >
             <Text style={[styles.backButtonText, { color: colors.primaryForeground }]}>
+              Talk to a human
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => router.back()} style={styles.secondaryAction}>
+            <Text style={[styles.secondaryActionText, { color: colors.mutedForeground }]}>
               Go back
             </Text>
           </TouchableOpacity>
@@ -220,6 +289,28 @@ export default function SupportChatScreen() {
             ) : null
           }
         />
+
+        {/*
+          Always visible, never buried in a menu.
+          A customer who wants a person should not have to discover the phrasing that triggers
+          escalation, and should not have to ask the assistant for permission first. The
+          keyword path in `send` covers people who type the request; this covers everyone else.
+        */}
+        <TouchableOpacity
+          onPress={() => openHandoff()}
+          style={[
+            styles.handoffBar,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Talk to a human"
+          testID="button-open-handoff"
+        >
+          <Feather name="user" size={13} color={colors.primary} />
+          <Text style={[styles.handoffBarText, { color: colors.primary }]}>
+            Talk to a human
+          </Text>
+        </TouchableOpacity>
 
         <View
           style={[
@@ -265,6 +356,13 @@ export default function SupportChatScreen() {
         </View>
       </KeyboardAvoidingView>
       )}
+
+      <TalkToHumanSheet
+        visible={handoffVisible}
+        onDismiss={() => setHandoffVisible(false)}
+        transcript={buildTranscript()}
+        initialReason={handoffReason}
+      />
     </View>
   );
 }
@@ -353,5 +451,26 @@ const styles = StyleSheet.create({
   backButtonText: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 14,
+  },
+  secondaryAction: { paddingVertical: 12, marginTop: 4 },
+  secondaryActionText: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 13.5,
+  },
+  handoffBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    alignSelf: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 8,
+  },
+  handoffBarText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12.5,
   },
 });
