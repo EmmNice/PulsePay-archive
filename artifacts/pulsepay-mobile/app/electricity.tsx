@@ -18,17 +18,16 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
+import { ProviderMark } from '@/components/ProviderMark';
+import { DISCO_BRANDS } from '@/lib/providerBrands';
+import { isTransportFailure } from '@/lib/errors';
+import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 
-const DISCOS = [
-  { id: 'IKEJA', label: 'Ikeja Electric' },
-  { id: 'EKO', label: 'Eko Electric' },
-  { id: 'AEDC', label: 'Abuja Electric (AEDC)' },
-  { id: 'PHED', label: 'Port Harcourt Electric' },
-  { id: 'KANO', label: 'Kano Electric' },
-  { id: 'ENUGU', label: 'Enugu Electric' },
-  { id: 'IBEDC', label: 'Ibadan Electric (IBEDC)' },
-  { id: 'BEDC', label: 'Benin Electric (BEDC)' },
-];
+/**
+ * Discos, from the shared catalogue — the same eight ids the API accepts, now with a brand
+ * mark and a coverage hint so nobody has to decode an acronym while paying a bill.
+ */
+const DISCOS = DISCO_BRANDS;
 
 export default function ElectricityScreen() {
   const colors = useColors();
@@ -49,6 +48,8 @@ export default function ElectricityScreen() {
    */
   const [step, setStep] = useState<'form' | 'pin'>('form');
   const [pinError, setPinError] = useState('');
+  /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   const [token, setToken] = useState('');
 
@@ -86,6 +87,19 @@ export default function ElectricityScreen() {
       setToken(res?.token ?? '');
       setSuccess(true);
     } catch (err: unknown) {
+      /*
+       * Checked FIRST, because a lost response is not a PIN problem and must not be described
+       * as one. `describePinOutcome` would fall through to its default branch and tell the
+       * customer "if you were debited, the amount is returned automatically" — the sentence
+       * that was flatly false for the airtime purchase which had actually COMPLETED.
+       *
+       * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
+       */
+      if (isTransportFailure(err)) {
+        setStep('form');
+        setUnconfirmed(true);
+        return;
+      }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
         setPinError(outcome.message);
@@ -119,6 +133,10 @@ export default function ElectricityScreen() {
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
       </View>
     );
+  }
+
+  if (unconfirmed) {
+    return <UnconfirmedDebit what={`Electricity for meter ${meterNumber}`} />;
   }
 
   if (step === 'pin') {
@@ -178,6 +196,7 @@ export default function ElectricityScreen() {
             <View style={styles.discoRow}>
               {DISCOS.map((d) => (
                 <TouchableOpacity key={d.id} style={[styles.discoBtn, { borderColor: disco === d.id ? colors.primary : colors.border, backgroundColor: disco === d.id ? `${colors.primary}12` : colors.card, borderRadius: 8 }]} onPress={() => setDisco(d.id)}>
+                  <ProviderMark id={d.id} kind="disco" size={26} />
                   <Text style={[styles.discoText, { color: disco === d.id ? colors.primary : colors.foreground }]}>{d.label}</Text>
                 </TouchableOpacity>
               ))}

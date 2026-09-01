@@ -196,7 +196,21 @@ export default function SubscriptionDetailScreen() {
                         {attemptOutcomeLabel(a.outcome)}
                       </Text>
                       <Text style={[styles.historyMeta, { color: colors.mutedForeground }]}>
-                        {a.cycle} · attempt {a.attempt} · {formatDate(a.at)}
+                        {/*
+                          The raw `cycle` key is no longer shown.
+                          
+                          It is an internal identifier that happens to look like a date —
+                          `2026-09-02` — so rendering it beside the real attempt date produced
+                          "Charged 2026-09-02 · attempt 1 · 1 Sept 2026": one row, two
+                          different-looking dates, neither explained. A customer reading their
+                          billing history cannot tell which one they were charged on, and the
+                          answer is the second.
+                          
+                          The date the money moved is what belongs here, formatted the same way
+                          as every other date on this screen. The cycle it belonged to is an
+                          implementation detail of the biller, not billing history.
+                        */}
+                        attempt {a.attempt} · {formatDate(a.at)}
                       </Text>
                     </View>
                     <Text style={[styles.historyAmount, { color: colors.foreground }]}>

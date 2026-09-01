@@ -18,13 +18,20 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
+import { ProviderMark } from '@/components/ProviderMark';
+import { CABLE_BRANDS } from '@/lib/providerBrands';
+import { isTransportFailure } from '@/lib/errors';
+import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 
 // Backend provider enum: 'DSTV' | 'GOTV' | 'Startimes'
-const PROVIDERS = [
-  { id: 'DSTV', label: 'DStv', color: '#0066CC' },
-  { id: 'GOTV', label: 'GOtv', color: '#E4003A' },
-  { id: 'Startimes', label: 'StarTimes', color: '#CC6600' },
-];
+/**
+ * Pay-TV providers, from the shared catalogue.
+ *
+ * The local copy coloured GOtv `#E4003A` — a red. GOtv's brand is lime green; that red is
+ * Airtel's. A wrong brand colour actively misdirects somebody scanning for the mark they
+ * recognise, on the screen where they are choosing who to pay.
+ */
+const PROVIDERS = CABLE_BRANDS;
 
 // planName values sent to backend
 const PACKAGES: Record<string, { planName: string; label: string; amount: number }[]> = {
@@ -67,6 +74,8 @@ export default function CableScreen() {
    */
   const [step, setStep] = useState<'form' | 'pin'>('form');
   const [pinError, setPinError] = useState('');
+  /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
   /** Validate, then hand over to the PIN step. Nothing is sent from here. */
@@ -99,6 +108,19 @@ export default function CableScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
     } catch (err: unknown) {
+      /*
+       * Checked FIRST, because a lost response is not a PIN problem and must not be described
+       * as one. `describePinOutcome` would fall through to its default branch and tell the
+       * customer "if you were debited, the amount is returned automatically" — the sentence
+       * that was flatly false for the airtime purchase which had actually COMPLETED.
+       *
+       * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
+       */
+      if (isTransportFailure(err)) {
+        setStep('form');
+        setUnconfirmed(true);
+        return;
+      }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
         setPinError(outcome.message);
@@ -134,6 +156,10 @@ export default function CableScreen() {
   }
 
   const packages = PACKAGES[provider] ?? [];
+
+  if (unconfirmed) {
+    return <UnconfirmedDebit what={`${providerLabel} for ${smartcardNumber}`} />;
+  }
 
   if (step === 'pin') {
     return (
@@ -179,10 +205,11 @@ export default function CableScreen() {
             {PROVIDERS.map((p) => (
               <TouchableOpacity
                 key={p.id}
-                style={[styles.providerBtn, { borderColor: provider === p.id ? p.color : colors.border, backgroundColor: provider === p.id ? `${p.color}18` : colors.card, borderRadius: colors.radius }]}
+                style={[styles.providerBtn, { borderColor: provider === p.id ? p.bg : colors.border, backgroundColor: provider === p.id ? `${p.bg}18` : colors.card, borderRadius: colors.radius }]}
                 onPress={() => { setProvider(p.id); setPlanName(''); setPlanAmount(0); }}
               >
-                <Text style={[styles.providerText, { color: provider === p.id ? p.color : colors.foreground }]}>{p.label}</Text>
+                <ProviderMark id={p.id} kind="cable" size={26} />
+                <Text style={[styles.providerText, { color: provider === p.id ? p.bg : colors.foreground }]}>{p.label}</Text>
               </TouchableOpacity>
             ))}
           </View>

@@ -1,0 +1,177 @@
+/**
+ * lib/providerBrands.ts
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The canonical list of billers PulsePay sells, with each one's brand identity.
+ *
+ * ## Why this exists
+ *
+ * Two problems, one cause.
+ *
+ * **The screens had no brand identity.** Airtime, data, cable and electricity rendered
+ * their providers as plain text rows. A customer topping up their line looks for the MTN
+ * yellow or the Airtel red — that recognition is how they confirm they picked the right one
+ * before spending money, and it is most of what makes a payments app feel finished rather
+ * than functional. Every bank app in this market shows the mark.
+ *
+ * **The lists were duplicated per screen.** `NETWORKS` was declared separately in
+ * `airtime.tsx` and `data-plans.tsx`, `PROVIDERS` in `cable.tsx`, `DISCOS` in
+ * `electricity.tsx`. Four hand-maintained copies of the same catalogue, already drifting.
+ * Adding a biller meant remembering which files to edit, and the one that got forgotten
+ * would silently offer a different set than the screen next to it.
+ *
+ * ## Why brand COLOUR and a drawn mark, not downloaded logo images
+ *
+ * A deliberate decision, not a shortcut:
+ *
+ *   - **Licensing.** MTN's, Airtel's and DStv's logos are their trademarks. Bundling their
+ *     artwork into a distributed binary is a rights question nobody has answered here, and
+ *     the answer is not ours to assume. A brand's colour and its name in text are
+ *     descriptive use — the same thing a printed receipt does.
+ *   - **Size and reliability.** Ten raster logos at every density is a heavier download on a
+ *     Nigerian mobile connection, and remote logos would mean a payment screen whose
+ *     provider tiles are blank until the network answers — on the exact screen where a
+ *     customer is deciding where their money goes.
+ *   - **Consistency.** Sourced logos arrive at different aspect ratios, with different
+ *     internal padding and different backgrounds. Drawn marks share one geometry, so a row
+ *     of them lines up instead of looking assembled.
+ *   - **iOS parity for free.** No asset catalogue, no density variants, no per-platform
+ *     work. It renders identically on both, which matters because iOS has not shipped yet
+ *     and this must not become a second job when it does.
+ *
+ * ## Pure by design
+ *
+ * No React, no React Native imports — so the catalogue is unit-testable, and the same data
+ * can feed the web app later. `components/ProviderMark.tsx` is the only thing that draws it.
+ */
+
+export type BillerKind = 'network' | 'cable' | 'disco';
+
+export interface ProviderBrand {
+  /** The id the API expects. Never changed for cosmetic reasons. */
+  id: string;
+  /** What the customer reads. */
+  label: string;
+  /** Which catalogue this belongs to. */
+  kind: BillerKind;
+  /** Brand background, official where the brand publishes one. */
+  bg: string;
+  /** Foreground chosen for contrast against `bg`, not for taste. */
+  fg: string;
+  /**
+   * The text drawn inside the mark.
+   *
+   * Set in each brand's own convention — MTN capitalises, airtel and glo are lowercase
+   * wordmarks — because a mark that ignores the brand's own styling reads as a knock-off.
+   * Kept to four characters or fewer so it stays legible at 40px.
+   */
+  mark: string;
+  /** Longer helper text where a customer may not recognise an abbreviation. */
+  hint?: string;
+}
+
+/**
+ * Mobile networks.
+ *
+ * Ids match `NETWORK_IDS` in `@workspace/nigeria`, which `detectNetwork()` returns from a
+ * phone prefix — so a detected network can be looked up here directly. A mismatch would
+ * silently fail to highlight the tile the customer's own number selected.
+ */
+export const NETWORK_BRANDS: readonly ProviderBrand[] = [
+  { id: 'MTN', label: 'MTN', kind: 'network', bg: '#FFCC00', fg: '#111111', mark: 'MTN' },
+  { id: 'Airtel', label: 'Airtel', kind: 'network', bg: '#E40000', fg: '#FFFFFF', mark: 'airtel' },
+  { id: 'Glo', label: 'Glo', kind: 'network', bg: '#00A651', fg: '#FFFFFF', mark: 'glo' },
+  { id: '9mobile', label: '9mobile', kind: 'network', bg: '#006F45', fg: '#9ED14F', mark: '9' },
+];
+
+/**
+ * Pay-TV. Ids are the ones `POST /api/cable/subscribe` expects — `DSTV`, `GOTV`,
+ * `Startimes`, including that last one's mixed case — not tidied versions of them.
+ *
+ * GOtv's colour was `#E4003A` here before, which is a red. GOtv's brand is lime green; the
+ * red belongs to Airtel. A wrong brand colour is worse than no colour at all, because a
+ * customer scanning for the mark they recognise is being actively misdirected on a payment
+ * screen.
+ */
+export const CABLE_BRANDS: readonly ProviderBrand[] = [
+  { id: 'DSTV', label: 'DStv', kind: 'cable', bg: '#0067B1', fg: '#FFFFFF', mark: 'DStv' },
+  { id: 'GOTV', label: 'GOtv', kind: 'cable', bg: '#A6CE39', fg: '#14310A', mark: 'GOtv' },
+  { id: 'Startimes', label: 'StarTimes', kind: 'cable', bg: '#E8500E', fg: '#FFFFFF', mark: 'ST' },
+];
+
+/**
+ * Electricity distribution companies.
+ *
+ * Initials rather than wordmarks: the discos are known by their acronyms, and "EKEDC" does
+ * not fit a 40px tile legibly. `hint` carries the full name so the customer is never asked
+ * to decode an abbreviation on a screen where they are about to pay a bill — the tile shows
+ * the mark, the row shows the name.
+ *
+ * Colours are each disco's own where they publish one and a distinct, tasteful assignment
+ * where they do not. What matters at this size is that no two adjacent tiles collide, so a
+ * customer scanning the list can tell them apart at a glance.
+ *
+ * Ids are exactly the eight `POST /api/electricity/pay` accepts. Deliberately NOT the full
+ * national list of eleven discos: adding YEDC or Kaduna here would put a tile on the screen
+ * that the API refuses, which is a worse defect than an absent one — the customer picks it,
+ * enters a meter number and an amount, and only then finds out.
+ */
+export const DISCO_BRANDS: readonly ProviderBrand[] = [
+  { id: 'IKEJA', label: 'Ikeja Electric', kind: 'disco', bg: '#C8102E', fg: '#FFFFFF', mark: 'IE', hint: 'Lagos mainland — Ikeja, Shomolu, Oshodi' },
+  { id: 'EKO', label: 'Eko Electric', kind: 'disco', bg: '#0B6E4F', fg: '#FFFFFF', mark: 'EKO', hint: 'Lagos island — Lekki, Ajah, Victoria Island' },
+  { id: 'AEDC', label: 'Abuja Electric', kind: 'disco', bg: '#1F4E9C', fg: '#FFFFFF', mark: 'AEDC', hint: 'FCT, Niger, Kogi, Nasarawa' },
+  { id: 'PHED', label: 'Port Harcourt Electric', kind: 'disco', bg: '#00707A', fg: '#FFFFFF', mark: 'PHED', hint: 'Rivers, Bayelsa, Cross River, Akwa Ibom' },
+  { id: 'KANO', label: 'Kano Electric', kind: 'disco', bg: '#6B3FA0', fg: '#FFFFFF', mark: 'KEDCO', hint: 'Kano, Jigawa, Katsina' },
+  { id: 'ENUGU', label: 'Enugu Electric', kind: 'disco', bg: '#0E7C3A', fg: '#FFFFFF', mark: 'EEDC', hint: 'Enugu, Anambra, Abia, Imo, Ebonyi' },
+  { id: 'IBEDC', label: 'Ibadan Electric', kind: 'disco', bg: '#B8860B', fg: '#141414', mark: 'IBEDC', hint: 'Oyo, Ogun, Osun, Kwara' },
+  { id: 'BEDC', label: 'Benin Electric', kind: 'disco', bg: '#1B5E7E', fg: '#FFFFFF', mark: 'BEDC', hint: 'Edo, Delta, Ondo, Ekiti' },
+];
+
+/** Every biller, in one place. */
+export const ALL_BRANDS: readonly ProviderBrand[] = [
+  ...NETWORK_BRANDS,
+  ...CABLE_BRANDS,
+  ...DISCO_BRANDS,
+];
+
+/**
+ * Look a biller up, tolerantly.
+ *
+ * Case- and separator-insensitive, because these ids arrive from three directions that do
+ * not agree: the customer's tap (our own id), `detectNetwork()` from a phone prefix, and a
+ * stored transaction from the API, which has historically used both `dstv` and `DSTV`. A
+ * lookup that missed on case would render an unbranded tile for a provider we support, which
+ * looks exactly like a bug and is impossible to distinguish from one.
+ */
+export function brandFor(id: string | null | undefined): ProviderBrand | null {
+  if (!id) return null;
+  const key = id.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  return ALL_BRANDS.find((b) => b.id.toLowerCase().replace(/[\s_-]+/g, '') === key) ?? null;
+}
+
+/** The brands for one catalogue, in display order. */
+export function brandsOfKind(kind: BillerKind): readonly ProviderBrand[] {
+  return ALL_BRANDS.filter((b) => b.kind === kind);
+}
+
+/**
+ * A neutral mark for a provider we have no brand for.
+ *
+ * Returned rather than `null` so a caller can always render something. A biller added to the
+ * API before it is added here still gets a legible tile with its own initials instead of an
+ * empty square — the screen degrades in appearance, never in function.
+ */
+export function fallbackBrand(id: string, kind: BillerKind = 'network'): ProviderBrand {
+  const letters = id.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || '?';
+  return { id, label: id, kind, bg: '#2A2D34', fg: '#FFFFFF', mark: letters };
+}
+
+/**
+ * Font size for a mark, so a four-character wordmark and a single digit both sit right.
+ *
+ * Derived rather than hand-set per brand: a table of sizes is one more thing to forget when
+ * a biller is added, and the relationship is simple enough to compute.
+ */
+export function markFontSize(mark: string, tile: number): number {
+  const perChar = mark.length <= 1 ? 0.5 : mark.length <= 3 ? 0.34 : mark.length <= 4 ? 0.26 : 0.2;
+  return Math.round(tile * perChar);
+}

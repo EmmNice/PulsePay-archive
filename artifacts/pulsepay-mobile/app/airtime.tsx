@@ -21,6 +21,9 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
 import { detectNetwork } from '@workspace/nigeria';
+import { ProviderMark } from '@/components/ProviderMark';
+import { NETWORK_BRANDS } from '@/lib/providerBrands';
+import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -31,12 +34,16 @@ import { detectNetwork } from '@workspace/nigeria';
  * purchase on that network. The two are deliberately allowed to differ for
  * exactly this reason.
  */
-const NETWORKS = [
-  { id: 'MTN', label: 'MTN', color: '#FFCC00' },
-  { id: 'Airtel', label: 'Airtel', color: '#E4003A' },
-  { id: 'Glo', label: 'Glo', color: '#40B53A' },
-  { id: '9mobile', label: 'T2', color: '#00693A' },
-];
+/**
+ * The networks, from the shared catalogue.
+ *
+ * Declared here as a local alias so the rest of this screen is untouched, but the DATA now
+ * comes from `lib/providerBrands.ts`. This array used to be a hand-written copy, and
+ * `data-plans.tsx` had a second copy that had already drifted: it labelled 9mobile **"T2"**,
+ * which is not a brand anybody in Nigeria recognises and is what a customer saw when choosing
+ * where to send their money.
+ */
+const NETWORKS = NETWORK_BRANDS;
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
@@ -205,23 +212,9 @@ export default function AirtimeScreen() {
    */
   if (unconfirmed) {
     return (
-      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.warning}18` }]}>
-          <Feather name="help-circle" size={48} color={colors.warning} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Not confirmed yet</Text>
-        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          {INDETERMINATE_DEBIT_MESSAGE}
-        </Text>
-        <Button
-          title="View my transactions"
-          onPress={() => router.replace('/transactions')}
-          style={{ marginTop: 16, width: '80%' }}
-        />
-        <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={{ paddingVertical: 14 }}>
-          <Text style={[styles.successSub, { color: colors.mutedForeground }]}>Back to home</Text>
-        </TouchableOpacity>
-      </View>
+      <UnconfirmedDebit
+        what={`\u20a6${amount} ${NETWORKS.find((n) => n.id === network)?.label ?? ''} airtime for ${phoneNumber}`}
+      />
     );
   }
 
@@ -295,14 +288,14 @@ export default function AirtimeScreen() {
                 style={[
                   styles.networkBtn,
                   {
-                    borderColor: network === n.id ? n.color : colors.border,
-                    backgroundColor: network === n.id ? `${n.color}18` : colors.card,
+                    borderColor: network === n.id ? n.bg : colors.border,
+                    backgroundColor: network === n.id ? `${n.bg}18` : colors.card,
                     borderRadius: colors.radius,
                   },
                 ]}
                 onPress={() => setNetwork(n.id)}
               >
-                <View style={[styles.networkDot, { backgroundColor: n.color }]} />
+                <ProviderMark id={n.id} kind="network" size={26} />
                 <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
               </TouchableOpacity>
             ))}

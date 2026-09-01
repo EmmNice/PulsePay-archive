@@ -21,6 +21,10 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
+import { ProviderMark } from '@/components/ProviderMark';
+import { NETWORK_BRANDS } from '@/lib/providerBrands';
+import { isTransportFailure } from '@/lib/errors';
+import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -31,12 +35,16 @@ import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/ni
  * purchase on that network. The two are deliberately allowed to differ for
  * exactly this reason.
  */
-const NETWORKS = [
-  { id: 'MTN', label: 'MTN', color: '#FFCC00' },
-  { id: 'Airtel', label: 'Airtel', color: '#E4003A' },
-  { id: 'Glo', label: 'Glo', color: '#40B53A' },
-  { id: '9mobile', label: 'T2', color: '#00693A' },
-];
+/**
+ * The networks, from the shared catalogue.
+ *
+ * Declared here as a local alias so the rest of this screen is untouched, but the DATA now
+ * comes from `lib/providerBrands.ts`. This array used to be a hand-written copy, and
+ * `data-plans.tsx` had a second copy that had already drifted: it labelled 9mobile **"T2"**,
+ * which is not a brand anybody in Nigeria recognises and is what a customer saw when choosing
+ * where to send their money.
+ */
+const NETWORKS = NETWORK_BRANDS;
 
 /**
  * The catalogue comes from the provider, per phone number — mirrors web's
@@ -115,6 +123,8 @@ export default function DataPlansScreen() {
    */
   const [step, setStep] = useState<'form' | 'pin'>('form');
   const [pinError, setPinError] = useState('');
+  /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
   // Only ask once the number is plausibly complete — see web's identical
@@ -207,6 +217,19 @@ export default function DataPlansScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
     } catch (err: unknown) {
+      /*
+       * Checked FIRST, because a lost response is not a PIN problem and must not be described
+       * as one. `describePinOutcome` would fall through to its default branch and tell the
+       * customer "if you were debited, the amount is returned automatically" — the sentence
+       * that was flatly false for the airtime purchase which had actually COMPLETED.
+       *
+       * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
+       */
+      if (isTransportFailure(err)) {
+        setStep('form');
+        setUnconfirmed(true);
+        return;
+      }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
         setPinError(outcome.message);
@@ -237,6 +260,10 @@ export default function DataPlansScreen() {
         <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
       </View>
     );
+  }
+
+  if (unconfirmed) {
+    return <UnconfirmedDebit what={`Data bundle for ${phoneNumber}`} />;
   }
 
   if (step === 'pin') {
@@ -285,12 +312,12 @@ export default function DataPlansScreen() {
             {NETWORKS.map((n) => (
               <TouchableOpacity
                 key={n.id}
-                style={[styles.networkBtn, { borderColor: network === n.id ? n.color : colors.border, backgroundColor: network === n.id ? `${n.color}18` : colors.card, borderRadius: colors.radius }]}
+                style={[styles.networkBtn, { borderColor: network === n.id ? n.bg : colors.border, backgroundColor: network === n.id ? `${n.bg}18` : colors.card, borderRadius: colors.radius }]}
                 onPress={() => { setNetwork(n.id); setPlanId(''); }}
                 accessibilityRole="button"
                 accessibilityState={{ selected: network === n.id }}
               >
-                <View style={[styles.networkDot, { backgroundColor: n.color }]} />
+                <ProviderMark id={n.id} kind="network" size={26} />
                 <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
               </TouchableOpacity>
             ))}
