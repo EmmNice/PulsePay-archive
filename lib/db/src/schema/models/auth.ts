@@ -432,6 +432,23 @@ export const users = pgTable("users", {
   facialVerificationBlockedUntil: timestamp("facial_verification_blocked_until"),
   // Admin-granted permission: user may edit their own name/email once
   allowNameEdit: boolean("allow_name_edit").default(false).notNull(),
+  /*
+   * A name change that has been authorised but is not live yet.
+   *
+   * A name is printed on statements, embossed on the card and shown to anybody doing an
+   * account-name enquiry before paying this customer, so it does not change the instant
+   * somebody types it — see `nameChangeSchedule.ts` for the full reasoning and
+   * `nameChangePromoter.ts` for the sweep that applies these.
+   *
+   * The COMPLETE intended name is stored, not a per-field diff, because
+   * `pendingMiddleName = null` would otherwise mean both "not changing it" and "clear
+   * it". `pendingNameEffectiveAt` being non-null is the only signal that a change is
+   * armed; when it fires all three fields are written verbatim.
+   */
+  pendingFirstName: varchar("pending_first_name"),
+  pendingMiddleName: varchar("pending_middle_name"),
+  pendingLastName: varchar("pending_last_name"),
+  pendingNameEffectiveAt: timestamp("pending_name_effective_at"),
   // Email OTP verification — must be true before the account can be used
   isVerified: boolean("is_verified").default(false).notNull(),
   /** When email verification completed. `isVerified` remains the boolean gate. */

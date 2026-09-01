@@ -67,6 +67,7 @@ import {
   FIELD_LABELS,
   type FieldChange,
 } from "../profileChangeRequests";
+import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
@@ -3428,7 +3429,33 @@ export async function registerRoutes(
         return;
       }
 
-      if (nameEditAllowed) {
+      /*
+       * A name change is SCHEDULED here, not applied.
+       *
+       * `users.firstName` is what a stranger sees when they do an account-name enquiry
+       * before paying this customer, what is embossed on the card and what is printed on
+       * statements. It takes an hour to become visible — see nameChangeSchedule.ts for
+       * why, and note that the reviewed path (`.../profile-change-requests/:id/review`)
+       * schedules through the SAME helper, so the answer to "how long does a name change
+       * take" does not depend on which door was used.
+       *
+       * This endpoint only ever edits the caller's own row (`getUserId(req)`), so there is
+       * no support-correction case to exempt.
+       */
+      let nameChangeEffectiveAt: Date | null = null;
+      if (nameEditAllowed && nameFieldsSubmitted) {
+        const heldName = {
+          firstName: currentUser.firstName ?? "",
+          middleName: currentUser.middleName ?? null,
+          lastName: currentUser.lastName ?? "",
+        };
+        /*
+         * Seeded from the name on file, because a change is to the WHOLE name: the
+         * scheduled columns store the complete intended result, so a request that only
+         * sends `lastName` must still record the first name that goes with it.
+         */
+        const desired = { ...heldName };
+
         /*
          * Validated with the SAME rules as the reviewed path.
          *
@@ -3451,13 +3478,34 @@ export async function registerRoutes(
             res.status(400).json({ code: "NAME_INVALID", message: checked.message });
             return;
           }
-          if (field === "middleName") updateData.middleName = checked.value;
-          else if (checked.value) updateData[field] = checked.value;
+          if (field === "middleName") desired.middleName = checked.value ?? null;
+          else if (checked.value) desired[field] = checked.value;
         }
-        // After a successful name edit by non-admin, revoke the permission
-        if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
-          updateData.allowNameEdit = false;
+
+        const schedulePatch = scheduleNamePatch(desired, heldName);
+        if (schedulePatch) {
+          Object.assign(updateData, schedulePatch);
+          nameChangeEffectiveAt = schedulePatch.pendingNameEffectiveAt as Date;
+          /*
+           * The one-time grant is spent only when a change was actually armed. It used to
+           * be revoked whenever a name field was written, so a customer who opened the
+           * form and saved it unchanged burned their single edit and had to go back to
+           * support for another one.
+           */
+          if (!callerIsAdmin) updateData.allowNameEdit = false;
         }
+      }
+
+      /*
+       * Submitting the name already on file is not a malformed request, and the generic
+       * "No valid fields to update" below reads as though the app is broken.
+       */
+      if (nameFieldsSubmitted && !nameChangeEffectiveAt && Object.keys(updateData).length === 0) {
+        res.status(400).json({
+          code: "NAME_UNCHANGED",
+          message: "That is already the name on your account, so nothing was changed.",
+        });
+        return;
       }
 
       /*
@@ -3523,6 +3571,15 @@ export async function registerRoutes(
       const safeUser = toSafeUser(updated as any);
       res.json({
         ...safeUser,
+        /*
+         * Returned explicitly as well as via the pending columns on the user, because the
+         * client has to be able to say "your new name shows at 4:32" on THIS response.
+         * Without it the screen refetches, sees the unchanged name, and has no way to tell
+         * "saved, waiting" apart from "did not save".
+         */
+        ...(nameChangeEffectiveAt
+          ? { nameChangeEffectiveAt: nameChangeEffectiveAt.toISOString() }
+          : {}),
         ...(phoneHoldUntil
           ? {
               transferHoldUntil: phoneHoldUntil.toISOString(),
@@ -6195,15 +6252,60 @@ export async function registerRoutes(
         }
 
         // ── APPROVE ───────────────────────────────────────────────────────────────
+        /*
+         * Approving ARMS the name change; it does not apply it.
+         *
+         * The name waits an hour before it is visible, through the same helper the
+         * customer's own `PATCH /api/auth/profile` uses — see nameChangeSchedule.ts. A
+         * date of birth is not on the card, not in an account-name enquiry and not on a
+         * statement header, so it has nothing to propagate and applies immediately.
+         */
         const patch = approvedPatch(changes);
+        const { firstName: pFirst, middleName: pMiddle, lastName: pLast, ...immediate } =
+          patch as Record<string, any>;
+
+        const nameWasRequested = affectsProviderIdentity(changes);
+        const schedulePatch = nameWasRequested
+          ? scheduleNamePatch(
+              {
+                // `approvedPatch` only carries the fields the customer asked to change, so
+                // the rest of the name comes from the row: the schedule stores the whole
+                // intended name, not a diff.
+                firstName: pFirst ?? user.firstName ?? "",
+                middleName: pMiddle !== undefined ? pMiddle : (user.middleName ?? null),
+                lastName: pLast ?? user.lastName ?? "",
+              },
+              {
+                firstName: user.firstName ?? "",
+                middleName: user.middleName ?? null,
+                lastName: user.lastName ?? "",
+              },
+            )
+          : null;
+
         await db
           .update(users)
-          .set({ ...patch, updatedAt: new Date() })
+          .set({
+            ...immediate,
+            ...(schedulePatch ?? {}),
+            /*
+             * The one-time `allowNameEdit` grant is spent by this approval.
+             *
+             * It was only ever cleared inside `PATCH /api/auth/profile`, so a customer who
+             * was granted a direct edit and then went through the review queue instead kept
+             * the grant for ever — and the "Update your name — one-time edit granted by
+             * support" card stayed on their profile permanently, offering a second bite that
+             * was never intended. Their correction has now been made either way.
+             */
+            allowNameEdit: false,
+            updatedAt: new Date(),
+          })
           .where(eq(users.id, request.userId));
         await db
           .update(profileChangeRequests)
           .set({ status: "APPROVED", reviewNote: note || null, reviewedBy: adminId, reviewedAt: new Date(), updatedAt: new Date() })
           .where(eq(profileChangeRequests.id, id));
+        const nameEffectiveAt = (schedulePatch?.pendingNameEffectiveAt as Date | undefined) ?? null;
 
         await auditLog(req, "PROFILE_CHANGE_APPROVE", "user", request.userId, {
           requestId: id,
@@ -6212,21 +6314,19 @@ export async function registerRoutes(
         });
 
         /*
-         * The name is not local data. It goes to 9PSB on identity calls, is pushed to the
-         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed on
-         * every statement. Without this re-sync the customer's PulsePay profile and their card
-         * would silently disagree about who they are.
+         * The card issuer re-sync deliberately does NOT happen here.
          *
-         * Best-effort by design, like every other enqueue in this file: the approval has
-         * already committed and must not be undone because a queue write failed.
+         * The name is not local data — it goes to 9PSB on identity calls, is pushed to the
+         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed
+         * on every statement. But `enqueueCardKycSync` reads the `users` row later, in a
+         * worker, and the name is not written until the schedule fires an hour from now.
+         * Enqueueing at approval time would push the OLD name to the issuer and then
+         * consider itself done, with nothing to correct it afterwards.
+         *
+         * So the re-sync is enqueued by nameChangePromoter.ts, immediately after the write.
+         * A date-of-birth-only change never had a provider side, hence the guard here is
+         * gone rather than inverted.
          */
-        if (affectsProviderIdentity(changes)) {
-          cardKycSync.enqueueCardKycSync({
-            userId: request.userId,
-            tier: user.kycTier ?? 0,
-            reason: "profile_name_change_approved",
-          }).catch(() => {});
-        }
 
         logSecurityEvent("profile_change_approved", {
           userId: request.userId,
@@ -6235,10 +6335,18 @@ export async function registerRoutes(
           details: `Admin ${adminId} approved — ${summariseChanges(changes)}`,
         }).catch(() => {});
 
+        /*
+         * Past tense only when it is actually true. A name change is approved now and
+         * visible in an hour, so "Your details have been updated" would be a claim the
+         * customer can immediately disprove by looking at their own profile — which is
+         * precisely the confusion this whole screen has already been fixed for once.
+         */
         notifyUser({
           userId: request.userId,
-          title: "Your details have been updated",
-          body: summariseChanges(changes),
+          title: nameEffectiveAt ? "Your name change was approved" : "Your details have been updated",
+          body: nameEffectiveAt
+            ? `${summariseChanges(changes)}. It shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
+            : summariseChanges(changes),
           type: "success",
           channelId: "security",
           dedupeKey: `profile-change-${id}-approved`,
@@ -6246,12 +6354,34 @@ export async function registerRoutes(
         if (user.email) {
           sendEmail({
             to: user.email,
-            subject: "Your PulsePay details have been updated",
-            html: profileChangeApprovedEmailHtml(user.firstName || "there", summariseChanges(changes)),
+            subject: nameEffectiveAt
+              ? "Your PulsePay name change was approved"
+              : "Your PulsePay details have been updated",
+            html: profileChangeApprovedEmailHtml(
+              user.firstName || "there",
+              nameEffectiveAt
+                ? `${summariseChanges(changes)} — this shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
+                : summariseChanges(changes),
+            ),
           }).catch(() => {});
         }
 
-        res.json({ success: true, status: "APPROVED", applied: patch });
+        /*
+         * `applied` names only what is live now. The scheduled name is reported separately
+         * so the admin console can say "takes effect at 4:32" instead of "Change applied",
+         * which would be untrue for an hour.
+         */
+        res.json({
+          success: true,
+          status: "APPROVED",
+          applied: immediate,
+          ...(nameEffectiveAt
+            ? {
+                scheduled: { firstName: pFirst, middleName: pMiddle, lastName: pLast },
+                nameChangeEffectiveAt: nameEffectiveAt.toISOString(),
+              }
+            : {}),
+        });
       } catch (e: any) { internalError(res, e, "Review failed"); }
     },
   );

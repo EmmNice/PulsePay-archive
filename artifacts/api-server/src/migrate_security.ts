@@ -224,6 +224,27 @@ export async function runMigrations() {
       `CREATE UNIQUE INDEX IF NOT EXISTS profile_change_requests_one_pending_idx
          ON profile_change_requests (user_id)
          WHERE status = 'PENDING'`,
+      // ── Delayed name changes ────────────────────────────────────────────────
+      /*
+       * A name change that is authorised but not live yet.
+       *
+       * The complete intended name is stored rather than a per-field diff, so that a
+       * cleared middle name (`null`) is distinguishable from an untouched one. See
+       * `nameChangeSchedule.ts` for why the delay exists and why the schedule lives on
+       * `users` rather than on `profile_change_requests`.
+       */
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_first_name varchar",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_middle_name varchar",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_last_name varchar",
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_name_effective_at timestamp",
+      /*
+       * Partial: the promotion sweep runs every two minutes and asks only for rows with a
+       * schedule armed, which is a handful at any moment against a table of every
+       * customer. Without this the sweep is a full scan of `users` 720 times a day.
+       */
+      `CREATE INDEX IF NOT EXISTS users_pending_name_due_idx
+         ON users (pending_name_effective_at)
+         WHERE pending_name_effective_at IS NOT NULL`,
     ];
     for (const cmd of cmds) {
       await client.query(cmd);

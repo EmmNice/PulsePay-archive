@@ -1014,6 +1014,50 @@ app.use("/api/", generalApiLimiter);
   });
 
   /*
+   * Apply name changes whose hour has elapsed.
+   *
+   * Every two minutes, so the delay a customer actually experiences is 60–62 minutes
+   * rather than the 60–65 a five-minute sweep would give. The query is a partial index
+   * scan over the handful of rows with a schedule armed, not a scan of `users`.
+   *
+   * On boot as well as on the interval: a change armed at 14:00 and deployed over at 14:05
+   * must still land. That is the entire reason this is a sweep rather than a one-hour
+   * `setTimeout`, which no deploy would survive — see nameChangePromoter.ts.
+   */
+  scheduleCronJob("name-change-promote", 2 * 60_000, async () => {
+    const { promoteDueNameChanges } = await import("./nameChangePromoter");
+    const { notifyUser } = await import("./notifications/notifyUser");
+    const cardKyc = await import("./cards/kycSync");
+    const outcome = await promoteDueNameChanges({
+      notify: async ({ userId, firstName, lastName }) => {
+        await notifyUser({
+          userId,
+          title: "Your name has been updated",
+          body: `Your account now shows ${firstName} ${lastName}.`,
+          type: "success",
+          channelId: "security",
+          // Keyed on the name so a later change to a DIFFERENT name is still announced.
+          dedupeKey: `name-change-live-${firstName}-${lastName}`.toLowerCase(),
+        });
+      },
+      resync: async ({ userId, tier }) => {
+        // Only now that the row holds the new name — see the promoter's docblock.
+        await cardKyc.enqueueCardKycSync({ userId, tier, reason: "profile_name_change_applied" });
+      },
+      onCorrupt: ({ userId }) => {
+        console.error(
+          `[name-change-promote] user ${userId} had an effective time with no name; schedule cleared`,
+        );
+      },
+    });
+    if (outcome.promoted || outcome.cleared) {
+      console.log(
+        `[name-change-promote] applied=${outcome.promoted} cleared=${outcome.cleared}`,
+      );
+    }
+  });
+
+  /*
    * Fin's proactive alerts.
    *
    * Hourly, and NOT on boot. The frequency is not what limits how much a customer hears —

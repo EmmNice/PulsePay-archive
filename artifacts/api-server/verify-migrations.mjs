@@ -261,6 +261,35 @@ const EXPECTATIONS = [
   },
   {
     /*
+     * ── The delayed name change ─────────────────────────────────────────────
+     *
+     * A name change is armed into these four columns and applied an hour later by the
+     * `name-change-promote` sweep. Without them the sweep's SELECT throws on every pass and
+     * — worse — both write paths fail when a customer tries to change their name at all.
+     *
+     * Asserted because the columns exist in schema.ts, and a column that exists only in
+     * schema.ts does not exist: deploys do not run drizzle-kit push.
+     */
+    what: "the delayed name change columns on users",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'users'
+             AND column_name IN ('pending_first_name','pending_middle_name',
+                                 'pending_last_name','pending_name_effective_at')`,
+    expect: (r) => r.n === 4,
+    detail: (r) => `found ${r.n} of 4 — name changes cannot be scheduled or applied without all four`,
+  },
+  {
+    /*
+     * Partial index on the due lookup. The sweep runs 720 times a day and asks only for the
+     * handful of rows with a schedule armed; without this it is 720 full scans of `users`.
+     */
+    what: "the partial index the name-change sweep reads",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'users_pending_name_due_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("pending_name_effective_at IS NOT NULL")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
      * Partial index on the candidate read. PENDING is a handful of rows out of the whole
      * user table, and this is polled on a schedule with nobody watching the query plan.
      */

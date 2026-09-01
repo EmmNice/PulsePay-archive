@@ -22,9 +22,13 @@ import { Clock, CheckCircle2, XCircle, Pencil, X } from "lucide-react";
 import {
   approvedChangeNotYetVisible,
   changedFields,
+  describeNameChangeTime,
   draftFromCurrent,
+  outcomeStillRelevant,
   pendingRequest,
   requestPayload,
+  scheduledNameChangeOf,
+  scheduledNameText,
   statusPresentation,
   validateDraft,
   REASON_MAX_LENGTH,
@@ -40,7 +44,19 @@ const TONE_CLASSES: Record<string, string> = {
   neutral: "border-border/50 bg-muted/40",
 };
 
-export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
+export function ChangeRequestCard({
+  current,
+  scheduledNameSource,
+}: {
+  current: CurrentDetails;
+  /** The auth user, for its `pendingName*` columns. See `scheduledNameChangeOf`. */
+  scheduledNameSource?: {
+    pendingFirstName?: string | null;
+    pendingMiddleName?: string | null;
+    pendingLastName?: string | null;
+    pendingNameEffectiveAt?: string | Date | null;
+  } | null;
+}) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ChangeRequestDraft>(() => draftFromCurrent(current));
@@ -54,25 +70,35 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
 
   const requests = data?.requests ?? [];
   const pending = pendingRequest(requests);
-  // The most recent decided one, for the outcome and — on a decline — the reason.
-  const lastDecided = requests.find((r) => r.status === "APPROVED" || r.status === "REJECTED");
+  const decided = requests.find((r) => r.status === "APPROVED" || r.status === "REJECTED");
+  /*
+   * An outcome is news, not a permanent fixture. `decided` is just the newest decided row
+   * in a twenty-row history, so this card rendered for ever. `outcomeStillRelevant` gives
+   * an approval a day and a decline a month — a decline carries the only copy of the
+   * reviewer's reason, so it has to outlive the confirmation.
+   */
+  const lastDecided = outcomeStillRelevant(decided) ? decided : undefined;
+
+  /* A name change that is authorised but not live yet — see changeRequestLogic.ts. */
+  const scheduledName = scheduledNameChangeOf(scheduledNameSource);
 
   /*
-   * Pull the new name through once an approval lands.
+   * Pull the new name through when it actually lands.
    *
-   * Approval happens server-side, out of band: an administrator reviews the request and the
-   * server writes users.firstName itself. This card was never told, and invalidating only
-   * the change-request list left the cached auth user untouched — so it rendered
-   * "Approved — This change has been applied" directly above the OLD name, indefinitely.
+   * Approval happens server-side and out of band, and the write itself now happens an hour
+   * after that again, so there are two distinct moments this card can be wrong.
+   *
+   * `approvedChangeNotYetVisible` covers the first, and `scheduledName` is what keeps it
+   * honest: an approved change that is merely WAITING for its hour is not stale. Without
+   * that argument the one-shot below would fire at once, invalidate, still read the old
+   * name because the hour has not elapsed, and never retry — leaving "Approved" above the
+   * old name for the full hour. That is the original bug, reintroduced by the delay.
    *
    * Invalidating the auth query rather than calling a refresh helper, because that is how
    * this app holds the user: every consumer of ["/api/auth/user"] re-reads together, so the
    * header, the profile fields and this card cannot disagree with each other.
-   *
-   * Guarded by request id so it runs at most once per approval; a mismatch the server has
-   * genuinely not applied must not refetch on every render for ever.
    */
-  const staleApproval = approvedChangeNotYetVisible(requests, current);
+  const staleApproval = approvedChangeNotYetVisible(requests, current, scheduledName);
   const refreshedForRequest = useRef<number | null>(null);
   useEffect(() => {
     if (!staleApproval) return;
@@ -80,6 +106,29 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
     refreshedForRequest.current = staleApproval.id;
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
   }, [staleApproval]);
+
+  /*
+   * Covers the second: wake up when the schedule is due.
+   *
+   * One timer for the whole wait, then a 30-second poll once it is due, because the server
+   * applies these on a two-minute sweep. The poll stops by itself — the refreshed user has
+   * no pending columns, so `scheduledAtMs` goes null and this effect returns early.
+   */
+  const scheduledAtMs = scheduledName?.effectiveAt.getTime() ?? null;
+  const [dueTick, setDueTick] = useState(0);
+  useEffect(() => {
+    if (!scheduledAtMs) return;
+    const msUntilDue = scheduledAtMs - Date.now();
+    if (msUntilDue > 0) {
+      const timer = setTimeout(() => setDueTick((v) => v + 1), msUntilDue + 5_000);
+      return () => clearTimeout(timer);
+    }
+    queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    const poll = setInterval(() => {
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+    }, 30_000);
+    return () => clearInterval(poll);
+  }, [scheduledAtMs, dueTick]);
 
   const submit = useMutation({
     mutationFn: async () => {
@@ -109,6 +158,14 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile/change-requests"] });
+      /*
+       * Reset the form state, not just the query. Withdrawing flips the render from the
+       * pending card back to the "Something wrong here?" card, and `open` was still true
+       * from before submitting — so it came back already expanded with the stale draft in
+       * it, looking as though it had reopened itself for editing.
+       */
+      setOpen(false);
+      setTouched(false);
       toast({ title: "Request withdrawn", description: "You can submit a new one now." });
     },
     onError: (e: any) =>
@@ -118,10 +175,45 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
   const problem = validateDraft(draft, current);
   const drafted = changedFields(draft, current);
 
+  /*
+   * ── A name change that is authorised but not live yet ──────────────────────
+   *
+   * Rendered above whichever branch follows, because it answers the question a customer
+   * has when the name on this page is not the one they asked for. Held in a variable
+   * rather than duplicated, since the "under review" branch returns early.
+   *
+   * States a clock time rather than a countdown: still correct when the page is reopened
+   * twenty minutes later, where "in about an hour" would not be.
+   */
+  const scheduledBanner = scheduledName ? (
+    <div
+      className={`rounded-2xl border overflow-hidden mb-4 ${TONE_CLASSES.pending}`}
+      data-testid="name-change-scheduled"
+    >
+      <div className="px-5 py-4 flex items-start gap-3">
+        <Clock className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+        <div className="flex-1 min-w-0">
+          <p className="font-semibold text-sm text-foreground">Name change in progress</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            Your account will show{" "}
+            <span className="font-semibold text-foreground">{scheduledNameText(scheduledName)}</span>{" "}
+            {describeNameChangeTime(scheduledName.effectiveAt)}.
+          </p>
+          <p className="text-xs text-muted-foreground mt-2">
+            Your name appears on your statements and your card, so a change takes an hour to go
+            through. Nothing else about your account is affected.
+          </p>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // ── A request is already under review ───────────────────────────────────────
   if (pending) {
     const presentation = statusPresentation(pending.status);
     return (
+      <>
+      {scheduledBanner}
       <div
         className={`rounded-2xl border overflow-hidden mb-4 ${TONE_CLASSES.pending}`}
         data-testid="change-request-pending"
@@ -161,11 +253,13 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
           </div>
         </div>
       </div>
+      </>
     );
   }
 
   return (
     <>
+      {scheduledBanner}
       <div className="rounded-2xl border border-border/50 bg-card overflow-hidden mb-4">
         <button
           className="w-full flex items-center justify-between px-5 py-4"

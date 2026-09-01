@@ -468,9 +468,29 @@ describe("the endpoints", () => {
       expect(handler).toContain("UNREADABLE_REQUEST");
     });
 
-    it("re-syncs the providers when the name changed", () => {
+    it("schedules a name change rather than applying it", () => {
+      // Approving arms the change; nameChangePromoter.ts applies it an hour later.
       expect(handler).toContain("affectsProviderIdentity(changes)");
-      expect(handler).toContain("enqueueCardKycSync");
+      expect(handler).toContain("scheduleNamePatch(");
+    });
+
+    it("does NOT re-sync the providers here, because the name is not written yet", () => {
+      /*
+       * The ordering trap this replaced. `enqueueCardKycSync` reads the `users` row later,
+       * in a worker; the name is not written until the schedule fires. Enqueueing at
+       * approval time pushed the OLD name to the card issuer and then considered itself
+       * done, with nothing to correct it afterwards.
+       *
+       * Asserted as an absence because the failure is silent: the enqueue succeeds, the
+       * worker succeeds, and the card simply carries the wrong name for ever.
+       */
+      expect(handler).not.toContain("enqueueCardKycSync");
+    });
+
+    it("spends the one-time name-edit grant, so its card stops being offered", () => {
+      // It was only ever cleared in PATCH /api/auth/profile, so a customer who went through
+      // the queue instead kept the grant — and the card offering it — permanently.
+      expect(handler).toContain("allowNameEdit: false");
     });
 
     it("audits both outcomes and tells the customer", () => {

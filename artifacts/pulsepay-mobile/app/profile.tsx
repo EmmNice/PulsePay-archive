@@ -36,9 +36,14 @@ import {
 import {
   approvedChangeNotYetVisible,
   changedFields,
+  describeNameChangeTime,
   draftFromCurrent,
+  nameChangeCountdown,
+  outcomeStillRelevant,
   pendingRequest,
   requestPayload,
+  scheduledNameChangeOf,
+  scheduledNameText,
   statusPresentation,
   validateDraft,
   REASON_MAX_LENGTH,
@@ -148,27 +153,48 @@ export default function ProfileScreen() {
     staleTime: 30 * 1000,
   });
   const pending = pendingRequest(changeRequestsQuery.data?.requests);
-  const lastDecided = changeRequestsQuery.data?.requests?.find(
+  const decided = changeRequestsQuery.data?.requests?.find(
     (r) => r.status === 'APPROVED' || r.status === 'REJECTED',
   );
+  /*
+   * An outcome is news, not a permanent fixture.
+   *
+   * `decided` is simply the newest decided row in a twenty-row history, so this card used to
+   * render for ever — which is the reported complaint: finishing a name update and still
+   * seeing the notice about it afterwards. `outcomeStillRelevant` gives an approval a day
+   * and a decline a month, because a decline carries the only copy of the reviewer's reason.
+   */
+  const lastDecided = outcomeStillRelevant(decided) ? decided : undefined;
 
   /*
-   * Pull the new name through once an approval lands.
+   * A name change that is authorised but not live yet.
    *
-   * Approval happens server-side, out of band — an administrator reviews the request and the
-   * server writes users.firstName itself. This screen was never told, and invalidating only
-   * the change-request list left the cached auth user untouched. The result was "Approved —
-   * This change has been applied" rendered directly above the OLD name, indefinitely.
+   * The name waits an hour before it becomes visible — see lib/changeRequestLogic.ts and
+   * api-server/src/nameChangeSchedule.ts. Until then the screen must show the CURRENT name
+   * (which is still the truth) and say plainly when the new one arrives.
+   */
+  const scheduledName = scheduledNameChangeOf(user as any);
+
+  /*
+   * Pull the new name through when it actually lands.
    *
-   * That is the reported bug. The change had been applied; the app was showing a stale copy
-   * and asserting success next to the evidence against it.
+   * Approval happens server-side, out of band, and the write now happens an hour later
+   * again — so there are two moments this screen can be wrong, and they need different
+   * treatment.
    *
-   * Guarded by the request id so this runs at most once per approval. Without that, a
-   * mismatch the server has genuinely not applied would refresh on every render for ever.
+   * `approvedChangeNotYetVisible` handles the first: an approved change whose values are not
+   * what is on screen AND which is not merely waiting for its hour. Passing `scheduledName`
+   * is what makes that distinction; without it, the one-shot below would fire immediately,
+   * refetch, still see the old name because the hour has not passed, and never retry —
+   * leaving "Approved" above the old name for the whole hour with nothing left to correct
+   * it. That is the original bug, reintroduced by the delay.
+   *
+   * The timer handles the second: when a schedule is armed, refresh once it is due.
    */
   const staleApproval = approvedChangeNotYetVisible(
     changeRequestsQuery.data?.requests,
     currentDetails,
+    scheduledName,
   );
   const refreshedForRequest = useRef<number | null>(null);
   useEffect(() => {
@@ -177,6 +203,37 @@ export default function ProfileScreen() {
     refreshedForRequest.current = staleApproval.id;
     void refreshUser();
   }, [staleApproval, refreshUser]);
+
+  /*
+   * Wake up when the scheduled change is due.
+   *
+   * Two phases, because the server applies the change on a two-minute sweep rather than at
+   * the exact second:
+   *
+   *   before the effective time → ONE timer for the whole wait. Not a poll: a customer
+   *     sitting on this screen for an hour should not generate 120 requests to be told
+   *     nothing has changed yet.
+   *   after it → poll every 30s, because the sweep may be up to two minutes behind, and
+   *     stop as soon as the row comes back with the schedule cleared. That happens by
+   *     itself: `scheduledAtMs` becomes null, this effect re-runs and returns early.
+   */
+  const scheduledAtMs = scheduledName?.effectiveAt.getTime() ?? null;
+  const [dueTick, setDueTick] = useState(0);
+  useEffect(() => {
+    if (!scheduledAtMs) return;
+    const msUntilDue = scheduledAtMs - Date.now();
+    if (msUntilDue > 0) {
+      // +5s so the first look happens after the sweep has plausibly run, not before it.
+      const timer = setTimeout(() => setDueTick((v) => v + 1), msUntilDue + 5_000);
+      return () => clearTimeout(timer);
+    }
+    void refreshUser();
+    const poll = setInterval(() => {
+      void refreshUser();
+    }, 30_000);
+    return () => clearInterval(poll);
+    // `dueTick` is what promotes this effect from "waiting" to "polling".
+  }, [scheduledAtMs, dueTick, refreshUser]);
   const draftProblem = validateDraft(requestDraft, currentDetails);
   const draftedChanges = changedFields(requestDraft, currentDetails);
 
@@ -201,6 +258,17 @@ export default function ProfileScreen() {
     mutationFn: (id: number) => api.post(`/api/profile/change-requests/${id}/withdraw`, {}),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/profile/change-requests'] });
+      /*
+       * Reset the form state, not just the query.
+       *
+       * Withdrawing flips the render from the pending card back to the "Something wrong
+       * here?" card — and `showRequest` was still true from before the request was
+       * submitted, so that card came back already expanded, with the stale draft in it and
+       * the close icon showing. The screen looked like it had reopened itself for editing.
+       */
+      setShowRequest(false);
+      setRequestTouched(false);
+      setRequestError(null);
       Alert.alert('Request withdrawn', 'You can submit a new one now.');
     },
     onError: (err: unknown) => {
@@ -230,11 +298,33 @@ export default function ProfileScreen() {
   );
 
   const updateName = useMutation({
-    mutationFn: () => api.patch('/api/auth/profile', buildNamePayload({ firstName, middleName, lastName })),
-    onSuccess: async () => {
+    mutationFn: () =>
+      api.patch<{ nameChangeEffectiveAt?: string }>(
+        '/api/auth/profile',
+        buildNamePayload({ firstName, middleName, lastName }),
+      ),
+    onSuccess: async (result) => {
       setError(null);
       setShowNameEdit(false);
       await refreshUser();
+      /*
+       * Say what happened, because nothing on screen will change for an hour.
+       *
+       * Closing the form silently after a save that has no visible effect reads as a
+       * failure — the name above is still the old one. The server returns the effective
+       * time precisely so this can be stated rather than guessed at.
+       */
+      const effectiveAt = result?.nameChangeEffectiveAt
+        ? new Date(result.nameChangeEffectiveAt)
+        : null;
+      if (effectiveAt && !Number.isNaN(effectiveAt.getTime())) {
+        Alert.alert(
+          'Name change saved',
+          `Your account will show the new name ${describeNameChangeTime(effectiveAt)} — ` +
+            `${nameChangeCountdown(effectiveAt)}. Your name is used on statements and your ` +
+            `card, so changes take an hour to go through.`,
+        );
+      }
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not update your name.'),
   });
@@ -338,6 +428,38 @@ export default function ProfileScreen() {
             last
           />
         </View>
+
+        {/*
+          ── A name change that is authorised but not live yet ────────────────────
+          Shown above everything else about corrections, because it is the answer to the
+          question a customer has when the name on this screen is not the one they just
+          asked for. It states the new name and the clock time it arrives — a clock time
+          rather than a countdown, so it is still correct when the screen is reopened.
+        */}
+        {scheduledName && (
+          <View
+            style={[styles.card, { backgroundColor: `${colors.primary}0C`, borderColor: `${colors.primary}40` }]}
+            testID="name-change-scheduled"
+          >
+            <View style={styles.requestHeaderRow}>
+              <Feather name="clock" size={16} color={colors.primary} />
+              <Text style={[styles.requestTitle, { color: colors.foreground }]}>
+                Name change in progress
+              </Text>
+            </View>
+            <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
+              Your account will show{' '}
+              <Text style={{ color: colors.foreground, fontWeight: '600' }}>
+                {scheduledNameText(scheduledName)}
+              </Text>{' '}
+              {describeNameChangeTime(scheduledName.effectiveAt)}.
+            </Text>
+            <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
+              Your name appears on your statements and your card, so a change takes an hour to
+              go through. Nothing else about your account is affected.
+            </Text>
+          </View>
+        )}
 
         {/*
           ── Request a correction ────────────────────────────────────────────────
