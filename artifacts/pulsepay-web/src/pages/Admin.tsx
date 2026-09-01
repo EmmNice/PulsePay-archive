@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import { SupportCenter } from "@/components/admin/SupportCenter";
+import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import {
@@ -22,6 +23,7 @@ import {
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
   Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
+  Bot,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -49,7 +51,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "transactions" | "support" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
+type AdminTab = "overview" | "users" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2883,6 +2885,23 @@ export default function Admin() {
   });
   const supportOpenCount = supportQueueSummary?.counts?.open;
 
+  /*
+   * Badge count for the AI Support Centre tab: customers waiting to speak to a person.
+   *
+   * Polled from the nav rather than only inside the panel, because somebody waiting to talk to
+   * a human needs to be visible to an operator who is looking at a different tab. A queue you
+   * have to open to discover is a queue people wait in.
+   */
+  const { data: handoffSummary } = useQuery<{ counts?: Record<string, number> }>({
+    queryKey: ["/api/admin/support/handoffs", "counts"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", "/api/admin/support/handoffs?status=WAITING");
+      return res.json();
+    },
+    refetchInterval: 30000,
+  });
+  const handoffWaitingCount = handoffSummary?.counts?.WAITING || undefined;
+
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
@@ -2890,6 +2909,13 @@ export default function Admin() {
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
     { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
+    /*
+     * A separate tab from Support Center, on purpose. A case is a record somebody follows; a
+     * handoff is a live conversation waiting for a person. They were beginning to blur, and
+     * one queue holding both meant a complaint and a request to talk looked identical while
+     * needing completely different responses.
+     */
+    { key: "support-ai", label: "AI Support Centre", icon: Bot, count: handoffWaitingCount },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin ? [{ key: "cards" as const, label: isSuperAdmin ? "Card Settings" : "Card Support", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
@@ -2931,7 +2957,7 @@ export default function Admin() {
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
-    { label: "Operations", items: tabs.filter(t => ["support"].includes(t.key)) },
+    { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
@@ -3844,6 +3870,7 @@ export default function Admin() {
           read together.
         */}
         {tab === "support" && <SupportCenter adminUserId={adminUserId} />}
+        {tab === "support-ai" && <SupportAiCentre adminUserId={adminUserId} />}
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
