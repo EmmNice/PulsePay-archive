@@ -106,3 +106,32 @@ artifacts/api-server/statement-preview.pdf
 
 # Vercel CLI local project link — not source.
 .vercel
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Throwaway directories used to run a module against a real environment.
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Diagnosing production problems sometimes means running one module against the real
+# database or a real provider — bundling a script with esbuild, dropping a db shim next
+# to it, and reading back what actually happened. That is the right way to establish a
+# fact, and it is how the 9PSB Tier 2 stall was pinned down.
+#
+# The hazard is what ends up in those directories: provider credentials fetched from the
+# deployment so the script can authenticate. They are deleted afterwards, but "I remembered
+# to delete it" is not a control — one interrupted session and a wallet_upgrade password is
+# in the history, where removing it means a rewrite and a force-push.
+#
+# Ignored by name so the mistake cannot be made in the first place. If something in one of
+# these is worth keeping, it belongs in src/ with the credentials read from the environment.
+.probe/
+**/.probe/
+.tmpdir*/
+**/.tmpdir*/
+
+# Local build output from verification runs (expo export, bundle inspection). Regenerated
+# on demand and several megabytes each.
+.verify/
+**/.verify/
+.exportcheck/
+**/.exportcheck/
