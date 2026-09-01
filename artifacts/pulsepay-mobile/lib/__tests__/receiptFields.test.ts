@@ -1,0 +1,146 @@
+/**
+ * "the downloading of receipt is incomplete for data or airtime"
+ *
+ * A data receipt carried one row: `Note: Data bundle (GLO 1GB · 30 days) for 08012345678`.
+ * Every fact was in it and none of it was usable — and the number that was topped up, which
+ * is the entire point of the receipt, was the least prominent thing on it.
+ *
+ * The transactions table stores no structured detail for these purchases, so the fields are
+ * recovered by parsing the note. The strings asserted here are the ones the purchase routes
+ * actually build (routes.ts:1308 for airtime, :1423 for data), not invented examples — if a
+ * route's format changes, these fail rather than the receipt quietly emptying out.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { receiptFieldsFromNote } from '../receiptFields';
+
+/** Convenience: fields as a plain object, for readable assertions. */
+const fields = (note: string | null | undefined) =>
+  Object.fromEntries(receiptFieldsFromNote(note).map((r) => [r.label, r.value]));
+
+describe('airtime', () => {
+  it('breaks out the network and the number', () => {
+    expect(fields('Airtime top-up (MTN) for 08012345678')).toEqual({
+      Network: 'MTN',
+      'Phone number': '08012345678',
+    });
+  });
+
+  it('shows T2 rather than the stored 9mobile id', () => {
+    /*
+     * The route writes the network ID, and the id is `9mobile` because that is what the
+     * purchase endpoint validates. The network is called T2. A receipt is the document a
+     * customer keeps, so it carries the brand, not our wire value.
+     */
+    expect(fields('Airtime top-up (9mobile) for 08091234567')).toEqual({
+      Network: 'T2',
+      'Phone number': '08091234567',
+    });
+  });
+
+  it('handles the unhyphenated spelling', () => {
+    expect(fields('Airtime topup (Glo) for 08051234567').Network).toBe('Glo');
+  });
+});
+
+describe('data', () => {
+  it('breaks out network, plan and number', () => {
+    expect(fields('Data bundle (GLO 1.5GB · 30 days) for 08012345678')).toEqual({
+      Network: 'Glo',
+      'Data plan': '1.5GB · 30 days',
+      'Phone number': '08012345678',
+    });
+  });
+
+  it('keeps the plan whole rather than inventing size and validity fields', () => {
+    // "1GB · 1 Day" is how the customer chose it in the plan list. Splitting it further would
+    // create a distinction the catalogue does not make.
+    expect(fields('Data bundle (MTN 1GB · 1 Day) for 09152482522')['Data plan']).toBe('1GB · 1 Day');
+  });
+
+  it('shows T2 for a 9mobile data purchase', () => {
+    expect(fields('Data bundle (9mobile 2GB · 7 days) for 08091234567').Network).toBe('T2');
+  });
+
+  it('survives a note with only a network in the brackets', () => {
+    expect(fields('Data bundle (Airtel) for 08021234567')).toEqual({
+      Network: 'Airtel',
+      'Phone number': '08021234567',
+    });
+  });
+});
+
+describe('electricity and cable', () => {
+  it('breaks out the disco and the meter', () => {
+    expect(fields('Electricity Bill (IKEDC) for Meter: 04123456789')).toEqual({
+      Provider: 'IKEDC',
+      'Meter number': '04123456789',
+    });
+  });
+
+  it('breaks out the cable provider, package and smartcard', () => {
+    expect(fields('DSTV (Compact) for IUC: 7012345678')).toEqual({
+      Provider: 'DSTV',
+      Package: 'Compact',
+      'Smartcard number': '7012345678',
+    });
+  });
+
+  it('does not let the cable pattern swallow other notes', () => {
+    /*
+     * Cable's provider is the first word with no leading label, so its pattern is anchored on
+     * the trailing ` for IUC:`. Without that anchor it matches the opening of almost any note
+     * — the same trap recorded in fin/categorise.ts. This is the assertion that holds it.
+     */
+    expect(fields('Bank transfer to ADAEZE OKONKWO (0123456789) — rent')).toEqual({
+      Details: 'Bank transfer to ADAEZE OKONKWO (0123456789) — rent',
+    });
+  });
+});
+
+describe('nothing is ever silently dropped', () => {
+  it('hands an unrecognised note back under Details', () => {
+    /*
+     * The most important behaviour here. An unparsed note is still the only record of what a
+     * payment was for; a parser that dropped what it could not read would make the receipt
+     * worse than the single row it replaced, and would do it invisibly.
+     */
+    expect(fields('Something the routes have never produced')).toEqual({
+      Details: 'Something the routes have never produced',
+    });
+  });
+
+  it('returns nothing at all for an empty note, rather than an empty row', () => {
+    expect(receiptFieldsFromNote(null)).toEqual([]);
+    expect(receiptFieldsFromNote(undefined)).toEqual([]);
+    expect(receiptFieldsFromNote('')).toEqual([]);
+    expect(receiptFieldsFromNote('   ')).toEqual([]);
+  });
+
+  it('never emits a row with an empty value', () => {
+    for (const note of [
+      'Airtime top-up () for ',
+      'Data bundle () for ',
+      'Airtime top-up (MTN) for ',
+      'Data bundle (MTN 1GB) for',
+    ]) {
+      for (const row of receiptFieldsFromNote(note)) {
+        expect(row.value.trim(), `${note} produced an empty ${row.label}`).not.toBe('');
+      }
+    }
+  });
+});
+
+describe('the screen uses it', () => {
+  it('transaction-detail builds its receipt rows from the parser', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const src = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'app', 'transaction-detail.tsx'),
+      'utf8',
+    );
+    expect(src).toMatch(/receiptFieldsFromNote\(tx\.note\)/);
+    // And the old buried single row is gone.
+    expect(src).not.toMatch(/label: 'Note', value: tx\.note/);
+  });
+});

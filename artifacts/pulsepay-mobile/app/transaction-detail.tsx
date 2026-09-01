@@ -24,7 +24,9 @@ import {
   type StatusTone,
 } from '@/lib/transactionsLogic';
 import { exportReceiptImage, exportReceiptPdf } from '@/lib/receiptExport';
+import { OptionSheet } from '@/components/OptionSheet';
 import type { ReceiptData } from '@/lib/receipt';
+import { receiptFieldsFromNote } from '@/lib/receiptFields';
 import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -105,7 +107,17 @@ export default function TransactionDetailScreen() {
       accountNumber: accountNumber ?? null,
       rows: [
         { label: 'Type', value: meta.label },
-        ...(tx.note ? [{ label: 'Note', value: tx.note }] : []),
+        /*
+         * The note, broken into real fields.
+         *
+         * A data receipt used to carry one row reading `Note: Data bundle (GLO 1GB · 30 days)
+         * for 08012345678`. Every fact was present and none of it was usable — and the number
+         * that was topped up, which is the whole point of the receipt, was the least prominent
+         * thing on it. `receiptFieldsFromNote` yields Network, Data plan and Phone number, and
+         * hands the raw note back under `Details` if it cannot parse it, so nothing is ever
+         * silently lost.
+         */
+        ...receiptFieldsFromNote(tx.note),
         ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
         ...(tx.gatewayTransactionReference
           ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
@@ -152,14 +164,22 @@ export default function TransactionDetailScreen() {
     }
   };
 
+  /*
+   * A PulsePay sheet, not the platform's dialog.
+   *
+   * This was `Alert.alert` with three buttons, which on Android renders a grey slab with
+   * system-teal capitalised text in a typeface the app uses nowhere else. On the screen where
+   * somebody saves proof of a payment it looked like another application had taken over.
+   *
+   * The options also now say what they are FOR. "PDF document" and "Image (PNG)" describe file
+   * formats; what a customer is actually choosing between is the thing they attach to a dispute
+   * and the thing they send on WhatsApp.
+   */
+  const [formatSheet, setFormatSheet] = useState(false);
+
   const shareReceipt = () => {
-    const data = receiptData();
-    if (!data) return;
-    Alert.alert('Save receipt', 'Choose a format.', [
-      { text: 'PDF document', onPress: () => void runExport('pdf') },
-      { text: 'Image (PNG)', onPress: () => void runExport('png') },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    if (!receiptData()) return;
+    setFormatSheet(true);
   };
 
   if (isLoading) {
@@ -385,6 +405,30 @@ export default function TransactionDetailScreen() {
           </Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <OptionSheet
+        visible={formatSheet}
+        onDismiss={() => setFormatSheet(false)}
+        title="Save this receipt"
+        subtitle="Both carry the full details and the reference."
+        testID="sheet-receipt-format"
+        options={[
+          {
+            key: 'pdf',
+            icon: 'file-text',
+            label: 'PDF document',
+            description: 'Best for a dispute, an expense claim or email',
+            onPress: () => void runExport('pdf'),
+          },
+          {
+            key: 'png',
+            icon: 'image',
+            label: 'Image',
+            description: 'Best for WhatsApp or saving to your photos',
+            onPress: () => void runExport('png'),
+          },
+        ]}
+      />
     </View>
   );
 }
