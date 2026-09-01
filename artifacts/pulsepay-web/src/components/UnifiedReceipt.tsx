@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { copyText } from "@/lib/clipboard";
+import { printReceipt } from "@/features/receipts/receiptDocument";
 export interface UnifiedReceiptProps {
   status: "success" | "pending" | "failed";
   type: "internal" | "external" | "airtime" | "data" | "electricity" | "cable";
@@ -171,16 +172,61 @@ export function UnifiedReceipt({
     }
   };
 
+  /**
+   * A real document, not a text file.
+   *
+   * This used to write `PulsePay-<ref>.txt` — plain text with box-drawing characters for a
+   * border. Nobody disputing a payment or filing an expense is asked for a `.txt`, and it
+   * looks broken in any viewer that is not monospaced. The mobile app had the same defect and
+   * that is what the customer actually reported.
+   *
+   * Printing rather than a PDF library: every browser already turns HTML into a proper PDF,
+   * the dialog is the one users recognise ("Save as PDF"), and it also lets them genuinely
+   * print — which a bank receipt is sometimes for. A library would add a quarter of a
+   * megabyte to reimplement something already on the device.
+   */
   const handleDownload = () => {
-    const blob = new Blob([receiptLines], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `PulsePay-${reference}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const started = printReceipt({
+      title: TYPE_LABELS[type] ?? type,
+      amount: formatCurrency(amount),
+      incoming: false,
+      statusLabel: config.label,
+      statusTone: status === "success" ? "success" : status === "pending" ? "pending" : "destructive",
+      reference,
+      timestamp,
+      rows: [
+        { label: "Type", value: TYPE_LABELS[type] ?? type },
+        { label: "Amount", value: formatCurrency(amount) },
+        { label: "Fee", value: fee ? formatCurrency(fee) : null },
+        { label: "Status", value: config.label },
+        { label: "Recipient", value: recipientName },
+        { label: "Account", value: recipientAccount },
+        { label: "Bank", value: recipientBank },
+        { label: "Phone", value: phoneNumber },
+        { label: "Network", value: network },
+        { label: "Data plan", value: dataPlan },
+        { label: "Meter", value: meterNumber },
+        { label: "DISCO", value: disco },
+        { label: "Token", value: electricityToken },
+        { label: "Provider", value: provider },
+        { label: "Smartcard", value: smartcardNumber },
+        { label: "Plan", value: plan },
+        { label: "Narration", value: narration },
+      ],
+    });
+
+    if (!started) {
+      /*
+       * Told, not silent. A Download button that does nothing is exactly the complaint being
+       * fixed here, and print can legitimately fail — a sandboxed iframe, a blocked dialog, a
+       * browser without a print engine.
+       */
+      toast({
+        title: "Could not open the receipt",
+        description: "Your browser blocked the print dialog. Try again, or use Share to copy the details.",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleCopyRef = async () => {

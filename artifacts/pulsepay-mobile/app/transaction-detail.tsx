@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -23,6 +23,11 @@ import {
   statusPresentation,
   type StatusTone,
 } from '@/lib/transactionsLogic';
+import { exportReceiptImage, exportReceiptPdf } from '@/lib/receiptExport';
+import type { ReceiptData } from '@/lib/receipt';
+import { fullName } from '@/lib/profileLogic';
+import { useAuth } from '@/context/AuthContext';
+import { useAccountNumber } from '@/hooks/useAccountNumber';
 import type { Transaction } from '@/lib/types';
 
 /** Maps the pure status tone to a palette colour. There is no `pending` token. */
@@ -57,6 +62,16 @@ export default function TransactionDetailScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { user } = useAuth();
+  const { accountNumber } = useAccountNumber();
+  /*
+   * The view captured for the PNG receipt.
+   *
+   * Deliberately the summary card the customer is already looking at, rather than a second
+   * hidden rendering: an image built from a separate template can drift from the screen, and
+   * the whole appeal of the image is that it shows exactly what they just saw.
+   */
+  const receiptCardRef = useRef<View>(null);
 
   const { data: tx, isLoading, isError } = useQuery({
     queryKey: ['transaction', id],
@@ -70,22 +85,81 @@ export default function TransactionDetailScreen() {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
-  const shareReceipt = async () => {
-    if (!tx) return;
+  /**
+   * The receipt, as data. One description used by the PDF, the PNG and the plain-text copy,
+   * so three artifacts of the same transaction cannot disagree about the amount.
+   */
+  const receiptData = (): ReceiptData | null => {
+    if (!tx) return null;
     const meta = classifyTransaction(tx);
     const status = statusPresentation(tx.status);
-    const lines = [
-      `Transaction: ${meta.label}`,
-      `Amount: ${formatNaira(parseAmount(tx.amount))}`,
-      `Status: ${status.label}`,
-      `Reference: ${tx.walletTransactionReference ?? 'N/A'}`,
-      `Date: ${formatDateLong(tx.createdAt)} ${formatTime(tx.createdAt)}`,
-    ];
+    return {
+      title: meta.label,
+      amount: formatNaira(parseAmount(tx.amount)),
+      incoming: meta.direction === 'in',
+      statusLabel: status.label,
+      statusTone: status.tone,
+      reference: tx.walletTransactionReference ?? null,
+      createdAt: tx.createdAt,
+      accountName: fullName(user ?? {}) || null,
+      accountNumber: accountNumber ?? null,
+      rows: [
+        { label: 'Type', value: meta.label },
+        ...(tx.note ? [{ label: 'Note', value: tx.note }] : []),
+        ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
+        ...(tx.gatewayTransactionReference
+          ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
+          : []),
+        { label: 'Date', value: formatDateLong(tx.createdAt) },
+        { label: 'Time', value: formatTime(tx.createdAt) },
+        { label: 'Status', value: status.label },
+        { label: 'Amount', value: formatNaira(parseAmount(tx.amount)) },
+      ],
+    };
+  };
+
+  /*
+   * A real file, and the customer chooses which kind.
+   *
+   * "Share receipt" used to call Share.share({ message }) with five lines of text: the
+   * Android sheet said "Sharing text", nothing landed in Downloads, and nothing could be
+   * attached to an email. A receipt is evidence — for a dispute, an expense claim, a
+   * landlord — and pasted text is not evidence.
+   *
+   * PDF and PNG rather than one of them, because they are wanted for different things: the
+   * PDF is the document you attach or file, the PNG is what actually gets sent on WhatsApp.
+   */
+  const [exporting, setExporting] = useState<null | 'pdf' | 'png'>(null);
+
+  const runExport = async (kind: 'pdf' | 'png') => {
+    const data = receiptData();
+    if (!data || exporting) return;
+    setExporting(kind);
     try {
-      await Share.share({ message: lines.join('\n'), title: 'Transaction Receipt' });
-    } catch {
-      // The user dismissing the share sheet is not an error.
+      const result =
+        kind === 'pdf'
+          ? await exportReceiptPdf(data)
+          : await exportReceiptImage(receiptCardRef, data);
+      if (!result.ok && result.reason !== 'CANCELLED') {
+        // Surfaced rather than swallowed: silence after tapping "Download" is
+        // indistinguishable from the old bug this replaces.
+        Alert.alert('Could not save the receipt', result.message);
+      } else if (result.ok) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+    } finally {
+      setExporting(null);
     }
+  };
+
+  const shareReceipt = () => {
+    const data = receiptData();
+    if (!data) return;
+    Alert.alert('Save receipt', 'Choose a format.', [
+      { text: 'PDF document', onPress: () => void runExport('pdf') },
+      { text: 'Image (PNG)', onPress: () => void runExport('png') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   if (isLoading) {
@@ -138,8 +212,17 @@ export default function TransactionDetailScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Summary card */}
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {/*
+          Summary card — also the view captured for the PNG receipt.
+          `collapsable={false}` is required for react-native-view-shot on Android: without
+          it the platform may flatten this view out of the native hierarchy as an
+          optimisation, and captureRef then has nothing to capture.
+        */}
+        <View
+          ref={receiptCardRef}
+          collapsable={false}
+          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+        >
           <View style={[styles.cardTop, { borderBottomColor: colors.border }]}>
             <View style={styles.cardTopLeft}>
               <View
@@ -245,10 +328,24 @@ export default function TransactionDetailScreen() {
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
             onPress={shareReceipt}
+            disabled={!!exporting}
             accessibilityRole="button"
+            accessibilityLabel="Download receipt"
+            testID="button-download-receipt"
           >
-            <Feather name="share-2" size={16} color={colors.foreground} />
-            <Text style={[styles.actionText, { color: colors.foreground }]}>Share receipt</Text>
+            {exporting ? (
+              <ActivityIndicator size="small" color={colors.foreground} />
+            ) : (
+              <Feather name="download" size={16} color={colors.foreground} />
+            )}
+            {/*
+              "Download receipt", not "Share receipt". The old label described the mechanism
+              and the mechanism was the bug — the customer wanted a file, tapped something
+              that said share, and got a paragraph of text.
+            */}
+            <Text style={[styles.actionText, { color: colors.foreground }]}>
+              {exporting === 'pdf' ? 'Preparing PDF…' : exporting === 'png' ? 'Preparing image…' : 'Download receipt'}
+            </Text>
           </TouchableOpacity>
           {!!tx.walletTransactionReference && (
             <TouchableOpacity
