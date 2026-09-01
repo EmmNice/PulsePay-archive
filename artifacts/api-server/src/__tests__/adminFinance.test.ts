@@ -235,6 +235,85 @@ describe("income separates gross, provider cost and margin", () => {
     expect(transfer.gross).toBe(100);
     expect(transfer.netMargin).toBe(80);
   });
+
+  describe("airtime face value is a pass-through, not a cost of revenue", () => {
+    /*
+     * The bug this pins, using production's own numbers.
+     *
+     * `wholesale_cost` means a per-transaction provider FEE for transfers, but the airtime
+     * FACE VALUE for top-ups — which the customer has already paid for. Summing the column
+     * reported ₦1,164.70 of "provider cost" against ₦181.36 of gross fees: a ₦983 loss on a
+     * platform that has never lost money. An operator shown those two numbers side by side
+     * would reasonably conclude the pricing was catastrophically wrong.
+     */
+    beforeEach(async () => {
+      await client.exec(`
+        INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin) VALUES
+          ('airtime_commission',   5.00,  95.00,   5.00),
+          ('airtime_commission',  10.00, 190.00,  10.00),
+          ('airtime_commission',  26.30, 499.70,  26.30),
+          ('airtime_commission',  10.00, 190.00,  10.00),
+          ('airtime_commission',  10.00, 190.00,  10.00);
+        INSERT INTO platform_revenue (type, amount) VALUES ('airtime_commission', 100.00);
+        INSERT INTO platform_revenue (type, amount) VALUES ('transfer_margin', 10.00);
+        INSERT INTO platform_revenue (type, amount) VALUES ('transfer_margin', 10.00);
+        INSERT INTO platform_revenue (type, amount) VALUES ('fx_spread', 0.02);
+        INSERT INTO platform_revenue (type, amount) VALUES ('fx_spread', 0.04);
+      `);
+    });
+
+    it("REGRESSION: does not report a loss that never happened", async () => {
+      const p = await financialPosition();
+      expect(p.platformIncome.grossFees.value).toBeCloseTo(181.36, 2);
+      // Not 1164.70. Every one of these rows earned its whole fee.
+      expect(p.platformIncome.providerCost.value).toBe(0);
+      expect(p.platformIncome.netMargin.value).toBeCloseTo(181.36, 2);
+    });
+
+    it("holds the invariant grossFees - providerCost = netMargin", async () => {
+      /*
+       * The property the summed column could not promise, and the reason the cost is now
+       * derived from net margin instead. Asserted as an identity so any future revenue type
+       * that records cost inconsistently cannot silently break the arithmetic.
+       */
+      const p = await financialPosition();
+      expect(p.platformIncome.grossFees.value - p.platformIncome.providerCost.value).toBeCloseTo(
+        p.platformIncome.netMargin.value,
+        2,
+      );
+    });
+
+    it("still reports the cash handed to providers, separately and labelled as pass-through", async () => {
+      // "What did we send to providers" is a real question. It is just not "what did our
+      // fees cost us", and conflating them was the bug.
+      const p = await financialPosition();
+      expect(p.platformIncome.providerSettlement.value).toBeCloseTo(1164.7, 2);
+      expect(p.platformIncome.providerSettlement.note).toMatch(/pass-through/i);
+      expect(p.platformIncome.providerSettlement.note).toMatch(/not.*subtract/i);
+    });
+
+    it("keeps a genuine per-transfer provider fee as a real cost", async () => {
+      // The fix must not make every cost vanish: a transfer whose provider fee really did
+      // eat into the fee we charged still shows up.
+      await client.exec(`
+        INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin)
+        VALUES ('transfer_margin', 50.00, 20.00, 30.00);
+      `);
+      const p = await financialPosition();
+      expect(p.platformIncome.providerCost.value).toBeCloseTo(20, 2);
+      expect(p.platformIncome.grossFees.value - p.platformIncome.providerCost.value).toBeCloseTo(
+        p.platformIncome.netMargin.value,
+        2,
+      );
+    });
+
+    it("the invariant holds per type as well as in total", async () => {
+      const p = await financialPosition();
+      for (const row of p.platformIncome.byType) {
+        expect(row.gross - row.providerCost, `type ${row.type}`).toBeCloseTo(row.netMargin, 2);
+      }
+    });
+  });
 });
 
 describe("integrity surfaces money that needs attention", () => {

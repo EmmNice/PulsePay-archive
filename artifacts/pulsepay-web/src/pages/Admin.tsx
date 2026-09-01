@@ -74,6 +74,30 @@ class TabErrorBoundary extends Component<{ label: string; children: ReactNode },
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
+/**
+ * Naira for the admin summary cards.
+ *
+ * ## Why this exists
+ *
+ * The revenue cards were formatted `₦${(value / 1000).toFixed(2)}k` unconditionally. Real
+ * gross fees of ₦61.32 therefore rendered as **₦0.06k** — a number that looks like a
+ * placeholder, on the one screen whose entire job is to state what the platform earned.
+ * Reported as "make sure the revenue is actually real, not mock"; the figure was real, the
+ * formatting made it unbelievable.
+ *
+ * So the unit follows the magnitude: exact kobo below a thousand, because early revenue is
+ * genuinely small and rounding it to nothing is worse than a long string; `k` and `m` above
+ * that, where the digits stop carrying information.
+ */
+function adminMoney(value: number): string {
+  if (!Number.isFinite(value)) return "₦0.00";
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `₦${(value / 1_000_000).toFixed(2)}m`;
+  if (abs >= 10_000) return `₦${(value / 1_000).toFixed(1)}k`;
+  // Grouped and to the kobo. ₦61.32 reads as ₦61.32.
+  return `₦${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; label: string; value: string | number; color: string; sub?: string; trend?: "up" | "down" | "neutral" }) {
   return (
     <div className="group bg-card border border-border/60 rounded-2xl p-5 hover:border-border hover:shadow-sm transition-all duration-200 select-none">
@@ -2006,7 +2030,20 @@ export default function Admin() {
   const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
     daily: Array<{ date: string; volume: number; count: number }>;
     services: Array<{ name: string; volume: number }>;
-    summary: { totalVolume: number; totalCount: number; totalRevenue: number; avgTransaction: number };
+    /*
+     * `totalProfit` and `totalProviderCost` are computed by the server and were missing from
+     * this type, so they were silently dropped and never rendered. The tab therefore showed
+     * gross fees under a label that reads like earnings, while the real margin — which the
+     * endpoint already returns — was discarded on arrival.
+     */
+    summary: {
+      totalVolume: number;
+      totalCount: number;
+      totalRevenue: number;
+      totalProviderCost: number;
+      totalProfit: number;
+      avgTransaction: number;
+    };
   }>({
     queryKey: ["/api/admin/revenue/analytics"],
     enabled: tab === "revenue",
@@ -4108,19 +4145,21 @@ export default function Admin() {
             ) : revenueAnalytics ? (
               <>
                 {/* Summary cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                   {[
-                    { label: "30-Day Volume", value: `₦${(revenueAnalytics.summary.totalVolume / 1000).toFixed(1)}k`, icon: TrendingUp, color: "text-blue-500" },
-                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500" },
-                    { label: "Platform Fees", value: `₦${(revenueAnalytics.summary.totalRevenue / 1000).toFixed(2)}k`, icon: DollarSign, color: "text-yellow-500" },
-                    { label: "Avg. Transaction", value: `₦${revenueAnalytics.summary.avgTransaction.toLocaleString()}`, icon: BarChart3, color: "text-purple-500" },
-                  ].map(({ label, value, icon: Icon, color }) => (
-                    <div key={label} className="bg-card border border-border/60 rounded-2xl p-4">
+                    { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-blue-500", hint: "Completed transactions only." },
+                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500", hint: "Completed count over 30 days." },
+                    { label: "Gross Fees", value: adminMoney(revenueAnalytics.summary.totalRevenue), icon: DollarSign, color: "text-yellow-500", hint: "What we charged customers, before provider cost. Not profit." },
+                    { label: "Net Profit", value: adminMoney(revenueAnalytics.summary.totalProfit), icon: DollarSign, color: "text-emerald-500", hint: "Gross fees less what those fees cost us. This is the earnings figure." },
+                    { label: "Avg. Transaction", value: adminMoney(revenueAnalytics.summary.avgTransaction), icon: BarChart3, color: "text-purple-500", hint: "Volume ÷ count." },
+                  ].map(({ label, value, icon: Icon, color, hint }) => (
+                    <div key={label} className="bg-card border border-border/60 rounded-2xl p-4" title={hint}>
                       <div className="flex items-center gap-2 mb-2">
                         <Icon className={`w-4 h-4 ${color}`} />
                         <p className="text-xs text-muted-foreground font-medium">{label}</p>
                       </div>
                       <p className="text-xl font-bold">{value}</p>
+                      <p className="text-micro text-muted-foreground/70 mt-1">{hint}</p>
                     </div>
                   ))}
                 </div>

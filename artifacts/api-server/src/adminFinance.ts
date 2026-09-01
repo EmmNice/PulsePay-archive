@@ -95,7 +95,10 @@ export interface FinancialPosition {
   };
   platformIncome: {
     grossFees: SourcedAmount;
+    /** The part of our fees that went to providers. grossFees - this = netMargin. */
     providerCost: SourcedAmount;
+    /** Cash handed to providers including pass-through face value. Not a cost of revenue. */
+    providerSettlement: SourcedAmount;
     netMargin: SourcedAmount;
     byType: { type: string; gross: number; providerCost: number; netMargin: number }[];
     lossMakingRows: SourcedAmount;
@@ -169,15 +172,43 @@ export async function financialPosition(): Promise<FinancialPosition> {
     db.select({ v: sql<string>`coalesce(max(${wallets.balance}), 0)` }).from(wallets),
   );
 
-  // ── Platform income ───────────────────────────────────────────────────────
+  /*
+   * ── Platform income ───────────────────────────────────────────────────────
+   *
+   * ## Why `cost` is derived rather than summed
+   *
+   * `platform_revenue.wholesale_cost` does not mean the same thing for every row, and
+   * summing it produced a figure that was not merely imprecise but backwards.
+   *
+   *   transfer_margin      → wholesale_cost is a per-transaction provider FEE. It is a
+   *                          genuine deduction from the fee we charged.
+   *   airtime/data         → wholesale_cost is the FACE VALUE delivered to the customer
+   *                          (see the recordRevenue call in routes.ts: `wholesaleCost:
+   *                          discountedAmount`). The customer's own payment covers it. It
+   *                          is a pass-through, not a cost of our revenue.
+   *
+   * Production made the consequence concrete: ₦181.36 of gross fees against ₦1,164.70 of
+   * summed "provider cost" — a figure that reads as a ₦983 loss on a platform that has in
+   * fact never lost money. Any operator shown those two numbers side by side would
+   * reasonably conclude the pricing was catastrophically wrong.
+   *
+   * `net_margin` is per-row and correct in both cases, so the cost that actually reduces
+   * our income is `gross − net`. Derived that way it is coherent by construction — the
+   * invariant grossFees − costOfRevenue = netMargin holds for every row, every type and
+   * every total, which is exactly what the summed column could not promise.
+   *
+   * The raw column is still reported, as `providerSettlement`, because "what did we hand
+   * to providers" is a real question. It is just not this one.
+   */
   const [incomeTotals] = await db
     .select({
       gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
-      cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
+      settlement: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
       // Rows predating the margin columns record no cost. Falling back to the
       // gross fee treats them as pure margin, which is what they were before we
       // started tracking provider cost — better than counting them as zero.
       net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+      cost: sql<string>`coalesce(sum(${platformRevenue.amount}), 0) - coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
     })
     .from(platformRevenue);
 
@@ -185,8 +216,9 @@ export async function financialPosition(): Promise<FinancialPosition> {
     .select({
       type: platformRevenue.type,
       gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
-      cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
+      settlement: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
       net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+      cost: sql<string>`coalesce(sum(${platformRevenue.amount}), 0) - coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
     })
     .from(platformRevenue)
     .groupBy(platformRevenue.type);
@@ -356,8 +388,13 @@ export async function financialPosition(): Promise<FinancialPosition> {
       ),
       providerCost: amount(
         Number(incomeTotals?.cost ?? 0),
+        "SUM(platform_revenue.amount) - SUM(COALESCE(platform_revenue.net_margin, platform_revenue.amount))",
+        "The part of our fees that went to providers. Derived from net margin rather than summed from wholesale_cost, because that column holds a per-transaction fee for transfers but the airtime FACE VALUE for top-ups — summing the two reported ₦1,164 of cost against ₦181 of fees, which reads as a loss that never happened. Derived this way, grossFees - providerCost = netMargin always holds.",
+      ),
+      providerSettlement: amount(
+        Number(incomeTotals?.settlement ?? 0),
         "SUM(platform_revenue.wholesale_cost)",
-        "What the provider charges us to execute these operations.",
+        "Cash handed to providers on these operations, including airtime and data face value the customer already paid for. A pass-through, NOT a cost of our revenue — do not subtract it from gross fees.",
       ),
       netMargin: amount(
         Number(incomeTotals?.net ?? 0),
