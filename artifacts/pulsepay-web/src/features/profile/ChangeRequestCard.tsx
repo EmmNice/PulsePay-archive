@@ -10,7 +10,7 @@
  * than only in an email.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Clock, CheckCircle2, XCircle, Pencil, X } from "lucide-react";
 import {
+  approvedChangeNotYetVisible,
   changedFields,
   draftFromCurrent,
   pendingRequest,
@@ -55,6 +56,30 @@ export function ChangeRequestCard({ current }: { current: CurrentDetails }) {
   const pending = pendingRequest(requests);
   // The most recent decided one, for the outcome and — on a decline — the reason.
   const lastDecided = requests.find((r) => r.status === "APPROVED" || r.status === "REJECTED");
+
+  /*
+   * Pull the new name through once an approval lands.
+   *
+   * Approval happens server-side, out of band: an administrator reviews the request and the
+   * server writes users.firstName itself. This card was never told, and invalidating only
+   * the change-request list left the cached auth user untouched — so it rendered
+   * "Approved — This change has been applied" directly above the OLD name, indefinitely.
+   *
+   * Invalidating the auth query rather than calling a refresh helper, because that is how
+   * this app holds the user: every consumer of ["/api/auth/user"] re-reads together, so the
+   * header, the profile fields and this card cannot disagree with each other.
+   *
+   * Guarded by request id so it runs at most once per approval; a mismatch the server has
+   * genuinely not applied must not refetch on every render for ever.
+   */
+  const staleApproval = approvedChangeNotYetVisible(requests, current);
+  const refreshedForRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!staleApproval) return;
+    if (refreshedForRequest.current === staleApproval.id) return;
+    refreshedForRequest.current = staleApproval.id;
+    queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+  }, [staleApproval]);
 
   const submit = useMutation({
     mutationFn: async () => {

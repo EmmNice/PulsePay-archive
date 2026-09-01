@@ -58,6 +58,7 @@ import {
 } from "../payment/adapters/swerv/fundSettlement";
 import {
   validateChangeRequest,
+  validateName,
   approvedPatch,
   affectsProviderIdentity,
   summariseChanges,
@@ -3383,10 +3384,66 @@ export async function registerRoutes(
 
       const updateData: Record<string, any> = {};
 
+      /*
+       * Did the caller actually ask to change a name?
+       *
+       * Needed as its own question because of how this used to fail. When
+       * `allowNameEdit` was false the name fields were silently dropped, `updateData`
+       * ended up empty, and the customer got `400 "No valid fields to update"` — a
+       * message that describes a malformed request when the real answer is "you do not
+       * have permission, and here is how to get it". Somebody told by support that their
+       * name change was approved, who then hits that, reasonably concludes the feature is
+       * broken. That is the reported bug.
+       */
+      const nameFieldsSubmitted =
+        typeof firstName === "string" || typeof middleName === "string" || typeof lastName === "string";
+
+      if (nameFieldsSubmitted && !nameEditAllowed) {
+        /*
+         * 403 with a code, not a silent drop.
+         *
+         * The reviewed route (POST /api/profile/change-requests) is the normal way to
+         * change a name and is open to everybody, so the refusal can point at something
+         * the customer can actually do. `allowNameEdit` is a one-time unlock that revokes
+         * itself on first use, so this is also what a customer sees if they try to use a
+         * grant twice — which needs to read as "already used", not "invalid request".
+         */
+        res.status(403).json({
+          code: "NAME_EDIT_NOT_ALLOWED",
+          message:
+            "Your name can't be edited directly. Submit a correction request from your " +
+            "profile and our team will review it — if support already granted you a " +
+            "one-time edit, it may have been used already.",
+        });
+        return;
+      }
+
       if (nameEditAllowed) {
-        if (typeof firstName === "string" && firstName.trim()) updateData.firstName = firstName.trim();
-        if (typeof middleName === "string") updateData.middleName = middleName.trim() || null;
-        if (typeof lastName === "string") updateData.lastName = lastName.trim();
+        /*
+         * Validated with the SAME rules as the reviewed path.
+         *
+         * This used to be bare `.trim()`: no length cap and no character check, while
+         * `POST /api/profile/change-requests` enforced 60 characters and a
+         * letters/spaces/hyphens/apostrophes pattern. Both write `users.firstName`, so the
+         * unlocked path was a way round the standard the reviewed path exists to uphold —
+         * and the name reaches 9PSB, where a 4KB string or stray control characters is
+         * their validator's problem, discovered at the worst moment.
+         */
+        for (const [field, raw] of [
+          ["firstName", firstName],
+          ["middleName", middleName],
+          ["lastName", lastName],
+        ] as const) {
+          if (typeof raw !== "string") continue;
+          // A middle name may legitimately be cleared; the other two may not be emptied.
+          const checked = validateName(field, raw, { required: field !== "middleName" });
+          if (!checked.ok) {
+            res.status(400).json({ code: "NAME_INVALID", message: checked.message });
+            return;
+          }
+          if (field === "middleName") updateData.middleName = checked.value;
+          else if (checked.value) updateData[field] = checked.value;
+        }
         // After a successful name edit by non-admin, revoke the permission
         if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
           updateData.allowNameEdit = false;

@@ -212,3 +212,51 @@ export function pendingRequest(
 ): ChangeRequestSummary | null {
   return requests?.find((r) => r.status === "PENDING") ?? null;
 }
+
+
+/**
+ * An approved change whose new values are NOT what the app is currently showing.
+ *
+ * ## The bug this exists to detect
+ *
+ * Approval happens server-side and out of band: an administrator reviews the request and
+ * `POST /api/admin/profile-change-requests/:id/review` writes `users.firstName` itself. The
+ * customer's app is not involved and is not told.
+ *
+ * Both clients then invalidated only the change-request list. Nothing refreshed the cached
+ * auth user. So the profile screen would show "Approved — This change has been applied"
+ * directly above a name that was still the old one, for as long as the cached user survived.
+ *
+ * That is exactly the report: "user can't even edit their name if they are granted". The
+ * change HAD been applied — in the database. The app was showing a stale copy and, worse,
+ * asserting success next to the evidence against it.
+ *
+ * Returning the mismatch rather than just "is there an approved request" matters: it means
+ * the caller refreshes only when the screen is actually wrong, so a customer whose name has
+ * been correct for six months does not re-fetch their profile every time they open it.
+ */
+export function approvedChangeNotYetVisible(
+  requests: readonly ChangeRequestSummary[] | undefined,
+  current: CurrentDetails,
+): ChangeRequestSummary | null {
+  const approved = requests?.find((r) => r.status === "APPROVED");
+  if (!approved) return null;
+
+  const shown: Record<string, string | null> = {
+    firstName: current.firstName ?? "",
+    middleName: current.middleName ?? "",
+    lastName: current.lastName ?? "",
+    dateOfBirth: current.dateOfBirth ?? "",
+  };
+
+  const stale = approved.changes.some((change) => {
+    // Only the fields this build knows how to display. An unknown field cannot be
+    // compared, and guessing it is stale would refresh forever.
+    if (!(change.field in shown)) return false;
+    // `null` and `""` are the same absence — a cleared middle name must not read as a
+    // permanent mismatch and cause a refresh loop.
+    return (change.to ?? "").trim() !== (shown[change.field] ?? "").trim();
+  });
+
+  return stale ? approved : null;
+}
