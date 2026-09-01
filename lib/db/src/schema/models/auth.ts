@@ -119,7 +119,28 @@ export const users = pgTable("users", {
   // KYC pipeline statuses
   // Identity-verification state from the KYC provider (9PSB identity API).
   // Renamed from monnify_status when Monnify was removed (2026-08-12).
-  identityStatus: varchar("identity_status"), // null | PENDING | VERIFIED | FAILED
+  identityStatus: varchar("identity_status"), // null | PENDING | VERIFIED | FAILED | SIMULATED
+  /**
+   * When `identity_status` last became PENDING — i.e. when a Tier 2 upgrade was submitted.
+   *
+   * The reconciler previously used `updated_at` for this. That is a generic row-touch
+   * timestamp written by dozens of unrelated updates (profile edits, compliance re-rating,
+   * admin actions), and using it as the pending clock had two consequences that both hid
+   * stuck customers:
+   *
+   *   1. Any touch pushed the row back inside the 30-minute "give the webhook a chance"
+   *      cutoff, so a row touched more often than that was never polled at all.
+   *   2. Any touch reset the 72-hour stale clock, so the alert that says "a human should
+   *      look at this" could be deferred indefinitely.
+   *
+   * `updated_at` is also nullable, and the reconciler's `updated_at < cutoff` filter
+   * silently drops NULL rows entirely — SQL comparisons against NULL are not false, they
+   * are unknown, and the row never matches.
+   *
+   * This column is written only when the upgrade is submitted and cleared only when it
+   * concludes, so it means exactly one thing.
+   */
+  identityPendingSince: timestamp("identity_pending_since"),
   allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
   allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
   kycRejectionReason: text("kyc_rejection_reason"), // why KYC was rejected

@@ -241,6 +241,51 @@ const EXPECTATIONS = [
   },
   {
     /*
+     * ── The Tier 2 pending clock ────────────────────────────────────────────
+     *
+     * Without `identity_pending_since` the reconciler falls back to `updated_at`, and that
+     * fallback is exactly the bug that let a customer sit on "Under review" for a week:
+     * `updated_at` is written by dozens of unrelated updates, each of which pushed the row
+     * back inside the 30-minute poll cutoff AND reset the 72-hour stale alert. The customer
+     * was therefore neither polled nor reported, and nothing looked broken.
+     *
+     * Asserted here because a missing column produces no error anywhere — the fallback is
+     * silent by design, so the only symptom is a customer nobody hears about.
+     */
+    what: "the Tier 2 pending clock (users.identity_pending_since)",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'users' AND column_name = 'identity_pending_since'`,
+    expect: (r) => r.n === 1,
+    detail: (r) =>
+      `found ${r.n} of 1 — the reconciler will fall back to updated_at, which can defer both polling and the stuck-upgrade alert`,
+  },
+  {
+    /*
+     * Partial index on the candidate read. PENDING is a handful of rows out of the whole
+     * user table, and this is polled on a schedule with nobody watching the query plan.
+     */
+    what: "the pending-upgrade candidate index",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'users_identity_pending_idx'`,
+    expect: (r) => Boolean(r?.indexdef),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
+     * Every open upgrade must have a clock. A PENDING row with no
+     * `identity_pending_since` is the precise state that made the original bug
+     * undiagnosable — so rather than trusting the backfill ran, this counts.
+     *
+     * The reconciler now treats a missing clock as "very old" rather than excluding it, so
+     * this is no longer fatal to the customer. It is still a sign the backfill missed rows.
+     */
+    what: "no open Tier 2 upgrade is missing its clock",
+    sql: `SELECT count(*)::int AS n FROM users
+           WHERE identity_status = 'PENDING' AND identity_pending_since IS NULL`,
+    expect: (r) => r.n === 0,
+    detail: (r) => `${r.n} PENDING upgrade(s) have no identity_pending_since`,
+  },
+  {
+    /*
      * ── Support AI centre ───────────────────────────────────────────────────
      *
      * `support_kb_entries` is the assistant's trainable corpus and `support_handoffs` is

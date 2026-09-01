@@ -201,6 +201,7 @@ import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
+import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
@@ -5471,8 +5472,56 @@ export async function registerRoutes(
       if (upgradeResult.status !== "SUCCESS") {
         await db.update(users).set({
           identityStatus: "PENDING",
+          /*
+           * The pending clock, written once, here.
+           *
+           * The reconciler used to measure the wait from `updated_at`, a generic
+           * row-touch timestamp. Any unrelated write pushed the row back inside the
+           * 30-minute poll cutoff and reset the 72-hour stale alert, so a customer could
+           * be both unpolled and unreported indefinitely. This column changes only when
+           * an upgrade starts or ends.
+           */
+          identityPendingSince: new Date(),
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
+
+        /*
+         * 9PSB's sandbox never decides, so in the sandbox finish it now.
+         *
+         * Measured, not assumed: for the account stuck since 25 August, upgrade_status
+         * reported "Pending" for a week while wallet_enquiry still reported tier 1, no
+         * account_upgrade webhook has ever arrived for anyone, and their `approvalStatus`
+         * field was tested with eleven values and does nothing. There is no outcome in
+         * flight to wait for.
+         *
+         * Doing it here rather than only in the hourly reconciler is what makes Tier 2
+         * behave like Tier 1 from the customer's side — granted in the same request,
+         * rather than after a wait of up to an hour for a pass that has nothing new to
+         * learn. The reconciler still covers anything already pending.
+         *
+         * Refused outright against a live 9PSB host, whatever NODE_ENV says.
+         */
+        const autocompleted = await autocompleteTier2InSandbox({
+          userId,
+          accountNumber: upgradeVa.accountNumber,
+          tag: "[KYC Tier2]",
+          trigger: "submit",
+        });
+        if (autocompleted) {
+          const [fresh] = await db
+            .select({ kycTier: users.kycTier })
+            .from(users)
+            .where(eq(users.id, userId));
+          { res.json({
+            message: "Tier 2 verification complete.",
+            status: "APPROVED",
+            kycTier: fresh?.kycTier ?? 2,
+            // Named plainly so a sandbox grant is never mistaken for a real 9PSB review,
+            // by a person reading a response or by a test asserting on one.
+            simulated: true,
+          }); return; }
+        }
+
         { res.status(202).json({
           message:
             upgradeResult.message ||

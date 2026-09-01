@@ -48,6 +48,7 @@ import { runRequestSigningMigration } from "./migrate_request_signing";
 import { runWebauthnMigration } from "./migrate_webauthn";
 import { runFinMigration } from "./migrate_fin";
 import { runSupportAiMigration } from "./migrate_support_ai";
+import { runTier2PendingMigration } from "./migrate_tier2_pending";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -888,6 +889,25 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Support AI migration failed — the assistant will fall back to built-in knowledge and handoffs cannot be recorded, continuing to serve",
+    );
+  }
+
+  try {
+    /*
+     * users.identity_pending_since — the Tier 2 pending clock.
+     *
+     * Non-fatal, but a failure here is more serious than it looks, which is why it is
+     * logged as an error rather than a warning. Without the column the reconciler falls
+     * back to `updated_at`, and that is exactly the behaviour that let a customer sit on
+     * "Under review" for a week: any unrelated row touch defers both the poll and the
+     * alert. The upgrade path itself keeps working — nobody is blocked from submitting —
+     * so refusing to boot would take the whole platform down to fix a monitoring defect.
+     */
+    await runTier2PendingMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Tier 2 pending-clock migration failed — the reconciler will fall back to updated_at, which can defer both polling and the stuck-upgrade alert",
     );
   }
 

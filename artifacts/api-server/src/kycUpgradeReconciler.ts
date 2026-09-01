@@ -45,14 +45,14 @@
  *      transfers. Reconciliation must never crowd out money movement.
  */
 
-import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
-import { users, virtualAccounts } from "@workspace/db";
+import { sql } from "drizzle-orm";
 import { db } from "./db";
 import * as psbWaas from "./psb-waas";
 import {
   applyAccountUpgrade,
   classifyUpgradeStatus,
 } from "./webhooks/handleInboundWebhook";
+import { autocompleteTier2InSandbox } from "./kyc/tier2Sandbox";
 import { logSecurityEvent } from "./securityTelemetry";
 
 const TAG = "[KycUpgradeReconcile]";
@@ -131,7 +131,13 @@ export interface ReconcileDeps {
 export interface PendingUpgrade {
   userId: string;
   accountNumber: string;
-  /** When the upgrade entered PENDING, as best we can tell (`users.updatedAt`). */
+  /**
+   * When the upgrade entered PENDING.
+   *
+   * `users.identityPendingSince`, falling back to `users.updatedAt` for rows submitted
+   * before that column existed. Null means unknown, which the candidate query treats as
+   * very old rather than excluding — see listCandidatesFromDb.
+   */
   pendingSince: Date | null;
 }
 
@@ -185,31 +191,162 @@ function envelopeOk(res: unknown): boolean {
  * MAX_PER_PASS.
  */
 async function listCandidatesFromDb(): Promise<PendingUpgrade[]> {
-  const cutoff = new Date(Date.now() - MIN_PENDING_AGE_MS);
-  const rows = await db
-    .select({
-      userId: users.id,
-      accountNumber: virtualAccounts.accountNumber,
-      pendingSince: users.updatedAt,
-    })
-    .from(users)
-    .innerJoin(virtualAccounts, eq(virtualAccounts.userId, users.id))
-    .where(
-      and(
-        eq(users.identityStatus, "PENDING"),
-        isNotNull(virtualAccounts.accountNumber),
-        // Give the webhook its chance first.
-        lt(users.updatedAt, cutoff),
-      ),
-    )
-    .orderBy(sql`${users.updatedAt} ASC NULLS FIRST`)
-    .limit(MAX_PER_PASS);
+  const cutoffIso = new Date(Date.now() - MIN_PENDING_AGE_MS).toISOString();
 
-  return rows.map((r) => ({
-    userId: r.userId,
-    accountNumber: String(r.accountNumber),
-    pendingSince: r.pendingSince ?? null,
-  }));
+  /*
+   * Written as raw SQL because three of the four fixes below are about NULL handling and
+   * row multiplicity, which are far clearer stated directly than assembled from helpers.
+   *
+   * 1. THE CLOCK IS `identity_pending_since`, falling back to `updated_at`.
+   *    `updated_at` is a generic row-touch column. Any unrelated write — a profile edit,
+   *    a compliance re-rating, the card KYC sync — used to push the row back inside the
+   *    30-minute cutoff, so a row touched often enough was NEVER polled, and reset the
+   *    72-hour stale clock so the alert could be deferred indefinitely.
+   *
+   * 2. A MISSING CLOCK MEANS "VERY OLD", NOT "EXCLUDED".
+   *    The previous `updated_at < cutoff` silently dropped NULL rows: a comparison with
+   *    NULL is unknown, not false, so the row never matched and the upgrade was
+   *    unreconcilable forever with nothing to indicate it. `COALESCE(..., 'epoch')` makes
+   *    an unknown start date the oldest possible instead of invisible — the safe
+   *    direction, because being polled early costs one provider call and being excluded
+   *    costs the customer their upgrade.
+   *
+   * 3. ONLY 9PSB ACCOUNTS.
+   *    `virtual_accounts.provider` is 'psb' or 'legacy'. Legacy rows are Monnify/Wema
+   *    account numbers, and `upgrade_status` was being called on them against 9PSB every
+   *    hour — a guaranteed envelope error per pass, per customer, forever, burying real
+   *    failures in noise.
+   *
+   * 4. ONE ROW PER CUSTOMER.
+   *    A customer with several virtual accounts was returned once per account, so they
+   *    consumed several of the 25 slots and were polled several times per pass.
+   *    DISTINCT ON picks the active 9PSB account deterministically.
+   */
+  const { rows } = await db.execute(sql`
+    SELECT DISTINCT ON (u.id)
+           u.id                AS user_id,
+           va.account_number   AS account_number,
+           COALESCE(u.identity_pending_since, u.updated_at) AS pending_since
+      FROM users u
+      JOIN virtual_accounts va ON va.user_id = u.id
+     WHERE u.identity_status = 'PENDING'
+       AND va.account_number IS NOT NULL
+       AND va.provider = 'psb'
+       AND COALESCE(u.identity_pending_since, u.updated_at, 'epoch'::timestamptz) < ${cutoffIso}::timestamptz
+     ORDER BY u.id,
+              va.is_active DESC NULLS LAST,
+              va.created_at DESC NULLS LAST
+  `);
+
+  return (rows as any[])
+    .map((r) => ({
+      userId: String(r.user_id),
+      accountNumber: String(r.account_number),
+      pendingSince: r.pending_since ? new Date(r.pending_since) : null,
+    }))
+    /*
+     * Oldest first, applied after DISTINCT ON.
+     *
+     * DISTINCT ON dictates its own ORDER BY (the distinct key must lead), so the queue
+     * order cannot also be expressed there. Sorting here and then capping keeps the
+     * promise that a backlog drains in the order customers have been waiting — a null
+     * clock sorts oldest, consistent with the COALESCE above.
+     */
+    .sort((a, b) => (a.pendingSince?.getTime() ?? 0) - (b.pendingSince?.getTime() ?? 0))
+    .slice(0, MAX_PER_PASS);
+}
+
+/**
+ * How often the same customer may raise `kyc_upgrade_stuck_pending`.
+ *
+ * The alert fired on every hourly pass, so one customer waiting a week produced 81
+ * identical high-severity events. That is not a louder alarm, it is a quieter one: a
+ * feed where the same row repeats hourly is a feed people filter out, and the next
+ * genuinely new problem arrives underneath eighty copies of a known one.
+ *
+ * Once a day per customer keeps it visible without it becoming wallpaper.
+ */
+const STALE_ALERT_INTERVAL_MS = 24 * 60 * 60_000;
+
+/**
+ * Clear PENDING markers that cannot possibly still describe an open upgrade.
+ *
+ * Two states were found in production, and neither is reachable by the candidate query,
+ * so neither would ever have healed on its own:
+ *
+ *  1. `kyc_tier >= 2` AND `identity_status = 'PENDING'`. The upgrade this marker refers
+ *     to has already been granted — by the Allawee `customer.kyc.approved` webhook, which
+ *     raises the tier without clearing the marker, or by an admin override. The customer
+ *     is fine, but they appear in `GET /api/admin/kyc/pending` for ever as an applicant
+ *     with nothing outstanding, and if they ever gain a 9PSB account they get polled
+ *     hourly about an upgrade that concluded.
+ *
+ *  2. `kyc_tier = 0` AND `identity_status = 'PENDING'` for more than a day. Tier 2 cannot
+ *     be applied for from Tier 0 — `POST /api/kyc/nin` refuses below Tier 1 — so this can
+ *     only be an abandoned Tier 1 identity/OTP session, which writes the same shared
+ *     column. Tier 1 grants synchronously, so it never legitimately sits in review.
+ *     Left set, it makes a customer who simply gave up look like a pending review.
+ *
+ * Set to NULL rather than FAILED for case 2: NULL is what the admin override writes for
+ * "no application open", and it is what lets the customer start again. FAILED would tell
+ * them a verification was rejected, which is not what happened.
+ *
+ * Returns how many rows were corrected. Never throws — a self-heal must not be able to
+ * abandon the pass it runs at the start of.
+ */
+async function clearConcludedMarkers(): Promise<number> {
+  try {
+    const granted = await db.execute(sql`
+      UPDATE users
+         SET identity_status = 'VERIFIED', identity_pending_since = NULL, updated_at = now()
+       WHERE identity_status = 'PENDING' AND kyc_tier >= 2
+    `);
+
+    const abandoned = await db.execute(sql`
+      UPDATE users
+         SET identity_status = NULL, identity_pending_since = NULL, updated_at = now()
+       WHERE identity_status = 'PENDING'
+         AND kyc_tier = 0
+         AND COALESCE(identity_pending_since, updated_at, 'epoch'::timestamptz)
+             < now() - interval '24 hours'
+    `);
+
+    const n = Number((granted as any).rowCount ?? 0) + Number((abandoned as any).rowCount ?? 0);
+    if (n > 0) {
+      console.log(
+        `${TAG} Cleared ${n} PENDING marker(s) that could not describe an open upgrade ` +
+          `(already at Tier 2, or an abandoned Tier 1 identity session).`,
+      );
+    }
+    return n;
+  } catch (err: any) {
+    console.error(`${TAG} clearConcludedMarkers failed: ${err?.message ?? err}`);
+    return 0;
+  }
+}
+
+/**
+ * Whether this customer's stuck-pending alert is due again.
+ *
+ * Reads `security_events` rather than keeping an in-memory set, because the process
+ * restarts on every deploy and an in-memory guard would let the spam back in one
+ * release later.
+ */
+async function staleAlertDue(userId: string, nowMs: number): Promise<boolean> {
+  try {
+    const { rows } = await db.execute(sql`
+      SELECT max(created_at) AS latest
+        FROM security_events
+       WHERE type = 'kyc_upgrade_stuck_pending'
+         AND user_id = ${userId}
+    `);
+    const latest = (rows as any[])[0]?.latest;
+    if (!latest) return true;
+    return nowMs - new Date(latest).getTime() >= STALE_ALERT_INTERVAL_MS;
+  } catch {
+    // If the check itself fails, alert. A missed warning is worse than a duplicate one.
+    return true;
+  }
 }
 
 /**
@@ -273,6 +410,14 @@ export async function reconcilePendingUpgrades(
   if (!psbWaas.psbWaasEnabled && !deps.fetchStatus) {
     return result;
   }
+
+  /*
+   * Tidy impossible markers before selecting candidates, so a row that should not be in
+   * the set is not polled this pass. Only when the real query is in use — an injected
+   * `listCandidates` means a unit test is controlling the input, and writing to the users
+   * table underneath it would be a surprise.
+   */
+  if (!deps.listCandidates) await clearConcludedMarkers();
 
   const candidates = await listCandidates();
   result.examined = candidates.length;
@@ -355,31 +500,58 @@ export async function reconcilePendingUpgrades(
         continue;
       }
 
+      /*
+       * Genuinely pending at 9PSB. In their sandbox that is a permanent condition, not a
+       * stage — measured directly: upgrade_status reports "Pending" indefinitely,
+       * wallet_enquiry still reports tier 1, no account_upgrade webhook has ever arrived
+       * for anyone, and their `approvalStatus` field is inert across eleven values.
+       *
+       * So when we are talking to their sandbox there is nothing to wait for, and the
+       * honest thing is to complete the upgrade ourselves and record that no provider
+       * verified it. Refused outright against a live 9PSB host — see tier2SandboxGate.
+       */
+      if (await autocompleteTier2InSandbox({
+        userId: candidate.userId,
+        accountNumber: candidate.accountNumber,
+        tag: TAG,
+        trigger: "reconcile",
+      })) {
+        result.resolved += 1;
+        continue;
+      }
+
       result.stillPending += 1;
 
       /*
-       * Genuinely pending, but for how long?
+       * Pending, but for how long?
        *
        * A customer who cannot act, cannot retry, and is invisible in the admin
        * queue does not get to wait indefinitely without somebody being told. This
        * is the timeout the flow never had.
+       *
+       * Throttled per customer: this used to fire on every hourly pass, so one week-long
+       * wait produced 81 identical high-severity events and made the security feed
+       * something to be scrolled past.
        */
       const pendingMs = candidate.pendingSince
         ? now() - candidate.pendingSince.getTime()
         : 0;
       if (pendingMs > STALE_PENDING_MS) {
         result.stale += 1;
-        const days = Math.floor(pendingMs / (24 * 60 * 60_000));
-        await logSecurityEvent("kyc_upgrade_stuck_pending", {
-          userId: candidate.userId,
-          endpoint: "cron:kyc-upgrade-reconcile",
-          details:
-            `Tier 2 upgrade for account ${candidate.accountNumber} has been PENDING ` +
-            `for ${days} days and 9PSB still reports "${reported}". The customer sees ` +
-            `"Under review", cannot retry, and is capped at Tier 1 limits with no ` +
-            `virtual card. Chase 9PSB, or clear identityStatus via ` +
-            `PATCH /api/admin/users/:userId/kyc so they can resubmit.`,
-        });
+        if (await staleAlertDue(candidate.userId, now())) {
+          const days = Math.floor(pendingMs / (24 * 60 * 60_000));
+          await logSecurityEvent("kyc_upgrade_stuck_pending", {
+            userId: candidate.userId,
+            endpoint: "cron:kyc-upgrade-reconcile",
+            details:
+              `Tier 2 upgrade for account ${candidate.accountNumber} has been PENDING ` +
+              `for ${days} days and 9PSB still reports "${reported}". The customer sees ` +
+              `"Under review", cannot retry, and is capped at Tier 1 limits with no ` +
+              `virtual card. Chase 9PSB, or clear identityStatus via ` +
+              `PATCH /api/admin/users/:userId/kyc so they can resubmit. ` +
+              `(Repeated at most once every 24h per customer.)`,
+          });
+        }
       }
     } catch (err: any) {
       result.errors += 1;

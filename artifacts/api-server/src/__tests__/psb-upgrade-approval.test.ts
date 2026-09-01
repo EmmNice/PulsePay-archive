@@ -29,6 +29,11 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const ORIGINAL = { ...process.env };
 
+/** 9PSB's sandbox, the host this platform actually talks to. */
+const SANDBOX = "http://102.216.128.75:9090";
+/** A live-looking host. Must never receive a self-declared KYC outcome. */
+const LIVE = "https://waas.9psb.com.ng";
+
 beforeEach(() => {
   vi.resetModules();
 });
@@ -77,6 +82,10 @@ describe("omitted unless explicitly configured", () => {
   it("passes a configured value through in a non-production environment", async () => {
     const m = await load({
       NODE_ENV: "development",
+      // Now required. See the "who is on the other end" describe block below: the guard
+      // has to know which 9PSB it is talking to, and an unset host is not evidence of a
+      // test environment.
+      PSB_BASE_URL: SANDBOX,
       PSB_UPGRADE_APPROVAL_STATUS: "APPROVED",
     });
     expect(m.upgradeApprovalStatus()).toBe("APPROVED");
@@ -88,6 +97,7 @@ describe("omitted unless explicitly configured", () => {
     // would reject "APPROVED\n" with a message that explains nothing.
     const m = await load({
       NODE_ENV: "development",
+      PSB_BASE_URL: SANDBOX,
       PSB_UPGRADE_APPROVAL_STATUS: "  APPROVED\n",
     });
     expect(m.upgradeApprovalStatus()).toBe("APPROVED");
@@ -97,9 +107,53 @@ describe("omitted unless explicitly configured", () => {
     // Upper-casing would be a guess on top of a guess. Whatever 9PSB name, we send.
     const m = await load({
       NODE_ENV: "development",
+      PSB_BASE_URL: SANDBOX,
       PSB_UPGRADE_APPROVAL_STATUS: "Approved",
     });
     expect(m.upgradeApprovalStatus()).toBe("Approved");
+  });
+});
+
+describe("the guard asks who is on the other end, not what we call ourselves", () => {
+  /*
+   * The gap this closes.
+   *
+   * The only condition used to be `isProduction`, which is wrong in both directions:
+   *
+   *   - NODE_ENV=development pointed at LIVE 9PSB PASSED, and would have sent a
+   *     self-declared KYC outcome for real customers. The check meant to protect real
+   *     people never asked whether real people were involved.
+   *   - The shipped deployment runs NODE_ENV=production against 9PSB's SANDBOX, so the
+   *     check also refused it where it was harmless — which is why the only documented
+   *     sandbox lever could never even be tried.
+   */
+  it("refuses a live 9PSB host even in development", async () => {
+    const m = await load({
+      NODE_ENV: "development",
+      PSB_BASE_URL: LIVE,
+      PSB_UPGRADE_APPROVAL_STATUS: "APPROVED",
+    });
+    expect(m.upgradeApprovalStatus()).toBeUndefined();
+  });
+
+  it("refuses a live host in test mode too", async () => {
+    const m = await load({
+      NODE_ENV: "development",
+      ALLOW_TEST_MODE: "true",
+      PSB_BASE_URL: LIVE,
+      PSB_UPGRADE_APPROVAL_STATUS: "APPROVED",
+    });
+    expect(m.upgradeApprovalStatus()).toBeUndefined();
+  });
+
+  it("refuses when the host is unset, rather than assuming sandbox", async () => {
+    // Fail closed: absence of configuration is not proof of a test environment.
+    const m = await load({
+      NODE_ENV: "development",
+      PSB_BASE_URL: undefined,
+      PSB_UPGRADE_APPROVAL_STATUS: "APPROVED",
+    });
+    expect(m.upgradeApprovalStatus()).toBeUndefined();
   });
 });
 

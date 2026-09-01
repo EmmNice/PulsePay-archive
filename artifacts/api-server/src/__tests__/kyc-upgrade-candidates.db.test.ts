@@ -63,11 +63,23 @@ beforeAll(async () => {
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
       identity_status varchar,
+      -- The dedicated pending clock. updated_at is a generic row-touch column, and
+      -- using it as the clock is what let a customer be neither polled nor reported.
+      identity_pending_since timestamptz,
       updated_at timestamptz
     );
+    /*
+     * provider defaults to 'psb' HERE ONLY, so the many fixtures below can stay
+     * positional and readable. Production defaults to 'legacy'; that is not a property
+     * of the reconciler, and the property that IS -- that a legacy account is never
+     * polled against 9PSB -- is proven by an explicit 'legacy' fixture further down.
+     */
     CREATE TABLE virtual_accounts (
       account_number text PRIMARY KEY,
-      user_id text
+      user_id text,
+      provider text NOT NULL DEFAULT 'psb',
+      is_active boolean DEFAULT true,
+      created_at timestamptz DEFAULT now()
     );
     CREATE TABLE security_events (
       id serial PRIMARY KEY,
@@ -231,25 +243,210 @@ describe("the ordering and the cap are real, not intended", () => {
     expect(asked).toEqual(["2000000002", "2000000003", "2000000001"]);
   });
 
-  it("puts a NULL updated_at at the front rather than dropping the row", async () => {
+  it("SELECTS a row with no timestamp at all, instead of silently dropping it", async () => {
     /*
-     * NULLS FIRST is deliberate. A pending upgrade with no timestamp is the least
-     * explicable row in the table and the most likely to have been stuck longest;
-     * Postgres's default for ASC is NULLS LAST, which would bury it behind every
-     * other candidate and, once there are more than 25, never reach it.
+     * THIS TEST USED TO ASSERT THE BUG.
      *
-     * Note it still has to pass `updated_at < cutoff`, which NULL does not — so
-     * this asserts the ORDER BY tolerates NULL, not that a NULL row is selected.
+     * It previously expected `examined` to be 0, with a comment explaining that a NULL
+     * timestamp "still has to pass `updated_at < cutoff`, which NULL does not". That is
+     * exactly right about SQL and exactly wrong as a product decision: a comparison with
+     * NULL is unknown, not false, so the row never matched and the upgrade became
+     * permanently unreconcilable — the customer could not be polled, could not be
+     * alerted on, and nothing anywhere recorded that they had been dropped.
+     *
+     * `users.updated_at` is nullable, so this was reachable.
+     *
+     * The clock now COALESCEs to the epoch, which makes an unknown start date the OLDEST
+     * possible rather than invisible. That direction is deliberate: being polled early
+     * costs one provider call; being excluded costs the customer their upgrade.
      */
     await client.exec(`
-      INSERT INTO users (id, kyc_tier, identity_status, updated_at)
-        VALUES ('nulled', 1, 'PENDING', NULL);
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since, updated_at)
+        VALUES ('nulled', 1, 'PENDING', NULL, NULL);
       INSERT INTO virtual_accounts VALUES ('3000000001', 'nulled');
     `);
-    const { result } = await pass();
-    // Excluded by the age filter, and — critically — the query did not error.
-    expect(result.examined).toBe(0);
+    const { asked, result } = await pass();
+    expect(result.examined).toBe(1);
+    expect(asked).toEqual(["3000000001"]);
     expect(result.errors).toBe(0);
+  });
+
+  it("sorts an unknown start date first, ahead of a known old one", async () => {
+    // Oldest-first is what makes the 25-row cap fair. A row whose start date is unknown
+    // is the least explicable in the table and the most likely to have been stuck
+    // longest, so it must not sit behind everything and never be reached.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('nulled', 1, 'PENDING', NULL);
+      INSERT INTO virtual_accounts VALUES ('3100000001', 'nulled');
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('old', 1, 'PENDING', now() - interval '30 days');
+      INSERT INTO virtual_accounts VALUES ('3100000002', 'old');
+    `);
+    const { asked } = await pass();
+    expect(asked).toEqual(["3100000001", "3100000002"]);
+  });
+
+  it("uses identity_pending_since in preference to updated_at", async () => {
+    /*
+     * The reason the dedicated column exists. `updated_at` is written by dozens of
+     * unrelated updates — a profile edit, a compliance re-rating, the card KYC sync —
+     * and each one used to push the row back inside the 30-minute cutoff. A customer
+     * whose row was touched often enough was never polled at all.
+     *
+     * Here the upgrade started 20 days ago but something touched the row a second ago.
+     * The old query would skip them; the new one must not.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since, updated_at)
+        VALUES ('touched', 1, 'PENDING', now() - interval '20 days', now());
+      INSERT INTO virtual_accounts VALUES ('3200000001', 'touched');
+    `);
+    const { asked, result } = await pass();
+    expect(result.examined).toBe(1);
+    expect(asked).toEqual(["3200000001"]);
+  });
+
+  it("still respects the grace period when the dedicated clock is fresh", async () => {
+    // The mirror image: the clock is what counts, so a genuinely new upgrade is left
+    // alone even if `updated_at` is ancient.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since, updated_at)
+        VALUES ('brandnew', 1, 'PENDING', now() - interval '2 minutes', now() - interval '90 days');
+      INSERT INTO virtual_accounts VALUES ('3300000001', 'brandnew');
+    `);
+    const { result } = await pass();
+    expect(result.examined).toBe(0);
+  });
+});
+
+describe("PENDING markers that cannot describe an open upgrade are cleared", () => {
+  it("clears the marker for somebody already at Tier 2", async () => {
+    /*
+     * FOUND IN PRODUCTION. A customer at kyc_tier 2 with identity_status still PENDING.
+     *
+     * The Allawee `customer.kyc.approved` webhook raises the tier without clearing this
+     * column, and so does an admin override in some paths. The customer is fine, but they
+     * sit in GET /api/admin/kyc/pending for ever looking like an unreviewed applicant —
+     * and neither the candidate query nor anything else would ever have healed it.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('promoted', 2, 'PENDING', now() - interval '30 days');
+    `);
+    await pass();
+    const rows: any = await client.query(
+      `SELECT identity_status, identity_pending_since FROM users WHERE id = 'promoted'`,
+    );
+    expect(rows.rows[0].identity_status).toBe("VERIFIED");
+    expect(rows.rows[0].identity_pending_since).toBeNull();
+  });
+
+  it("clears an abandoned Tier 1 identity session", async () => {
+    /*
+     * ALSO FOUND IN PRODUCTION. kyc_tier 0, identity_status PENDING, untouched for weeks.
+     *
+     * Tier 2 cannot be applied for from Tier 0 — POST /api/kyc/nin refuses below Tier 1 —
+     * so this can only be an abandoned Tier 1 identity/OTP session, which writes the same
+     * shared column. Tier 1 grants synchronously and never legitimately sits in review.
+     *
+     * NULL, not FAILED: NULL means "no application open" and lets them start again.
+     * FAILED would tell a customer their verification was rejected, which is not what
+     * happened.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('gaveup', 0, 'PENDING', now() - interval '18 days');
+    `);
+    await pass();
+    const rows: any = await client.query(
+      `SELECT identity_status FROM users WHERE id = 'gaveup'`,
+    );
+    expect(rows.rows[0].identity_status).toBeNull();
+  });
+
+  it("leaves a Tier 0 session that is still fresh alone", async () => {
+    // Somebody mid-OTP must not have their session cleared out from underneath them.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('midflow', 0, 'PENDING', now() - interval '5 minutes');
+    `);
+    await pass();
+    const rows: any = await client.query(
+      `SELECT identity_status FROM users WHERE id = 'midflow'`,
+    );
+    expect(rows.rows[0].identity_status).toBe("PENDING");
+  });
+
+  it("does not touch a genuine Tier 1 to Tier 2 upgrade in flight", async () => {
+    // The case the whole module exists for must survive the tidying.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('genuine', 1, 'PENDING', now() - interval '20 days');
+      INSERT INTO virtual_accounts VALUES ('7000000001', 'genuine');
+    `);
+    const { asked } = await pass();
+    const rows: any = await client.query(
+      `SELECT identity_status FROM users WHERE id = 'genuine'`,
+    );
+    expect(rows.rows[0].identity_status).toBe("PENDING");
+    expect(asked).toEqual(["7000000001"]);
+  });
+});
+
+describe("only 9PSB accounts are asked about", () => {
+  it("never polls a legacy account number against 9PSB", async () => {
+    /*
+     * `virtual_accounts.provider` is 'psb' or 'legacy'. Legacy rows are Monnify/Wema
+     * account numbers from before the migration, and `upgrade_status` was being called
+     * on them against 9PSB every hour — a guaranteed envelope error per customer per
+     * pass, for ever, burying real provider failures in noise.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('legacyonly', 1, 'PENDING', now() - interval '20 days');
+      INSERT INTO virtual_accounts (account_number, user_id, provider)
+        VALUES ('9900000001', 'legacyonly', 'legacy');
+    `);
+    const { asked, result } = await pass();
+    expect(asked).toEqual([]);
+    expect(result.examined).toBe(0);
+    // And it is not miscounted as a provider error either.
+    expect(result.errors).toBe(0);
+  });
+
+  it("polls the 9PSB account of a customer who also has a legacy one", async () => {
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('both', 1, 'PENDING', now() - interval '20 days');
+      INSERT INTO virtual_accounts (account_number, user_id, provider)
+        VALUES ('9900000002', 'both', 'legacy');
+      INSERT INTO virtual_accounts (account_number, user_id, provider)
+        VALUES ('9900000003', 'both', 'psb');
+    `);
+    const { asked } = await pass();
+    expect(asked).toEqual(["9900000003"]);
+  });
+
+  it("asks once per customer, not once per virtual account", async () => {
+    /*
+     * A customer with several 9PSB accounts used to be returned once per account, so
+     * they consumed several of the 25 slots and were polled several times in one pass
+     * while other customers waited.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('multi', 1, 'PENDING', now() - interval '20 days');
+      INSERT INTO virtual_accounts (account_number, user_id, provider, is_active)
+        VALUES ('9900000004', 'multi', 'psb', false);
+      INSERT INTO virtual_accounts (account_number, user_id, provider, is_active)
+        VALUES ('9900000005', 'multi', 'psb', true);
+    `);
+    const { asked, result } = await pass();
+    expect(result.examined).toBe(1);
+    expect(asked).toHaveLength(1);
+    // And it picks the ACTIVE one — asking about a closed account is a wasted call.
+    expect(asked).toEqual(["9900000005"]);
   });
 
   it("caps the batch at 25 even with a larger backlog", async () => {
@@ -299,6 +496,67 @@ describe("a real pass writes the telemetry it claims to", () => {
       severity: "high",
       user_id: "ancient",
     });
+  });
+
+  it("does not repeat the same alert on every pass", async () => {
+    /*
+     * MEASURED IN PRODUCTION: one customer waiting six days produced 81 identical
+     * high-severity `kyc_upgrade_stuck_pending` events, because the alert fired on every
+     * hourly pass.
+     *
+     * That is a quieter alarm, not a louder one. A feed where the same row repeats hourly
+     * is a feed people filter out, and the next genuinely new problem arrives underneath
+     * eighty copies of a known one.
+     */
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('ancient', 1, 'PENDING', now() - interval '90 days');
+      INSERT INTO virtual_accounts VALUES ('5000000003', 'ancient');
+    `);
+
+    await pass("Pending");
+    await pass("Pending");
+    await pass("Pending");
+
+    const rows: any = await client.query(
+      `SELECT type FROM security_events WHERE type = 'kyc_upgrade_stuck_pending'`,
+    );
+    expect(rows.rows).toHaveLength(1);
+  });
+
+  it("still counts the customer as stale on every pass, even when it stays quiet", async () => {
+    // Throttling the ALERT must not hide the customer from the pass result, which is
+    // what the operational dashboard and the log line are built on.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('ancient', 1, 'PENDING', now() - interval '90 days');
+      INSERT INTO virtual_accounts VALUES ('5000000004', 'ancient');
+    `);
+    const first = await pass("Pending");
+    const second = await pass("Pending");
+    expect(first.result.stale).toBe(1);
+    expect(second.result.stale).toBe(1);
+  });
+
+  it("alerts again once the interval has elapsed", async () => {
+    // Throttled, not silenced for ever: a customer still stuck tomorrow is still worth
+    // saying so about.
+    await client.exec(`
+      INSERT INTO users (id, kyc_tier, identity_status, identity_pending_since)
+        VALUES ('ancient', 1, 'PENDING', now() - interval '90 days');
+      INSERT INTO virtual_accounts VALUES ('5000000005', 'ancient');
+    `);
+    await pass("Pending");
+    // Backdate the only existing alert past the 24-hour window.
+    await client.query(
+      `UPDATE security_events SET created_at = now() - interval '25 hours'
+        WHERE type = 'kyc_upgrade_stuck_pending'`,
+    );
+    await pass("Pending");
+    const rows: any = await client.query(
+      `SELECT type FROM security_events WHERE type = 'kyc_upgrade_stuck_pending'`,
+    );
+    expect(rows.rows).toHaveLength(2);
   });
 
   it("does not alert inside 9PSB's stated 24-48 hour approval window", async () => {
