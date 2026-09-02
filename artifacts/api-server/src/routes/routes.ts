@@ -2789,199 +2789,32 @@ export async function registerRoutes(
     }
   });
 
-  // ── Admin: Bulk-delete non-admin users ──────────────────────────────────────
-  // Cooldown: prevent accidental replay of deleteAllNonAdmin within 30 seconds
-  let lastPurgeAllTimestamp = 0;
-  const PURGE_COOLDOWN_MS = 30_000;
-
-  app.delete("/api/admin/users/bulk-delete", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
-    try {
-      const { userIds, deleteAllNonAdmin, excludeIds, confirmationToken } = req.body || {};
-
-      // Validate input: must provide either userIds array or deleteAllNonAdmin flag
-      if (!deleteAllNonAdmin && (!Array.isArray(userIds) || userIds.length === 0)) {
-        res.status(400).json({ message: "Provide userIds array or set deleteAllNonAdmin to true" });
-        return;
-      }
-
-      // Replay protection for deleteAllNonAdmin: enforce cooldown
-      if (deleteAllNonAdmin) {
-        const now = Date.now();
-        if (now - lastPurgeAllTimestamp < PURGE_COOLDOWN_MS) {
-          res.status(429).json({ message: "Purge all was executed recently. Please wait before retrying." });
-          return;
-        }
-        lastPurgeAllTimestamp = now;
-      }
-
-      // Determine target users
-      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isComplianceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
-
-      if (deleteAllNonAdmin) {
-        // Fetch all users, optionally excluding specific IDs
-        const excluded = Array.isArray(excludeIds) ? excludeIds : [];
-        const allDbUsers = await db.select({
-          id: users.id,
-          isAdmin: users.isAdmin,
-          isSuperAdmin: users.isSuperAdmin,
-          isFinanceAdmin: users.isFinanceAdmin,
-          isComplianceAdmin: users.isComplianceAdmin,
-          isSupportAdmin: users.isSupportAdmin,
-          isCardAdmin: users.isCardAdmin,
-        }).from(users);
-        targetUsers = allDbUsers.filter(u => !excluded.includes(u.id));
-      } else {
-        // Fetch specified users
-        targetUsers = await db.select({
-          id: users.id,
-          isAdmin: users.isAdmin,
-          isSuperAdmin: users.isSuperAdmin,
-          isFinanceAdmin: users.isFinanceAdmin,
-          isComplianceAdmin: users.isComplianceAdmin,
-          isSupportAdmin: users.isSupportAdmin,
-          isCardAdmin: users.isCardAdmin,
-        }).from(users).where(inArray(users.id, userIds));
-      }
-
-      // Separate admin users (never delete them) from non-admin users
-      const skippedAdmins: string[] = [];
-      const toDelete: string[] = [];
-
-      for (const u of targetUsers) {
-        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isComplianceAdmin || u.isSupportAdmin || u.isCardAdmin) {
-          skippedAdmins.push(u.id);
-        } else {
-          toDelete.push(u.id);
-        }
-      }
-
-      if (toDelete.length === 0) {
-        res.json({ deleted: 0, skippedAdmins });
-        return;
-      }
-
-      // Cascade-delete all related records inside a transaction for atomicity.
-      // Order matters: delete child records before parent records.
-      await db.transaction(async (tx) => {
-        // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
-        const userWallets = await tx.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
-        const walletIds = userWallets.map(w => w.id);
-
-        // 2. Get virtual card IDs for these users (needed for cardTransactions)
-        const userCards = await tx.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
-        const cardIds = userCards.map(c => c.cardId);
-
-        // 3. Delete card transactions (references virtualCards.cardId)
-        if (cardIds.length > 0) {
-          await tx.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
-        }
-
-        // 3b. Delete card chargebacks (references userId directly, not gated by card existence)
-        await tx.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
-
-        // 4. Delete virtual cards
-        if (cardIds.length > 0) {
-          await tx.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
-        }
-
-        // 5. Delete transactions (references wallets)
-        if (walletIds.length > 0) {
-          await tx.delete(transactions).where(
-            or(
-              inArray(transactions.fromWalletId, walletIds),
-              inArray(transactions.toWalletId, walletIds)
-            )
-          );
-          // Delete subscriptions (references wallets)
-          await tx.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
-        }
-
-        // 6. Delete bank transfers (references users.id)
-        await tx.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
-
-        // 7. Delete vault savings (references users.id)
-        await tx.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
-
-        // 8. Delete virtual accounts
-        await tx.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
-
-        // 9. Delete saved beneficiaries
-        await tx.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
-
-        // 10. Delete chat messages (references chatRooms.id) then chat rooms
-        const userChatRooms = await tx.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
-        const chatRoomIds = userChatRooms.map(r => r.id);
-        if (chatRoomIds.length > 0) {
-          await tx.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
-        }
-        await tx.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
-
-        // 11. Delete support messages
-        await tx.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
-
-        // 12. Delete security events
-        await tx.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
-
-        // 13. Delete referrals (both as referrer and referee)
-        await tx.delete(referrals).where(
-          or(
-            inArray(referrals.referrerId, toDelete),
-            inArray(referrals.refereeId, toDelete)
-          )
-        );
-
-        // 14. Delete OTP verifications by user emails
-        const userEmails = await tx.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
-        const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
-        if (emails.length > 0) {
-          await tx.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
-        }
-
-        // 15. Delete password reset tokens
-        await tx.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
-
-        /*
-         * 16. Delete push devices and anything queued for them.
-         *
-         * Both FKs cascade, so this is about ordering rather than reachability: the
-         * queue is emptied inside the same transaction that removes the account, so a
-         * notification cannot be sent to a deleted customer in the window between the
-         * delete committing and a cascade running.
-         */
-        await tx.delete(pushOutbox).where(inArray(pushOutbox.userId, toDelete));
-        await tx.delete(pushDevices).where(inArray(pushDevices.userId, toDelete));
-
-        // 17. Delete notifications
-        await tx.delete(notifications).where(inArray(notifications.userId, toDelete));
-
-        // 18. Delete disputes
-        await tx.delete(disputes).where(inArray(disputes.userId, toDelete));
-
-        // 19. Delete active sessions
-        await tx.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
-
-        // 20. Delete wallets (after all wallet-referencing records are gone)
-        if (walletIds.length > 0) {
-          await tx.delete(wallets).where(inArray(wallets.id, walletIds));
-        }
-
-        // 21. Finally delete the users themselves
-        await tx.delete(users).where(inArray(users.id, toDelete));
-      });
-
-      // Audit log entry (outside transaction - best effort)
-      await auditLog(req, "BULK_DELETE_USERS", "user", `count:${toDelete.length}`, {
-        deletedCount: toDelete.length,
-        skippedAdmins,
-        deleteAllNonAdmin: !!deleteAllNonAdmin,
-      });
-
-      res.json({ deleted: toDelete.length, skippedAdmins });
-    } catch (err: any) {
-      console.error("Bulk delete error:", err);
-      internalError(res, err, "Failed to bulk delete users");
-    }
-  });
+  /*
+   * ── There is deliberately no bulk delete ────────────────────────────────────
+   *
+   * `DELETE /api/admin/users/bulk-delete` used to live here. It accepted
+   * `deleteAllNonAdmin: true` and hard-deleted every non-admin customer along with their
+   * wallets, transactions, cards and card history, walking an explicit list of tables inside
+   * one transaction. The admin console called it from a button labelled "Purge All".
+   *
+   * It has been removed, not hidden. Three reasons, in order of how much they matter:
+   *
+   *   1. A one-click, irreversible "delete every customer" is a mis-click away from ending the
+   *      business, and no confirmation dialog makes that an acceptable thing to own. Deleting
+   *      the button and keeping the route would have moved the risk to a curl command rather
+   *      than removed it — still reachable by anybody holding an admin session.
+   *
+   *   2. Erasing a customer already has a process. `accountLifecycle.ts` runs
+   *      ACTIVE → DELETION_REQUESTED → RESTRICTED → ELIGIBLE_FOR_ERASURE with a cancellation
+   *      window, precisely because irreversibly destroying somebody's financial records should
+   *      not complete in one step. This route bypassed all of it.
+   *
+   *   3. It destroyed transaction history, which is the record a licensed operation is obliged
+   *      to retain — a compliance problem as much as an operational one.
+   *
+   * If a genuine need for targeted deletion appears, it belongs in the lifecycle above: a
+   * cooling-off window, an audited reason, and no argument that means "all of them".
+   */
 
   // Admin: refund a transaction (atomic credit back to wallet). Finance-admin only —
   // any wallet credit is a money movement and must be finance-approved.

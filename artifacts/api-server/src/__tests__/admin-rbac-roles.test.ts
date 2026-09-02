@@ -58,11 +58,24 @@ describe("the compliance role exists end to end", () => {
     expect(body).toContain('user?.isComplianceAdmin ? "COMPLIANCE"');
   });
 
-  it("survives the bulk purge, which refuses to delete privileged accounts", () => {
-    // The guard enumerates roles, so a role missing from it is a deletable admin.
-    expect(routes).toContain(
-      "if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isComplianceAdmin || u.isSupportAdmin || u.isCardAdmin) {",
-    );
+  it("cannot be deleted in bulk, because nothing can", () => {
+    /*
+     * This used to assert that the bulk purge's guard enumerated every privileged role, on the
+     * grounds that a role missing from the list would be a deletable admin.
+     *
+     * The purge is gone. `DELETE /api/admin/users/bulk-delete` accepted
+     * `deleteAllNonAdmin: true` and hard-deleted every customer with their wallets,
+     * transactions and cards; the console called it from a button. Removing the button alone
+     * would have left the route reachable by anybody with an admin session, so the route went
+     * too — see the note where it used to be, and `accountLifecycle.ts` for the process erasure
+     * actually goes through.
+     *
+     * So the assertion inverts: the protection is no longer "the guard lists my role", it is
+     * "there is no route that takes all of them as an argument". That is the stronger property
+     * and it cannot rot the way an enumeration can.
+     */
+    expect(routes).not.toContain('app.delete("/api/admin/users/bulk-delete"');
+    expect(routes).not.toContain("deleteAllNonAdmin &&");
   });
 });
 
