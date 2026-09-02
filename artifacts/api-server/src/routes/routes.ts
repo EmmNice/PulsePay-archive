@@ -17280,11 +17280,10 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       billerBrandService
         .refreshBrandLogos()
         .then((r) => {
-          if (r.checked > 0) {
-            console.log(
-              `[BillerLogos] ${label}: checked ${r.checked}, resolved ${r.resolved}, ` +
-              `failed ${r.failed}, skipped ${r.skipped}`,
-            );
+          // Only when something changed. A daily "composed 0, skipped 15" line for a
+          // decoration would be noise in a log people read for money problems.
+          if (r.composed > 0) {
+            console.log(`[BillerLogos] ${label}: composed ${r.composed}, skipped ${r.skipped}`);
           }
         })
         .catch((e: any) => console.warn(`[BillerLogos] ${label} failed:`, e?.message));

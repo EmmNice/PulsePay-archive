@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useBillerBrands } from '@/hooks/useBillerBrands';
+import { useThemePreference } from '@/context/ThemeContext';
 import { LOGO_REQUEST_HEADERS, logoUrlFor } from '@/lib/billerLogos';
 import {
   brandFor,
@@ -47,7 +48,13 @@ export function ProviderMark({
   const brand: ProviderBrand = brandFor(id) ?? fallbackBrand(id, kind);
 
   const brandIndex = useBillerBrands();
-  const logoUrl = logoUrlFor(id, brandIndex);
+  /*
+   * The theme decides WHICH logo, because the variant is baked into the URL.
+   * `effective` resolves the customer's own Light/Dark/System choice against the
+   * OS, so a mark designed for a white background is not served onto a dark screen.
+   */
+  const { effective } = useThemePreference();
+  const logoUrl = logoUrlFor(id, brandIndex, effective === 'dark' ? 'dark' : 'light');
 
   /*
    * A logo that failed is remembered for the life of this component.

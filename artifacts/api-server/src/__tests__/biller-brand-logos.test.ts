@@ -223,3 +223,74 @@ describe("the secret and the public identifier are kept separate", () => {
     expect(m.brandApiConfigured).toBe(false);
   });
 });
+
+
+describe("theme variants", () => {
+  it("adds the theme segment only when asked", async () => {
+    const m = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    expect(m.buildLogoUrl("mtn.ng", "dark")).toContain("/theme/dark/");
+    expect(m.buildLogoUrl("mtn.ng", "light")).toContain("/theme/light/");
+    /*
+     * Omitted entirely with no theme, so the untinted default mark is served rather
+     * than a light variant being forced onto a dark screen.
+     */
+    expect(m.buildLogoUrl("mtn.ng")).not.toContain("/theme/");
+  });
+
+  it("keeps the PNG pin on every variant", async () => {
+    // Verified against the live CDN: the extension is the ONLY thing that switches
+    // the format. `format/png` as a path segment is ignored and still returns WebP.
+    const m = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    for (const theme of [undefined, "dark", "light"] as const) {
+      expect(m.buildLogoUrl("mtn.ng", theme)).toContain("type/icon.png");
+    }
+  });
+});
+
+describe("there is no server-side probe, deliberately", () => {
+  it("does not export one", async () => {
+    /*
+     * Brandfetch blocks datacenter requests as automated traffic. Verified against
+     * the live CDN with identical URLs:
+     *
+     *   curl/8.0      → 302, x-bf-error: automated_traffic
+     *   okhttp/4.12.0 → 200, image/png
+     *
+     * Node's fetch looks like the first. So a probe measured that our server is a
+     * server, not whether a brand has a logo — it would have written logo_ok:false
+     * across every row while the logos worked on every real handset.
+     *
+     * Re-adding it with a spoofed browser user-agent would be misrepresenting what
+     * we are to get past a control that exists on purpose, and the traffic would
+     * still be prohibited. This assertion is here so that decision has to be
+     * argued with rather than quietly reversed.
+     */
+    const m: any = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    expect(m.probeLogo).toBeUndefined();
+  });
+});
+
+describe("operator-supplied URLs", () => {
+  it("accepts only absolute https", async () => {
+    /*
+     * An http:// image is blocked by App Transport Security on iOS and by cleartext
+     * policy on Android, so storing one produces a tile that is blank on every
+     * device while looking correct in the admin panel — the worst possible split.
+     */
+    const m = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    expect(m.isRenderableLogoUrl("https://example.com/logo.png")).toBe(true);
+    for (const bad of [
+      "http://example.com/logo.png",
+      "//example.com/logo.png",
+      "example.com/logo.png",
+      "data:image/png;base64,AAAA",
+      "javascript:alert(1)",
+      "",
+      "   ",
+      null,
+      undefined,
+    ]) {
+      expect(m.isRenderableLogoUrl(bad as any)).toBe(false);
+    }
+  });
+});

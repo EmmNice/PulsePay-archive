@@ -2728,9 +2728,26 @@ export const billerBrands = pgTable("biller_brands", {
   domain: text("domain"),
   /** Fully-composed logo URL. Built server-side so no client holds provider config. */
   logoUrl: text("logo_url"),
-  /** When resolution was last attempted, so a miss is not retried endlessly. */
+  /**
+   * The dark-theme treatment of the same mark.
+   *
+   * Two columns rather than one because the theme is baked into the URL — the CDN
+   * has no "auto". A client that supports light and dark needs both addresses and
+   * picks per render; resolving a single one server-side would mean every customer
+   * on the other theme gets a mark that disappears into their background.
+   */
+  logoUrlDark: text("logo_url_dark"),
+  /** When the URLs were last composed. */
   logoCheckedAt: timestamp("logo_checked_at"),
-  /** Whether the last attempt produced a usable logo. Null = never attempted. */
+  /**
+   * Whether a human vouched for this URL.
+   *
+   * NOT "we checked it". There is deliberately no server-side probe — Brandfetch
+   * blocks datacenter requests as automated traffic, so a probe would have
+   * recorded `false` for every brand while the logos worked on every real device.
+   * See `billers/brandLogo.ts`. Set true when an operator pastes a URL in;
+   * otherwise null.
+   */
   logoOk: boolean("logo_ok"),
 
   /** ≤4 characters drawn in the tile, in the brand's own casing. */
