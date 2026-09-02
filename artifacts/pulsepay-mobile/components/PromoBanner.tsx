@@ -36,7 +36,17 @@ interface AppBanner {
 
 const ROTATE_MS = 4000;
 
-export function PromoBanner() {
+export function PromoBanner({
+  /**
+   * Which surface's banners to show. Defaults to `home` so every existing call
+   * site — the dashboard — behaves exactly as it did before placements existed.
+   *
+   * The Support Centre passes `support`, which is what replaced the hardcoded
+   * maintenance card there: an operator posts a notice from the admin banners
+   * screen and it appears, with no app release.
+   */
+  placement = 'home',
+}: { placement?: 'home' | 'support' } = {}) {
   const [current, setCurrent] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -47,8 +57,11 @@ export function PromoBanner() {
    * promo would be, and must never block the rest of the dashboard.
    */
   const { data } = useQuery({
-    queryKey: ['active-banners'],
-    queryFn: () => api.get<AppBanner[]>('/api/marketing/active-banners'),
+    // Keyed on the placement, so the support notice and the home carousel do not
+    // share a cache entry and overwrite each other's payload.
+    queryKey: ['active-banners', placement],
+    queryFn: () =>
+      api.get<AppBanner[]>(`/api/marketing/active-banners?placement=${placement}`),
     staleTime: 60_000,
     retry: false,
   });

@@ -233,7 +233,7 @@ export interface IStorage {
   // App Banners
   getAllBanners(): Promise<AppBanner[]>;
   getActiveBanner(): Promise<AppBanner | undefined>;
-  getActiveBanners(): Promise<AppBanner[]>;
+  getActiveBanners(placement?: string): Promise<AppBanner[]>;
   createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner>;
   updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner>;
   deleteBanner(id: number): Promise<void>;
@@ -1582,11 +1582,28 @@ export class DatabaseStorage implements IStorage {
     return banner;
   }
 
-  async getActiveBanners(): Promise<AppBanner[]> {
-    return db.select().from(appBanners).where(eq(appBanners.isActive, true)).orderBy(appBanners.id);
+  /**
+   * Active banners, optionally for one surface.
+   *
+   * `placement` is optional rather than required so the existing callers — the
+   * admin list and the legacy single-banner route — keep behaving identically. A
+   * required argument would have made every one of them declare a surface they
+   * never had an opinion about.
+   *
+   * When a placement IS given, rows are matched on it. There is no "or null"
+   * clause because the column is NOT NULL with a `home` default, so every
+   * pre-existing banner already answers the question.
+   */
+  async getActiveBanners(placement?: string): Promise<AppBanner[]> {
+    const active = eq(appBanners.isActive, true);
+    return db
+      .select()
+      .from(appBanners)
+      .where(placement ? and(active, eq(appBanners.placement, placement)) : active)
+      .orderBy(appBanners.id);
   }
 
-  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner> {
+  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string; placement?: string }): Promise<AppBanner> {
     const [banner] = await db.insert(appBanners).values({
       title: data.title,
       message: data.message,
@@ -1596,6 +1613,9 @@ export class DatabaseStorage implements IStorage {
       ctaText: data.ctaText,
       ctaUrl: data.ctaUrl,
       createdBy: data.createdBy,
+      // Defaults to the dashboard, matching every banner that existed before
+      // placements were a thing.
+      placement: data.placement === "support" ? "support" : "home",
       isActive: true,
     }).returning();
     return banner;
@@ -1611,9 +1631,36 @@ export class DatabaseStorage implements IStorage {
     await db.delete(appBanners).where(eq(appBanners.id, id));
   }
 
+  /**
+   * Activate one banner, deactivating its rivals.
+   *
+   * ⚠ SCOPED TO THE BANNER'S OWN PLACEMENT. This used to be an unqualified
+   * `UPDATE app_banners SET is_active = false` across the whole table, which was
+   * correct when every banner was a dashboard promo and only one could show.
+   *
+   * With placements that behaviour becomes a bug: activating a Support Centre
+   * notice would silently switch off the home carousel, and an operator posting a
+   * security tip would take marketing's promo down without being told. The two
+   * surfaces are independent, so the deactivation has to be too.
+   *
+   * `id === 0` still means "deactivate everything", and that case is deliberately
+   * left global — it is the admin "clear all banners" action, and narrowing it
+   * would make the button quietly not do what it says.
+   */
   async setActiveBanner(id: number): Promise<void> {
-    await db.update(appBanners).set({ isActive: false });
-    if (id > 0) await db.update(appBanners).set({ isActive: true }).where(eq(appBanners.id, id));
+    if (id <= 0) {
+      await db.update(appBanners).set({ isActive: false });
+      return;
+    }
+
+    const [target] = await db.select().from(appBanners).where(eq(appBanners.id, id)).limit(1);
+    if (!target) throw new Error("Banner not found");
+
+    await db
+      .update(appBanners)
+      .set({ isActive: false })
+      .where(eq(appBanners.placement, target.placement));
+    await db.update(appBanners).set({ isActive: true }).where(eq(appBanners.id, id));
   }
 
   async createAuditTrail(data: { adminId: string; adminEmail?: string; action: string; targetType?: string; targetId?: string; details?: string; ipAddress?: string }): Promise<AdminAuditTrail> {
