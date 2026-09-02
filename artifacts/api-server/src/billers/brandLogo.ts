@@ -194,6 +194,7 @@ const RECHECK_MISS_MS = 24 * 60 * 60 * 1000;      // 1 day
 export function shouldResolveLogo(row: {
   domain: string | null;
   logoUrl: string | null;
+  logoUrlDark?: string | null;
   logoCheckedAt: Date | null;
   logoOk: boolean | null;
 }): boolean {
@@ -203,6 +204,21 @@ export function shouldResolveLogo(row: {
   // Never attempted, or attempted and produced nothing to show.
   if (!row.logoCheckedAt) return true;
   if (!row.logoUrl) return true;
+
+  /*
+   * A row missing ANY expected URL is stale, however recently it was touched.
+   *
+   * This is not hypothetical tidiness — it is the bug that shipped. `logo_url_dark`
+   * was added as a new column, and every row already had a fresh `logo_url` from the
+   * previous deploy, so the freshness check skipped all fifteen and the dark
+   * variants were never composed. Production came back "with light logo: 15, with
+   * dark logo: 0".
+   *
+   * Framing staleness as "is anything missing" rather than only "how old is it"
+   * means the next column added to this row backfills itself on the next pass
+   * instead of needing somebody to remember to force a refresh.
+   */
+  if (!row.logoUrlDark) return true;
 
   const age = Date.now() - new Date(row.logoCheckedAt).getTime();
   return row.logoOk ? age > RECHECK_OK_MS : age > RECHECK_MISS_MS;
