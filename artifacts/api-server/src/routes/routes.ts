@@ -8103,12 +8103,17 @@ export async function registerRoutes(
              * Honour a CONFIRMED failure as a failure.
              *
              * This was `result.status === "SUCCESS" ? "completed" : "pending"`,
-             * which collapsed FAILED into "pending". psb-transfers maps every
-             * response code outside 00/09 to FAILED, so a payout the provider had
+             * which collapsed FAILED into "pending", so a payout the provider had
              * definitively rejected left the customer debited, the transfer
              * "pending", and no reversal path except a human noticing. Pending
              * means "we do not know yet"; it must not also mean "we know it
              * failed".
+             *
+             * The converse matters just as much and is enforced upstream:
+             * psb-transfers only reports FAILED for a response code the WAAS §1
+             * table calls definitively failed. Ambiguous codes (96/97/98/99)
+             * arrive here as PENDING and fall through to the requery path below,
+             * because they can still settle SUCCESS.
              *
              * FAILED is routed into the existing refund-approval workflow rather
              * than auto-credited, because auto-crediting on a provider's word is

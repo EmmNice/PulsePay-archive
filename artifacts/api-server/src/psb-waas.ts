@@ -848,13 +848,39 @@ export interface WalletRequeryParams {
 
 export const PSB_TXN_TYPE_OTHER_BANKS = "OTHER_BANKS";
 
-/** Format a Date (or ISO string) as the `yyyy-MM-dd` TSQ/statement format. */
+/**
+ * Format a Date (or ISO string) as the `yyyy-MM-dd` TSQ/statement format,
+ * **in West Africa Time** — not UTC.
+ *
+ * This used to be `d.toISOString().slice(0, 10)`, which is the UTC calendar day.
+ * WAT is UTC+1, so every transaction between 00:00 and 00:59 WAT was dated to
+ * the PREVIOUS day, and §7 statement ranges silently lost their first hour.
+ *
+ * The date is not cosmetic here: it is one of §8's fields for locating a
+ * transaction during a TSQ, and TSQ is the only way to resolve the ambiguous
+ * response codes. A date that is a day off asks 9PSB about a day on which the
+ * transfer does not exist — which reads as "not found" rather than as an error,
+ * so the transfer stays unresolved with the customer already debited.
+ *
+ * 9PSB are a Nigerian bank, so their transaction dates are WAT by definition.
+ * Nigeria has no DST and has been fixed at UTC+1 for decades, but this asks the
+ * timezone database for Africa/Lagos rather than hardcoding +1, so it stays
+ * correct if that ever stops being true. `formatToParts` avoids depending on any
+ * locale's field order or separators.
+ */
 export function toPsbApiDate(value: Date | string): string {
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) {
     throw new Error(`Cannot format "${String(value)}" as a 9PSB yyyy-MM-dd date`);
   }
-  return d.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 export async function walletRequery(
@@ -871,7 +897,28 @@ export async function walletRequery(
   // Build the body with transactionId always present, and the PDF's additional
   // fields included only when the caller supplied them.
   const body: Record<string, unknown> = { transactionId: params.transactionId };
-  if (params.amount !== undefined && params.amount !== null) body.amount = params.amount;
+  /*
+   * §8 declares `amount` as an Integer.
+   *
+   * Deliberately NOT `Math.round(params.amount)`. Rounding would send 9PSB an
+   * amount that differs from the transaction we are asking about, and `amount`
+   * here is a MATCHING field — a mismatch does not error, it just fails to find
+   * the transaction, which is indistinguishable from "no such transfer". Quietly
+   * altering a financial figure to satisfy a type is the worst of both worlds.
+   *
+   * So: send it when it genuinely is an integer, and omit it otherwise. Omitting
+   * is safe because `amount` is optional in practice — 9PSB's own Postman
+   * collection requeries with `transactionId` alone — so a fractional amount
+   * degrades to the proven minimal TSQ instead of to a lookup that silently
+   * matches nothing.
+   */
+  if (
+    params.amount !== undefined &&
+    params.amount !== null &&
+    Number.isInteger(params.amount)
+  ) {
+    body.amount = params.amount;
+  }
   if (params.transactionType) body.transactionType = params.transactionType;
   if (params.transactionDate) body.transactionDate = params.transactionDate;
   if (params.accountNo) body.accountNo = params.accountNo;
