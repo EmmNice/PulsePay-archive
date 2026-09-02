@@ -103,7 +103,28 @@ export async function sendMoney(params: {
     senderName: "PulsePay",
   });
 
-  const status = result.responseCode === "00" ? "SUCCESS" : result.responseCode === "09" ? "PENDING" : "FAILED";
+  /*
+   * Map through mapDisbursementStatus — do NOT re-derive the mapping here.
+   *
+   * This line used to be its own two-branch guess: 00 → SUCCESS, 09 → PENDING,
+   * EVERYTHING ELSE → FAILED. That was a double-spend. Per the WAAS §1
+   * response-code table, 96/97/98/99 do not mean the payout failed; they mean
+   * the outcome is unknown and a TSQ is REQUIRED, and that TSQ can come back
+   * 00. So the beneficiary could be paid while we recorded FAILED.
+   *
+   * FAILED is not a neutral label here: it is the only status that authorises a
+   * reversal. The caller in routes.ts turns FAILED into
+   * flagTransferForRefund("confirmed FAILED response"), so a mis-mapped
+   * ambiguous code paid the beneficiary AND refunded the customer — the same
+   * naira out of the float twice, with the refund approver being told the
+   * failure was "confirmed".
+   *
+   * PENDING/PROCESSING are the safe verdicts: they resolve to the truth on the
+   * next requery. Only a code the table lists as definitively failed may map to
+   * FAILED. getDisbursementStatus already went through this helper; sendMoney
+   * disagreeing with it was the entire defect.
+   */
+  const status = waas.mapDisbursementStatus(result.responseCode);
   return { status, transactionReference: params.idempotencyKey };
 }
 
