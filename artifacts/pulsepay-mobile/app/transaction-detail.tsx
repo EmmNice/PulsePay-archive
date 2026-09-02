@@ -105,8 +105,26 @@ export default function TransactionDetailScreen() {
       createdAt: tx.createdAt,
       accountName: fullName(user ?? {}) || null,
       accountNumber: accountNumber ?? null,
+      /*
+       * The resulting balance, when the row records one.
+       *
+       * Real data that the receipt never used. It is the figure somebody checks a receipt
+       * against, and omitted rather than guessed when an older row has no
+       * `availableBalanceAfter` — a balance we are not certain of, printed on a document used as
+       * evidence, is worse than no balance at all.
+       */
+      balanceAfter: tx.availableBalanceAfter
+        ? formatNaira(parseAmount(tx.availableBalanceAfter))
+        : null,
+      /*
+       * ONLY what the document's header cannot already say.
+       *
+       * These rows used to repeat Type, Date, Time, Status and Amount — five of eight rows
+       * restating what the receipt prints at the top in larger type. Printing a fact twice is
+       * the clearest sign nobody composed the page, and it pushed the details that were
+       * actually unique to this transaction below the fold.
+       */
       rows: [
-        { label: 'Type', value: meta.label },
         /*
          * The note, broken into real fields.
          *
@@ -122,10 +140,6 @@ export default function TransactionDetailScreen() {
         ...(tx.gatewayTransactionReference
           ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
           : []),
-        { label: 'Date', value: formatDateLong(tx.createdAt) },
-        { label: 'Time', value: formatTime(tx.createdAt) },
-        { label: 'Status', value: status.label },
-        { label: 'Amount', value: formatNaira(parseAmount(tx.amount)) },
       ],
     };
   };

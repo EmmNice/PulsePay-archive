@@ -32,16 +32,31 @@
  * note is attacker-controlled from the payee's point of view.
  */
 
-/** Brand colours, duplicated as literals because a PDF cannot read the RN palette. */
+/**
+ * Brand colours, duplicated as literals because a PDF cannot read the RN palette.
+ *
+ * The palette is deliberately narrower than it was. The old document used the brand red for a
+ * mark, a tinted status pill, a pink panel AND a coloured amount, so four things competed to be
+ * the thing you looked at first and the page read as decorated rather than designed. Ink and one
+ * muted grey carry almost everything now; the red appears twice, and colour is otherwise reserved
+ * for status, where it means something.
+ */
 const BRAND = {
   primary: "#D0472F",
-  ink: "#151A21",
-  muted: "#5F6872",
-  hairline: "#E7CAC5",
-  surface: "#FFF6F5",
-  success: "#187A4E",
-  danger: "#C0271F",
-  warning: "#9A5B0F",
+  ink: "#12161C",
+  /** Body text that is not the headline figure. */
+  muted: "#697180",
+  /** Labels: quieter still, because they are read once and then skipped. */
+  faint: "#98A0AD",
+  /** Structural lines. Neutral, not tinted — a pink hairline is decoration pretending to be structure. */
+  hairline: "#E4E7EC",
+  /** Dotted leaders, which should be present but never assertive. */
+  leader: "#CDD3DB",
+  /** The one panel on the page. Barely a tint. */
+  surface: "#F7F8FA",
+  success: "#0F7A46",
+  danger: "#B3261E",
+  warning: "#8A5300",
 } as const;
 
 export interface ReceiptRow {
@@ -67,6 +82,16 @@ export interface ReceiptData {
   /** Who it is for, when known. A receipt with no name is harder to use as evidence. */
   accountName?: string | null;
   accountNumber?: string | null;
+  /**
+   * The wallet balance after this transaction, already formatted.
+   *
+   * Optional because it is not always known — an older row may have no
+   * `availableBalanceAfter`, and printing a balance we are not sure about on a document
+   * somebody uses as evidence is worse than omitting it. Rendered apart from the detail rows
+   * because it is the one figure on the receipt that is about the account rather than the
+   * transaction.
+   */
+  balanceAfter?: string | null;
 }
 
 /** Minimal, complete HTML escaping for text interpolated into the document. */
@@ -134,7 +159,15 @@ export function formatReceiptTimestamp(iso?: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   const date = d.toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
-  const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
+  /*
+   * `hour12: true` explicitly.
+   *
+   * Without it ICU decides, and for `en-NG` it chose the 24-hour clock — so the receipt read
+   * "16:32" while every other surface in the app says "4:32 PM". A receipt is the artifact people
+   * compare against a bank alert, and two clock conventions for the same payment is exactly the
+   * kind of detail that makes somebody doubt the document.
+   */
+  const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", hour12: true });
   return `${date} at ${time}`;
 }
 
@@ -146,25 +179,65 @@ export function formatReceiptTimestamp(iso?: string | null): string {
  * poor connection, and a document that reaches for a remote font produces a blank or
  * reflowed page on the one occasion somebody actually needs it.
  *
- * The wordmark is drawn with text and a CSS mark for the same reason.
+ * ## What the redesign changed, and why
+ *
+ * The previous document was competent and looked generated. Four specific things did that:
+ *
+ *   - **Everything was centred.** A centred column of label, figure, pill, title and date gives
+ *     the eye no place to start and no rhythm to follow. Money documents are read left-to-right
+ *     down a spine; the figure is now left-aligned at the top of that spine and nothing else
+ *     competes with it.
+ *
+ *   - **The same facts were printed twice.** The hero showed the amount, status and timestamp,
+ *     and then the table below showed Type, Date, Time, Status and Amount again. Five duplicated
+ *     rows out of a table that only had eight. Repetition is the clearest signal that nobody
+ *     composed the page — so each fact now appears exactly once, and the table carries only what
+ *     the hero cannot.
+ *
+ *   - **Four things were fighting for attention**: a brand-red mark, a tinted status pill, a pink
+ *     panel and a coloured amount. Colour now means status and nothing else.
+ *
+ *   - **Every container was a rounded box.** Rounded boxes stacked down a page is the house style
+ *     of software that had no house style. Structure here comes from hairlines, one flat panel,
+ *     and space.
+ *
+ * ## The typographic devices, and why each is deliberate
+ *
+ * No webfont is available, so hierarchy is built from weight, size, case and tracking within one
+ * system stack rather than from families. Small-caps labels at wide tracking read as labels
+ * without needing a second typeface. Dotted leaders join each label to its value — the oldest
+ * device in printed statements, and the reason a long detail list stays readable when the labels
+ * and values are far apart. Tabular figures mean the naira columns align down the page, which is
+ * the difference between a document that can be checked and one that has to be trusted.
+ *
+ * The scalloped top edge is drawn with a radial gradient, so it costs nothing and cannot fail to
+ * load. It exists to say "receipt" before a word has been read.
  */
 export function buildReceiptHtml(data: ReceiptData): string {
   const tint = toneColour(data.statusTone);
   const sign = data.incoming ? "+" : "-";
-  const amountColour = data.incoming ? BRAND.success : BRAND.ink;
 
+  /*
+   * Rows as label/value pairs joined by a leader.
+   *
+   * Empty values are dropped rather than printed as a dash: a receipt with "Gateway reference —"
+   * on it invites somebody to quote a dash to support.
+   */
   const rows = data.rows
     .filter((r) => r.value !== undefined && r.value !== null && String(r.value).trim() !== "")
     .map(
       (r) => `
-        <tr>
-          <td class="k">${escapeHtml(r.label)}</td>
-          <td class="v">${escapeHtml(r.value)}</td>
-        </tr>`,
+        <div class="row">
+          <span class="k">${escapeHtml(r.label)}</span>
+          <span class="lead"></span>
+          <span class="v">${escapeHtml(r.value)}</span>
+        </div>`,
     )
     .join("");
 
-  const holder = [data.accountName, data.accountNumber].filter(Boolean).join(" · ");
+  const holderLine = [data.accountNumber ? `PulsePay · ${data.accountNumber}` : "PulsePay"]
+    .filter(Boolean)
+    .join("");
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -175,106 +248,201 @@ export function buildReceiptHtml(data: ReceiptData): string {
 <style>
   @page { margin: 0; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { margin: 0; padding: 0; background: #ffffff; }
   body {
-    margin: 0;
-    padding: 40px 36px;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     color: ${BRAND.ink};
-    background: #ffffff;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1, "kern" 1;
   }
-  .head { display: flex; align-items: center; justify-content: space-between; }
-  .brand { display: flex; align-items: center; gap: 10px; }
+
+  /*
+    The scalloped edge. Drawn, not an image: a receipt has to render with no network, and this
+    says what the document is before a word of it has been read.
+  */
+  .deckle { height: 10px;
+    background: radial-gradient(circle at 5px 10px, transparent 5.2px, ${BRAND.hairline} 5.2px, ${BRAND.hairline} 6.4px, transparent 6.4px) repeat-x;
+    background-size: 12px 10px; }
+  /*
+    The document closes with a second torn edge, flipped.
+    
+    Without it the footer simply stopped somewhere in the upper half of an A4 page and the sheet
+    read as unfinished rather than as a short receipt. Two edges give it a defined beginning and
+    end, and the white below is then obviously paper rather than missing content.
+  */
+  .deckle-end { height: 10px; margin-top: 34px; transform: scaleY(-1);
+    background: radial-gradient(circle at 5px 10px, transparent 5.2px, ${BRAND.hairline} 5.2px, ${BRAND.hairline} 6.4px, transparent 6.4px) repeat-x;
+    background-size: 12px 10px; }
+
+  .sheet { padding: 30px 40px 40px; }
+
+  /* ── Masthead ───────────────────────────────────────────────────────── */
+  .masthead { display: flex; align-items: flex-start; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 9px; }
   .mark {
-    width: 30px; height: 30px; border-radius: 9px;
-    background: ${BRAND.primary};
-    display: flex; align-items: center; justify-content: center;
-    color: #fff; font-weight: 700; font-size: 16px; line-height: 1;
+    width: 26px; height: 26px; border-radius: 8px; background: ${BRAND.primary};
+    color: #fff; font-size: 14px; font-weight: 700; line-height: 26px; text-align: center;
   }
-  .wordmark { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; }
-  .doctype { font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.1px; color: ${BRAND.muted}; }
-  .rule { height: 1px; background: ${BRAND.hairline}; margin: 22px 0 26px; }
+  .wordmark { font-size: 17px; font-weight: 700; letter-spacing: -0.35px; }
+  .docmeta { text-align: right; }
+  .label { font-size: 8.5px; text-transform: uppercase; letter-spacing: 1.5px; color: ${BRAND.faint}; }
+  .docno { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+           font-size: 10.5px; color: ${BRAND.muted}; margin-top: 3px; }
 
-  .amount-block { text-align: center; padding: 6px 0 22px; }
-  .caption { font-size: 11.5px; text-transform: uppercase; letter-spacing: 1px; color: ${BRAND.muted}; }
-  .amount { font-size: 40px; font-weight: 700; letter-spacing: -1.2px; margin: 8px 0 12px; color: ${amountColour}; }
-  .pill {
-    display: inline-block; padding: 5px 13px; border-radius: 999px;
-    font-size: 12px; font-weight: 600;
-    color: ${tint}; background: ${tint}1A; border: 1px solid ${tint}40;
-  }
-  .title { font-size: 14px; font-weight: 600; margin-top: 14px; }
-  .when { font-size: 12px; color: ${BRAND.muted}; margin-top: 3px; }
+  /*
+    A hairline with a short brand-coloured lead-in. One deliberate flourish instead of tinting
+    every border on the page.
+  */
+  .spine { display: flex; margin: 22px 0 26px; }
+  .spine .lead-in { display: block; height: 2px; width: 34px; background: ${BRAND.primary}; }
+  .spine .rule { display: block; height: 2px; flex: 1; background: ${BRAND.hairline}; }
 
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  td { padding: 11px 0; font-size: 12.5px; vertical-align: top; border-bottom: 1px solid ${BRAND.hairline}; }
-  td.k { color: ${BRAND.muted}; width: 42%; }
-  td.v { text-align: right; font-weight: 600; word-break: break-word; }
-  tr:last-child td { border-bottom: none; }
+  /* ── The figure ─────────────────────────────────────────────────────── */
+  .amount { font-size: 42px; font-weight: 700; letter-spacing: -1.7px; line-height: 1.02; margin: 7px 0 0; }
+  /*
+    The sign gets its own box and its own tracking.
+    
+    At 42px with -1.7px letter-spacing the "-₦" pair collided: the minus landed across the naira
+    glyph's crossbars and the figure read as struck through. Tight tracking is right for a long
+    numeral and wrong for a sign followed by a currency mark, so the sign opts out of it and takes
+    a small margin instead. Caught by rendering the document, not by reading it.
+  */
+  .amount .sign { letter-spacing: 0; margin-right: 6px; }
+  .statusline { display: flex; align-items: center; gap: 7px; margin-top: 14px; font-size: 12px; }
+  /* A drawn disc rather than a glyph: no font can fail to supply it. */
+  .disc { width: 7px; height: 7px; border-radius: 50%; background: ${tint}; }
+  .statusword { font-weight: 600; color: ${tint}; }
+  .statusdot { color: ${BRAND.faint}; }
+  .when { color: ${BRAND.muted}; }
+  /*
+    What the transaction was, directly under the figure.
+    
+    It used to sit BELOW the status line, at the same size and weight as the account holder's name
+    further down, so the two competed and the eye met the amount, then the state, then the name of
+    the thing — in that order. Amount and what-it-was-for belong together; the state is a separate
+    fact about them.
+  */
+  .what { font-size: 14.5px; font-weight: 600; margin-top: 9px; color: ${BRAND.ink}; }
 
-  .refbox {
-    margin-top: 24px; padding: 14px 16px; border-radius: 12px;
-    background: ${BRAND.surface}; border: 1px solid ${BRAND.hairline};
-    text-align: center;
-  }
-  .refbox .caption { font-size: 10.5px; }
-  .refbox .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; font-weight: 700; margin-top: 4px; word-break: break-all; }
+  /* ── Account holder ─────────────────────────────────────────────────── */
+  .panel { margin-top: 24px; padding: 15px 17px; background: ${BRAND.surface};
+           border-left: 2px solid ${BRAND.hairline}; }
+  .holder { font-size: 13.5px; font-weight: 600; margin-top: 5px; }
+  .holdersub { font-size: 11.5px; color: ${BRAND.muted}; margin-top: 2px; }
 
-  .foot { margin-top: 30px; text-align: center; font-size: 10.5px; line-height: 1.65; color: ${BRAND.muted}; }
+  /* ── Details ────────────────────────────────────────────────────────── */
+  .section { margin-top: 28px; }
+  .rows { margin-top: 11px; }
+  /*
+    Dotted leaders. The oldest device in printed statements, and the reason a list stays
+    readable when a short label sits a long way from its value.
+  */
+  .row { display: flex; align-items: baseline; gap: 9px; padding: 8px 0; }
+  .row .k { font-size: 11.5px; color: ${BRAND.muted}; white-space: nowrap; }
+  .row .lead { flex: 1 1 auto; border-bottom: 1px dotted ${BRAND.leader}; transform: translateY(-3px); min-width: 14px; }
+  .row .v { font-size: 12px; font-weight: 600; text-align: right; max-width: 58%; word-break: break-word; }
+
+  .balance { display: flex; align-items: baseline; justify-content: space-between;
+             margin-top: 14px; padding-top: 13px; border-top: 1px solid ${BRAND.hairline}; }
+  .balance .k { font-size: 11.5px; color: ${BRAND.muted}; }
+  .balance .v { font-size: 14px; font-weight: 700; }
+
+  /* ── Reference ──────────────────────────────────────────────────────── */
+  .ref { margin-top: 30px; padding: 14px 0; border-top: 1px solid ${BRAND.hairline};
+         border-bottom: 1px solid ${BRAND.hairline}; text-align: center; }
+  .ref .val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+              font-size: 13.5px; font-weight: 700; letter-spacing: 2.2px;
+              margin-top: 6px; word-break: break-all; }
+
+  .foot { margin-top: 26px; font-size: 10px; line-height: 1.7; color: ${BRAND.faint}; }
+  .foot .say { color: ${BRAND.muted}; }
 </style>
 </head>
 <body>
-  <div class="head">
-    <div class="brand">
-      <div class="mark">P</div>
-      <div>
+  <div class="deckle"></div>
+  <div class="sheet">
+
+    <div class="masthead">
+      <div class="brand">
+        <div class="mark">P</div>
         <div class="wordmark">PulsePay</div>
-        ${holder ? `<div class="when">${escapeHtml(holder)}</div>` : ""}
+      </div>
+      <div class="docmeta">
+        <div class="label">Transaction receipt</div>
+        ${data.reference ? `<div class="docno">${escapeHtml(data.reference)}</div>` : ""}
       </div>
     </div>
-    <div class="doctype">Transaction receipt</div>
-  </div>
 
-  <div class="rule"></div>
+    <div class="spine"><span class="lead-in"></span><span class="rule"></span></div>
 
-  <div class="amount-block">
-    <div class="caption">${data.incoming ? "Amount received" : "Amount sent"}</div>
-    <div class="amount">${escapeHtml(sign)}${escapeHtml(data.amount)}</div>
-    <div class="pill">${escapeHtml(data.statusLabel)}</div>
-    <div class="title">${escapeHtml(data.title)}</div>
-    <div class="when">${escapeHtml(formatReceiptTimestamp(data.createdAt))}</div>
-  </div>
+    <div class="label">${data.incoming ? "Amount received" : "Amount sent"}</div>
+    <div class="amount"><span class="sign">${escapeHtml(sign)}</span>${escapeHtml(data.amount)}</div>
+    <div class="what">${escapeHtml(data.title)}</div>
+    <div class="statusline">
+      <span class="disc"></span>
+      <span class="statusword">${escapeHtml(data.statusLabel)}</span>
+      <span class="statusdot">·</span>
+      <span class="when">${escapeHtml(formatReceiptTimestamp(data.createdAt))}</span>
+    </div>
 
-  <table>${rows}</table>
-
-  ${
-    data.reference
-      ? `<div class="refbox">
-           <div class="caption">Reference</div>
-           <div class="val">${escapeHtml(data.reference)}</div>
-         </div>`
-      : ""
-  }
-
-  <div class="foot">
     ${
-      /*
-       * Says what the document is and is not. A pending transaction's receipt is
-       * evidence that it was ATTEMPTED, and printing "Successful" wording under a
-       * pending status is how a receipt becomes misleading.
-       */
-      data.statusTone === "success"
-        ? "This receipt confirms the transaction above was completed."
-        : data.statusTone === "pending"
-          ? "This transaction had not completed when this receipt was generated. It is not confirmation of a completed payment."
-          : data.statusTone === "destructive"
-            ? "This transaction did not complete. No confirmation of payment is implied."
-            : "Generated from your PulsePay transaction history."
+      data.accountName
+        ? `<div class="panel">
+             <div class="label">Account holder</div>
+             <div class="holder">${escapeHtml(data.accountName)}</div>
+             <div class="holdersub">${escapeHtml(holderLine)}</div>
+           </div>`
+        : ""
     }
-    <br />
-    Generated by PulsePay on ${escapeHtml(formatReceiptTimestamp(new Date().toISOString()))}.
-    <br />
-    Keep the reference above if you need to contact support about this transaction.
+
+    ${
+      rows || data.balanceAfter
+        ? `<div class="section">
+             <div class="label">Transaction details</div>
+             <div class="rows">${rows}</div>
+             ${
+               data.balanceAfter
+                 ? `<div class="balance">
+                      <span class="k">Balance after this transaction</span>
+                      <span class="v">${escapeHtml(data.balanceAfter)}</span>
+                    </div>`
+                 : ""
+             }
+           </div>`
+        : ""
+    }
+
+    ${
+      data.reference
+        ? `<div class="ref">
+             <div class="label">Reference</div>
+             <div class="val">${escapeHtml(data.reference)}</div>
+           </div>`
+        : ""
+    }
+
+    <div class="foot">
+      <span class="say">${
+        /*
+         * Says what the document is and is not. A pending transaction's receipt is
+         * evidence that it was ATTEMPTED, and printing "Successful" wording under a
+         * pending status is how a receipt becomes misleading.
+         */
+        data.statusTone === "success"
+          ? "This receipt confirms the transaction above was completed."
+          : data.statusTone === "pending"
+            ? "This transaction had not completed when this receipt was generated. It is not confirmation of a completed payment."
+            : data.statusTone === "destructive"
+              ? "This transaction did not complete. No confirmation of payment is implied."
+              : "Generated from your PulsePay transaction history."
+      }</span>
+      <br />
+      Generated by PulsePay on ${escapeHtml(formatReceiptTimestamp(new Date().toISOString()))}. No signature is required.
+      <br />
+      Quote the reference above if you contact support about this transaction.
+    </div>
   </div>
+  <div class="deckle-end"></div>
 </body>
 </html>`;
 }
