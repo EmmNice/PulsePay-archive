@@ -6,7 +6,7 @@ import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
-import { eq, desc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
   canTransition,
@@ -88,6 +88,8 @@ import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
+import * as billerBrandService from "../billers/brandService";
+import * as brandLogo from "../billers/brandLogo";
 import {
   validateDirectors,
   serialiseDirectors,
@@ -155,7 +157,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -11477,6 +11479,101 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
+  // ── Biller brands (telco / DISCO / cable logos) ─────────────────────────────
+  //
+  // The catalogue the airtime, data, electricity and cable screens draw from.
+  //
+  // WHY THIS IS PUBLIC AND CACHED
+  // ───────────────────────────────────────────────────────────────────────────
+  // It is the same fifteen rows for every customer and contains nothing personal
+  // — brand names, colours and logo URLs. Requiring a session would mean the
+  // signup and guest flows could not render a brand tile, and it would put an
+  // authenticated round trip in front of a screen that is otherwise instant.
+  //
+  // The cache header matters more than it looks: four screens mount this, and
+  // without it a customer flicking between airtime and data re-fetches a static
+  // catalogue every time. Ten minutes, matching the shape of the banner route
+  // above, so a corrected logo appears without a deploy but not on every render.
+  app.get("/api/billers/brands", async (_req, res) => {
+    try {
+      const brands = await billerBrandService.listBrands();
+      res.setHeader("Cache-Control", "public, max-age=600");
+      res.json({ brands });
+    } catch (e: any) {
+      /*
+       * An empty list rather than a 500.
+       *
+       * Both clients carry a compiled-in copy of this catalogue and treat an empty
+       * response as "use yours". So if this table is missing or the query fails, the
+       * apps render exactly what they rendered before logos existed — which is a
+       * degraded experience, not a broken screen. A 500 here would make four
+       * payment screens show an error state over a decoration.
+       */
+      console.error("[BillerBrands] list failed:", e?.message);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ brands: [] });
+    }
+  });
+
+  /** The full rows, including domains and resolution state, for the admin panel. */
+  app.get("/api/admin/billers/brands", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(billerBrands)
+        .orderBy(asc(billerBrands.kind), asc(billerBrands.sortOrder));
+      res.json({
+        brands: rows,
+        provider: {
+          // Whether logo resolution can work at all, so the screen can say why
+          // nothing is resolving instead of looking broken.
+          logoLinkConfigured: brandLogo.brandfetchEnabled,
+          brandApiConfigured: brandLogo.brandApiConfigured,
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load biller brands");
+    }
+  });
+
+  /**
+   * Correct a brand: its domain, a manually pasted logo, its label, or hide it.
+   *
+   * The biller id itself is NOT editable. It is what gets sent to the provider on
+   * a real purchase, so a cosmetic rename here would be a silent vending failure
+   * discovered after a customer has typed an amount.
+   */
+  app.patch("/api/admin/billers/brands/:billerId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const billerId = String(req.params.billerId ?? "").trim();
+      if (!billerId) { res.status(400).json({ message: "Unknown biller." }); return; }
+
+      const { domain, logoUrl, label, isActive } = req.body ?? {};
+      const updated = await billerBrandService.updateBrand(
+        billerId,
+        { domain, logoUrl, label, isActive },
+        getUserId(req),
+      );
+      if (!updated) { res.status(404).json({ message: "Biller not found." }); return; }
+
+      await auditLog(req, "BILLER_BRAND_UPDATE", "biller_brand", billerId, { domain, logoUrl, label, isActive });
+      res.json(updated);
+    } catch (e: any) {
+      internalError(res, e, "Could not update that biller");
+    }
+  });
+
+  /** Re-resolve logos now, ignoring the freshness windows. */
+  app.post("/api/admin/billers/brands/refresh", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const outcome = await billerBrandService.refreshBrandLogos({ force: true });
+      await auditLog(req, "BILLER_BRAND_REFRESH", "biller_brand", "all", outcome);
+      res.json(outcome);
+    } catch (e: any) {
+      internalError(res, e, "Could not refresh biller logos");
+    }
+  });
+
   app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
@@ -17164,6 +17261,38 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     setInterval(() => {
       bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
     }, 1000 * 60 * 10); // every 10 minutes
+  })();
+
+  /*
+   * Biller logo resolution.
+   *
+   * Daily, not on the request path. The catalogue is fifteen rows whose logos change
+   * approximately never, and `shouldResolveLogo` skips anything still fresh — so this
+   * touches the CDN a handful of times a month rather than once per screen render.
+   * That is the entire reason `logo_url` is persisted.
+   *
+   * Deliberately quiet: it logs only when something actually resolved or failed. A
+   * daily "checked 0, skipped 15" line for a decoration would be noise in a log
+   * people need to read for money problems.
+   */
+  (function startBillerLogoRefresh() {
+    const runRefresh = (label: string) =>
+      billerBrandService
+        .refreshBrandLogos()
+        .then((r) => {
+          if (r.checked > 0) {
+            console.log(
+              `[BillerLogos] ${label}: checked ${r.checked}, resolved ${r.resolved}, ` +
+              `failed ${r.failed}, skipped ${r.skipped}`,
+            );
+          }
+        })
+        .catch((e: any) => console.warn(`[BillerLogos] ${label} failed:`, e?.message));
+
+    // Delayed off the boot path: the migration that creates the table runs in the
+    // same startup, and a logo refresh is never worth racing it.
+    setTimeout(() => void runRefresh("Boot run"), 30_000);
+    setInterval(() => void runRefresh("Daily run"), 1000 * 60 * 60 * 24);
   })();
 
   (function startTransferReconciliation() {

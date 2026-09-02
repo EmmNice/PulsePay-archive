@@ -1,0 +1,133 @@
+/**
+ * The biller catalogue, moved out of the app bundle and into the database.
+ *
+ * WHY THIS IS A MIGRATION
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Deploys do not run `drizzle-kit push`, so a table that exists only in
+ * `schema.ts` does not exist in production. The public brands endpoint would
+ * answer every request with "relation does not exist", and because the clients
+ * fall back to their compiled-in catalogue the symptom would be "logos never
+ * appear" with no error anyone would notice.
+ *
+ * WHY THE SEED MATCHES THE HARDCODED ARRAY EXACTLY
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The marks and colours below are copied verbatim from
+ * `pulsepay-mobile/lib/providerBrands.ts`, including the deliberate oddities
+ * documented there: `9mobile` keeps its id while showing the label "T2" (the id
+ * is what the airtime API and `detectNetwork()` use, so renaming it is a silent
+ * payment failure), `Startimes` keeps its mixed case, and only the EIGHT DISCOs
+ * that `POST /api/electricity/pay` actually accepts are listed — adding YEDC or
+ * Kaduna would put a tile on screen that the API refuses, which the customer
+ * discovers only after typing a meter number and an amount.
+ *
+ * Seeding identically means the switch to database-driven brands is a no-op
+ * visually. The logos are additive.
+ *
+ * ⚠ THE DOMAINS ARE BEST-KNOWN, NOT VERIFIED
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Logo resolution keys on the domain, and I have not confirmed every one of
+ * these against the company's live site. A wrong domain produces a wrong logo or
+ * a lettermark, not an error — which is exactly the kind of mistake that ships
+ * quietly. They are seeded as a starting point and are editable by an admin, and
+ * `logo_ok` records which ones actually resolved so they can be reviewed rather
+ * than assumed.
+ *
+ * `ON CONFLICT DO NOTHING` on `biller_id`: this runs on every boot, and an
+ * operator's corrected domain or uploaded logo must survive the next deploy.
+ * Seeding is a first-run convenience, not a source of truth that overwrites
+ * humans.
+ */
+import { pool } from "./db.js";
+
+interface SeedBrand {
+  billerId: string;
+  kind: "network" | "cable" | "disco";
+  label: string;
+  hint?: string;
+  domain: string;
+  mark: string;
+  bg: string;
+  fg: string;
+  sort: number;
+}
+
+/** Verbatim from providerBrands.ts, plus a domain for logo resolution. */
+export const BILLER_BRAND_SEED: SeedBrand[] = [
+  // ── Networks ───────────────────────────────────────────────────────────────
+  { billerId: "MTN",       kind: "network", label: "MTN",    domain: "mtn.ng",          mark: "MTN",    bg: "#FFCC00", fg: "#111111", sort: 10 },
+  { billerId: "Airtel",    kind: "network", label: "Airtel", domain: "airtel.com.ng",   mark: "airtel", bg: "#E40000", fg: "#FFFFFF", sort: 20 },
+  { billerId: "Glo",       kind: "network", label: "Glo",    domain: "gloworld.com",    mark: "glo",    bg: "#00A651", fg: "#FFFFFF", sort: 30 },
+  // Label is T2 (the network rebranded); the ID stays `9mobile` because that is
+  // what the purchase API and phone-prefix detection both use.
+  { billerId: "9mobile",   kind: "network", label: "T2",     domain: "t2.ng",           mark: "T2",     bg: "#FF6B00", fg: "#FFFFFF", sort: 40 },
+
+  // ── Cable TV ───────────────────────────────────────────────────────────────
+  { billerId: "DSTV",      kind: "cable",   label: "DStv",      domain: "dstv.com",         mark: "DStv", bg: "#0067B1", fg: "#FFFFFF", sort: 10 },
+  { billerId: "GOTV",      kind: "cable",   label: "GOtv",      domain: "gotvafrica.com",   mark: "GOtv", bg: "#A6CE39", fg: "#14310A", sort: 20 },
+  { billerId: "Startimes", kind: "cable",   label: "StarTimes", domain: "startimes.com.ng", mark: "ST",   bg: "#E8500E", fg: "#FFFFFF", sort: 30 },
+
+  // ── Electricity ────────────────────────────────────────────────────────────
+  { billerId: "IKEJA", kind: "disco", label: "Ikeja Electric",          domain: "ikejaelectric.com",     mark: "IE",    bg: "#C8102E", fg: "#FFFFFF", sort: 10, hint: "Lagos mainland — Ikeja, Shomolu, Oshodi" },
+  { billerId: "EKO",   kind: "disco", label: "Eko Electric",            domain: "ekedp.com",             mark: "EKO",   bg: "#0B6E4F", fg: "#FFFFFF", sort: 20, hint: "Lagos island — Lekki, Ajah, Victoria Island" },
+  { billerId: "AEDC",  kind: "disco", label: "Abuja Electric",          domain: "abujaelectricity.com",  mark: "AEDC",  bg: "#1F4E9C", fg: "#FFFFFF", sort: 30, hint: "FCT, Niger, Kogi, Nasarawa" },
+  { billerId: "PHED",  kind: "disco", label: "Port Harcourt Electric",  domain: "phed.com.ng",           mark: "PHED",  bg: "#00707A", fg: "#FFFFFF", sort: 40, hint: "Rivers, Bayelsa, Cross River, Akwa Ibom" },
+  { billerId: "KANO",  kind: "disco", label: "Kano Electric",           domain: "kedco.ng",              mark: "KEDCO", bg: "#6B3FA0", fg: "#FFFFFF", sort: 50, hint: "Kano, Jigawa, Katsina" },
+  { billerId: "ENUGU", kind: "disco", label: "Enugu Electric",          domain: "enugudisco.com",        mark: "EEDC",  bg: "#0E7C3A", fg: "#FFFFFF", sort: 60, hint: "Enugu, Anambra, Abia, Imo, Ebonyi" },
+  { billerId: "IBEDC", kind: "disco", label: "Ibadan Electric",         domain: "ibedc.com",             mark: "IBEDC", bg: "#B8860B", fg: "#141414", sort: 70, hint: "Oyo, Ogun, Osun, Kwara" },
+  { billerId: "BEDC",  kind: "disco", label: "Benin Electric",          domain: "bedcpower.com",         mark: "BEDC",  bg: "#1B5E7E", fg: "#FFFFFF", sort: 80, hint: "Edo, Delta, Ondo, Ekiti" },
+];
+
+export function billerBrandCommands(): string[] {
+  return [
+    `
+    CREATE TABLE IF NOT EXISTS biller_brands (
+      id serial PRIMARY KEY,
+      biller_id varchar NOT NULL,
+      kind varchar NOT NULL,
+      label text NOT NULL,
+      hint text,
+      domain text,
+      logo_url text,
+      logo_checked_at timestamp,
+      logo_ok boolean,
+      mark text,
+      bg_color text,
+      fg_color text,
+      is_active boolean NOT NULL DEFAULT true,
+      sort_order integer NOT NULL DEFAULT 0,
+      updated_by varchar,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    `,
+    /*
+     * One row per biller. Without this, "which logo for MTN?" has two answers and
+     * the tile shown depends on row order.
+     */
+    `CREATE UNIQUE INDEX IF NOT EXISTS biller_brands_biller_id_idx ON biller_brands (biller_id);`,
+    `CREATE INDEX IF NOT EXISTS biller_brands_kind_idx ON biller_brands (kind);`,
+  ];
+}
+
+export async function runBillerBrandMigration(): Promise<void> {
+  for (const sql of billerBrandCommands()) {
+    await pool.query(sql);
+  }
+
+  /*
+   * Parameterised, one statement per brand.
+   *
+   * Not a single multi-row INSERT: fifteen small statements on a table this size
+   * costs nothing, and one bad value fails one row instead of silently seeding
+   * none of them on a fresh database.
+   */
+  for (const b of BILLER_BRAND_SEED) {
+    await pool.query(
+      `INSERT INTO biller_brands
+         (biller_id, kind, label, hint, domain, mark, bg_color, fg_color, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (biller_id) DO NOTHING`,
+      [b.billerId, b.kind, b.label, b.hint ?? null, b.domain, b.mark, b.bg, b.fg, b.sort],
+    );
+  }
+}
