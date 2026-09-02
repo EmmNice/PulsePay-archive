@@ -51,6 +51,7 @@ import { runSupportAiMigration } from "./migrate_support_ai";
 import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
+import { runBillerBrandMigration } from "./migrate_biller_brands";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -954,6 +955,26 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Business KYB migration failed — business verification submissions will fail until the business_email/business_phone/industrial_sector/contact_person columns exist",
+    );
+  }
+
+  try {
+    /*
+     * biller_brands — the telco/DISCO/cable catalogue, plus logo URLs.
+     *
+     * Non-fatal, and genuinely low-stakes: both clients carry a compiled-in copy of
+     * this catalogue and fall back to it, so a failure here costs the remote logos and
+     * the ability to correct a brand without an app release. Nothing about paying a
+     * bill depends on it.
+     *
+     * A warning rather than an error for that reason — this is the one migration in
+     * this list whose failure a customer would not notice.
+     */
+    await runBillerBrandMigration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Biller brand migration failed — apps will fall back to their built-in brand tiles and remote logos will not appear",
     );
   }
 

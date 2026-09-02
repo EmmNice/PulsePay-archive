@@ -2667,3 +2667,90 @@ export const QR_TYPE_FIXED = "FIXED" as const;
 export const QR_TYPE_DYNAMIC = "DYNAMIC" as const;
 export const QR_STATUS_ACTIVE = "ACTIVE" as const;
 export const QR_STATUS_DISABLED = "DISABLED" as const;
+
+
+// ── Biller brands (telcos, DISCOs, cable TV) ─────────────────────────────────
+//
+// The catalogue of things a customer can pay, and how to draw each one.
+//
+// WHY THIS TABLE EXISTS
+// ─────────────────────────────────────────────────────────────────────────────
+// The brand list used to live only as a hardcoded array in the mobile bundle
+// (`lib/providerBrands.ts`) and, separately, as four more copies in the web app.
+// Two consequences: correcting a wrong logo or adding a biller needed an app
+// release and a store review, and the two clients drifted — web listed nine
+// DISCOs with different id strings than mobile's eight.
+//
+// WHY BOTH `logo_url` AND `mark`/`bg_color`/`fg_color`
+// ─────────────────────────────────────────────────────────────────────────────
+// This is the important part. `logo_url` is the real brand logo. The mark and
+// colours are the drawn tile that was there before, and they are KEPT rather
+// than replaced.
+//
+// The header of `providerBrands.ts` argued against remote logos precisely
+// because a payment screen showing blank squares while images load is worse than
+// one showing solid tiles. That objection is right, and it is answered by
+// keeping both: the tile renders instantly from these columns, and the logo
+// replaces it once decoded. If the logo never arrives — offline, 404, a domain
+// with no brand record — the tile is simply what stays. There is never an empty
+// square, which is the invariant the original design was protecting.
+//
+// WHAT `domain` IS FOR
+// ─────────────────────────────────────────────────────────────────────────────
+// Brandfetch resolves logos by domain, so the domain is the input and
+// `logo_url` is the composed CDN address. Both are stored: the URL so clients
+// need no knowledge of the provider or its client id, and the domain so a
+// wrong logo can be corrected by fixing the domain rather than by hand-crafting
+// a URL.
+//
+// `logo_checked_at` and `logo_ok` exist so a domain that has no logo is not
+// retried on every render forever, and so an operator can see which brands
+// resolved without opening the app.
+
+export const billerBrands = pgTable("biller_brands", {
+  id: serial("id").primaryKey(),
+  /**
+   * The identifier the payment APIs already expect — "MTN", "IKEJA", "DSTV".
+   *
+   * Never changed for cosmetic reasons: it is sent to the provider on a real
+   * purchase, so renaming it breaks vending. The customer-facing string is
+   * `label`.
+   */
+  billerId: varchar("biller_id").notNull(),
+  /** network | cable | disco */
+  kind: varchar("kind").notNull(),
+  /** What the customer reads. Safe to change — e.g. 9mobile trading as T2. */
+  label: text("label").notNull(),
+  /** Long name, shown as a subtitle. DISCOs use it for coverage areas. */
+  hint: text("hint"),
+
+  /** The brand's own domain, e.g. "mtn.ng". The input to logo resolution. */
+  domain: text("domain"),
+  /** Fully-composed logo URL. Built server-side so no client holds provider config. */
+  logoUrl: text("logo_url"),
+  /** When resolution was last attempted, so a miss is not retried endlessly. */
+  logoCheckedAt: timestamp("logo_checked_at"),
+  /** Whether the last attempt produced a usable logo. Null = never attempted. */
+  logoOk: boolean("logo_ok"),
+
+  /** ≤4 characters drawn in the tile, in the brand's own casing. */
+  mark: text("mark"),
+  bgColor: text("bg_color"),
+  fgColor: text("fg_color"),
+
+  isActive: boolean("is_active").default(true).notNull(),
+  sortOrder: integer("sort_order").default(0).notNull(),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  // One record per biller. Two would make "which logo for MTN?" undecidable.
+  billerIdIdx: uniqueIndex("biller_brands_biller_id_idx").on(t.billerId),
+  kindIdx: index("biller_brands_kind_idx").on(t.kind),
+}));
+
+export type BillerBrand = typeof billerBrands.$inferSelect;
+
+export const BILLER_KIND_NETWORK = "network" as const;
+export const BILLER_KIND_CABLE = "cable" as const;
+export const BILLER_KIND_DISCO = "disco" as const;
