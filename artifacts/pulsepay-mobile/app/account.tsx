@@ -51,9 +51,19 @@ const ACCOUNT_GROUPS: AccountGroup[] = [
     ],
   },
   {
+    /*
+     * Two verifications, deliberately separate rows.
+     *
+     * Identity verification raises what one PERSON can move. Business verification
+     * verifies a COMPANY — CAC number, TIN, directors, certificates — and is what
+     * unlocks business limits and QR acceptance. Folding the second into the first
+     * would mean asking someone for a CAC certificate on the way to raising their
+     * personal transfer limit.
+     */
     title: 'Verification',
     items: [
       { icon: 'shield', label: 'Identity verification', description: 'Your tier, BVN and NIN status', route: '/kyc' },
+      { icon: 'briefcase', label: 'Business verification', description: 'Register your business for higher limits and QR', route: '/business' },
     ],
   },
   {

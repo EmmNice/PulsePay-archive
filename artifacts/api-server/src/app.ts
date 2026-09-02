@@ -50,6 +50,7 @@ import { runFinMigration } from "./migrate_fin";
 import { runSupportAiMigration } from "./migrate_support_ai";
 import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
+import { runBusinessKybMigration } from "./migrate_business_kyb";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -932,6 +933,27 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "QR migration failed — QR merchant registration and code issuance will refuse rather than risk creating a merchant at 9PSB that we cannot record",
+    );
+  }
+
+  try {
+    /*
+     * business_verifications: the five customer-supplied fields 9PSB mark mandatory
+     * for corporate onboarding.
+     *
+     * Non-fatal. Nothing that moves money reads these columns, so a failure costs
+     * business onboarding and nothing else — refusing to boot would take transfers and
+     * cards down to fix a KYB form.
+     *
+     * Logged as an error rather than a warning because the failure is silent from the
+     * customer's side: the submit route would reject every application with a database
+     * error it cannot explain, and the only symptom would be "I can't apply".
+     */
+    await runBusinessKybMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Business KYB migration failed — business verification submissions will fail until the business_email/business_phone/industrial_sector/contact_person columns exist",
     );
   }
 

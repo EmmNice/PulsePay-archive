@@ -163,7 +163,11 @@ export default function QrHomeScreen() {
               <Button
                 title="Verify my business"
                 size="sm"
-                onPress={() => router.push('/account')}
+                // Straight to the business flow. This used to point at /account,
+                // which was correct only once the Business row existed there —
+                // sending the customer to a hub to find the thing they just asked
+                // for is a step nobody needs.
+                onPress={() => router.push('/business')}
               />
             ) : blocker.action === 'support' ? (
               <Button

@@ -88,6 +88,12 @@ import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
+import {
+  validateDirectors,
+  serialiseDirectors,
+  maskStoredDirectors,
+  decryptDirectorBvns,
+} from "../business/directors";
 import { normalizeGenderLabel, toPsbDateOfBirth, toPsbGender } from "../psb-format";
 import {
   checkProvisioningReadiness,
@@ -19059,6 +19065,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               businessName: application.businessName,
               registrationNumber: application.registrationNumber,
               tin: application.tin,
+              businessType: application.businessType,
+              incorporationDate: application.incorporationDate,
+              businessAddress: application.businessAddress,
+              businessEmail: application.businessEmail,
+              businessPhone: application.businessPhone,
+              industrialSector: application.industrialSector,
+              contactPersonFirstName: application.contactPersonFirstName,
+              contactPersonLastName: application.contactPersonLastName,
+              /*
+               * Masked, even for the customer reading their own application.
+               *
+               * They typed these BVNs, so it is not a secret being kept from
+               * them — but re-serving an identity number on every screen load
+               * puts it back on the wire and into the app's memory for no
+               * benefit. The last four digits are enough to confirm which
+               * director a row refers to.
+               */
+              directors: maskStoredDirectors(application.directors),
+              documentCount: (() => {
+                try {
+                  const d = application.documents ? JSON.parse(application.documents) : [];
+                  return Array.isArray(d) ? d.length : 0;
+                } catch { return 0; }
+              })(),
               status: application.status,
               reviewNote: application.reviewNote,
               reviewedAt: application.reviewedAt,
@@ -19111,9 +19141,69 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return;
       }
 
-      const { businessName, registrationNumber, tin, businessType, incorporationDate, businessAddress, directors, documents } = req.body ?? {};
+      const {
+        businessName, registrationNumber, tin, businessType, incorporationDate, businessAddress,
+        businessEmail, businessPhone, industrialSector,
+        contactPersonFirstName, contactPersonLastName,
+        directors, documents,
+      } = req.body ?? {};
+
       if (!businessName?.trim() || !registrationNumber?.trim()) {
         res.status(400).json({ message: "Business name and CAC registration number are required." });
+        return;
+      }
+
+      /*
+       * TIN is required HERE, not just at the provider boundary.
+       *
+       * It was optional (`tin?.trim() || null`), and two things downstream refuse
+       * without it: 9PSB key corporate status lookups on the TIN, and QR merchant
+       * registration binds it. So an application could be approved, grant business
+       * limits, and then dead-end at both — with the customer told to contact
+       * support for a field nobody had asked them for.
+       *
+       * Safe to make mandatory: `business_verifications` was empty in production
+       * when this changed, so there is no approved application to migrate.
+       */
+      if (!tin?.trim()) {
+        res.status(400).json({
+          code: "TIN_REQUIRED",
+          message: "Your Tax Identification Number is required. Your bank uses it to identify the business.",
+        });
+        return;
+      }
+
+      /*
+       * The remaining fields 9PSB mark mandatory on `corporates/submit`.
+       *
+       * Collected from the customer rather than defaulted to "" at submission
+       * time, because 9PSB answer a missing mandatory field with a generic
+       * "Validation failed" that names nothing — so the empty string produced an
+       * unactionable rejection days later instead of a clear message now.
+       */
+      const missing: string[] = [];
+      if (!businessEmail?.trim()) missing.push("business email");
+      if (!businessPhone?.trim()) missing.push("business phone number");
+      if (!industrialSector?.trim()) missing.push("industry");
+      if (!contactPersonFirstName?.trim() || !contactPersonLastName?.trim()) missing.push("contact person");
+      if (!businessAddress?.trim()) missing.push("business address");
+      if (missing.length) {
+        res.status(400).json({
+          code: "MISSING_BUSINESS_DETAILS",
+          message: `Please add your ${missing.join(", ")}. Your bank requires these to register a business.`,
+        });
+        return;
+      }
+
+      /*
+       * Directors are validated and their BVNs encrypted before they touch the
+       * database. See business/directors.ts — the schema comment claimed "Never
+       * raw BVNs" while the route stringified whatever arrived, so plaintext BVNs
+       * were being stored and served to the admin UI.
+       */
+      const directorCheck = validateDirectors(directors);
+      if (!directorCheck.ok) {
+        res.status(400).json({ code: directorCheck.code, message: directorCheck.message });
         return;
       }
 
@@ -19142,11 +19232,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           userId,
           businessName: businessName.trim(),
           registrationNumber: registrationNumber.trim(),
-          tin: tin?.trim() || null,
+          tin: tin.trim(),
           businessType: businessType?.trim() || null,
           incorporationDate: incorporationDate?.trim() || null,
-          businessAddress: businessAddress?.trim() || null,
-          directors: directors ? JSON.stringify(directors) : null,
+          businessAddress: businessAddress.trim(),
+          businessEmail: businessEmail.trim(),
+          businessPhone: businessPhone.trim(),
+          industrialSector: industrialSector.trim(),
+          contactPersonFirstName: contactPersonFirstName.trim(),
+          contactPersonLastName: contactPersonLastName.trim(),
+          // Encrypts each BVN. Never `JSON.stringify(directors)` — that is the
+          // plaintext path this replaced.
+          directors: serialiseDirectors(directorCheck.directors),
           documents: documents ? JSON.stringify(documents) : null,
           status: "PENDING",
         })
@@ -19172,6 +19269,159 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
+  /**
+   * Attach a document to your own open KYB application.
+   *
+   * Reuses `kycUpload` (memory storage, 5 MB, extension whitelist) and
+   * `StorageService` rather than introducing a second multer instance or a second
+   * key scheme — the storage module already handles S3-with-disk-fallback, key
+   * generation and the legacy read path, and a parallel implementation would be
+   * one more thing to get wrong.
+   *
+   * `documents` on the row is a JSON array of `{ kind, key, name, uploadedAt }`.
+   * The KEY is a storage path, never a URL: `IStorageProvider` deliberately has
+   * no presigned-URL operation so that reads keep going through a route where
+   * ownership can be checked.
+   */
+  app.post(
+    "/api/business/verification/documents",
+    isAuthenticated,
+    checkSuspension,
+    (req: any, res: any, next: any) => {
+      kycUpload.single("document")(req, res, (err: any) => {
+        if (err) return res.status(400).json({ message: err.message || "File upload failed" });
+        next();
+      });
+    },
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const kind = String(req.body?.kind ?? "").trim().toUpperCase();
+
+        /*
+         * A closed whitelist, matching the 9PSB company document field names we
+         * can actually forward. Free text would produce documents nobody knows
+         * what to do with, and an admin cannot tell a CAC certificate from a
+         * utility bill by looking at a UUID filename.
+         */
+        const ALLOWED_KINDS = [
+          "CAC_CERTIFICATE",
+          "TIN_CERTIFICATE",
+          "MEMART",
+          "UTILITY_BILL",
+          "BOARD_RESOLUTION",
+          "SCUML_CERTIFICATE",
+          "OTHER",
+        ];
+        if (!ALLOWED_KINDS.includes(kind)) {
+          res.status(400).json({
+            code: "UNKNOWN_DOCUMENT_KIND",
+            message: `Document kind must be one of: ${ALLOWED_KINDS.join(", ")}.`,
+          });
+          return;
+        }
+        if (!req.file) { res.status(400).json({ message: "No document file uploaded" }); return; }
+
+        const [application] = await db
+          .select()
+          .from(businessVerifications)
+          .where(eq(businessVerifications.userId, userId))
+          .orderBy(desc(businessVerifications.createdAt))
+          .limit(1);
+
+        if (!application) {
+          res.status(404).json({
+            code: "NO_APPLICATION",
+            message: "Submit your business details first, then attach your documents.",
+          });
+          return;
+        }
+        /*
+         * Only an open application accepts documents. Attaching to a decided one
+         * would either change the evidence behind a decision already made, or
+         * quietly add files to a rejected application that nobody will look at
+         * again.
+         */
+        if (application.status !== "PENDING" && application.status !== "UNDER_REVIEW") {
+          res.status(409).json({
+            code: "APPLICATION_CLOSED",
+            message:
+              application.status === "APPROVED"
+                ? "Your business is already verified — there is nothing to attach."
+                : "This application has been decided. Start a new one to submit fresh documents.",
+          });
+          return;
+        }
+
+        const existing: any[] = (() => {
+          try {
+            const d = application.documents ? JSON.parse(application.documents) : [];
+            return Array.isArray(d) ? d : [];
+          } catch { return []; }
+        })();
+        if (existing.length >= 12) {
+          res.status(409).json({ code: "TOO_MANY_DOCUMENTS", message: "You can attach up to 12 documents." });
+          return;
+        }
+
+        /*
+         * Store the file BEFORE recording it on the application — the same
+         * ordering as the KYC address upload, for the same reason. A row that
+         * claims a document exists when storage failed puts an application in the
+         * review queue with missing evidence, and the only way an admin can
+         * resolve that is by rejecting a customer who did nothing wrong.
+         */
+        let storedKey: string;
+        try {
+          storedKey = await StorageService.putKycDocument(
+            userId,
+            req.file.buffer,
+            req.file.originalname ?? "document",
+            req.file.mimetype,
+          );
+        } catch (storageErr: any) {
+          console.error("[KYB Upload] Storage failed:", storageErr?.code, storageErr?.message);
+          res.status(503).json({
+            message:
+              "We could not store your document just now. Please try again in a moment — " +
+              "nothing about your application has changed.",
+          });
+          return;
+        }
+
+        // Replace any previous document of the same kind: re-uploading a CAC
+        // certificate means correcting it, not adding a second one.
+        const next = [
+          ...existing.filter((d) => String(d?.kind ?? "").toUpperCase() !== kind),
+          { kind, key: storedKey, name: req.file.originalname ?? "document", uploadedAt: new Date().toISOString() },
+        ];
+
+        await db
+          .update(businessVerifications)
+          .set({ documents: JSON.stringify(next), updatedAt: new Date() })
+          .where(eq(businessVerifications.id, application.id));
+
+        await logComplianceAudit({
+          actorId: userId,
+          actionType: "BUSINESS_DOCUMENT_UPLOADED",
+          provider: "SYSTEM",
+          payload: { applicationId: application.id, kind, storageProvider: StorageService.providerName },
+          severity: "INFO",
+        });
+
+        res.status(201).json({
+          kind,
+          name: req.file.originalname ?? "document",
+          // The key is never returned — it is an internal storage path, and the
+          // client has no operation that needs it.
+          documents: next.map((d) => ({ kind: d.kind, name: d.name, uploadedAt: d.uploadedAt })),
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not attach that document");
+      }
+    },
+  );
+
   /** Pending KYB queue. */
   app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
@@ -19195,7 +19445,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       res.json({
         verifications: rows.map((r) => ({
           ...r,
-          directors: (() => { try { return r.directors ? JSON.parse(r.directors) : null; } catch { return r.directors; } })(),
+          /*
+           * MASKED. This used to `JSON.parse` the column and return it wholesale,
+           * which shipped every director's plaintext BVN to the admin browser —
+           * where it lands in memory, in devtools, and in any error reporter the
+           * dashboard uses. `maskStoredDirectors` returns the last four digits
+           * only, which is what a reviewer needs to confirm identity, and it also
+           * masks the legacy plaintext shape so old rows stop leaking from here on.
+           */
+          directors: maskStoredDirectors(r.directors),
           documents: (() => { try { return r.documents ? JSON.parse(r.documents) : null; } catch { return r.documents; } })(),
           owner: byId.get(r.userId) ?? null,
         })),
@@ -19355,26 +19613,66 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         return;
       }
 
-      const directors = (() => { try { return JSON.parse(application.directors ?? "[]"); } catch { return []; } })();
-      const signatories = (() => { try { return JSON.parse(req.body?.accountSignatories ?? "null") ?? directors; } catch { return directors; } })();
-      if (!Array.isArray(directors) || directors.length === 0) {
+      /*
+       * Decrypt the BVNs HERE, at the provider boundary, and nowhere else.
+       *
+       * The column stores `bvnEncrypted`, so parsing it raw would send 9PSB a
+       * ciphertext string in a field they validate as an 11-digit BVN — the
+       * submission would fail for a reason nothing in the response would explain.
+       * `decryptDirectorBvns` returns a transient value: it goes into the
+       * multipart body and is not stored, logged, or echoed in the response below.
+       */
+      const directors = decryptDirectorBvns(application.directors);
+      const signatories = (() => {
+        try {
+          const supplied = JSON.parse(req.body?.accountSignatories ?? "null");
+          return Array.isArray(supplied) && supplied.length ? supplied : directors;
+        } catch { return directors; }
+      })();
+      if (directors.length === 0) {
         res.status(400).json({
           code: "DIRECTORS_REQUIRED",
           message: "At least one director with a BVN is required for corporate onboarding.",
         });
         return;
       }
+      /*
+       * Refuse rather than send a director with no usable BVN. An empty mandatory
+       * field earns 9PSB's generic "Validation failed", which names nothing — so
+       * catching it here is the difference between a clear operator message and a
+       * rejected bundle nobody can diagnose.
+       */
+      const undecryptable = directors.filter((d) => !/^\d{11}$/.test(d.bankVerificationNumber));
+      if (undecryptable.length) {
+        res.status(422).json({
+          code: "DIRECTOR_BVN_UNREADABLE",
+          message:
+            `${undecryptable.length} director(s) have a BVN that could not be read — ` +
+            `this usually means KYC_ENCRYPTION_KEY changed since the application was submitted. ` +
+            `Ask the customer to resubmit their directors before sending this to 9PSB.`,
+        });
+        return;
+      }
 
+      /*
+       * Every mandatory field is sourced from the APPLICATION first, with the
+       * admin's request body only as an override.
+       *
+       * It used to be the other way round — `req.body?.email ?? ""` and the same
+       * for phone, sector and contact person — so four fields 9PSB mark mandatory
+       * defaulted to empty strings whenever an admin submitted without retyping
+       * details the customer had already given us.
+       */
       const psbRes = await psbWaas.corporateSubmitRaw({
         taxIDNo: application.tin,
         businessName: application.businessName,
-        email: req.body?.email ?? "",
-        phoneNo: req.body?.phoneNo ?? "",
+        email: req.body?.email ?? application.businessEmail ?? "",
+        phoneNo: req.body?.phoneNo ?? application.businessPhone ?? "",
         address: application.businessAddress ?? "",
-        industrialSector: req.body?.industrialSector ?? "",
+        industrialSector: req.body?.industrialSector ?? application.industrialSector ?? "",
         businessType: application.businessType ?? "",
-        contactPersonFirstName: req.body?.contactPersonFirstName ?? "",
-        contactPersonLastName: req.body?.contactPersonLastName ?? "",
+        contactPersonFirstName: req.body?.contactPersonFirstName ?? application.contactPersonFirstName ?? "",
+        contactPersonLastName: req.body?.contactPersonLastName ?? application.contactPersonLastName ?? "",
         dateIncorporated: application.incorporationDate ?? undefined,
         registrationNumber: application.registrationNumber,
         directors,
