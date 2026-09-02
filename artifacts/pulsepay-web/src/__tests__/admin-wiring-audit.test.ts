@@ -1,0 +1,339 @@
+/**
+ * Nothing in the admin console is dead, and nothing complete is unreachable.
+ *
+ * Reported as "make sure everything on admin panel is connected and working". That is two
+ * questions, and they fail in opposite directions:
+ *
+ *   1. A button calling an endpoint that does not exist. Visibly broken — an operator presses
+ *      it and gets an error.
+ *   2. A finished, correct endpoint that no screen calls. INVISIBLY broken, and much worse:
+ *      the capability exists, somebody built it, tests cover it, and nobody can use it. The
+ *      fraud queue was exactly this — `fraud/engine.ts` could refuse a customer's payment and
+ *      there was no screen on which that decision appeared.
+ *
+ * This file checks both directions across every `/api/admin` route in the server, so the
+ * audit is a property of the repository rather than something somebody did once. A new route
+ * must either be reachable from the console or be listed below with a reason.
+ */
+
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+
+const REPO = path.resolve(process.cwd(), "../..");
+
+const walk = (dir: string, out: string[] = []): string[] => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name === "node_modules" || e.name === "__tests__") continue;
+      walk(p, out);
+    } else if (/\.tsx?$/.test(e.name)) out.push(p);
+  }
+  return out;
+};
+
+const stripComments = (s: string): string =>
+  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+/** Every `/api/admin` route the server registers, with its methods. */
+const serverRoutes = (() => {
+  const found = new Map<string, Set<string>>();
+  for (const f of walk(path.join(REPO, "artifacts/api-server/src"))) {
+    const s = fs.readFileSync(f, "utf8");
+    const re = /app\.(get|post|patch|put|delete)\(\s*\n?\s*"(\/api\/admin[^"]*)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(s))) {
+      if (!found.has(m[2]!)) found.set(m[2]!, new Set());
+      found.get(m[2]!)!.add(m[1]!.toUpperCase());
+    }
+  }
+  return found;
+})();
+
+/** Every string in the web app's code (not comments) that mentions an admin path. */
+const clientPaths = (() => {
+  const out = new Set<string>();
+  for (const f of walk(path.join(REPO, "artifacts/pulsepay-web/src"))) {
+    const s = stripComments(fs.readFileSync(f, "utf8"));
+    const re = /[`"']([^`"'\n]*?\/api\/admin[^`"'\n]*)[`"']/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(s))) out.add(m[1]!);
+  }
+  return [...out];
+})();
+
+/**
+ * Path → segments, with dynamic parts collapsed to `*`.
+ *
+ * Segment-wise rather than a substring search, because a substring match cannot tell
+ * `/api/admin/revenue` from `/api/admin/revenue/analytics` — and that distinction is the
+ * difference between a wired endpoint and an orphaned one.
+ */
+const segments = (p: string, isServer: boolean): string[] => {
+  const at = p.indexOf("/api/admin");
+  const clean = p.slice(at).split("?")[0]!.replace(/\/$/, "");
+  return clean
+    .split("/")
+    .filter(Boolean)
+    .map((s) => {
+      if (isServer && s.startsWith(":")) return "*";
+      if (!isServer && s.includes("${")) return "*";
+      return s;
+    });
+};
+
+const clientSegments = clientPaths.map((c) => segments(c, false));
+
+/**
+ * Does this client path call this server route?
+ *
+ * Strict in one specific way: a template hole in the client (`${id}`) may only stand in for a
+ * `:param` on the server, never for a literal segment. The loose version — letting a hole match
+ * anything — reported `/api/admin/disputes` and `/api/admin/credit-quarantine` as wired, because
+ * some unrelated three-segment `/api/admin/${x}` string matched them. Both are in fact orphaned,
+ * so the audit was quietly passing on endpoints nothing calls, which is the one failure this
+ * file exists to prevent.
+ */
+const sameRoute = (server: string[], client: string[]): boolean => {
+  if (server.length !== client.length) return false;
+  return server.every((sv, i) => {
+    const cl = client[i]!;
+    if (sv === "*") return true; // a :param accepts a literal or a hole
+    return sv === cl; // a literal segment demands the same literal
+  });
+};
+
+/**
+ * Routes the console reaches by building the action into the URL.
+ *
+ * `POST /pending-actions/${id}/${decision}` covers both `/approve` and `/reject`; the strict
+ * matcher above cannot see that, and loosening it to accommodate these would reintroduce the
+ * false positives it was tightened to remove. Listed explicitly instead, because four named
+ * exceptions are easier to trust than a rule that admits them by accident.
+ */
+const REACHED_VIA_VARIABLE_ACTION = new Set([
+  "/api/admin/pending-actions/:id/approve",
+  "/api/admin/pending-actions/:id/reject",
+  "/api/admin/transfers/:id/approve-refund",
+  "/api/admin/transfers/:id/reject-refund",
+]);
+
+const isReachable = (route: string): boolean => {
+  if (REACHED_VIA_VARIABLE_ACTION.has(route)) return true;
+  const sv = segments(route, true);
+  return clientSegments.some((cl) => sameRoute(sv, cl));
+};
+
+/**
+ * Endpoints deliberately not in the console, each with the reason.
+ *
+ * This is an allowlist, not a suppression list. Every entry is a claim that an operator does
+ * not need a screen for it — and a claim somebody can disagree with in review, which is the
+ * point of writing it down instead of letting the endpoint quietly rot.
+ */
+const OPS_ONLY: Record<string, string> = {
+  // ── Diagnostics: run by hand during an incident, against a specific hypothesis. A screen
+  // for each would be a wall of buttons nobody reads. `diag/*` is a deliberate family.
+  "/api/admin/diag/ai-health": "diagnostic, run by hand",
+  "/api/admin/diag/email/self-test": "diagnostic, run by hand",
+  "/api/admin/diag/performance": "diagnostic, run by hand",
+  "/api/admin/diag/provider-errors": "diagnostic, run by hand",
+  "/api/admin/diag/psb/config": "diagnostic, run by hand",
+  "/api/admin/diag/psb/identity-initiate": "provider probe, run by hand",
+  "/api/admin/diag/psb/identity-verify-otp": "provider probe, run by hand",
+  "/api/admin/diag/psb/simulate-upgrade-webhook": "sandbox-only simulation",
+  "/api/admin/diag/psb/upgrade-status/:userId": "diagnostic, run by hand",
+  "/api/admin/diag/psb/vas/billers/:categoryId": "provider catalogue probe",
+  "/api/admin/diag/psb/vas/categories": "provider catalogue probe",
+  "/api/admin/diag/psb/vas/fields/:billerId": "provider catalogue probe",
+  "/api/admin/diag/psb/vas/validate": "provider probe, run by hand",
+  "/api/admin/diag/rate-limits": "diagnostic, run by hand",
+  "/api/admin/diag/security-config": "diagnostic, run by hand",
+  "/api/admin/diag/storage": "diagnostic, run by hand",
+  "/api/admin/diag/storage/self-test": "diagnostic, run by hand",
+  "/api/admin/diag/webhook-failures": "diagnostic, run by hand",
+
+  // ── One-off and infrastructure operations. Putting a button on these invites somebody to
+  // press it to see what happens.
+  "/api/admin/kyc/docs/backfill": "one-off backfill",
+  "/api/admin/webhooks/enable-ip-allowlist": "infrastructure change, deliberately not one click",
+
+  // ── Built ahead of their console screens. Listed so the gap is recorded rather than
+  // forgotten; each is a real TODO, not a decision that no screen is needed.
+  "/api/admin/business/verifications": "KYB console not built yet",
+  "/api/admin/business/verifications/:id/decide": "KYB console not built yet",
+  "/api/admin/business/verifications/:id/provider-status": "KYB console not built yet",
+  "/api/admin/business/verifications/:id/submit-to-provider": "KYB console not built yet",
+  "/api/admin/business/:userId/revoke": "KYB console not built yet",
+  "/api/admin/disputes": "dispute console not built yet",
+  "/api/admin/disputes/:id": "dispute console not built yet",
+  "/api/admin/card-disputes/:id": "dispute console not built yet",
+  "/api/admin/accounts/lifecycle": "closure queue not built yet",
+  "/api/admin/bills/catalog": "biller mapping screen not built yet",
+  "/api/admin/bills/mapping": "biller mapping screen not built yet",
+  "/api/admin/vault/list": "savings oversight screen not built yet",
+  "/api/admin/vault/summary": "savings oversight screen not built yet",
+  "/api/admin/integrations/status": "provider health screen not built yet",
+  "/api/admin/referrals/summary": "referral tab shows the list, not the roll-up",
+  "/api/admin/support/attachments/:id": "served directly to the browser, not fetched",
+  "/api/admin/support/tickets/:reference/link-customer": "not surfaced in the case view yet",
+  "/api/admin/support/tickets/:reference/priority": "not surfaced in the case view yet",
+  "/api/admin/cards/pci-status": "card ops screen not built yet",
+  "/api/admin/cards/sync-health": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/freeze": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/unfreeze": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/terminate": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/reconcile": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/risk": "card ops screen not built yet",
+  "/api/admin/cards/:cardId/merchant-tokens/:tokenId": "card ops screen not built yet",
+  "/api/admin/users/:userId/device-compromise": "reached from the card ops screen, not built yet",
+  "/api/admin/users/:userId/virtual-account/repair": "repair action not surfaced yet",
+  "/api/admin/credit-quarantine": "quarantine console not built yet",
+  "/api/admin/credit-quarantine/:id/resolve": "quarantine console not built yet",
+  "/api/admin/disputes": "dispute console not built yet",
+  "/api/admin/pricing-tiers/audit": "pricing tab shows current tiers, not their history",
+  "/api/admin/retention-policy": "reference data, read during a compliance request",
+  "/api/admin/support/resolution-outcomes": "support metrics screen not built yet",
+  "/api/admin/support/sla": "support metrics screen not built yet",
+  "/api/admin/fraud/users/:userId/alerts": "per-customer fraud history belongs on the controls desk, not built yet",
+
+  // ── Superseded. The console reaches the same data by a better route.
+  "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",
+
+  // ── Break-glass. A button for these is a button somebody presses to see what happens.
+  "/api/admin/verify-lock": "break-glass, deliberately not one click",
+  "/api/admin/force-reset": "break-glass recovery, deliberately not one click",
+};
+
+/**
+ * Could this client path reach this route at all? Lenient, on purpose.
+ *
+ * The two directions of this audit ask opposite questions and need opposite strictness:
+ *
+ *   "is this call dead?"      → assume the best. A hole may hold anything, because
+ *                               `/transfers/${id}/${decision}-refund` really does reach
+ *                               `approve-refund`. Being strict here produces false alarms about
+ *                               working buttons, and a test that cries wolf gets deleted.
+ *
+ *   "is this route orphaned?" → demand evidence. A hole may only fill a `:param`, because
+ *                               otherwise one generic `/api/admin/${x}` string vouches for
+ *                               every three-segment endpoint in the server — which is exactly
+ *                               how `/api/admin/revenue` and the fraud queue went unnoticed.
+ */
+const couldCall = (server: string[], client: string[]): boolean =>
+  server.length === client.length &&
+  server.every((sv, i) => sv === client[i] || sv === "*" || client[i] === "*");
+
+describe("no admin button calls an endpoint that does not exist", () => {
+  it("every admin path in the web app matches a registered route", () => {
+    /*
+     * The visibly-broken direction. A mismatch here is an operator pressing a button and
+     * getting an error, which is the thing most worth never shipping.
+     */
+    const serverSegs = [...serverRoutes.keys()].map((p) => segments(p, true));
+    const dead = clientPaths.filter((c) => {
+      const cl = segments(c, false);
+      // Bare `/api/admin` prefixes used to build other URLs are not calls.
+      if (cl.length < 3) return false;
+      return !serverSegs.some((sv) => couldCall(sv, cl));
+    });
+    expect(dead, `dead admin calls: ${dead.join(", ")}`).toEqual([]);
+  });
+});
+
+describe("no finished admin endpoint is unreachable by accident", () => {
+  const orphans = [...serverRoutes.keys()].filter((r) => !isReachable(r));
+
+  it("every orphan is either wired or explicitly accounted for", () => {
+    /*
+     * The invisibly-broken direction, and the one that produced the fraud queue: three
+     * complete, compliance-gated, tested endpoints that nothing called, so a customer could
+     * be declined for suspected fraud with no screen showing it.
+     *
+     * A new route failing this test is not an inconvenience — it is the test doing its job.
+     * Wire it, or add it to OPS_ONLY with a reason somebody can argue with.
+     */
+    const unaccounted = orphans.filter((r) => !(r in OPS_ONLY));
+    expect(
+      unaccounted,
+      `These admin endpoints have no caller and no reason recorded:\n  ${unaccounted.join("\n  ")}\n` +
+        `Either wire them into the console or add them to OPS_ONLY with a reason.`,
+    ).toEqual([]);
+  });
+
+  it("the allowlist does not outlive its entries", () => {
+    // An entry for a route that is now wired, or no longer exists, is stale documentation —
+    // and stale documentation about what is deliberately missing is worse than none.
+    const stale = Object.keys(OPS_ONLY).filter((r) => !orphans.includes(r));
+    expect(stale, `OPS_ONLY entries no longer orphaned or removed: ${stale.join(", ")}`).toEqual([]);
+  });
+
+  it("every allowlist entry gives a reason", () => {
+    for (const [route, reason] of Object.entries(OPS_ONLY)) {
+      expect(reason.length, `${route} has an empty reason`).toBeGreaterThan(8);
+    }
+  });
+});
+
+describe("the money and risk endpoints that were orphaned are now wired", () => {
+  const ADMIN = fs.readFileSync(path.join(REPO, "artifacts/pulsepay-web/src/pages/Admin.tsx"), "utf8");
+
+  it("the fraud queue is reachable, because a blocked customer has to be visible", () => {
+    expect(isReachable("/api/admin/fraud/alerts")).toBe(true);
+    expect(isReachable("/api/admin/fraud/summary")).toBe(true);
+    expect(isReachable("/api/admin/fraud/alerts/:id/review")).toBe(true);
+  });
+
+  it("the fraud tab shows the outstanding count without being opened first", () => {
+    // A badge that only appears once you are already looking at the screen tells you nothing.
+    expect(ADMIN).toContain("fraudSummary?.totals?.awaitingReview");
+    expect(ADMIN).toContain('label: "Fraud"');
+  });
+
+  it("the financial position is reachable, so the customer float is visible somewhere", () => {
+    /*
+     * The single most important number in a wallet business is how much of other people's
+     * money is being held, and the console did not show it anywhere.
+     */
+    expect(isReachable("/api/admin/financial-position")).toBe(true);
+    expect(ADMIN).toContain('data-testid="financial-position"');
+  });
+
+  it("keeps customer funds and platform income in separate columns", () => {
+    // Adding them together is how a wallet business convinces itself it is profitable by
+    // holding float. The endpoint refuses to total them; the UI must not either.
+    expect(ADMIN).toContain("Customer funds — held, not earned");
+    expect(ADMIN).toContain("Platform income — ours");
+  });
+
+  it("renders each figure's provenance rather than dropping it", () => {
+    // Every SourcedAmount carries the SQL that produced it and a note about what it is not.
+    // A money screen whose numbers cannot be traced is one people stop believing.
+    expect(ADMIN).toMatch(/\.note[\s\S]{0,80}\.source/);
+  });
+});
+
+describe("the fraud review vocabulary matches the server exactly", () => {
+  const ROUTES = fs.readFileSync(path.join(REPO, "artifacts/api-server/src/routes/routes.ts"), "utf8");
+  const QUEUE = fs.readFileSync(
+    path.join(REPO, "artifacts/pulsepay-web/src/components/admin/FraudQueue.tsx"),
+    "utf8",
+  );
+
+  const listFrom = (source: string, name: string): string[] => {
+    const m = source.match(new RegExp(`${name}\\s*=\\s*\\[([^\\]]*)\\]`));
+    expect(m, `${name} not found`).toBeTruthy();
+    return [...m![1]!.matchAll(/"([A-Z_]+)"/g)].map((x) => x[1]!).sort();
+  };
+
+  it("offers exactly the outcomes the endpoint accepts", () => {
+    // The endpoint 400s on anything else, so a mismatch is a dropdown option that always
+    // fails — and it would fail at the moment somebody is trying to clear a blocked customer.
+    expect(listFrom(QUEUE, "FRAUD_OUTCOMES")).toEqual(listFrom(ROUTES, "VALID_OUTCOMES"));
+  });
+
+  it("offers exactly the account actions the endpoint accepts", () => {
+    expect(listFrom(QUEUE, "FRAUD_ACTIONS")).toEqual(listFrom(ROUTES, "VALID_ACTIONS"));
+  });
+});

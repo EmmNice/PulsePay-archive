@@ -9,6 +9,7 @@ import { SupportCenter } from "@/components/admin/SupportCenter";
 import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
+import { FraudQueue } from "@/components/admin/FraudQueue";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -51,7 +52,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2051,6 +2052,81 @@ export default function Admin() {
   });
 
   /*
+   * The financial position: customer money and PulsePay's money, kept apart.
+   *
+   * `financialPosition()` was fully built, finance-gated and correct, and nothing in the
+   * console called it. So the only money figures an operator could see were the 30-day
+   * revenue ones — and the single most important number in a wallet business, how much
+   * customer float is being held, appeared nowhere at all.
+   *
+   * Every figure arrives with the SQL that produced it (`source`) and a note explaining what
+   * it is and is not. That is rendered rather than dropped: a money screen whose numbers
+   * cannot be traced is a screen people stop trusting, which is how the question "is this
+   * revenue even real" gets asked in the first place.
+   */
+  const { data: position, isLoading: positionLoading } = useQuery<{
+    customerFunds: Record<string, any>;
+    platformIncome: Record<string, any>;
+    flow: Record<string, any>;
+    integrity: Record<string, any>;
+  }>({
+    queryKey: ["/api/admin/financial-position"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/admin/financial-position`, { credentials: "include" });
+      if (!r.ok) throw new Error("Could not compute the financial position.");
+      return r.json();
+    },
+    enabled: tab === "revenue",
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  /*
+   * The fee ledger rows themselves.
+   *
+   * Also orphaned: `/api/admin/revenue` returned the most recent 200 `platform_revenue` rows
+   * and nothing called it, so the only way to see the individual fees behind the totals was to
+   * query the database. Those rows are the most direct possible answer to "is this revenue
+   * real" — each one is a fee that was charged, what it was for, and when.
+   */
+  const { data: ledger } = useQuery<{
+    rows: Array<{ id: number; type: string; amount: string; description: string | null; createdAt: string | null }>;
+    totalRowCount: number;
+  }>({
+    queryKey: ["/api/admin/revenue"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/admin/revenue`, { credentials: "include" });
+      if (!r.ok) throw new Error("Could not load the fee ledger.");
+      return r.json();
+    },
+    enabled: tab === "revenue",
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  /*
+   * The outstanding fraud count, for the tab badge.
+   *
+   * Not gated on `tab === "fraud"`, for the same reason as the security-event count below: a
+   * badge whose only job is to tell an operator that somebody is blocked and waiting is
+   * useless if it only appears once they have already opened the screen.
+   *
+   * Compliance-gated on the server, so this is only fetched for an admin who can act on it —
+   * otherwise every support admin would get a 404 on every page load.
+   */
+  const { data: fraudSummary } = useQuery<{ totals: { awaitingReview: number } }>({
+    queryKey: ["/api/admin/fraud/summary"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/admin/fraud/summary`, { credentials: "include" });
+      if (!r.ok) throw new Error("fraud summary unavailable");
+      return r.json();
+    },
+    enabled: isSuperAdmin || isComplianceAdmin,
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+
+  /*
    * Only the outstanding COUNT is fetched here. The list itself moved into
    * `SecurityEventLog`, which owns its own filter, pagination and selection state.
    *
@@ -3001,6 +3077,16 @@ export default function Admin() {
     // the Approve/Reject actions are finance-admin-gated on the server.
     { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
     ...(isSuperAdmin || isComplianceAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
+    /*
+     * The fraud queue, with the outstanding count on the tab.
+     *
+     * The badge is the point: the engine can BLOCK a payment, and until this existed there
+     * was no screen on which that appeared. An operator has to be able to see that somebody
+     * is waiting without going looking for it.
+     */
+    ...(isSuperAdmin || isComplianceAdmin
+      ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
+      : []),
     ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
     ...(isSuperAdmin ? [{ key: "doc-vault" as const, label: "Document Vault", icon: Database }] : []),
     ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
@@ -3465,7 +3551,7 @@ export default function Admin() {
     { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -4008,6 +4094,16 @@ export default function Admin() {
           </div>
         )}
 
+        {/*
+          ── Fraud ─────────────────────────────────────────────────────────────
+          The operator side of fraud/engine.ts, which scores every payment and can refuse one
+          outright. All three endpoints existed and were correct; nothing called them, so a
+          customer could be declined for suspected fraud and no screen showed it.
+        */}
+        {tab === "fraud" && (isSuperAdmin || isComplianceAdmin) && (
+          <FraudQueue active={tab === "fraud"} />
+        )}
+
         {tab === "transactions" && (
           <div className="space-y-4">
             {(pendingTransfers ?? []).length > 0 && (
@@ -4380,6 +4476,139 @@ export default function Admin() {
                     </div>
                   ))}
                 </div>
+
+                {/*
+                  ── The financial position ─────────────────────────────────────
+                  Customer money and PulsePay's money, kept apart. The cards above are
+                  30-day activity; this is the balance-sheet view, and it is the only place
+                  the customer float appears — the single most important number in a wallet
+                  business, which the console did not show at all.
+                */}
+                {positionLoading ? (
+                  <Skeleton className="h-40 rounded-2xl" />
+                ) : position ? (
+                  <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1" data-testid="financial-position">
+                    <h3 className="font-semibold text-sm">Financial position</h3>
+                    <p className="text-micro text-muted-foreground mt-1">
+                      Customer funds are a liability, not income. Nothing here is added across
+                      the two columns, because doing so is how a wallet business convinces
+                      itself it is profitable by holding other people's money.
+                    </p>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                      {[
+                        {
+                          heading: "Customer funds — held, not earned",
+                          tone: "text-blue-500",
+                          rows: [
+                            ["Wallet balances", position.customerFunds?.walletBalances],
+                            ["In savings vaults", position.customerFunds?.vaultSavings],
+                            ["On cards", position.customerFunds?.cardBalances],
+                            ["Total held", position.customerFunds?.total],
+                            ["Largest single balance", position.customerFunds?.largestSingleBalance],
+                          ],
+                        },
+                        {
+                          heading: "Platform income — ours",
+                          tone: "text-emerald-500",
+                          rows: [
+                            ["Gross fees", position.platformIncome?.grossFees],
+                            ["Cost of those fees", position.platformIncome?.providerCost],
+                            ["Net margin", position.platformIncome?.netMargin],
+                            ["Paid to providers (pass-through)", position.platformIncome?.providerSettlement],
+                          ],
+                        },
+                      ].map((col) => (
+                        <div key={col.heading}>
+                          <p className={`text-xs font-bold uppercase tracking-wide ${col.tone}`}>{col.heading}</p>
+                          <div className="mt-2 space-y-1.5">
+                            {col.rows
+                              .filter(([, figure]) => figure && typeof (figure as any).value === "number")
+                              .map(([label, figure]) => (
+                                <div
+                                  key={label as string}
+                                  className="flex items-baseline justify-between gap-3 px-3 py-2 rounded-lg bg-muted/50"
+                                  /*
+                                    The provenance, on hover. Every figure carries the SQL that
+                                    produced it and a note about what it is not — that is why
+                                    `financialPosition` returns them, and dropping them would
+                                    turn a traceable number back into an assertion.
+                                  */
+                                  title={`${(figure as any).note ?? ""}\n\n${(figure as any).source ?? ""}`}
+                                >
+                                  <span className="text-xs text-muted-foreground">{label as string}</span>
+                                  <span className="text-sm font-bold tabular-nums shrink-0">
+                                    {adminMoney((figure as any).value)}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/*
+                      Loss-making operations, if any. A fee structure that costs more than it
+                      earns hides comfortably inside a positive total, so the count is stated
+                      rather than left to be inferred.
+                    */}
+                    {typeof position.platformIncome?.lossMakingRows?.value === "number" &&
+                      position.platformIncome.lossMakingRows.value > 0 && (
+                        <div
+                          className="mt-4 px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg"
+                          data-testid="position-loss-making"
+                        >
+                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                            {position.platformIncome.lossMakingRows.value} operation
+                            {position.platformIncome.lossMakingRows.value === 1 ? "" : "s"} cost more than
+                            they earned
+                          </p>
+                          <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">
+                            {position.platformIncome.lossMakingRows.note}
+                          </p>
+                        </div>
+                      )}
+                  </div>
+                ) : null}
+
+                {/*
+                  ── The fee ledger itself ──────────────────────────────────────
+                  The individual rows behind every number above. This is the answer to "is the
+                  revenue real": each line is a fee that was charged, with what it was for and
+                  when. `/api/admin/revenue` returned these and nothing called it, so the only
+                  way to see the underlying rows was to query the database.
+                */}
+                {ledger && ledger.rows.length > 0 && (
+                  <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1" data-testid="fee-ledger">
+                    <h3 className="font-semibold text-sm">Recent fees</h3>
+                    <p className="text-micro text-muted-foreground mt-1">
+                      The most recent {ledger.rows.length} of {ledger.totalRowCount.toLocaleString()} fee
+                      records. Every figure on this tab is a sum over these rows.
+                    </p>
+                    <div className="mt-3 space-y-1.5 max-h-80 overflow-y-auto">
+                      {ledger.rows.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex flex-wrap items-baseline gap-2 px-3 py-2 rounded-lg bg-muted/50"
+                          data-testid={`fee-row-${r.id}`}
+                        >
+                          <span className="text-micro font-mono px-1.5 py-0.5 rounded bg-foreground/5 text-muted-foreground shrink-0">
+                            {r.type}
+                          </span>
+                          <span className="text-xs text-muted-foreground flex-1 min-w-0 truncate">
+                            {r.description ?? "—"}
+                          </span>
+                          <span className="text-micro text-muted-foreground/70 shrink-0">
+                            {r.createdAt ? formatDate(r.createdAt, "MMM d, HH:mm") : "—"}
+                          </span>
+                          <span className="text-xs font-bold tabular-nums shrink-0">
+                            {adminMoney(Number(r.amount))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Daily volume area chart */}
                 <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">

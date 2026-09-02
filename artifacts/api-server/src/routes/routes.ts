@@ -11267,25 +11267,38 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [totals] = await db
         .select({
           gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
-          cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
           // Rows predating the margin columns have no recorded cost; treat their
           // gross fee as net rather than silently counting them as zero profit.
           net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+          settlement: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
           count: sql<number>`count(*)::int`,
         })
         .from(platformRevenue);
 
       const gross = Number(totals?.gross ?? 0);
+      const net = Number(totals?.net ?? 0);
+      /*
+       * Derived, not summed from `wholesale_cost` — the same correction made in
+       * adminFinance.ts, and the last place the old calculation survived.
+       *
+       * That column means a per-transaction provider fee for a transfer but the airtime FACE
+       * VALUE for a top-up, which the customer has already paid for. Summing the two reported
+       * ₦1,164 of cost against ₦181 of fees on live data: a loss that never happened. Derived
+       * from net margin, gross - cost = net holds by construction.
+       */
+      const cost = gross - net;
       res.json({
         rows,
         rowsAreRecentSample: true,
         totalRowCount: Number(totals?.count ?? 0),
-        // `total` retained for existing callers; it is GROSS, and overstates
-        // profit because we also pay the provider per transaction.
+        // `total` is GROSS and is not profit. Kept under that name only because it predates
+        // the clearer ones below.
         total: gross.toFixed(2),
         totalGross: gross.toFixed(2),
-        totalWholesaleCost: Number(totals?.cost ?? 0).toFixed(2),
-        totalNetMargin: Number(totals?.net ?? 0).toFixed(2),
+        totalWholesaleCost: cost.toFixed(2),
+        totalNetMargin: net.toFixed(2),
+        // Cash handed to providers, pass-through face value included. NOT a cost of revenue.
+        totalProviderSettlement: Number(totals?.settlement ?? 0).toFixed(2),
       });
     } catch (e: any) {
       internalError(res, e);
