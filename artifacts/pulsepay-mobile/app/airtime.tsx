@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
@@ -22,6 +22,8 @@ import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
 import { detectNetwork } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
+import { useAuth } from '@/context/AuthContext';
+import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 
@@ -49,6 +51,25 @@ const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
 export default function AirtimeScreen() {
   const colors = useColors();
+  const { user } = useAuth();
+
+  /*
+   * The same recent-number chips as the data screen, from the same source.
+   *
+   * Both screens ask for eleven digits and both were asking for the network first. Fixing one
+   * and not the other would leave a customer moving between them to relearn the arrangement.
+   */
+  const recentQ = useQuery({
+    queryKey: ['transactions'],
+    queryFn: () => api.get<{ note?: string | null; createdAt?: string | null }[]>('/api/transactions'),
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+  const myPhone = (user?.phone ?? '').replace(/\D/g, '');
+  const recents = useMemo(
+    () => recentRecipients(recentQ.data, { exclude: myPhone }),
+    [recentQ.data, myPhone],
+  );
   const insets = useSafeAreaInsets();
   /*
    * No default network — it used to be `'MTN'`.
@@ -278,6 +299,45 @@ export default function AirtimeScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <FormInput
+          label="Phone number"
+          placeholder="08012345678"
+          value={phoneNumber}
+          onChangeText={handlePhoneChange}
+          keyboardType="phone-pad"
+          leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
+        />
+
+        {/* One tap for the numbers a customer actually tops up. */}
+        {(myPhone.length === 11 || recents.length > 0) && (
+          <View style={styles.recentRow}>
+            {myPhone.length === 11 && (
+              <TouchableOpacity
+                style={[styles.recentChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                onPress={() => handlePhoneChange(myPhone)}
+                accessibilityRole="button"
+                testID="airtime-my-number"
+              >
+                <Feather name="user" size={13} color={colors.primary} />
+                <Text style={[styles.recentChipText, { color: colors.foreground }]}>My number</Text>
+              </TouchableOpacity>
+            )}
+            {recents.map((r) => (
+              <TouchableOpacity
+                key={r.phone}
+                style={[styles.recentChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                onPress={() => handlePhoneChange(r.phone)}
+                accessibilityRole="button"
+                testID={`airtime-recent-${r.phone}`}
+              >
+                <Feather name="clock" size={13} color={colors.mutedForeground} />
+                <Text style={[styles.recentChipText, { color: colors.foreground }]}>
+                  {formatNgPhone(r.phone)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
         {/* Network selector */}
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
@@ -302,14 +362,6 @@ export default function AirtimeScreen() {
           </View>
         </View>
 
-        <FormInput
-          label="Phone number"
-          placeholder="08012345678"
-          value={phoneNumber}
-          onChangeText={handlePhoneChange}
-          keyboardType="phone-pad"
-          leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
-        />
         {/*
           Say when we could not tell, rather than leaving a silently unselected row.
           An unrecognised prefix is a real case — a new allocation, or a landline typed
@@ -367,6 +419,17 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 20 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
+  recentRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    height: 34,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+  },
+  recentChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
   networkDot: { width: 10, height: 10, borderRadius: 5 },
   networkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },

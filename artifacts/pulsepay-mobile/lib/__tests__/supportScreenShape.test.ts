@@ -137,9 +137,28 @@ describe('what the screen no longer does', () => {
     expect(SCREEN_CODE).not.toContain('Report a problem');
   });
 
-  it('does not name the assistant vendor in the header', () => {
-    // "Powered by PulseAssist" is our plumbing, not the customer's concern.
-    expect(SCREEN_CODE).not.toContain('PulseAssist');
+  it('keeps the engine credit, exactly where the brand rule puts it', () => {
+    /*
+     * An earlier version of this test asserted the opposite — that "PulseAssist" was absent —
+     * on the grounds that the vendor name was noise. That was wrong, and
+     * pulsepay-web/src/__tests__/support-brand.test.ts caught it: the rule is that PulsePay
+     * Support is the product and the engine is credited ONCE per surface, with that test
+     * explicitly guarding the credit because "no PulseAssist anywhere" is trivially satisfied
+     * by deleting it.
+     *
+     * So this asserts the arrangement rather than the absence: the credit is the subtitle, and
+     * the name appears nowhere else in the copy.
+     */
+    expect(SCREEN_CODE).toContain('title="PulsePay Support"');
+    expect(SCREEN_CODE).toContain('subtitle="Powered by PulseAssist"');
+    const mentions = SCREEN_CODE.match(/PulseAssist/g) ?? [];
+    expect(mentions).toHaveLength(1);
+  });
+
+  it('does not repeat the screen title as a heading in the body', () => {
+    // "PulsePay Support" in the header and "How can we help?" directly beneath it was the same
+    // sentence twice, which is the kind of thing that makes a screen feel unedited.
+    expect(SCREEN_CODE).not.toContain('How can we help?');
   });
 
   it('keeps the polling that made "Under review" show up', () => {

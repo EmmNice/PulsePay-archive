@@ -131,7 +131,14 @@ export default function SupportHomeScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader title="Help & Support" />
+      {/*
+        The engine is credited here and nowhere else a customer reads — the rule set out in
+        pulsepay-web/src/__tests__/support-brand.test.ts. An earlier pass at this redesign
+        removed the subtitle as vendor noise; that test caught it, correctly. "PulsePay Support"
+        is the product, "Powered by PulseAssist" is the one place the engine is named, and
+        deleting the credit is as much a violation as over-using it.
+      */}
+      <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
 
       <FlatList
         data={shown}
@@ -142,9 +149,13 @@ export default function SupportHomeScreen() {
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            {/* ── Ask ────────────────────────────────────────────────────── */}
+            {/*
+              ── Ask ──────────────────────────────────────────────────────
+              The search leads the body. No second heading above it: the screen is already
+              titled "PulsePay Support", and "How can we help?" underneath that was the same
+              sentence twice.
+            */}
             <View>
-              <Text style={[styles.hero, { color: colors.foreground }]}>How can we help?</Text>
               <View
                 style={[styles.searchBox, { backgroundColor: colors.card, borderColor: colors.border }]}
               >
@@ -479,7 +490,6 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: 20, paddingTop: 4 },
   headerBlock: { gap: 22, paddingBottom: 14 },
 
-  hero: { fontFamily: 'Outfit_600SemiBold', fontSize: 22, marginBottom: 12 },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
