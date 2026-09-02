@@ -51,7 +51,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2449,6 +2449,15 @@ export default function Admin() {
 
   // ── User Detail Panel ─────────────────────────────────────────
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  /*
+   * ── The Account Controls desk ──────────────────────────────────────────────
+   *
+   * `lookupAccount` is what the agent types; `lookupSubmitted` is what has actually been
+   * asked for. Kept apart on purpose: resolving on every keystroke would fire nine requests
+   * on the way to a ten-digit number, and the ninth is somebody else's account.
+   */
+  const [lookupAccount, setLookupAccount] = useState("");
+  const [lookupSubmitted, setLookupSubmitted] = useState("");
   const [balanceAmount, setBalanceAmount] = useState("");
   const [balanceNote, setBalanceNote] = useState("");
   const [balanceMode, setBalanceMode] = useState<"credit" | "debit">("credit");
@@ -2942,6 +2951,14 @@ export default function Admin() {
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
+    /*
+     * A separate desk, not a sub-view of Users.
+     *
+     * Restricting a customer and browsing customers are different jobs done with different
+     * intent, and they were the same screen. Keyed by account number because that is what a
+     * customer reads out on the phone.
+     */
+    { key: "customer-controls", label: "Account Controls", icon: SlidersHorizontal },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
@@ -2990,9 +3007,462 @@ export default function Admin() {
   ];
 
   // Grouped navigation for sidebar display
+  /*
+   * Resolve the typed account number to a customer, then let the existing detail query do
+   * the rest.
+   *
+   * Two steps rather than one endpoint returning everything: `/customers/by-account` gives
+   * back only an id, and `/users/:id/details` is the already-audited read that every other
+   * part of this console uses. A second endpoint returning its own copy of a customer would
+   * be a second place for the masking rules to be got wrong.
+   *
+   * `retry: false` because the two failures here are "not ten digits" and "no such
+   * account", and retrying either just delays telling the agent.
+   */
+  const lookupQuery = useQuery<{ userId: string }>({
+    queryKey: ["/api/admin/customers/by-account", lookupSubmitted],
+    queryFn: async () => {
+      const r = await fetch(
+        `${API_BASE}/api/admin/customers/by-account?accountNumber=${encodeURIComponent(lookupSubmitted)}`,
+        { credentials: "include" },
+      );
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body?.message || "Could not look up that account number.");
+      return body;
+    },
+    enabled: lookupSubmitted.length === 10,
+    retry: false,
+  });
+
+  /*
+   * Point the shared detail query at whoever was resolved.
+   *
+   * Written into `selectedUserId` rather than held separately so the desk and the directory
+   * drive the SAME record — which is what makes one set of controls correct for both.
+   */
+  const resolvedLookupUserId = lookupQuery.data?.userId;
+  useEffect(() => {
+    if (resolvedLookupUserId) setSelectedUserId(resolvedLookupUserId);
+  }, [resolvedLookupUserId]);
+
+  const submitLookup = () => {
+    const digits = lookupAccount.replace(/\D/g, "");
+    if (digits.length !== 10) return;
+    // Clear any previously opened customer first, so a failed lookup cannot leave the
+    // previous customer's controls on screen under a new account number.
+    setSelectedUserId(null);
+    setLookupSubmitted(digits);
+  };
+
+  /*
+   * The customer record. One renderer, two places it is reached from.
+   *
+   * `withControls` is the whole point: the Users directory shows the record, the Account
+   * Controls desk shows the record AND the actions. Rendering the record twice — once per
+   * tab — would mean two copies of the masking, the reveal step-up and the super-admin
+   * guards, and the copy that forgot one would be the bug.
+   */
+  const renderCustomerDetail = (withControls: boolean) => {
+    /*
+     * Guarded here rather than at each call site. Both callers already check, but this
+     * function reads `userDetail.user` about forty times and a null slipping through would
+     * blank the whole console rather than the one card.
+     */
+    if (!userDetail) return null;
+    return (
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                      {/* User profile card */}
+                      <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4 shadow-e1">
+                        <div className="text-center">
+                          {userDetail.user?.profileImageUrl ? (
+                            <img src={userDetail.user.profileImageUrl} className="w-16 h-16 rounded-full object-cover mx-auto mb-3 ring-2 ring-primary/20" alt="avatar" />
+                          ) : (
+                            <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-lg font-bold mx-auto mb-3">
+                              {(userDetail.user?.firstName?.[0] || "U").toUpperCase()}
+                            </div>
+                          )}
+                          <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
+                          <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
+                          {/*
+                            The phone arrives already masked from the server — this is not a
+                            client-side mask, which would be theatre. Revealing it is an
+                            explicit action that re-checks this admin's own password and is
+                            recorded as an unmask event against the customer's record.
+                          */}
+                          {(userDetail.user as any)?.phone && (
+                            <p className="text-xs text-muted-foreground" data-testid="text-customer-phone">
+                              {revealedContact?.userId === selectedUserId && revealedContact.phone
+                                ? revealedContact.phone
+                                : (userDetail.user as any).phone}
+                            </p>
+                          )}
+                          {revealedContact?.userId === selectedUserId ? (
+                            <p className="text-micro text-warning mt-1">
+                              Full details shown. This was recorded against your account.
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => { setRevealPassword(""); setShowRevealDialog(true); }}
+                              className="text-micro text-primary mt-1 underline"
+                              data-testid="button-reveal-contact"
+                            >
+                              Reveal full contact details
+                            </button>
+                          )}
+                        </div>
+
+                        {/*
+                          Everything that CHANGES the customer lives behind `withControls`.
+
+                          The Users tab is a directory — somewhere to find a customer and read their
+                          record. It is not somewhere to restrict one. Mixing the two meant the most
+                          destructive controls in the console sat one click from a browse, on the screen
+                          an admin opens most often and with the least intent.
+
+                          So the same record renders in both places and only the Account Controls desk
+                          renders the actions. One implementation, because two would drift and the
+                          laxer one would win.
+                        */}
+                        {withControls && (
+                          <>
+                          {/* Name edit permission — admin grants user the ability to update their own name */}
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                            <div className="border-t border-border/50 pt-4">
+                              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
+                              {(userDetail.user as any)?.allowNameEdit ? (
+                                <div className="space-y-2">
+                                  <div className="px-3 py-2 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
+                                    <p className="text-xs font-semibold text-green-700 dark:text-green-400">✓ Unlocked</p>
+                                    <p className="text-xs text-green-600 dark:text-green-500 mt-0.5">User can now edit their name. Permission auto-revokes after they save.</p>
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="w-full border-red-200 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
+                                    onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: false })}
+                                    disabled={unlockNameEditMutation.isPending}
+                                    data-testid="admin-revoke-name-edit"
+                                  >
+                                    Revoke Permission
+                                  </Button>
+                                </div>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full border-primary/30 text-primary hover:bg-primary/5"
+                                  onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: true })}
+                                  disabled={unlockNameEditMutation.isPending}
+                                  data-testid="admin-unlock-name-edit"
+                                >
+                                  {unlockNameEditMutation.isPending ? "Granting..." : "🔓 Allow Name Edit"}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+
+                          {userDetail.wallet && (
+                            <div className="border-t border-border/50 pt-4 space-y-3">
+                              <div>
+                                <p className="text-xs text-muted-foreground">Wallet Balance</p>
+                                <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                              </div>
+                              <div className="space-y-2">
+                                <Input type="number" placeholder="Enter amount" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} className="text-sm" data-testid="admin-balance-input" />
+                                <div className="flex gap-2">
+                                  <Button variant={balanceMode === "credit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("credit")} className="flex-1" data-testid="admin-balance-credit"><PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit</Button>
+                                  <Button variant={balanceMode === "debit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("debit")} className="flex-1" data-testid="admin-balance-debit"><MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit</Button>
+                                </div>
+                                {balanceMode === "credit" && (
+                                  <select
+                                    value={creditType}
+                                    onChange={(e) => setCreditType(e.target.value as typeof creditType)}
+                                    className="w-full text-sm px-3 py-2 rounded-lg border border-border bg-background focus:outline-none focus:ring-2 focus:ring-primary/30"
+                                    data-testid="admin-credit-type"
+                                  >
+                                    <option value="System Adjustment">System Adjustment</option>
+                                    <option value="Promotional Incentive">Promotional Incentive</option>
+                                    <option value="Reversal Settlement">Reversal Settlement</option>
+                                  </select>
+                                )}
+                                <Input placeholder="Custom narrative (overrides type)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
+                                <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : "Update Balance"}</Button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Balance Confirmation Dialog */}
+                          <AlertDialog open={showBalanceConfirm} onOpenChange={setShowBalanceConfirm}>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>Confirm Wallet Update</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  Are you sure you want to <span className="font-semibold text-foreground">{balanceMode} ₦{balanceAmount || "0"}</span> to this user's wallet?
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <div className="flex gap-3 justify-end">
+                                <AlertDialogCancel asChild>
+                                  <Button variant="outline" size="sm">Cancel</Button>
+                                </AlertDialogCancel>
+                                <AlertDialogAction asChild>
+                                  <Button size="sm" onClick={confirmBalanceUpdate}>Confirm</Button>
+                                </AlertDialogAction>
+                              </div>
+                            </AlertDialogContent>
+                          </AlertDialog>
+
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                            <div className="border-t border-border/50 pt-4">
+                              {!userDetail.user?.isSuspended ? (
+                                <div className="space-y-2">
+                                  <Input placeholder="Reason..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
+                                  <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={!suspendReason.trim() || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
+                                </div>
+                              ) : (
+                                <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Suspend Confirmation Dialog */}
+                          <AlertDialog open={showSuspendConfirm} onOpenChange={setShowSuspendConfirm}>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>Confirm Suspension</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  Are you sure you want to suspend this user? They will be unable to log in.
+                                  <div className="mt-3 p-3 bg-muted/50 rounded-lg">
+                                    <p className="text-xs font-semibold text-foreground mb-1">Reason:</p>
+                                    <p className="text-xs text-foreground">{suspendReason}</p>
+                                  </div>
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <div className="flex gap-3 justify-end">
+                                <AlertDialogCancel asChild>
+                                  <Button variant="outline" size="sm">Cancel</Button>
+                                </AlertDialogCancel>
+                                <AlertDialogAction asChild>
+                                  <Button size="sm" variant="destructive" onClick={confirmSuspend}>Suspend</Button>
+                                </AlertDialogAction>
+                              </div>
+                            </AlertDialogContent>
+                          </AlertDialog>
+
+                          {/* PIN Management — always visible for non-super-admin users */}
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                            <div className="border-t border-border/50 pt-4 space-y-2">
+                              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
+                              {userDetail.user?.hasPin ? (
+                                <p className="text-xs text-muted-foreground">Transfer PIN is set. Force reset to make the user create a new one.</p>
+                              ) : (
+                                <p className="text-xs text-amber-600 dark:text-amber-400">⚠ User has no Transfer PIN set.</p>
+                              )}
+                              <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => triggerPinResetMutation.mutate({ userId: userDetail.user.id })} disabled={triggerPinResetMutation.isPending} data-testid="admin-trigger-pin-reset-btn">
+                                <KeyRound className="w-3.5 h-3.5 mr-1" /> {triggerPinResetMutation.isPending ? "Resetting..." : "Reset Transaction PIN"}
+                              </Button>
+                            </div>
+                          )}
+
+                          {/* Security Locks — PIN lockout and login block */}
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
+                            <div className="border-t border-border/50 pt-4 space-y-2">
+                              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
+                              {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
+                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unblockMutation.mutate({ userId: userDetail.user.id })} disabled={unblockMutation.isPending} data-testid="admin-unblock-btn">
+                                  <ShieldCheck className="w-3.5 h-3.5 mr-1" /> {unblockMutation.isPending ? "Unlocking..." : "Unlock Account (PIN)"}
+                                </Button>
+                              )}
+                              {userDetail.user?.isLoginBlocked && (
+                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unlockLoginMutation.mutate({ userId: userDetail.user.id })} disabled={unlockLoginMutation.isPending} data-testid="admin-unlock-login-btn">
+                                  <RotateCcw className="w-3.5 h-3.5 mr-1" /> {unlockLoginMutation.isPending ? "Unlocking..." : "Unlock Login"}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* CBN Device Binding Override */}
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
+                            <div className="border-t border-border/50 pt-4 space-y-2">
+                              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
+                              {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
+                                <div className="px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
+                                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">⚠ Pending Reactivation</p>
+                                  <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A ₦20,000/day limit applies for 24 h after re-binding.</p>
+                                </div>
+                              ) : (
+                                <p className="text-xs text-muted-foreground">Account is locked to a registered device. Clear to allow the user to bind a new device.</p>
+                              )}
+                              {userDetail.user?.reactivationLimitUntil && new Date(userDetail.user.reactivationLimitUntil) > new Date() && (
+                                <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
+                                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN 24 h Limit Active</p>
+                                  <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">₦20,000/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
+                                </div>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
+                                onClick={() => clearDeviceMutation.mutate({ userId: userDetail.user.id })}
+                                disabled={clearDeviceMutation.isPending}
+                                data-testid="admin-clear-device-btn"
+                              >
+                                <Smartphone className="w-3.5 h-3.5 mr-1" />
+                                {clearDeviceMutation.isPending ? "Clearing..." : "Clear Device Binding"}
+                              </Button>
+                            </div>
+                          )}
+
+                          {/* KYC Tier Override */}
+                          <div className="border-t border-border/50 pt-4 space-y-2">
+                            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">KYC Tier Override</p>
+                            <div className="flex gap-1">
+                              {([0, 1, 2, 3] as const).map((tier) => (
+                                <button
+                                  key={tier}
+                                  onClick={() => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier })}
+                                  disabled={kycOverrideMutation.isPending}
+                                  className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary-fill text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
+                                  data-testid={`admin-kyc-tier-${tier}`}
+                                >
+                                  T{tier}
+                                </button>
+                              ))}
+                            </div>
+                            {kycOverrideMutation.isPending && <p className="text-xs text-muted-foreground text-center">Updating...</p>}
+                          </div>
+
+                          {/* RBAC Role Assignments — super-admin only */}
+                          {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
+                            <div className="border-t border-border/50 pt-4">
+                              <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
+                              <div className="space-y-2">
+                                {[
+                                  { key: "isFinanceAdmin", label: "Finance Admin", desc: "Revenue & balance adjustments" },
+                                  { key: "isComplianceAdmin", label: "Compliance Admin", desc: "KYC/AML review, fraud alerts, STR export" },
+                                  { key: "isSupportAdmin", label: "Support Admin", desc: "Support chat & tickets" },
+                                  { key: "isCardAdmin", label: "Card Admin", desc: "Card management & support" },
+                                ].map(({ key, label, desc }) => (
+                                  <div key={key} className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
+                                    <div>
+                                      <p className="text-xs font-semibold">{label}</p>
+                                      <p className="text-micro text-muted-foreground">{desc}</p>
+                                    </div>
+                                    <button
+                                      onClick={() => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } })}
+                                      disabled={rbacMutation.isPending}
+                                      className="shrink-0"
+                                      data-testid={`rbac-toggle-${key}`}
+                                    >
+                                      {userDetail.user[key]
+                                        ? <ToggleRight className="w-8 h-8 text-green-500" />
+                                        : <ToggleLeft className="w-8 h-8 text-muted-foreground" />}
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Access Control Section */}
+                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                            <div className="border-t border-border/50 pt-4">
+                              <h4 className="text-sm font-bold mb-3">Access Control</h4>
+                              <div className="space-y-2">
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canBuyAirtime} onChange={(e) => setPermissions({ ...permissions, canBuyAirtime: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Buy Airtime</span>
+                                </label>
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canBuyData} onChange={(e) => setPermissions({ ...permissions, canBuyData: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Buy Data</span>
+                                </label>
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canPayElectricity} onChange={(e) => setPermissions({ ...permissions, canPayElectricity: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Pay Electricity</span>
+                                </label>
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canPayCableTV} onChange={(e) => setPermissions({ ...permissions, canPayCableTV: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Pay Cable TV</span>
+                                </label>
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canFundWallet} onChange={(e) => setPermissions({ ...permissions, canFundWallet: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Fund Wallet</span>
+                                </label>
+                                <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
+                                  <input type="checkbox" checked={permissions.canUseWallet} onChange={(e) => setPermissions({ ...permissions, canUseWallet: e.target.checked })} className="rounded w-4 h-4" />
+                                  <span className="text-xs">Use Wallet</span>
+                                </label>
+                              </div>
+                              <Input placeholder="Restriction reason..." value={restrictionReason} onChange={(e) => setRestrictionReason(e.target.value)} className="text-sm mt-3" data-testid="admin-restriction-reason" />
+                              <Button size="sm" className="w-full mt-2" onClick={() => permissionsMutation.mutate({ ...permissions, restrictionReason })} disabled={permissionsMutation.isPending} data-testid="admin-permissions-save">
+                                {permissionsMutation.isPending ? "Saving..." : "Save Permissions"}
+                              </Button>
+                            </div>
+                          )}
+                          </>
+                        )}
+                        {/*
+                          The way through to the actions, rather than a dead end. An agent who has found
+                          the right customer here should not have to re-find them by account number.
+                        */}
+                        {!withControls && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          <div className="border-t border-border/50 pt-4 space-y-2">
+                            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Manage this customer</p>
+                            <p className="text-xs text-muted-foreground">
+                              Balance, restrictions, locks and KYC tier are on the Account Controls desk.
+                            </p>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="w-full border-primary/30 text-primary hover:bg-primary/5"
+                              onClick={() => navigateToTab("customer-controls")}
+                              data-testid="btn-open-customer-controls"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5 mr-1" /> Open Account Controls
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Transactions */}
+                      <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
+                        <h3 className="font-bold mb-4">Transactions ({userDetail.transactions?.length || 0})</h3>
+                        {userDetail.transactions && userDetail.transactions.length > 0 ? (
+                          <div className="space-y-2 max-h-[500px] overflow-y-auto">
+                            {userDetail.transactions.map((tx: any) => {
+                              const Icon = getTxIcon(tx.type);
+                              const txDate = tx.createdAt ? formatDate(tx.createdAt, "MMM d, HH:mm") : "—";
+                              return (
+                                <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
+                                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <p className="text-xs font-semibold capitalize">{tx.type}</p>
+                                      <span className="text-micro px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">#{tx.id}</span>
+                                    </div>
+                                    <p className="text-micro text-muted-foreground truncate">{tx.note}</p>
+                                    <p className="text-micro text-muted-foreground mt-0.5">{txDate}</p>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                                    <StatusBadge status={tx.status} />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">No transactions</p>
+                        )}
+                      </div>
+                    </div>
+    );
+  };
+
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    { label: "Users", items: tabs.filter(t => ["users", "admin-members", "kyc"].includes(t.key)) },
+    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
@@ -3406,356 +3876,7 @@ export default function Admin() {
                 {userDetailLoading ? (
                   <div className="space-y-4">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-20" />)}</div>
                 ) : userDetail ? (
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    {/* User profile card */}
-                    <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4 shadow-e1">
-                      <div className="text-center">
-                        {userDetail.user?.profileImageUrl ? (
-                          <img src={userDetail.user.profileImageUrl} className="w-16 h-16 rounded-full object-cover mx-auto mb-3 ring-2 ring-primary/20" alt="avatar" />
-                        ) : (
-                          <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white text-lg font-bold mx-auto mb-3">
-                            {(userDetail.user?.firstName?.[0] || "U").toUpperCase()}
-                          </div>
-                        )}
-                        <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
-                        <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
-                        {/*
-                          The phone arrives already masked from the server — this is not a
-                          client-side mask, which would be theatre. Revealing it is an
-                          explicit action that re-checks this admin's own password and is
-                          recorded as an unmask event against the customer's record.
-                        */}
-                        {(userDetail.user as any)?.phone && (
-                          <p className="text-xs text-muted-foreground" data-testid="text-customer-phone">
-                            {revealedContact?.userId === selectedUserId && revealedContact.phone
-                              ? revealedContact.phone
-                              : (userDetail.user as any).phone}
-                          </p>
-                        )}
-                        {revealedContact?.userId === selectedUserId ? (
-                          <p className="text-micro text-warning mt-1">
-                            Full details shown. This was recorded against your account.
-                          </p>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => { setRevealPassword(""); setShowRevealDialog(true); }}
-                            className="text-micro text-primary mt-1 underline"
-                            data-testid="button-reveal-contact"
-                          >
-                            Reveal full contact details
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Name edit permission — admin grants user the ability to update their own name */}
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
-                        <div className="border-t border-border/50 pt-4">
-                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
-                          {(userDetail.user as any)?.allowNameEdit ? (
-                            <div className="space-y-2">
-                              <div className="px-3 py-2 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
-                                <p className="text-xs font-semibold text-green-700 dark:text-green-400">✓ Unlocked</p>
-                                <p className="text-xs text-green-600 dark:text-green-500 mt-0.5">User can now edit their name. Permission auto-revokes after they save.</p>
-                              </div>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="w-full border-red-200 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
-                                onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: false })}
-                                disabled={unlockNameEditMutation.isPending}
-                                data-testid="admin-revoke-name-edit"
-                              >
-                                Revoke Permission
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="w-full border-primary/30 text-primary hover:bg-primary/5"
-                              onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: true })}
-                              disabled={unlockNameEditMutation.isPending}
-                              data-testid="admin-unlock-name-edit"
-                            >
-                              {unlockNameEditMutation.isPending ? "Granting..." : "🔓 Allow Name Edit"}
-                            </Button>
-                          )}
-                        </div>
-                      )}
-
-                      {userDetail.wallet && (
-                        <div className="border-t border-border/50 pt-4 space-y-3">
-                          <div>
-                            <p className="text-xs text-muted-foreground">Wallet Balance</p>
-                            <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
-                          </div>
-                          <div className="space-y-2">
-                            <Input type="number" placeholder="Enter amount" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} className="text-sm" data-testid="admin-balance-input" />
-                            <div className="flex gap-2">
-                              <Button variant={balanceMode === "credit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("credit")} className="flex-1" data-testid="admin-balance-credit"><PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit</Button>
-                              <Button variant={balanceMode === "debit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("debit")} className="flex-1" data-testid="admin-balance-debit"><MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit</Button>
-                            </div>
-                            {balanceMode === "credit" && (
-                              <select
-                                value={creditType}
-                                onChange={(e) => setCreditType(e.target.value as typeof creditType)}
-                                className="w-full text-sm px-3 py-2 rounded-lg border border-border bg-background focus:outline-none focus:ring-2 focus:ring-primary/30"
-                                data-testid="admin-credit-type"
-                              >
-                                <option value="System Adjustment">System Adjustment</option>
-                                <option value="Promotional Incentive">Promotional Incentive</option>
-                                <option value="Reversal Settlement">Reversal Settlement</option>
-                              </select>
-                            )}
-                            <Input placeholder="Custom narrative (overrides type)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
-                            <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : "Update Balance"}</Button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Balance Confirmation Dialog */}
-                      <AlertDialog open={showBalanceConfirm} onOpenChange={setShowBalanceConfirm}>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Confirm Wallet Update</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              Are you sure you want to <span className="font-semibold text-foreground">{balanceMode} ₦{balanceAmount || "0"}</span> to this user's wallet?
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <div className="flex gap-3 justify-end">
-                            <AlertDialogCancel asChild>
-                              <Button variant="outline" size="sm">Cancel</Button>
-                            </AlertDialogCancel>
-                            <AlertDialogAction asChild>
-                              <Button size="sm" onClick={confirmBalanceUpdate}>Confirm</Button>
-                            </AlertDialogAction>
-                          </div>
-                        </AlertDialogContent>
-                      </AlertDialog>
-
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
-                        <div className="border-t border-border/50 pt-4">
-                          {!userDetail.user?.isSuspended ? (
-                            <div className="space-y-2">
-                              <Input placeholder="Reason..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
-                              <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={!suspendReason.trim() || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
-                            </div>
-                          ) : (
-                            <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Suspend Confirmation Dialog */}
-                      <AlertDialog open={showSuspendConfirm} onOpenChange={setShowSuspendConfirm}>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Confirm Suspension</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              Are you sure you want to suspend this user? They will be unable to log in.
-                              <div className="mt-3 p-3 bg-muted/50 rounded-lg">
-                                <p className="text-xs font-semibold text-foreground mb-1">Reason:</p>
-                                <p className="text-xs text-foreground">{suspendReason}</p>
-                              </div>
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <div className="flex gap-3 justify-end">
-                            <AlertDialogCancel asChild>
-                              <Button variant="outline" size="sm">Cancel</Button>
-                            </AlertDialogCancel>
-                            <AlertDialogAction asChild>
-                              <Button size="sm" variant="destructive" onClick={confirmSuspend}>Suspend</Button>
-                            </AlertDialogAction>
-                          </div>
-                        </AlertDialogContent>
-                      </AlertDialog>
-
-                      {/* PIN Management — always visible for non-super-admin users */}
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
-                        <div className="border-t border-border/50 pt-4 space-y-2">
-                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
-                          {userDetail.user?.hasPin ? (
-                            <p className="text-xs text-muted-foreground">Transfer PIN is set. Force reset to make the user create a new one.</p>
-                          ) : (
-                            <p className="text-xs text-amber-600 dark:text-amber-400">⚠ User has no Transfer PIN set.</p>
-                          )}
-                          <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => triggerPinResetMutation.mutate({ userId: userDetail.user.id })} disabled={triggerPinResetMutation.isPending} data-testid="admin-trigger-pin-reset-btn">
-                            <KeyRound className="w-3.5 h-3.5 mr-1" /> {triggerPinResetMutation.isPending ? "Resetting..." : "Reset Transaction PIN"}
-                          </Button>
-                        </div>
-                      )}
-
-                      {/* Security Locks — PIN lockout and login block */}
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
-                        <div className="border-t border-border/50 pt-4 space-y-2">
-                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
-                          {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
-                            <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unblockMutation.mutate({ userId: userDetail.user.id })} disabled={unblockMutation.isPending} data-testid="admin-unblock-btn">
-                              <ShieldCheck className="w-3.5 h-3.5 mr-1" /> {unblockMutation.isPending ? "Unlocking..." : "Unlock Account (PIN)"}
-                            </Button>
-                          )}
-                          {userDetail.user?.isLoginBlocked && (
-                            <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unlockLoginMutation.mutate({ userId: userDetail.user.id })} disabled={unlockLoginMutation.isPending} data-testid="admin-unlock-login-btn">
-                              <RotateCcw className="w-3.5 h-3.5 mr-1" /> {unlockLoginMutation.isPending ? "Unlocking..." : "Unlock Login"}
-                            </Button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* CBN Device Binding Override */}
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
-                        <div className="border-t border-border/50 pt-4 space-y-2">
-                          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
-                          {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
-                            <div className="px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
-                              <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">⚠ Pending Reactivation</p>
-                              <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A ₦20,000/day limit applies for 24 h after re-binding.</p>
-                            </div>
-                          ) : (
-                            <p className="text-xs text-muted-foreground">Account is locked to a registered device. Clear to allow the user to bind a new device.</p>
-                          )}
-                          {userDetail.user?.reactivationLimitUntil && new Date(userDetail.user.reactivationLimitUntil) > new Date() && (
-                            <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                              <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN 24 h Limit Active</p>
-                              <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">₦20,000/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
-                            </div>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
-                            onClick={() => clearDeviceMutation.mutate({ userId: userDetail.user.id })}
-                            disabled={clearDeviceMutation.isPending}
-                            data-testid="admin-clear-device-btn"
-                          >
-                            <Smartphone className="w-3.5 h-3.5 mr-1" />
-                            {clearDeviceMutation.isPending ? "Clearing..." : "Clear Device Binding"}
-                          </Button>
-                        </div>
-                      )}
-
-                      {/* KYC Tier Override */}
-                      <div className="border-t border-border/50 pt-4 space-y-2">
-                        <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">KYC Tier Override</p>
-                        <div className="flex gap-1">
-                          {([0, 1, 2, 3] as const).map((tier) => (
-                            <button
-                              key={tier}
-                              onClick={() => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier })}
-                              disabled={kycOverrideMutation.isPending}
-                              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary-fill text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
-                              data-testid={`admin-kyc-tier-${tier}`}
-                            >
-                              T{tier}
-                            </button>
-                          ))}
-                        </div>
-                        {kycOverrideMutation.isPending && <p className="text-xs text-muted-foreground text-center">Updating...</p>}
-                      </div>
-
-                      {/* RBAC Role Assignments — super-admin only */}
-                      {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
-                        <div className="border-t border-border/50 pt-4">
-                          <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
-                          <div className="space-y-2">
-                            {[
-                              { key: "isFinanceAdmin", label: "Finance Admin", desc: "Revenue & balance adjustments" },
-                              { key: "isComplianceAdmin", label: "Compliance Admin", desc: "KYC/AML review, fraud alerts, STR export" },
-                              { key: "isSupportAdmin", label: "Support Admin", desc: "Support chat & tickets" },
-                              { key: "isCardAdmin", label: "Card Admin", desc: "Card management & support" },
-                            ].map(({ key, label, desc }) => (
-                              <div key={key} className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
-                                <div>
-                                  <p className="text-xs font-semibold">{label}</p>
-                                  <p className="text-micro text-muted-foreground">{desc}</p>
-                                </div>
-                                <button
-                                  onClick={() => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } })}
-                                  disabled={rbacMutation.isPending}
-                                  className="shrink-0"
-                                  data-testid={`rbac-toggle-${key}`}
-                                >
-                                  {userDetail.user[key]
-                                    ? <ToggleRight className="w-8 h-8 text-green-500" />
-                                    : <ToggleLeft className="w-8 h-8 text-muted-foreground" />}
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Access Control Section */}
-                      {userDetail.user?.id !== SUPER_ADMIN_ID && (
-                        <div className="border-t border-border/50 pt-4">
-                          <h4 className="text-sm font-bold mb-3">Access Control</h4>
-                          <div className="space-y-2">
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canBuyAirtime} onChange={(e) => setPermissions({ ...permissions, canBuyAirtime: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Buy Airtime</span>
-                            </label>
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canBuyData} onChange={(e) => setPermissions({ ...permissions, canBuyData: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Buy Data</span>
-                            </label>
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canPayElectricity} onChange={(e) => setPermissions({ ...permissions, canPayElectricity: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Pay Electricity</span>
-                            </label>
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canPayCableTV} onChange={(e) => setPermissions({ ...permissions, canPayCableTV: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Pay Cable TV</span>
-                            </label>
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canFundWallet} onChange={(e) => setPermissions({ ...permissions, canFundWallet: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Fund Wallet</span>
-                            </label>
-                            <label className="flex items-center gap-2 p-2 rounded hover:bg-muted/50 cursor-pointer">
-                              <input type="checkbox" checked={permissions.canUseWallet} onChange={(e) => setPermissions({ ...permissions, canUseWallet: e.target.checked })} className="rounded w-4 h-4" />
-                              <span className="text-xs">Use Wallet</span>
-                            </label>
-                          </div>
-                          <Input placeholder="Restriction reason..." value={restrictionReason} onChange={(e) => setRestrictionReason(e.target.value)} className="text-sm mt-3" data-testid="admin-restriction-reason" />
-                          <Button size="sm" className="w-full mt-2" onClick={() => permissionsMutation.mutate({ ...permissions, restrictionReason })} disabled={permissionsMutation.isPending} data-testid="admin-permissions-save">
-                            {permissionsMutation.isPending ? "Saving..." : "Save Permissions"}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Transactions */}
-                    <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
-                      <h3 className="font-bold mb-4">Transactions ({userDetail.transactions?.length || 0})</h3>
-                      {userDetail.transactions && userDetail.transactions.length > 0 ? (
-                        <div className="space-y-2 max-h-[500px] overflow-y-auto">
-                          {userDetail.transactions.map((tx: any) => {
-                            const Icon = getTxIcon(tx.type);
-                            const txDate = tx.createdAt ? formatDate(tx.createdAt, "MMM d, HH:mm") : "—";
-                            return (
-                              <div key={tx.id} className="flex items-center gap-3 p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors">
-                                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${getTxColor(tx.type)}`}><Icon className="w-5 h-5" /></div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <p className="text-xs font-semibold capitalize">{tx.type}</p>
-                                    <span className="text-micro px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono">#{tx.id}</span>
-                                  </div>
-                                  <p className="text-micro text-muted-foreground truncate">{tx.note}</p>
-                                  <p className="text-micro text-muted-foreground mt-0.5">{txDate}</p>
-                                </div>
-                                <div className="text-right shrink-0">
-                                  <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
-                                  <StatusBadge status={tx.status} />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">No transactions</p>
-                      )}
-                    </div>
-                  </div>
+                  renderCustomerDetail(false)
                 ) : (
                   <p className="text-center text-muted-foreground">User not found</p>
                 )}
@@ -3787,6 +3908,102 @@ export default function Admin() {
                   </button>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+
+        {/*
+          ── Account Controls ──────────────────────────────────────────────────
+          The desk. An agent has a customer on the phone reading out their account number;
+          this is where that number becomes a record they can act on. Deliberately the only
+          place in the console where a customer can be restricted, credited, suspended or
+          unlocked — see `renderCustomerDetail` for why that is one implementation.
+        */}
+        {tab === "customer-controls" && (
+          <div className="space-y-4">
+            <div className="bg-card border border-border/60 rounded-2xl p-6 shadow-e1">
+              <div className="flex items-start gap-3 mb-4">
+                <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+                  <SlidersHorizontal className="w-5 h-5 text-primary" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold">Account Controls</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Enter a customer's 10-digit account number to open their record and manage
+                    restrictions, balance, locks and KYC tier.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <Input
+                    value={lookupAccount}
+                    /*
+                     * Digits only, capped at ten. A pasted "0123 456 789" or an account number
+                     * copied out of an email with a stray space should just work — an agent
+                     * retyping a number they already have is how the wrong one gets typed.
+                     */
+                    onChange={(e) => setLookupAccount(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                    onKeyDown={(e) => { if (e.key === "Enter") submitLookup(); }}
+                    placeholder="10-digit account number"
+                    inputMode="numeric"
+                    className="pl-9 font-mono tracking-wide"
+                    data-testid="input-controls-account"
+                  />
+                </div>
+                <Button
+                  onClick={submitLookup}
+                  disabled={lookupAccount.replace(/\D/g, "").length !== 10 || lookupQuery.isFetching}
+                  className="shrink-0"
+                  data-testid="btn-controls-lookup"
+                >
+                  {lookupQuery.isFetching ? "Looking up..." : "Open record"}
+                </Button>
+              </div>
+
+              {/* Progress against the ten digits, so "Open record" being disabled is explained. */}
+              {lookupAccount.length > 0 && lookupAccount.length < 10 && (
+                <p className="text-xs text-muted-foreground mt-2">
+                  {10 - lookupAccount.length} more digit{10 - lookupAccount.length === 1 ? "" : "s"} needed.
+                </p>
+              )}
+
+              {lookupQuery.isError && (
+                <div
+                  className="mt-3 px-3 py-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg"
+                  data-testid="controls-lookup-error"
+                >
+                  <p className="text-xs font-semibold text-red-700 dark:text-red-400">
+                    {(lookupQuery.error as Error)?.message || "Could not look up that account number."}
+                  </p>
+                  <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">
+                    Check the number with the customer. Nothing has been changed.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {selectedUserId ? (
+              userDetailLoading ? (
+                <div className="space-y-4">{Array(3).fill(null).map((_, i) => <Skeleton key={i} className="h-20" />)}</div>
+              ) : userDetail ? (
+                renderCustomerDetail(true)
+              ) : (
+                <p className="text-center text-muted-foreground">Customer record could not be loaded.</p>
+              )
+            ) : (
+              !lookupQuery.isError && (
+                <div className="text-center py-12 text-muted-foreground">
+                  <SlidersHorizontal className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                  <p className="text-sm">No customer open</p>
+                  <p className="text-xs mt-1">
+                    Enter an account number above. Restrictions and balance changes are only
+                    available from here.
+                  </p>
+                </div>
+              )
             )}
           </div>
         )}

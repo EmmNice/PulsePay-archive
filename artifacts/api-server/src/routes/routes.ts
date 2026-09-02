@@ -3147,6 +3147,91 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/admin/customers/by-account?accountNumber= — resolve an account number to a customer id.
+   *
+   * ## Why this exists
+   *
+   * The admin console's customer-controls desk is driven by account number, because that is
+   * the identifier a customer reads out on the phone. Nobody knows their internal user id,
+   * and asking an agent to find a row in a list of every customer by eye is how the wrong
+   * account gets restricted.
+   *
+   * ## Why it returns only an id
+   *
+   * Deliberately the narrowest possible response. `GET /api/admin/users/:id/details`
+   * already returns the customer record through `toSafeUser` then `maskAdminUser`, is the
+   * shape the console already renders, and is the path that has been audited for what an
+   * admin may see. Duplicating any of that here would create a second, divergent view of a
+   * customer — and the copy that leaks more always wins. So this endpoint answers one
+   * question and hands off.
+   *
+   * (`support/lookup` in the AI-centre router resolves an account number too, but it
+   * returns a raw `SELECT *` through `maskAdminUser` alone — no `toSafeUser` — so it is not
+   * the right thing to build a general controls surface on.)
+   *
+   * ## Why it is rate limited
+   *
+   * An admin can already list every customer, so this discloses nothing new. But making
+   * account-number entry the primary interaction turns a typo into a probe, and a limiter
+   * is what makes "somebody is guessing account numbers with a stolen admin session"
+   * visible instead of indistinguishable from ordinary work.
+   */
+  app.get(
+    "/api/admin/customers/by-account",
+    isAuthenticated,
+    isAdminMiddleware,
+    accountLookupLimiter,
+    async (req: any, res) => {
+      try {
+        const raw = typeof req.query?.accountNumber === "string" ? req.query.accountNumber : "";
+        const digits = raw.replace(/\D/g, "");
+        /*
+         * Exactly ten digits. A prefix must not resolve: a partial match would let an agent
+         * act on a customer they only half-identified, which is the failure this desk exists
+         * to prevent.
+         */
+        if (digits.length !== 10) {
+          res.status(400).json({
+            code: "ACCOUNT_NUMBER_INVALID",
+            message: "Enter the customer's full 10-digit account number.",
+          });
+          return;
+        }
+
+        const [row] = await db
+          .select({ userId: virtualAccounts.userId })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.accountNumber, digits))
+          .limit(1);
+
+        if (!row?.userId) {
+          res.status(404).json({
+            code: "ACCOUNT_NOT_FOUND",
+            message: "No customer holds that account number.",
+          });
+          return;
+        }
+
+        /*
+         * Logged as a lookup, not as a read of the customer. The detail fetch that follows
+         * is separately audited; what this records is that somebody went looking for this
+         * account number, which is the part that tells you about probing.
+         */
+        logSecurityEvent("admin_customer_lookup", {
+          userId: getUserId(req),
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/customers/by-account",
+          details: `Resolved an account number to customer ${row.userId}`,
+        }).catch(() => {});
+
+        res.json({ userId: row.userId });
+      } catch (e: any) {
+        internalError(res, e, "Failed to look up that account number");
+      }
+    },
+  );
+
   // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
   app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), async (req: any, res) => {
     try {
