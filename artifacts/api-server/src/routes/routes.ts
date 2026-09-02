@@ -149,7 +149,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -490,6 +490,90 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
  * here", matching the CARDS_ARE_FABRICATED pattern used for card issuance.
  */
 const KYC_MAY_BE_SIMULATED = testModeAllowed;
+
+// ── QR helpers ───────────────────────────────────────────────────────────────
+
+/**
+ * The client shape of a QR code.
+ *
+ * `codeUrl` is included because the app has to render it — there is no 9PSB
+ * endpoint that returns a code once created, so if the client cannot get the
+ * payload from us it cannot display the code at all.
+ *
+ * `fixedAmount` is returned as a number or null, never 0-for-absent: a screen
+ * that receives 0 will happily render "₦0.00" as the amount being requested.
+ */
+function serializeQrCode(row: {
+  id: number;
+  subMerchantNo: string;
+  reference: string;
+  type: string;
+  codeUrl: string;
+  fixedAmount: string | null;
+  orderSn: string | null;
+  label: string | null;
+  status: string;
+  createdAt: Date;
+}) {
+  return {
+    id: row.id,
+    subMerchantNo: row.subMerchantNo,
+    reference: row.reference,
+    type: row.type,
+    codeUrl: row.codeUrl,
+    amount: row.fixedAmount === null ? null : Number(row.fixedAmount),
+    orderSn: row.orderSn,
+    label: row.label,
+    status: row.status,
+    createdAt: row.createdAt,
+  };
+}
+
+/**
+ * A reference we mint ourselves.
+ *
+ * 9PSB's examples use a timestamp string, and their bulk endpoint derives
+ * per-item references by suffixing ours, so uniqueness is our problem. The
+ * random tail is what stops two codes created in the same second from colliding
+ * — a collision would make `qr_codes.reference` ambiguous for correlation.
+ */
+function qrReference(prefix: string): string {
+  const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  return `PP-QR-${prefix}-${stamp}-${randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
+/**
+ * Fetch the caller's QR merchant, or answer the request and return null.
+ *
+ * Exists so that "you are not set up for QR yet" is one behaviour with one
+ * message rather than a check repeated at each issuing route, where one copy
+ * would eventually drift or be forgotten.
+ */
+async function requireQrMerchant(userId: string, res: any) {
+  if (!psbWaas.psbWaasEnabled) {
+    res.status(503).json({
+      code: "QR_PROVIDER_DISABLED",
+      message: "QR codes are temporarily unavailable. Please try again later.",
+    });
+    return null;
+  }
+  const merchant = await storage.getQrMerchantByUser(userId);
+  if (!merchant) {
+    res.status(403).json({
+      code: "NOT_A_MERCHANT",
+      message: "Set up QR payments for your business first.",
+    });
+    return null;
+  }
+  if (merchant.status !== "ACTIVE") {
+    res.status(403).json({
+      code: "MERCHANT_DISABLED",
+      message: "QR payments are disabled on your account. Contact support.",
+    });
+    return null;
+  }
+  return merchant;
+}
 
 export async function registerRoutes(
   httpServer: Server,
@@ -18498,6 +18582,446 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       internalError(res, e);
     }
   });
+
+  // ── QR code acceptance (9PSB WaaS §QR) ─────────────────────────────────────
+  //
+  // Being PAID by QR. Not paying by QR — see the decode route for why that
+  // asymmetry exists and is not an oversight.
+  //
+  // WHY THIS IS GATED BEHIND KYB RATHER THAN OPEN TO EVERY CUSTOMER
+  // ───────────────────────────────────────────────────────────────────────────
+  // `qr/merchant` requires a TIN. The only TIN in this system is the one on an
+  // APPROVED business verification, and it got there because a human checked it
+  // against a CAC registration. Reading a TIN from `req.body` instead would let
+  // any customer register a merchant under any tax identity they cared to type,
+  // which is a money-laundering control failure, not a convenience.
+  //
+  // The settlement account is likewise NOT accepted from the client. It is read
+  // from the user's own active 9PSB virtual account — the same row
+  // `describeAccountOwner` attributes inbound credits by. That equality is the
+  // whole reason QR money lands correctly: a code settles into an account our
+  // credit path already knows how to attribute. Letting a client nominate the
+  // destination would be an instruction to pay a stranger.
+
+  /** Everything the QR screen needs: eligibility, merchant, and codes. */
+  app.get("/api/qr/merchant", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const merchant = await storage.getQrMerchantByUser(userId);
+      const va = await storage.getVirtualAccount(userId);
+      const [application] = await db
+        .select()
+        .from(businessVerifications)
+        .where(and(eq(businessVerifications.userId, userId), eq(businessVerifications.status, "APPROVED")))
+        .orderBy(desc(businessVerifications.createdAt))
+        .limit(1);
+
+      const tin = application?.tin?.trim() || null;
+      res.json({
+        provider: { enabled: psbWaas.psbWaasEnabled },
+        merchant: merchant
+          ? {
+              merchantNo: merchant.merchantNo,
+              name: merchant.name,
+              accountNo: merchant.accountNo,
+              accountName: merchant.accountName,
+              merchantBearsFee: merchant.merchantBearsFee,
+              status: merchant.status,
+              createdAt: merchant.createdAt,
+            }
+          : null,
+        // Stated as individual facts, not one boolean, so the screen can tell the
+        // customer WHICH thing is missing instead of a bare "not eligible".
+        eligibility: {
+          businessApproved: !!application,
+          hasTin: !!tin,
+          hasSettlementAccount: !!va?.accountNumber,
+          canRegister: !!application && !!tin && !!va?.accountNumber && !merchant,
+        },
+        codes: (await storage.listQrCodes(userId)).map(serializeQrCode),
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load your QR details");
+    }
+  });
+
+  /**
+   * Register as a QR merchant at 9PSB.
+   *
+   * Accepts NO identity fields from the client. Name, TIN and settlement account
+   * all come from records a human already approved. The only thing the body
+   * carries is the fee-bearing choice, and even that is a commercial preference
+   * rather than an identity claim.
+   */
+  app.post(
+    "/api/qr/merchant",
+    isAuthenticated,
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            code: "QR_PROVIDER_DISABLED",
+            message: "QR codes are temporarily unavailable. Please try again later.",
+          });
+          return;
+        }
+
+        const existing = await storage.getQrMerchantByUser(userId);
+        if (existing) {
+          res.status(409).json({
+            code: "ALREADY_A_MERCHANT",
+            message: "You are already registered to accept QR payments.",
+            merchantNo: existing.merchantNo,
+          });
+          return;
+        }
+
+        const [application] = await db
+          .select()
+          .from(businessVerifications)
+          .where(and(eq(businessVerifications.userId, userId), eq(businessVerifications.status, "APPROVED")))
+          .orderBy(desc(businessVerifications.createdAt))
+          .limit(1);
+
+        if (!application) {
+          res.status(403).json({
+            code: "KYB_REQUIRED",
+            message: "QR payments need an approved business verification first.",
+          });
+          return;
+        }
+
+        const tin = application.tin?.trim();
+        if (!tin) {
+          /*
+           * An approved application with no TIN is a real state — the column is
+           * nullable and older applications predate anyone asking for it. 9PSB
+           * would reject the registration, so refuse here with something the
+           * customer can act on rather than surfacing a provider error.
+           */
+          res.status(422).json({
+            code: "TIN_REQUIRED",
+            message:
+              "Your business verification has no Tax Identification Number on file. " +
+              "Contact support to add it before setting up QR payments.",
+          });
+          return;
+        }
+
+        const va = await storage.getVirtualAccount(userId);
+        if (!va?.accountNumber) {
+          res.status(422).json({
+            code: "SETTLEMENT_ACCOUNT_MISSING",
+            message: "Your account number is still being set up. Try again shortly.",
+          });
+          return;
+        }
+
+        /*
+         * Default true: the merchant absorbs the fee, as in card acquiring. The
+         * alternative asks a paying customer for more than the price on the
+         * label, which is the kind of surprise that gets a payment abandoned at
+         * the till. Explicitly overridable, because it is a commercial call.
+         */
+        const merchantBearsFee = req.body?.merchantBearsFee === false ? false : true;
+
+        const created = await psbWaas.createQrMerchant({
+          name: application.businessName,
+          email: req.body?.email?.trim() || "",
+          address: application.businessAddress ?? "",
+          tin,
+          accountNo: va.accountNumber,
+          merchantBearsFee,
+        });
+
+        const row = await storage.createQrMerchant({
+          userId,
+          merchantNo: created.merchantNo,
+          name: created.name,
+          email: req.body?.email?.trim() || null,
+          address: application.businessAddress ?? null,
+          tin,
+          accountNo: va.accountNumber,
+          accountName: created.accountName || null,
+          merchantBearsFee: created.merchantBearsFee,
+        });
+
+        logSecurityEvent("qr_merchant_registered", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/qr/merchant",
+          details:
+            `Registered 9PSB QR merchant ${row.merchantNo} for TIN ${tin}, ` +
+            `settling to ${va.accountNumber}`,
+        }).catch(() => {});
+
+        res.status(201).json({
+          merchantNo: row.merchantNo,
+          name: row.name,
+          accountNo: row.accountNo,
+          accountName: row.accountName,
+          merchantBearsFee: row.merchantBearsFee,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not set up QR payments");
+      }
+    },
+  );
+
+  /**
+   * Create a reusable QR code — the one a merchant prints and leaves on display.
+   *
+   * "Fixed" describes the CODE's lifetime, not the amount. 9PSB's naming invites
+   * the confusion; `isFixedAmount` is the separate flag that pins an amount.
+   */
+  app.post(
+    "/api/qr/codes/fixed",
+    isAuthenticated,
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const merchant = await requireQrMerchant(userId, res);
+        if (!merchant) return;
+
+        const label = String(req.body?.label ?? "").trim();
+        if (!label) {
+          res.status(400).json({ message: "Give this code a name so you can tell it apart later." });
+          return;
+        }
+
+        const isFixedAmount = req.body?.isFixedAmount === true;
+        let fixedAmount: number | null = null;
+        if (isFixedAmount) {
+          const parsed = Number(req.body?.fixedAmount);
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            res.status(400).json({ message: "Enter the amount this code should ask for." });
+            return;
+          }
+          fixedAmount = parsed;
+        }
+
+        const reference = qrReference("FIX");
+        const created = await psbWaas.createFixedQrCode({
+          reference,
+          merchantNo: merchant.merchantNo,
+          subMerchantName: label,
+          phoneNo: String(req.body?.phoneNo ?? "").trim(),
+          email: String(req.body?.email ?? "").trim(),
+          isFixedAmount,
+          fixedAmount: fixedAmount ?? 0,
+        });
+
+        const row = await storage.createQrCode({
+          userId,
+          merchantNo: merchant.merchantNo,
+          subMerchantNo: created.subMerchantNo,
+          // OUR reference, not the echoed one — 9PSB's own examples return a
+          // different value than was sent.
+          reference,
+          providerReference: created.providerReference || null,
+          type: QR_TYPE_FIXED,
+          codeUrl: created.codeUrl,
+          fixedAmount,
+          label,
+        });
+
+        res.status(201).json(serializeQrCode(row));
+      } catch (e: any) {
+        internalError(res, e, "Could not create that QR code");
+      }
+    },
+  );
+
+  /**
+   * Create a single-order QR code for one specific amount — "request ₦X".
+   *
+   * Hangs off an existing fixed code's `subMerchantNo`: dynamic codes are not
+   * standalone at 9PSB, so a merchant must have a fixed code before they can
+   * request a specific amount.
+   */
+  app.post(
+    "/api/qr/codes/dynamic",
+    isAuthenticated,
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const merchant = await requireQrMerchant(userId, res);
+        if (!merchant) return;
+
+        const amount = Number(req.body?.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          res.status(400).json({ message: "Enter the amount you want to be paid." });
+          return;
+        }
+
+        /*
+         * The parent code must be one of THIS user's. Taking subMerchantNo
+         * straight from the body would let anyone mint a payment request against
+         * another merchant's identity — money would settle to that merchant, and
+         * the request would carry their name.
+         */
+        const parentId = Number(req.body?.fromCodeId);
+        const parent = Number.isFinite(parentId)
+          ? await storage.getQrCodeById(userId, parentId)
+          : (await storage.listQrCodes(userId)).find((c) => c.type === QR_TYPE_FIXED);
+
+        if (!parent) {
+          res.status(422).json({
+            code: "NO_FIXED_CODE",
+            message: "Create your payment code first, then you can request specific amounts.",
+          });
+          return;
+        }
+
+        const reference = qrReference("DYN");
+        const created = await psbWaas.createDynamicQrCode({
+          reference,
+          amount,
+          subMerchantNo: parent.subMerchantNo,
+          customerName: String(req.body?.customerName ?? "").trim(),
+          customerEmail: String(req.body?.customerEmail ?? "").trim(),
+          customerPhoneNo: String(req.body?.customerPhoneNo ?? "").trim(),
+        });
+
+        const row = await storage.createQrCode({
+          userId,
+          merchantNo: merchant.merchantNo,
+          // A dynamic code gets its own subMerchantNo when 9PSB issue one;
+          // when they echo the parent's instead, fall back to the parent so the
+          // row is never written with an empty attribution key.
+          subMerchantNo: created.subMerchantNo || parent.subMerchantNo,
+          reference,
+          providerReference: created.providerReference || null,
+          type: QR_TYPE_DYNAMIC,
+          codeUrl: created.codeUrl,
+          fixedAmount: created.fixedAmount ?? amount,
+          orderNo: created.orderNo,
+          orderSn: created.orderSn,
+          label: String(req.body?.label ?? "").trim() || null,
+        });
+
+        res.status(201).json(serializeQrCode(row));
+      } catch (e: any) {
+        internalError(res, e, "Could not create that payment request");
+      }
+    },
+  );
+
+  /** Turn one of your own codes on or off. */
+  app.patch("/api/qr/codes/:id/status", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      const status = String(req.body?.status ?? "").toUpperCase();
+      if (!Number.isFinite(id)) {
+        res.status(400).json({ message: "Unknown code." });
+        return;
+      }
+      if (status !== "ACTIVE" && status !== "DISABLED") {
+        res.status(400).json({ message: "Status must be ACTIVE or DISABLED." });
+        return;
+      }
+      const row = await storage.setQrCodeStatus(userId, id, status);
+      if (!row) {
+        res.status(404).json({ message: "Code not found." });
+        return;
+      }
+      res.json(serializeQrCode(row));
+    } catch (e: any) {
+      internalError(res, e, "Could not update that code");
+    }
+  });
+
+  /**
+   * Decode a scanned QR code and say what can be done with it.
+   *
+   * ── READ THIS BEFORE ADDING A "PAY" BRANCH ────────────────────────────────
+   * 9PSB's WAAS collection contains SIX QR endpoints and every one of them
+   * CREATES or DESCRIBES a code. There is no endpoint that settles a QR code we
+   * have scanned — no debit leg, no "pay this codeUrl". So PulsePay genuinely
+   * cannot pay an arbitrary NIBSS merchant QR today, and this route says so
+   * plainly instead of failing later with something that looks like a bug.
+   *
+   * What it CAN do is recognise one of our own codes. `qr/properties` returns a
+   * `subMerchantNo`; if that matches a row we issued, the payment is between two
+   * PulsePay wallets and can be settled on our own internal rails, which we
+   * control end to end. That is the difference between `payable: "internal"` and
+   * `payable: "unsupported"`.
+   *
+   * Rate limited on the account-lookup limiter rather than the financial one:
+   * this moves no money, but it does turn a scanned string into a named
+   * counterparty, which is a lookup worth bounding.
+   */
+  app.post(
+    "/api/qr/decode",
+    isAuthenticated,
+    checkSuspension,
+    accountLookupLimiter,
+    async (req: any, res) => {
+      try {
+        const codeUrl = String(req.body?.codeUrl ?? "").trim();
+        if (!codeUrl) {
+          res.status(400).json({ message: "Nothing was scanned." });
+          return;
+        }
+        if (!psbWaas.psbWaasEnabled) {
+          res.status(503).json({
+            code: "QR_PROVIDER_DISABLED",
+            message: "QR scanning is temporarily unavailable.",
+          });
+          return;
+        }
+
+        const props = await psbWaas.getQrCodeProperties(codeUrl);
+        const owner = props.subMerchantNo
+          ? await storage.resolveQrCodeOwner(props.subMerchantNo)
+          : ({ ok: false, reason: "not_found" } as const);
+
+        if (!owner.ok) {
+          res.json({
+            payable: "unsupported",
+            reason: owner.reason,
+            merchantName: props.merchantName,
+            amount: props.amount,
+            type: props.type,
+            message:
+              owner.reason === "disabled"
+                ? "This PulsePay code has been switched off by its owner."
+                : "This is a valid QR code, but PulsePay cannot pay this merchant yet.",
+          });
+          return;
+        }
+
+        const payee = await db
+          .select({ firstName: users.firstName, lastName: users.lastName })
+          .from(users)
+          .where(eq(users.id, owner.code.userId))
+          .limit(1);
+
+        res.json({
+          payable: "internal",
+          codeId: owner.code.id,
+          merchantName: props.merchantName || owner.code.label || "",
+          payeeName: [payee[0]?.firstName, payee[0]?.lastName].filter(Boolean).join(" "),
+          // The amount 9PSB decoded from the payload wins over our stored copy:
+          // the payload is what the payer's app will actually honour.
+          amount: props.amount ?? (owner.code.fixedAmount ? Number(owner.code.fixedAmount) : null),
+          type: props.type || owner.code.type,
+          orderSn: props.orderSn,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not read that QR code");
+      }
+    },
+  );
 
   // ── Business (KYB) verification ─────────────────────────────────────────────
   //

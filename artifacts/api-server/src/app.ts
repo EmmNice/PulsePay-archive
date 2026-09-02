@@ -49,6 +49,7 @@ import { runWebauthnMigration } from "./migrate_webauthn";
 import { runFinMigration } from "./migrate_fin";
 import { runSupportAiMigration } from "./migrate_support_ai";
 import { runTier2PendingMigration } from "./migrate_tier2_pending";
+import { runQrMigration } from "./migrate_qr";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -908,6 +909,29 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Tier 2 pending-clock migration failed — the reconciler will fall back to updated_at, which can defer both polling and the stuck-upgrade alert",
+    );
+  }
+
+  try {
+    /*
+     * qr_merchants, qr_codes.
+     *
+     * Non-fatal, and deliberately so: no existing money path reads these tables, so a
+     * failure here costs the QR feature and nothing else. Refusing to boot would take
+     * transfers, cards and KYC down to fix an acceptance feature.
+     *
+     * But the failure is logged as an error rather than a warning because of the ordering
+     * risk it creates. 9PSB's `qr/merchant` has no counterpart for reading a merchant
+     * back, so if registration succeeds at 9PSB and then the insert here fails, the
+     * merchantNo exists only in their records and recovering it means asking them by
+     * hand. The route guards against that by refusing to call 9PSB when the table is
+     * missing — this log is how anyone finds out why QR went quiet.
+     */
+    await runQrMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "QR migration failed — QR merchant registration and code issuance will refuse rather than risk creating a merchant at 9PSB that we cannot record",
     );
   }
 

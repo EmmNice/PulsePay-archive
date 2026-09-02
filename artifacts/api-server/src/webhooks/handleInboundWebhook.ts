@@ -130,6 +130,48 @@ export async function handleInboundWebhook(
 
     const evt = provider.parse(ctx);
 
+    /*
+     * A payload we cannot classify THAT CARRIES AN AMOUNT.
+     *
+     * Checked before `ignored`, and answered with a retryable failure rather than
+     * an ack, because the two failure directions here are not remotely
+     * equivalent. Acking tells the provider "delivered and understood": they stop
+     * retrying, no wallet is credited, nothing is flagged, and the first sign of
+     * trouble is a customer asking where their deposit went — with no artifact
+     * left to reconstruct it from. Refusing keeps the notification alive in the
+     * provider's retry queue while a human works out the shape.
+     *
+     * Deliberately NOT quarantined. `quarantineInboundCredit` records a
+     * PROVIDER-CONFIRMED amount, and by definition we could not confirm this one
+     * — we do not know how to requery a shape we cannot classify. Writing the
+     * claimed figure into that column would hand an operator an unverified number
+     * in a field whose whole contract is that it has been verified, which is how
+     * a made-up amount gets credited by hand.
+     *
+     * The webhook receipt row plus a critical alert are the durable artifact.
+     */
+    if (evt.kind === "unrecognised") {
+      await markReceipt("unrecognised_money");
+      console.error(
+        `${tag} UNRECOGNISED money-bearing payload — refusing to ack. ` +
+        `ref=${evt.providerRef} claimedAmount=${evt.amount ?? "?"} keys=${Object.keys(ctx.body ?? {}).join(",")}`,
+      );
+      logSecurityEvent("webhook_unrecognised_money", {
+        ipAddress: getClientIp(req as any),
+        endpoint: `/api/webhooks/${provider.name}`,
+        details:
+          `${provider.name} sent a payload that could not be classified but states an amount ` +
+          `(claimed ${evt.amount ?? "unknown"}, ref ${evt.providerRef}, keys: ` +
+          `${Object.keys(ctx.body ?? {}).join(", ")}). Not acked, so the provider will retry. ` +
+          `No wallet was credited.`,
+      });
+      res.status(503).json({
+        success: false,
+        message: "Notification not understood — please retry.",
+      });
+      return;
+    }
+
     if (evt.kind === "ignored" || !evt.providerRef) {
       await markReceipt("ignored");
       res.status(200).json(provider.ack(evt));

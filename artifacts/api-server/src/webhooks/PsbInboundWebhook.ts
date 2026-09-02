@@ -30,6 +30,7 @@
  *     LONG format the sessionID equivalent is `externalReference`.
  */
 
+import { createHash } from "crypto";
 import * as psb from "../psb-waas";
 import { verifyPsbWebhookBasicAuth } from "../security";
 import type {
@@ -207,10 +208,61 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       };
     }
 
-    // Unknown/absent event param — recognized request, but nothing to do.
+    /*
+     * Unclassifiable. The question that decides what happens next is whether the
+     * payload MENTIONS MONEY.
+     *
+     * If it does not, it is genuinely nothing to do: ack it and drop it.
+     *
+     * If it does, acking would be the most expensive mistake this file can make.
+     * A 200 with their success shape tells 9PSB the notification landed and was
+     * understood, so they stop retrying — and a credit we never applied is now
+     * unrecoverable except by a customer complaining. This is not hypothetical:
+     * the QR settlement payload is undocumented, so a money-bearing shape we
+     * have never seen is a thing that can actually arrive. It is classified
+     * `unrecognised` and the handler refuses to ack it.
+     */
+    const claimed =
+      str(b.amount) ??
+      str(b.order?.amountpaid) ??
+      str(b.order?.amount) ??
+      str(b.transaction?.amount);
+    const claimedAmount = claimed === undefined ? NaN : Number(claimed);
+    const mentionsMoney = Number.isFinite(claimedAmount) && claimedAmount > 0;
+
+    if (mentionsMoney) {
+      return {
+        kind: "unrecognised",
+        /*
+         * A CONTENT HASH, not a timestamp.
+         *
+         * The old fallback used `unknown:${Date.now()}`, which changes on every
+         * redelivery — so the same notification could never be recognised as one
+         * it had already seen. That was harmless while these were all acked and
+         * dropped. It stops being harmless the moment the ref is what dedupes a
+         * retried money-bearing payload, so it is derived from the body instead.
+         */
+        providerRef:
+          str(b.nipsessionid) ??
+          str(b.transactionref) ??
+          str(b.orderref) ??
+          str(b.orderSn) ??
+          `unknown:${createHash("sha256").update(JSON.stringify(b ?? {})).digest("hex").slice(0, 32)}`,
+        // Recorded for the alert only. This figure is NOT provider-confirmed and
+        // must never reach a wallet or a quarantine row on the strength of it.
+        amount: claimed,
+        accountNumber: str(b.accountnumber) ?? str(b.accountnumbser) ?? str(b.accountNumber),
+        raw: b,
+      };
+    }
+
+    // Mentions no money — recognized request, genuinely nothing to do.
     return {
       kind: "ignored",
-      providerRef: str(b.nipsessionid) ?? str(b.orderref) ?? `unknown:${Date.now()}`,
+      providerRef:
+        str(b.nipsessionid) ??
+        str(b.orderref) ??
+        `unknown:${createHash("sha256").update(JSON.stringify(b ?? {})).digest("hex").slice(0, 32)}`,
       raw: b,
     };
   }

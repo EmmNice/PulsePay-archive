@@ -2524,3 +2524,109 @@ export const adminWebauthnChallenges = pgTable("admin_webauthn_challenges", {
 });
 
 export type AdminWebauthnChallenge = typeof adminWebauthnChallenges.$inferSelect;
+
+
+// ── QR code acceptance (9PSB WaaS §QR) ───────────────────────────────────────
+//
+// Two tables: the merchant identity 9PSB issue us, and the codes issued under
+// it. Both exist because 9PSB's identifiers are the ONLY handle on a QR code and
+// they are not derivable from anything we already store.
+//
+// WHY THIS IS PERSISTED AT ALL, RATHER THAN CALLED THROUGH
+// ─────────────────────────────────────────────────────────────────────────────
+// When somebody scans a code, what comes back from `qr/properties` is a
+// `subMerchantNo` — not a user id, not an account number, not a name we control.
+// If we do not store the mapping from subMerchantNo to our own user, a scanned
+// PulsePay code is unattributable, which is the same dead end as an
+// unattributable inbound credit. `qr_codes.sub_merchant_no` being unique is what
+// makes "who does this code belong to?" answerable.
+//
+// WHAT THESE TABLES MUST NOT BECOME
+// ─────────────────────────────────────────────────────────────────────────────
+// Not a ledger. No balances, no amounts received, no settlement state. Money
+// that arrives against a code is credited through the normal inbound-credit path
+// into `transactions`, where the cap, the fee and the attribution rules already
+// live. Recording received amounts here as well would create a second,
+// divergent, unaudited account of the same money.
+
+export const qrMerchants = pgTable("qr_merchants", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  // 9PSB's identifier, e.g. "M0000033800". Unique across the platform because
+  // it is theirs, globally scoped, and issued once.
+  merchantNo: text("merchant_no").notNull(),
+  // Snapshot of what was registered. Kept even if the user later edits their
+  // business details, because this is what 9PSB hold — a mismatch between the
+  // two is a fact worth being able to see rather than something to overwrite.
+  name: text("name").notNull(),
+  email: text("email"),
+  address: text("address"),
+  tin: text("tin").notNull(),
+  // The 9PSB wallet NUBAN that settlements land in. Stored so the settlement
+  // destination can be verified against `virtual_accounts` without another
+  // provider round trip.
+  accountNo: text("account_no").notNull(),
+  accountName: text("account_name"),
+  // Who absorbs the NIBSS QR fee, AS 9PSB RECORDED IT — not as we requested it.
+  merchantBearsFee: boolean("merchant_bears_fee").default(true).notNull(),
+  status: text("status").default("ACTIVE").notNull(), // ACTIVE | DISABLED
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  merchantNoIdx: uniqueIndex("qr_merchants_merchant_no_idx").on(t.merchantNo),
+  // One merchant registration per user. A second would split their codes across
+  // two 9PSB identities with no way to tell which is authoritative.
+  userIdx: uniqueIndex("qr_merchants_user_idx").on(t.userId),
+  tinIdx: index("qr_merchants_tin_idx").on(t.tin),
+}));
+
+export type QrMerchant = typeof qrMerchants.$inferSelect;
+
+export const qrCodes = pgTable("qr_codes", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull(),
+  merchantNo: text("merchant_no").notNull(),
+  // Unique per code and the key scanning resolves against. This is the column
+  // that makes an inbound QR payment attributable.
+  subMerchantNo: text("sub_merchant_no").notNull(),
+  // OUR reference, minted by us. Source of truth for correlation.
+  //
+  // 9PSB's own documented dynamic-QR example echoes back a DIFFERENT reference
+  // than the request sent, so `provider_reference` is recorded separately rather
+  // than trusted as the same value.
+  reference: text("reference").notNull(),
+  providerReference: text("provider_reference"),
+  type: text("type").notNull(), // FIXED | DYNAMIC
+  // The EMVCo/NIBSS TLV payload. NOT an image, and not a URL despite the name
+  // 9PSB gave it. Stored because re-fetching is impossible: there is no
+  // "get my codes" endpoint, so if we lose this the code cannot be redisplayed.
+  codeUrl: text("code_url").notNull(),
+  // Money as a fixed-2 string, matching every other amount column here.
+  // NULL means "payer chooses" — distinct from '0.00', which would render as
+  // ₦0.00 on a payment screen and is never a real ask.
+  fixedAmount: text("fixed_amount"),
+  // Dynamic-code order identifiers. Absent (null) for fixed codes.
+  orderNo: text("order_no"),
+  orderSn: text("order_sn"),
+  // What the merchant calls this code — a branch, a till, a customer's name.
+  label: text("label"),
+  status: text("status").default("ACTIVE").notNull(), // ACTIVE | DISABLED
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  subMerchantNoIdx: uniqueIndex("qr_codes_sub_merchant_no_idx").on(t.subMerchantNo),
+  userIdx: index("qr_codes_user_idx").on(t.userId),
+  merchantNoIdx: index("qr_codes_merchant_no_idx").on(t.merchantNo),
+  // Our reference is unique per user, not globally: a batch reference is reused
+  // across the codes in that batch, and two users could legitimately mint the
+  // same client-side reference string.
+  userReferenceIdx: index("qr_codes_user_reference_idx").on(t.userId, t.reference),
+  orderSnIdx: index("qr_codes_order_sn_idx").on(t.orderSn),
+}));
+
+export type QrCode = typeof qrCodes.$inferSelect;
+
+export const QR_TYPE_FIXED = "FIXED" as const;
+export const QR_TYPE_DYNAMIC = "DYNAMIC" as const;
+export const QR_STATUS_ACTIVE = "ACTIVE" as const;
+export const QR_STATUS_DISABLED = "DISABLED" as const;

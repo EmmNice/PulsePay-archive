@@ -47,6 +47,7 @@ export interface InboundWebhookContext {
  *   card_credit     — a card charge settled → credit their wallet
  *   account_upgrade — KYC tier change notification → update the user record
  *   ignored         — recognized but not money-affecting → ack and drop
+ *   unrecognised    — UNKNOWN SHAPE THAT MENTIONS MONEY → refuse to ack
  */
 export interface NormalizedInboundEvent {
   /**
@@ -54,8 +55,26 @@ export interface NormalizedInboundEvent {
    * never credit a wallet directly: a failed transfer's money is returned only
    * through the admin-approved refund workflow, so auto-crediting here would
    * double-credit alongside that approval.
+   *
+   * `unrecognised` — a payload we cannot classify THAT CARRIES AN AMOUNT. This
+   * is separate from `ignored` on purpose, and the distinction is worth money.
+   *
+   * `ignored` ends in a 200 with the provider's success shape, which tells them
+   * the notification was delivered and understood. For a payload that mentions
+   * no money that is correct and harmless. For one that does, it is the single
+   * worst outcome available: the provider stops retrying, the money is never
+   * credited, nothing is logged as wrong, and the only evidence is a customer
+   * eventually asking where their deposit went.
+   *
+   * So an unclassifiable payload that mentions an amount must NOT be acked. It
+   * is logged critical and answered with a retryable failure, which keeps the
+   * provider redelivering while somebody works out what the shape is. Being
+   * noisy and wrong is recoverable; being quiet and wrong is not.
+   *
+   * This exists because 9PSB's QR settlement payload is undocumented — we know
+   * a shape we have never seen can arrive carrying real money.
    */
-  kind: "bank_credit" | "card_credit" | "account_upgrade" | "reversal" | "ignored";
+  kind: "bank_credit" | "card_credit" | "account_upgrade" | "reversal" | "ignored" | "unrecognised";
 
   /**
    * The provider's own unique identifier for this notification. This is the

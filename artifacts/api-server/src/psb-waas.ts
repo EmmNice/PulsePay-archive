@@ -1644,3 +1644,436 @@ export async function corporateStatus(tin: string): Promise<CorporateStatusResul
     raw: data,
   };
 }
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// QR CODES  (WaaS §QR)
+//
+// Six endpoints, taken verbatim from 9PSB's own Postman collection (mirrored in
+// docs/9psb-waas.postman.json):
+//
+//   POST /api/v1/qr/merchant         register a merchant, get a merchantNo
+//   POST /api/v1/qr/fixed            reusable code (a shopfront code)
+//   POST /api/v1/qr/dynamic          single-order code for one specific amount
+//   GET  /api/v1/qr/properties       decode a codeUrl back into its fields
+//   POST /api/v1/qr/bulk-merchants   many merchants at once
+//   POST /api/v1/qr/bulk-fixed       many fixed codes under one merchant
+//
+// ── FOUR THINGS TO UNDERSTAND BEFORE TOUCHING THIS ──────────────────────────
+//
+// 1. `codeUrl` IS NOT AN IMAGE. It is the EMVCo/NIBSS TLV payload string, e.g.
+//    "0002010102111531**999166**...5916Indaboski Agency6007Nigeria63041F92".
+//    9PSB never return a picture. Rendering it into something scannable is the
+//    client's job. Do not add an `imageUrl` field hoping one appears.
+//
+// 2. THIS IS AN ACCEPTANCE PRODUCT, NOT A PAYMENT ONE. Every endpoint here
+//    CREATES codes that other people scan in order to pay a merchant. There is
+//    NO endpoint anywhere in the collection that settles a QR code we have
+//    scanned — no "pay this codeUrl", no debit leg. So PulsePay can be paid by
+//    QR; it cannot yet pay a third-party NIBSS QR through 9PSB. Anything that
+//    claims otherwise would be invented. `getQrCodeProperties` decodes a code,
+//    which is enough to identify one of OUR OWN merchants and settle over our
+//    internal wallet rails, and that is the honest limit of it.
+//
+// 3. A "00" RESPONSE DOES NOT MEAN IT WORKED. This is not speculation — it is
+//    9PSB's own documented example for bulk-merchants:
+//
+//      { "status": "SUCCESS", "responseCode": "00",
+//        "message": "0 of 2 merchants created",
+//        "data": { "successful": [], "failed": [ {...}, {...} ] } }
+//
+//    `waasRequest` treats responseCode "00" as success and therefore does NOT
+//    throw here. A client that reports "2 merchants created" off the back of
+//    that response would be lying. The bulk functions below return the
+//    successful/failed split and REFUSE to summarise it as a boolean. This is
+//    the same class of defect as the disbursement response-code bug: trusting a
+//    top-level code when the real outcome is inside the payload.
+//
+// 4. DO NOT TRUST ECHOED REQUEST FIELDS. In 9PSB's own dynamic-QR example the
+//    request sends reference "2024090516230000" and email "leo.panther@tmail.com",
+//    and the response comes back with reference "2024090516140001" and email
+//    "leopanthera64@gmail.com" — neither matches what was sent. Whether that is
+//    a documentation slip or real provider behaviour, the safe rule is the same:
+//    OUR reference is the source of truth for correlating a code to our own
+//    records, and theirs is recorded alongside it, never instead of it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Digits only, exactly 10 — a 9PSB/NUBAN wallet account number. */
+const QR_ACCOUNT_NO_RE = /^\d{10}$/;
+
+export interface QrMerchantParams {
+  name: string;
+  email: string;
+  address: string;
+  /** Tax Identification Number. 9PSB key merchant identity on this. */
+  tin: string;
+  /** The 9PSB wallet NUBAN that QR settlements should land in. */
+  accountNo: string;
+  /**
+   * Who absorbs the NIBSS QR fee.
+   *
+   * Deliberately NOT optional. This is a commercial decision with a visible
+   * consequence either way — if the merchant bears it they receive less than
+   * the sticker price, and if the customer bears it they are asked for more
+   * than the price on the label. Defaulting it silently would bury that choice
+   * in a library. Callers must state it.
+   */
+  merchantBearsFee: boolean;
+}
+
+export interface QrMerchantResult {
+  /** 9PSB's merchant identifier, e.g. "M0000033800". Required — see below. */
+  merchantNo: string;
+  name: string;
+  tin: string;
+  accountNo: string;
+  accountName: string;
+  merchantBearsFee: boolean;
+  raw: any;
+}
+
+/**
+ * Register a merchant so codes can be issued against it.
+ *
+ * Throws when 9PSB return a success envelope with no `merchantNo`. That is not
+ * defensive noise: `merchantNo` is the only handle by which any later code can
+ * be issued, so a "successful" registration without one is an unusable record
+ * that would fail confusingly at the next step instead of here.
+ */
+export async function createQrMerchant(p: QrMerchantParams): Promise<QrMerchantResult> {
+  if (!p.name?.trim())    throw new Error("9PSB qr/merchant requires a merchant name");
+  if (!p.tin?.trim())     throw new Error("9PSB qr/merchant requires a TIN");
+  if (!QR_ACCOUNT_NO_RE.test(String(p.accountNo ?? "").trim())) {
+    throw new Error("9PSB qr/merchant requires a 10-digit settlement accountNo");
+  }
+
+  const res = await waasRequest("POST", "/api/v1/qr/merchant", {
+    name:             p.name.trim(),
+    email:            String(p.email ?? "").trim(),
+    address:          String(p.address ?? "").trim(),
+    tin:              p.tin.trim(),
+    accountNo:        String(p.accountNo).trim(),
+    merchantBearsFee: p.merchantBearsFee,
+  });
+
+  const d = res.data ?? {};
+  const merchantNo = String(d.merchantNo ?? "").trim();
+  if (!merchantNo) {
+    const err: any = new Error(
+      "9PSB accepted the merchant registration but returned no merchantNo — " +
+      "nothing can be issued against it, so it is not a usable merchant.",
+    );
+    err.code = "QR_MERCHANT_NO_MISSING";
+    throw err;
+  }
+
+  return {
+    merchantNo,
+    name:             d.name ?? p.name,
+    tin:              d.tin  ?? p.tin,
+    accountNo:        d.accountNo ?? p.accountNo,
+    accountName:      d.accountName ?? "",
+    // Read back what 9PSB actually recorded, not what we asked for — if they
+    // ignored the flag, the merchant needs to know who is really paying the fee.
+    merchantBearsFee: d.merchantBearsFee ?? p.merchantBearsFee,
+    raw: res,
+  };
+}
+
+export interface QrFixedParams {
+  /** OUR reference. Source of truth for correlation — see note 4 above. */
+  reference: string;
+  merchantNo: string;
+  subMerchantName: string;
+  phoneNo?: string;
+  email?: string;
+  /** When true, the code always asks for exactly `fixedAmount`. */
+  isFixedAmount?: boolean;
+  fixedAmount?: number;
+}
+
+export interface QrCodeResult {
+  /** EMVCo TLV payload. NOT an image. */
+  codeUrl: string;
+  /** Whatever 9PSB echoed back. May not equal what we sent — see note 4. */
+  providerReference: string;
+  merchantNo: string;
+  subMerchantNo: string;
+  name: string;
+  email: string;
+  phoneNo: string;
+  type: "FIXED" | "DYNAMIC" | string;
+  fixedAmount: number | null;
+  orderNo: string | null;
+  orderSn: string | null;
+  createdAt: string;
+  raw: any;
+}
+
+function mapQrCode(d: any): QrCodeResult {
+  return {
+    codeUrl:           String(d.codeUrl ?? ""),
+    providerReference: String(d.reference ?? ""),
+    merchantNo:        String(d.merchantNo ?? ""),
+    subMerchantNo:     String(d.subMerchantNo ?? ""),
+    name:              d.name  ?? "",
+    email:             d.email ?? "",
+    phoneNo:           d.phoneNo ?? "",
+    type:              d.type ?? "",
+    // Absent on some shapes and explicitly null for non-fixed codes. Coerce to
+    // null rather than 0 — "no amount set" and "zero naira" are different, and
+    // a 0 would render as ₦0.00 on a payment screen.
+    fixedAmount:       d.fixedAmount === undefined || d.fixedAmount === null ? null : Number(d.fixedAmount),
+    orderNo:           d.orderNo ?? null,
+    orderSn:           d.orderSn ?? null,
+    createdAt:         d.createdAt ?? "",
+    raw:               d,
+  };
+}
+
+/** A code with no payload cannot be rendered or scanned — never return one. */
+function assertCodeUrl(mapped: QrCodeResult, what: string): QrCodeResult {
+  if (!mapped.codeUrl) {
+    const err: any = new Error(
+      `9PSB reported ${what} generated but returned no codeUrl — there is ` +
+      `nothing to render or scan, so this is a failure, not a success.`,
+    );
+    err.code = "QR_CODE_URL_MISSING";
+    throw err;
+  }
+  return mapped;
+}
+
+/**
+ * Create a reusable ("fixed") QR code — the shopfront code a merchant prints.
+ *
+ * Note the naming trap: "fixed" refers to the CODE being long-lived, not to the
+ * amount. `isFixedAmount` is what pins the amount, and it is independent. A
+ * fixed code with isFixedAmount false is the ordinary "scan and type what you
+ * owe me" case.
+ */
+export async function createFixedQrCode(p: QrFixedParams): Promise<QrCodeResult> {
+  if (!p.reference?.trim())  throw new Error("9PSB qr/fixed requires a reference");
+  if (!p.merchantNo?.trim()) throw new Error("9PSB qr/fixed requires a merchantNo");
+
+  const res = await waasRequest("POST", "/api/v1/qr/fixed", {
+    reference:       p.reference.trim(),
+    merchantNo:      p.merchantNo.trim(),
+    subMerchantName: String(p.subMerchantName ?? "").trim(),
+    phoneNo:         String(p.phoneNo ?? "").trim(),
+    email:           String(p.email ?? "").trim(),
+    isFixedAmount:   p.isFixedAmount ?? false,
+    fixedAmount:     p.fixedAmount ?? 0,
+  });
+  return assertCodeUrl(mapQrCode(res.data ?? {}), "a fixed QR code");
+}
+
+export interface QrDynamicParams {
+  reference: string;
+  amount: number;
+  /** Which sub-merchant (i.e. which fixed code's identity) this order sits under. */
+  subMerchantNo: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerPhoneNo?: string;
+}
+
+/**
+ * Create a single-order ("dynamic") QR code for one specific amount.
+ *
+ * This is the "request ₦X" case: the amount is baked into the payload, so the
+ * payer cannot alter it. Requires a `subMerchantNo`, which only exists once a
+ * fixed code has been created — dynamic codes hang off a fixed code's identity,
+ * they are not standalone.
+ */
+export async function createDynamicQrCode(p: QrDynamicParams): Promise<QrCodeResult> {
+  if (!p.reference?.trim())     throw new Error("9PSB qr/dynamic requires a reference");
+  if (!p.subMerchantNo?.trim()) throw new Error("9PSB qr/dynamic requires a subMerchantNo");
+  if (!Number.isFinite(p.amount) || p.amount <= 0) {
+    throw new Error("9PSB qr/dynamic requires a positive amount");
+  }
+
+  const res = await waasRequest("POST", "/api/v1/qr/dynamic", {
+    reference:       p.reference.trim(),
+    amount:          p.amount,
+    subMerchantNo:   p.subMerchantNo.trim(),
+    customerName:    String(p.customerName ?? "").trim(),
+    customerEmail:   String(p.customerEmail ?? "").trim(),
+    customerPhoneNo: String(p.customerPhoneNo ?? "").trim(),
+  });
+  return assertCodeUrl(mapQrCode(res.data ?? {}), "a dynamic QR code");
+}
+
+export interface QrProperties {
+  type: "FIXED" | "DYNAMIC" | string;
+  /** null for a fixed code with no amount baked in — not 0. */
+  amount: number | null;
+  orderSn: string | null;
+  merchantName: string;
+  merchantNo: string;
+  subMerchantNo: string;
+  countryCode: string;
+  countryName: string;
+  institutionNumber: string;
+  forwardingNumber: string;
+  crcCode: string;
+  raw: any;
+}
+
+/**
+ * Decode a codeUrl back into its fields.
+ *
+ * The encoding here is load-bearing, not hygiene. A real codeUrl embeds the
+ * merchant's display name, and merchant names contain SPACES — 9PSB's own
+ * example ends "...5916Indaboski Agency6007Nigeria63041F92". Interpolating that
+ * into a query string raw produces an invalid URL, and the `**` sequences and
+ * any future punctuation make it worse. encodeURIComponent is the whole reason
+ * this function does not just build the URL inline at the call site.
+ */
+export async function getQrCodeProperties(codeUrl: string): Promise<QrProperties> {
+  const raw = String(codeUrl ?? "").trim();
+  if (!raw) throw new Error("9PSB qr/properties requires a codeUrl");
+
+  const res = await waasRequest(
+    "GET",
+    `/api/v1/qr/properties?codeUrl=${encodeURIComponent(raw)}`,
+  );
+  const d = res.data ?? {};
+  return {
+    type:              d.type ?? "",
+    amount:            d.amount === undefined || d.amount === null ? null : Number(d.amount),
+    orderSn:           d.orderSn ?? null,
+    merchantName:      d.merchantName ?? "",
+    merchantNo:        String(d.merchantNo ?? ""),
+    subMerchantNo:     String(d.subMerchantNo ?? ""),
+    countryCode:       d.countryCode ?? "",
+    countryName:       d.countryName ?? "",
+    institutionNumber: String(d.institutionNumber ?? ""),
+    forwardingNumber:  String(d.forwardingNumber ?? ""),
+    crcCode:           String(d.crcCode ?? ""),
+    raw:               d,
+  };
+}
+
+export interface QrBulkMerchantOutcome {
+  successful: QrMerchantResult[];
+  failed: { name: string | null; tin: string | null; reason: string }[];
+  /** 9PSB's own summary line, e.g. "0 of 2 merchants created". */
+  message: string;
+  raw: any;
+}
+
+/**
+ * Register many merchants at once.
+ *
+ * ⚠ THE RETURN TYPE IS THE POINT. This deliberately does not return a boolean
+ * or a plain array, because the endpoint's documented success response is:
+ *
+ *   responseCode "00", message "0 of 2 merchants created", data.failed = [2 items]
+ *
+ * Every merchant failed and the envelope still said 00. `waasRequest` will not
+ * throw on that. Any caller that wants to know what happened is forced by this
+ * signature to look at both lists, which is the only correct reading.
+ */
+export async function createQrMerchantsBulk(
+  merchants: QrMerchantParams[],
+): Promise<QrBulkMerchantOutcome> {
+  if (!Array.isArray(merchants) || merchants.length === 0) {
+    throw new Error("9PSB qr/bulk-merchants requires at least one merchant");
+  }
+
+  const res = await waasRequest(
+    "POST",
+    "/api/v1/qr/bulk-merchants",
+    // The documented body is a BARE JSON ARRAY, not an object wrapper.
+    merchants.map((p) => ({
+      name:             String(p.name ?? "").trim(),
+      email:            String(p.email ?? "").trim(),
+      address:          String(p.address ?? "").trim(),
+      tin:              String(p.tin ?? "").trim(),
+      accountNo:        String(p.accountNo ?? "").trim(),
+      merchantBearsFee: p.merchantBearsFee,
+    })) as unknown as object,
+  );
+
+  const d = res.data ?? {};
+  const successful: QrMerchantResult[] = (Array.isArray(d.successful) ? d.successful : [])
+    .map((row: any) => ({
+      merchantNo:       String(row.merchantNo ?? ""),
+      name:             row.name ?? "",
+      tin:              row.tin ?? "",
+      accountNo:        row.accountNo ?? "",
+      accountName:      row.accountName ?? "",
+      merchantBearsFee: row.merchantBearsFee ?? false,
+      raw:              row,
+    }))
+    // A "successful" row with no merchantNo cannot have anything issued against
+    // it, so it does not belong in the successful list.
+    .filter((m: QrMerchantResult) => !!m.merchantNo);
+
+  const failed = (Array.isArray(d.failed) ? d.failed : []).map((row: any) => ({
+    name:   row.name ?? null,
+    tin:    row.tin  ?? null,
+    reason: String(row.reason ?? "unspecified"),
+  }));
+
+  return { successful, failed, message: String(res.message ?? ""), raw: res };
+}
+
+export interface QrBulkFixedParams {
+  merchantNo: string;
+  reference: string;
+  batchList: {
+    name: string;
+    email?: string;
+    phoneNo?: string;
+    isFixedAmount?: boolean;
+    fixedAmount?: number;
+  }[];
+}
+
+/**
+ * Create many fixed codes under one merchant.
+ *
+ * 9PSB derive per-item references from the one we send by suffixing: the
+ * documented response returns "2024090516420000" and "2024090516420000-1". So
+ * the reference we send is a BATCH reference, and the per-code references are
+ * theirs to mint. Callers must correlate by `subMerchantNo`, which is unique
+ * per code, rather than assuming our reference maps 1:1 to a single code.
+ *
+ * Unlike the other creators this does not throw on a missing codeUrl, because a
+ * batch can be partially good; entries without a payload are dropped from
+ * `codes` and counted in `rejected` so the caller sees the shortfall.
+ */
+export async function createFixedQrCodesBulk(
+  p: QrBulkFixedParams,
+): Promise<{ codes: QrCodeResult[]; rejected: number; message: string; raw: any }> {
+  if (!p.merchantNo?.trim()) throw new Error("9PSB qr/bulk-fixed requires a merchantNo");
+  if (!p.reference?.trim())  throw new Error("9PSB qr/bulk-fixed requires a batch reference");
+  if (!Array.isArray(p.batchList) || p.batchList.length === 0) {
+    throw new Error("9PSB qr/bulk-fixed requires a non-empty batchList");
+  }
+
+  const res = await waasRequest("POST", "/api/v1/qr/bulk-fixed", {
+    merchantNo: p.merchantNo.trim(),
+    reference:  p.reference.trim(),
+    batchList:  p.batchList.map((b) => ({
+      name:          String(b.name ?? "").trim(),
+      email:         String(b.email ?? "").trim(),
+      phoneNo:       String(b.phoneNo ?? "").trim(),
+      isFixedAmount: b.isFixedAmount ?? false,
+      fixedAmount:   b.fixedAmount ?? 0,
+    })),
+  });
+
+  // The documented success payload for this one is an ARRAY at data, not an object.
+  const rows: any[] = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.codes) ? res.data.codes : [];
+  const mapped = rows.map(mapQrCode);
+  const codes = mapped.filter((c) => !!c.codeUrl);
+  return {
+    codes,
+    rejected: mapped.length - codes.length,
+    message:  String(res.message ?? ""),
+    raw:      res,
+  };
+}
