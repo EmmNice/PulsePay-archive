@@ -29,8 +29,8 @@ import { eq, asc } from "drizzle-orm";
 import {
   brandfetchEnabled,
   buildLogoUrl,
+  isRenderableLogoUrl,
   normaliseDomain,
-  probeLogo,
   shouldResolveLogo,
 } from "./brandLogo";
 
@@ -41,6 +41,8 @@ export interface PublicBillerBrand {
   label: string;
   hint: string | null;
   logoUrl: string | null;
+  /** The dark-theme mark. The client picks by active theme, not the server. */
+  logoUrlDark: string | null;
   mark: string | null;
   bg: string | null;
   fg: string | null;
@@ -61,6 +63,7 @@ export function toPublicBrand(row: BillerBrand): PublicBillerBrand {
     label: row.label,
     hint: row.hint ?? null,
     logoUrl: row.logoUrl ?? null,
+    logoUrlDark: row.logoUrlDark ?? null,
     mark: row.mark ?? null,
     bg: row.bgColor ?? null,
     fg: row.fgColor ?? null,
@@ -84,76 +87,87 @@ export async function listBrands(): Promise<PublicBillerBrand[]> {
 }
 
 export interface RefreshOutcome {
-  checked: number;
-  resolved: number;
-  failed: number;
+  /** Rows whose URLs were (re)composed. */
+  composed: number;
+  /** Rows left alone — already fresh, no domain, or provider unconfigured. */
   skipped: number;
 }
 
 /**
- * Compose and store logo URLs for brands that need one.
+ * Compose and store logo URLs for brands that need them.
  *
- * Never throws. This runs on a timer and from an admin button, and a brand-logo
- * refresh must not be able to take anything else down — every failure is counted
- * and moved past.
+ * ## No network calls. At all.
  *
- * `force` ignores the freshness windows, for the admin "refresh now" action after
- * someone has corrected a domain and wants to see the result immediately.
+ * This used to HEAD each composed URL to check it resolved. That is removed —
+ * Brandfetch blocks datacenter requests as automated traffic, verified directly
+ * against the live CDN, so the probe reported failure for every brand while the
+ * logos worked on every real handset. Full reasoning in `brandLogo.ts`.
+ *
+ * What remains is pure string composition against the local table, so this is
+ * effectively free, cannot time out, and spends nothing from the monthly CDN
+ * allowance on bookkeeping. Whether an image actually renders is answered by the
+ * client's `onError`, which is the only place that observation is real.
+ *
+ * Never throws: it runs on a timer and from an admin button, and a logo refresh
+ * must not be able to take anything else down.
+ *
+ * `force` ignores the freshness windows, for the admin "refresh now" after
+ * someone has corrected a domain.
  */
 export async function refreshBrandLogos(opts: { force?: boolean } = {}): Promise<RefreshOutcome> {
-  const outcome: RefreshOutcome = { checked: 0, resolved: 0, failed: 0, skipped: 0 };
+  const outcome: RefreshOutcome = { composed: 0, skipped: 0 };
+
+  const rows = await db.select().from(billerBrands).where(eq(billerBrands.isActive, true));
 
   if (!brandfetchEnabled) {
     /*
-     * No client id, so every URL we could build would 403. Reported as skipped
-     * rather than failed: an unconfigured deployment is a deliberate state — the
+     * No client id, so every URL would be rejected. Reported as skipped rather
+     * than failed: an unconfigured deployment is a deliberate state in which the
      * apps render their drawn tiles and nothing is broken.
      */
-    const all = await db.select({ id: billerBrands.id }).from(billerBrands);
-    outcome.skipped = all.length;
+    outcome.skipped = rows.length;
     return outcome;
   }
-
-  const rows = await db.select().from(billerBrands).where(eq(billerBrands.isActive, true));
 
   for (const row of rows) {
     if (!opts.force && !shouldResolveLogo(row)) {
       outcome.skipped += 1;
       continue;
     }
-    const domain = normaliseDomain(row.domain);
-    if (!domain) {
-      outcome.skipped += 1;
-      continue;
-    }
-
-    const url = buildLogoUrl(domain);
-    if (!url) {
-      outcome.skipped += 1;
-      continue;
-    }
-
-    outcome.checked += 1;
-    const ok = await probeLogo(url);
-
     /*
-     * The URL is stored even when the probe failed.
+     * An operator-supplied URL is never overwritten.
      *
-     * With the default `lettermark` fallback the CDN returns a letter badge rather
-     * than a 404, so a "failure" here is almost always a transport problem on OUR
-     * side — a DNS blip, a timeout — not evidence that the brand has no logo.
-     * Throwing the URL away on that basis would leave the tile blank for a month
-     * because of a four-second network hiccup. `logo_ok` records the doubt; the
-     * client still has something to try, and its own error handler falls back to
-     * the drawn tile if the image genuinely does not load.
+     * `logo_ok` true means a human pasted it, which is a stronger claim than
+     * anything we can compose — usually because Brandfetch has no record of that
+     * brand and somebody hosted the mark themselves.
      */
+    if (row.logoOk === true && isRenderableLogoUrl(row.logoUrl)) {
+      outcome.skipped += 1;
+      continue;
+    }
+
+    const domain = normaliseDomain(row.domain);
+    const light = domain ? buildLogoUrl(domain) : null;
+    const dark = domain ? buildLogoUrl(domain, "dark") : null;
+    if (!light) {
+      outcome.skipped += 1;
+      continue;
+    }
+
     await db
       .update(billerBrands)
-      .set({ logoUrl: url, logoOk: ok, logoCheckedAt: new Date(), updatedAt: new Date() })
+      .set({
+        logoUrl: light,
+        logoUrlDark: dark,
+        // Deliberately left null: nothing here has verified anything, and writing
+        // `true` would be claiming an observation we did not make.
+        logoOk: null,
+        logoCheckedAt: new Date(),
+        updatedAt: new Date(),
+      })
       .where(eq(billerBrands.id, row.id));
 
-    if (ok) outcome.resolved += 1;
-    else outcome.failed += 1;
+    outcome.composed += 1;
   }
 
   return outcome;
@@ -190,7 +204,20 @@ export async function updateBrand(
 
   if (patch.logoUrl !== undefined) {
     const manual = String(patch.logoUrl ?? "").trim();
+    if (manual && !isRenderableLogoUrl(manual)) {
+      /*
+       * Refused rather than stored. An http:// URL is blocked by App Transport
+       * Security on iOS and by cleartext policy on Android, so accepting it would
+       * produce a tile that is blank on every device while looking correct in the
+       * admin panel — the worst possible split.
+       */
+      throw Object.assign(new Error("A logo URL must be an absolute https:// address."), {
+        code: "LOGO_URL_NOT_HTTPS",
+      });
+    }
     set.logoUrl = manual || null;
+    // `true` here means a human vouched for it, which the refresh job respects and
+    // will not overwrite.
     set.logoOk = manual ? true : null;
     set.logoCheckedAt = manual ? new Date() : null;
   }

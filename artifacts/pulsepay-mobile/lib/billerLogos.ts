@@ -34,6 +34,8 @@ export interface RemoteBillerBrand {
   label: string;
   hint: string | null;
   logoUrl: string | null;
+  /** The dark-theme treatment. Null when the server has not composed one. */
+  logoUrlDark: string | null;
   mark: string | null;
   bg: string | null;
   fg: string | null;
@@ -85,10 +87,37 @@ export function normaliseBillerId(id: string | null | undefined): string {
 export function logoUrlFor(
   billerId: string,
   index: Map<string, RemoteBillerBrand>,
+  /**
+   * The app's active theme.
+   *
+   * The variant is baked into the URL — the CDN has no "auto" — so the choice has
+   * to happen here, per render, rather than being resolved once on the server. A
+   * server that picked one would hand every customer on the other theme a mark
+   * that vanishes into their background.
+   */
+  theme: 'light' | 'dark' = 'light',
 ): string | null {
   const brand = index.get(normaliseBillerId(billerId));
-  const url = brand?.logoUrl?.trim();
+  if (!brand) return null;
+
+  /*
+   * Dark preferred when the theme is dark, but the light URL is the fallback
+   * rather than nothing.
+   *
+   * A brand with no dark variant composed is common — the server only fills it in
+   * when it has a domain — and showing the light mark on a dark screen is a
+   * cosmetic compromise. Showing no logo at all would be a worse one.
+   */
+  const preferred = theme === 'dark' ? brand.logoUrlDark : brand.logoUrl;
+  const url = (preferred ?? brand.logoUrl ?? '').trim();
   if (!url) return null;
+
+  /*
+   * https only. Not paranoia about our own data: this value goes straight into an
+   * image source, and an http:// URL is blocked by App Transport Security on iOS
+   * and by cleartext policy on modern Android — producing a blank tile that looks
+   * like a bug in this app rather than a misconfigured row.
+   */
   if (!url.startsWith('https://')) return null;
   return url;
 }

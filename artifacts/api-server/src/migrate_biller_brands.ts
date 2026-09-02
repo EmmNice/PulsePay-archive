@@ -106,6 +106,14 @@ export function billerBrandCommands(): string[] {
      */
     `CREATE UNIQUE INDEX IF NOT EXISTS biller_brands_biller_id_idx ON biller_brands (biller_id);`,
     `CREATE INDEX IF NOT EXISTS biller_brands_kind_idx ON biller_brands (kind);`,
+    /*
+     * The dark-theme URL, added after the table shipped.
+     *
+     * Separate ADD COLUMN rather than editing the CREATE TABLE above, because the
+     * table already exists in production — a change to the CREATE is a no-op there
+     * and the column would never appear.
+     */
+    `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS logo_url_dark text;`,
   ];
 }
 

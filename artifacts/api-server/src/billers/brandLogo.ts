@@ -75,6 +75,21 @@ export const brandApiConfigured = API_KEY.length > 0;
 const LOGO_FALLBACK_MODE = process.env.BRANDFETCH_FALLBACK?.trim() === "404" ? "404" : "lettermark";
 
 /**
+ * Which logo variant to ask for.
+ *
+ * Brandfetch serves a light and a dark treatment of the same mark, so a logo
+ * designed for a white background does not disappear against the app's dark
+ * theme. Both variants were confirmed to resolve and to honour the `.png` pin.
+ *
+ * `auto` is not a thing the CDN offers — the theme is baked into the URL. So a
+ * client that supports both themes needs BOTH urls, which is why the row carries
+ * two columns rather than one and the client picks per render. Resolving it
+ * server-side from a single guess would mean every customer on the other theme
+ * gets the wrong one.
+ */
+export type LogoTheme = "light" | "dark";
+
+/**
  * The Referer every logo request must carry. See note 4.
  *
  * Derived from APP_URL so it matches the origin actually registered with
@@ -120,7 +135,10 @@ export function normaliseDomain(input: string | null | undefined): string | null
  * without a client id degrades to the drawn tiles instead of rendering hundreds
  * of failing image requests.
  */
-export function buildLogoUrl(domain: string | null | undefined): string | null {
+export function buildLogoUrl(
+  domain: string | null | undefined,
+  theme?: LogoTheme,
+): string | null {
   if (!brandfetchEnabled) return null;
   const host = normaliseDomain(domain);
   if (!host) return null;
@@ -139,10 +157,24 @@ export function buildLogoUrl(domain: string | null | undefined): string | null {
     `domain/${encodeURIComponent(host)}`,
     `w/${LOGO_SIZE}`,
     `h/${LOGO_SIZE}`,
+    // Omitted entirely when no theme is asked for, so the untinted default mark
+    // is served rather than a light variant being forced on a dark screen.
+    ...(theme ? [`theme/${theme}`] : []),
     `fallback/${LOGO_FALLBACK_MODE}`,
     "type/icon",
   ].join("/");
 
+  /*
+   * `.png` on the type segment. Verified against the live CDN:
+   *
+   *   .../type/icon.png → 200 image/png
+   *   .../type/icon     → 200 image/webp
+   *
+   * The extension is the only thing that changes it — `format/png` as a path
+   * segment is ignored and still returns WebP. This matters because expo-image
+   * cannot render a remote SVG and WebP support is not worth relying on across
+   * every Android webview the app runs in.
+   */
   return `https://cdn.brandfetch.io/${path}.png?c=${encodeURIComponent(CLIENT_ID)}`;
 }
 
@@ -177,30 +209,58 @@ export function shouldResolveLogo(row: {
 }
 
 /**
- * Ask the CDN whether a domain actually has a logo.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THERE IS NO SERVER-SIDE PROBE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * There was one. It sent a HEAD to the composed URL and recorded whether the
+ * logo resolved. It is gone, and the reason is worth keeping because the obvious
+ * instinct is to add it back.
  *
- * Only meaningful when `BRANDFETCH_FALLBACK=404`; with the default `lettermark`
- * every request is a 200 and this always reports success, which is why the
- * caller records the answer rather than treating it as authoritative.
+ * Brandfetch blocks datacenter requests as automated traffic. Verified directly:
+ * an identical request to the same URL returns
  *
- * HEAD, not GET: we want the status, not 400KB of PNG. Short timeout, and any
- * failure is reported as "not ok" rather than thrown — a logo is decoration and
- * must never be able to fail a request that matters.
+ *   curl/8.0 user-agent      → 302, `x-bf-error: automated_traffic`
+ *   okhttp/4.12.0 (i.e. RN)  → 200, image/png
+ *
+ * Node's `fetch` looks like the first one. So the probe did not measure whether a
+ * brand had a logo — it measured that our server is a server, and it would have
+ * written `logo_ok: false` across every row while the logos worked perfectly on
+ * every real handset.
+ *
+ * Setting a browser user-agent from the server would make the check pass. It is
+ * not done, for two reasons: it would be misrepresenting what we are in order to
+ * get past a control that exists deliberately, and the traffic would still be the
+ * automated traffic their terms prohibit.
+ *
+ * So resolution is COMPOSE-ONLY. `buildLogoUrl` is pure and deterministic — a
+ * domain in, a URL out, no network. That is a strict improvement:
+ *
+ *   • zero server requests against the CDN, so nothing is spent from the monthly
+ *     allowance on bookkeeping rather than on showing customers logos;
+ *   • no timeout to wait on, so the refresh job is instant;
+ *   • the honest signal is the CLIENT's `onError` — the only party that actually
+ *     knows whether the image rendered on the device in front of a customer —
+ *     and it already falls back to the drawn tile.
+ *
+ * `logo_ok` therefore no longer means "we checked". It means "a human vouched for
+ * this URL" — set when an operator pastes one in — and is otherwise null.
  */
-export async function probeLogo(url: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+
+/**
+ * Whether a URL is one we are willing to hand to a client.
+ *
+ * Used for operator-supplied URLs, where the value has been typed rather than
+ * composed. https only: an http:// image is blocked by App Transport Security on
+ * iOS and by cleartext policy on Android, so it would render as a blank tile that
+ * looks like our bug rather than a bad row.
+ */
+export function isRenderableLogoUrl(url: string | null | undefined): boolean {
+  const value = String(url ?? "").trim();
+  if (!value.startsWith("https://")) return false;
   try {
-    const res = await fetch(url, {
-      method: "HEAD",
-      // Required by Brandfetch. See note 4.
-      headers: { Referer: LOGO_REFERER },
-      signal: controller.signal,
-    });
-    return res.ok;
+    new URL(value);
+    return true;
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }

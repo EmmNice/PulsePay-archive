@@ -29,6 +29,7 @@ const brand = (over: Partial<RemoteBillerBrand> = {}): RemoteBillerBrand => ({
   label: 'MTN',
   hint: null,
   logoUrl: 'https://cdn.brandfetch.io/domain/mtn.ng/w/400/h/400/fallback/lettermark/type/icon.png?c=abc',
+  logoUrlDark: 'https://cdn.brandfetch.io/domain/mtn.ng/w/400/h/400/theme/dark/fallback/lettermark/type/icon.png?c=abc',
   mark: 'MTN',
   bg: '#FFCC00',
   fg: '#111111',
@@ -128,5 +129,41 @@ describe('the Referer header', () => {
      * not send one.
      */
     expect(LOGO_REQUEST_HEADERS.Referer).toMatch(/^https:\/\//);
+  });
+});
+
+
+describe('the theme decides which variant is used', () => {
+  it('serves the dark mark on a dark theme', () => {
+    /*
+     * The variant is baked into the URL — the CDN has no "auto" — so this choice
+     * cannot be made once on the server. A server that picked one would hand every
+     * customer on the other theme a mark that vanishes into their background.
+     */
+    const index = indexBrands([brand()]);
+    expect(logoUrlFor('MTN', index, 'dark')).toContain('theme/dark');
+    expect(logoUrlFor('MTN', index, 'light')).not.toContain('theme/dark');
+  });
+
+  it('defaults to the light mark when no theme is given', () => {
+    expect(logoUrlFor('MTN', indexBrands([brand()]))).not.toContain('theme/dark');
+  });
+
+  it('falls back to the light mark rather than showing nothing on a dark theme', () => {
+    /*
+     * A brand with no dark variant composed is ordinary — the server only fills it
+     * in when it has a domain. A light mark on a dark screen is a cosmetic
+     * compromise; no logo at all is a worse one.
+     */
+    const index = indexBrands([brand({ logoUrlDark: null })]);
+    const url = logoUrlFor('MTN', index, 'dark');
+    expect(url).toBeTruthy();
+    expect(url).not.toContain('theme/dark');
+  });
+
+  it('still refuses a non-https dark variant', () => {
+    // The ATS/cleartext rule applies to both variants, not just the default.
+    const index = indexBrands([brand({ logoUrlDark: 'http://cdn.brandfetch.io/dark.png' })]);
+    expect(logoUrlFor('MTN', index, 'dark')).toBeNull();
   });
 });
