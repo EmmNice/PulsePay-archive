@@ -2281,7 +2281,44 @@ export const businessVerifications = pgTable("business_verifications", {
   businessType: text("business_type"),          // LTD | BN | NGO | PLC | OTHER
   incorporationDate: text("incorporation_date"),
   businessAddress: text("business_address"),
-  /** JSON array of directors: name, BVN reference, role. Never raw BVNs. */
+  /*
+   * ── The four 9PSB-mandatory fields below are collected from the CUSTOMER ────
+   *
+   * `corporates/submit` marks email, phoneNo, industrialSector,
+   * contactPersonFirstName and contactPersonLastName mandatory. They used to be
+   * read from the ADMIN's request body at submission time with `?? ""`
+   * fallbacks, which meant an admin who did not happen to type them sent empty
+   * strings for mandatory fields — and 9PSB answer that with a generic
+   * "Validation failed" naming no field.
+   *
+   * They belong here because the customer is the only person who actually knows
+   * their own trading email, their switchboard number, their sector and who the
+   * contact person is. An admin filling them in is an admin guessing.
+   *
+   * Nullable at the database level because this table predates them; required at
+   * the submit route, which is where a customer can still be told what is
+   * missing.
+   */
+  businessEmail: text("business_email"),
+  businessPhone: text("business_phone"),
+  /** 9PSB's `industrialSector`. Free text — they publish no enumeration. */
+  industrialSector: text("industrial_sector"),
+  contactPersonFirstName: text("contact_person_first_name"),
+  contactPersonLastName: text("contact_person_last_name"),
+  /**
+   * JSON array of directors. **BVNs are encrypted, never raw.**
+   *
+   * This comment used to say "Never raw BVNs" and nothing enforced it — the
+   * submit route `JSON.stringify`d whatever the client sent, so a plaintext BVN
+   * landed here and the admin queue handed it to a browser. Serialisation now
+   * goes through `business/directors.ts`, which encrypts each BVN with the same
+   * AES-256-GCM helper that protects `users.bvn_encrypted` and keeps only the
+   * last four digits in clear for identification.
+   *
+   * Shape per entry: firstName, lastName, otherNames?, address, gender,
+   * dateOfBirth, email, phoneNo, bvnEncrypted, bvnLast4, role?, plus optional
+   * identification fields.
+   */
   directors: text("directors"),
   /** JSON array of uploaded document references. */
   documents: text("documents"),

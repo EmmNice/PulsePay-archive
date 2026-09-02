@@ -118,6 +118,20 @@ const EXPECTATIONS = [
     detail: () => "table missing",
   },
   {
+    /*
+     * The five 9PSB-mandatory fields collected from the customer. Without them the
+     * submit route fails on a missing column, and the corporate submission falls
+     * back to sending empty strings for fields 9PSB reject without naming.
+     */
+    what: "business_verifications customer-supplied corporate columns",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'business_verifications'
+             AND column_name IN ('business_email','business_phone','industrial_sector',
+                                 'contact_person_first_name','contact_person_last_name')`,
+    expect: (r) => r.n === 5,
+    detail: (r) => `found ${r.n} of 5`,
+  },
+  {
     what: "qr_merchants and qr_codes tables",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables
            WHERE table_name IN ('qr_merchants','qr_codes')`,
