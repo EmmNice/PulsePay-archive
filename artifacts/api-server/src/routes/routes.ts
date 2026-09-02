@@ -11431,9 +11431,21 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.get("/api/marketing/active-banners", async (_req, res) => {
+  app.get("/api/marketing/active-banners", async (req, res) => {
     try {
-      const banners = await storage.getActiveBanners();
+      /*
+       * `?placement=support` filters to one surface; omitting it returns everything
+       * active, which is what the dashboard has always done.
+       *
+       * Whitelisted rather than passed through. It reaches a WHERE clause, and while
+       * Drizzle parameterises it, accepting arbitrary strings here would also mean a
+       * typo silently returns an empty banner area rather than an error — so an
+       * unrecognised value is treated as "no filter" and the caller sees content.
+       */
+      const requested = String((req.query.placement as string) ?? "").trim().toLowerCase();
+      const placement = requested === "support" || requested === "home" ? requested : undefined;
+
+      const banners = await storage.getActiveBanners(placement);
       /*
        * Same reasoning as the pricing tiers: identical for every visitor, unauthenticated,
        * no customer data. This one is fetched on EVERY dashboard load on both clients
@@ -11462,7 +11474,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl } = req.body;
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement } = req.body;
       if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
       const adminId = getUserId(req);
       const banner = await storage.createBanner({
@@ -11471,8 +11483,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         bgColor: bgColor || "#6366f1",
         textColor: textColor || "#ffffff",
         imageUrl, ctaText, ctaUrl, createdBy: adminId,
+        /*
+         * Which surface this appears on. `support` puts it in the Support Centre's
+         * notice area, which is what replaced the hardcoded maintenance card there.
+         * Anything else falls back to the dashboard, so an older admin build that
+         * does not send the field keeps creating home banners.
+         */
+        placement: placement === "support" ? "support" : "home",
       });
-      await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title: title || "(image banner)" });
+      await auditLog(req, "BANNER_CREATE", "banner", String(banner.id), { title: title || "(image banner)", placement: banner.placement });
       res.status(201).json(banner);
     } catch (e: any) {
       internalError(res, e);
@@ -11577,8 +11596,13 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
-      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive } = req.body;
-      const updated = await storage.updateBanner(id, { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive });
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement } = req.body;
+      const updated = await storage.updateBanner(id, {
+        title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive,
+        // Only when explicitly supplied — an omitted field must not silently move a
+        // live banner to another surface.
+        ...(placement === "support" || placement === "home" ? { placement } : {}),
+      });
       await auditLog(req, "BANNER_UPDATE", "banner", String(id), req.body);
       res.json(updated);
     } catch (e: any) {

@@ -52,6 +52,7 @@ import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
+import { runBannerPlacementMigration } from "./migrate_banner_placement";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -975,6 +976,23 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Biller brand migration failed — apps will fall back to their built-in brand tiles and remote logos will not appear",
+    );
+  }
+
+  try {
+    /*
+     * app_banners.placement — which surface a banner appears on.
+     *
+     * Non-fatal. A failure means the placement filter cannot be applied, and the
+     * public route falls back to returning every active banner — so the home
+     * carousel keeps working and the support notice area simply shows whatever is
+     * active. Degraded, not broken, and nothing about money touches this.
+     */
+    await runBannerPlacementMigration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Banner placement migration failed — banners will not be filtered by surface",
     );
   }
 

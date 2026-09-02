@@ -45,6 +45,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { PromoBanner } from '@/components/PromoBanner';
+import { QUICK_HELP, quickHelpDestination } from '@/lib/supportQuickHelp';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatDate } from '@/lib/api';
 import {
@@ -251,7 +253,17 @@ export default function SupportHomeScreen() {
                   </TouchableOpacity>
                 )}
 
-                {/* ── Topics ───────────────────────────────────────────── */}
+                {/* ── Notice, posted from the admin panel ──────────────── */}
+                {/*
+                  Replaces what would have been a hardcoded "scheduled maintenance"
+                  card. An operator posts a security tip, an incident notice or a
+                  maintenance warning from the banners screen and it appears here —
+                  no app release. Renders NOTHING when there is nothing active, so
+                  the screen does not carry an empty slot for most of its life.
+                */}
+                <PromoBanner placement="support" />
+
+                {/* ── Topics: two across ───────────────────────────────── */}
                 <View>
                   <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
                     What do you need help with?
@@ -269,8 +281,14 @@ export default function SupportHomeScreen() {
                           testID={`support-topic-${c.id}`}
                         >
                           <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}14` }]}>
-                            <Feather name={topicIcon(c.id) as any} size={17} color={colors.primary} />
+                            <Feather name={topicIcon(c.id) as any} size={18} color={colors.primary} />
                           </View>
+                          {/*
+                            One line, beside the icon rather than under it. At three
+                            across every label wrapped to two truncated lines
+                            ("Transaction" / "dispute"), which is what made the grid
+                            look cramped rather than designed.
+                          */}
                           <Text style={[styles.topicLabel, { color: colors.foreground }]} numberOfLines={2}>
                             {c.label}
                           </Text>
@@ -278,6 +296,57 @@ export default function SupportHomeScreen() {
                       ))}
                     </View>
                   )}
+                </View>
+
+                {/* ── Help you may need ────────────────────────────────── */}
+                {/*
+                  Distinct from the topic grid above, and the distinction is the
+                  point: those are problems and route into a report form, these are
+                  TASKS and route to the screen that completes them. Sending "how do
+                  I increase my limit" into report-an-issue would be absurd.
+                  
+                  No "Office address" row — PulsePay has no branch to visit, so
+                  publishing one invites a wasted journey.
+                */}
+                <View>
+                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+                    Help you may need
+                  </Text>
+                  <View style={[styles.contactGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    {QUICK_HELP.map((item, i) => (
+                      <View key={item.id}>
+                        {i > 0 ? <View style={[styles.divider, { backgroundColor: colors.border }]} /> : null}
+                        <TouchableOpacity
+                          style={styles.quickRow}
+                          onPress={() => {
+                            const dest = quickHelpDestination(item);
+                            router.push(
+                              dest.params
+                                ? ({ pathname: dest.pathname, params: dest.params } as any)
+                                : (dest.pathname as any),
+                            );
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={item.question}
+                          testID={`support-quick-${item.id}`}
+                        >
+                          {/*
+                            Numbered, as the reference does. The number is the scan
+                            anchor — it tells the customer this is a short ordered
+                            list of common questions rather than an open-ended menu.
+                          */}
+                          <Text style={[styles.quickIndex, { color: colors.primary }]}>{i + 1}</Text>
+                          <Text
+                            style={[styles.quickQuestion, { color: colors.foreground }]}
+                            numberOfLines={2}
+                          >
+                            {item.question}
+                          </Text>
+                          <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
                 </View>
 
                 {/* ── Reach a person ───────────────────────────────────── */}
@@ -541,17 +610,33 @@ const styles = StyleSheet.create({
 
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, marginBottom: 12 },
   topicGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  /*
+   * TWO across, not three.
+   *
+   * `48.5%` rather than `50%` leaves room for the 10px gap without the second tile
+   * wrapping to its own row — the classic two-column flex-wrap trap.
+   *
+   * The layout changed from a centred icon-above-label stack to a row: at three
+   * across every label wrapped to two truncated lines with the icon squeezed above
+   * it. Side by side, the label gets a readable line and the tile reads as
+   * deliberate.
+   */
   topicTile: {
-    width: '31.5%',
+    width: '48.5%',
+    flexDirection: 'row',
+    alignItems: 'center',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 8,
-    alignItems: 'center',
-    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 12,
+    gap: 10,
   },
-  topicIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  topicLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, textAlign: 'center' },
+  topicIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  topicLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, flex: 1 },
+
+  quickRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 15 },
+  quickIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 12, textAlign: 'center' },
+  quickQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
 
   contactGroup: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
   contactRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },

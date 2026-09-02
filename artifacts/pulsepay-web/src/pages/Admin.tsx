@@ -689,6 +689,28 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
             <label className="text-xs font-medium text-muted-foreground mb-1 block">Link Text <span className="font-normal opacity-60">(optional)</span></label>
             <Input value={newBanner.ctaText} onChange={e => setNewBanner((b: any) => ({ ...b, ctaText: e.target.value }))} placeholder="e.g. Learn More" data-testid="input-banner-cta" />
           </div>
+          {/*
+            Where the banner appears.
+
+            Two independent surfaces: the dashboard carousel, and the Support Centre's
+            notice area — which is what replaced a hardcoded "scheduled maintenance"
+            card in the app. Posting a support notice no longer needs a release.
+
+            Activating one only deactivates its OWN placement, so a security notice on
+            Support does not silently take a marketing promo off the home screen.
+          */}
+          <div>
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">Where it appears</label>
+            <select
+              value={newBanner.placement}
+              onChange={e => setNewBanner((b: any) => ({ ...b, placement: e.target.value }))}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              data-testid="select-banner-placement"
+            >
+              <option value="home">Home screen carousel</option>
+              <option value="support">Support Centre notice</option>
+            </select>
+          </div>
           <div>
             <label className="text-xs font-medium text-muted-foreground mb-1 block">Link URL <span className="font-normal opacity-60">(optional)</span></label>
             <Input value={newBanner.ctaUrl} onChange={e => setNewBanner((b: any) => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." data-testid="input-banner-cta-url" />
@@ -698,7 +720,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
         <Button
           onClick={() => {
             if (!newBanner.imageUrl) { toast({ title: "Upload an image first.", variant: "destructive" }); return; }
-            createBannerMutation.mutate({ imageUrl: newBanner.imageUrl, ctaText: newBanner.ctaText, ctaUrl: newBanner.ctaUrl });
+            createBannerMutation.mutate({ imageUrl: newBanner.imageUrl, ctaText: newBanner.ctaText, ctaUrl: newBanner.ctaUrl, placement: newBanner.placement });
           }}
           disabled={!newBanner.previewUrl || createBannerMutation.isPending || compressing}
           className="w-full"
@@ -2205,7 +2227,7 @@ export default function Admin() {
     }
   };
 
-  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" });
+  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home" });
   const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
 
   const controlMutation = useMutation({
@@ -2234,7 +2256,7 @@ export default function Admin() {
 
   const createBannerMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
-    onSuccess: () => { refreshBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "" }); toast({ title: "Banner created" }); },
+    onSuccess: () => { refreshBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home" }); toast({ title: "Banner created" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 

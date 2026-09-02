@@ -1078,6 +1078,24 @@ export const appBanners = pgTable("app_banners", {
   imageUrl: text("image_url"),
   ctaText: text("cta_text"),
   ctaUrl: text("cta_url"),
+  /**
+   * Which surface this banner appears on. `home` | `support`.
+   *
+   * Added so the Support Centre's notice area is admin-managed content rather
+   * than a card hardcoded in the app — an operator can post a security tip, an
+   * incident notice or a scheduled-maintenance warning without a store release,
+   * which is the entire point of putting it there.
+   *
+   * Defaults to `home` so every banner that existed before this column keeps
+   * appearing exactly where it did. A nullable column with no default would have
+   * silently removed all of them from the dashboard.
+   *
+   * Deliberately NOT a separate table: `app_banners` already has the admin UI,
+   * the audit logging, the activate-one semantics, the cached public route and a
+   * client that renders nothing when there is nothing to show. A second table
+   * would mean reimplementing all five.
+   */
+  placement: text("placement").default("home").notNull(),
   isActive: boolean("is_active").default(false).notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   createdBy: text("created_by"),
