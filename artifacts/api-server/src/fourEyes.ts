@@ -234,8 +234,8 @@ export interface DualControlDeps {
   store: DualControlStore;
   actorOf(req: Request): { id: string; email?: string } | null;
   /**
-   * How many OTHER administrators could approve this. Optional; when absent, dual control
-   * always applies.
+   * How many OTHER administrators could approve this, given the role it demands.
+   * Optional; when absent, dual control always applies.
    *
    * ## Why this exists
    *
@@ -247,20 +247,47 @@ export interface DualControlDeps {
    *
    * So the control degrades honestly instead: with no eligible approver it permits the
    * action and says so, loudly, through `onSoleAdministrator`. The moment a second
-   * administrator exists it resumes enforcing, with no configuration and nothing to
-   * remember to turn back on.
+   * eligible administrator exists it resumes enforcing, with no configuration and
+   * nothing to remember to turn back on.
    *
-   * This is deliberately NOT a super-admin exemption. Exempting the highest-privilege
-   * account would be exactly backwards — that account is the one an attacker wants, and
-   * the one whose actions most need a witness. The question asked here is "is there
-   * anybody else at all?", not "who is asking?".
+   * ## Why `approverRole` is passed, and why omitting it was a real outage
+   *
+   * "Eligible" has to mean the same thing here as it does in `canApprove`, or the two
+   * disagree and the disagreement is a deadlock. This implementation was originally
+   * asked "is there anybody else at all?" — so on a deployment whose only other admin
+   * held no role flags, it answered 1, dual control applied, and then `canApprove`
+   * refused that sole candidate for `insufficient_role`. The draft could never be
+   * approved by anybody. Manual balance adjustment was not restricted, it was
+   * impossible, and it failed by silently queueing.
+   *
+   * The question is therefore "is there anybody who could actually approve THIS?".
+   *
+   * This is still deliberately NOT a super-admin exemption. Exempting the
+   * highest-privilege account would be exactly backwards — that account is the one an
+   * attacker wants, and the one whose actions most need a witness. A super admin with
+   * one finance-admin colleague is bound by this control exactly as before; what
+   * changed is only that a colleague who *cannot* approve no longer counts as one who
+   * can.
    */
-  countEligibleApprovers?(actorId: string): Promise<number>;
+  countEligibleApprovers?(
+    actorId: string,
+    approverRole?: DualControlAction["approverRole"],
+  ): Promise<number>;
   onDrafted?(info: { id: number; actionKey: string; actorId: string; ip?: string }): void;
   onRefused?(info: { actionKey: string; actorId: string; reason: ApprovalRefusal; ip?: string }): void;
   onExecuted?(info: { id: number; actionKey: string; actorId: string; approverId: string }): void;
-  /** Raised when the action proceeded because no second administrator exists. */
-  onSoleAdministrator?(info: { actionKey: string; actorId: string; ip?: string }): void;
+  /**
+   * Raised when the action proceeded because no second administrator could have
+   * approved it. `approverRole` is included because "there is no second admin" and
+   * "no admin holds Finance Admin" are different operational problems with different
+   * fixes, and the audit trail should say which one it was.
+   */
+  onSoleAdministrator?(info: {
+    actionKey: string;
+    actorId: string;
+    approverRole?: DualControlAction["approverRole"];
+    ip?: string;
+  }): void;
   now?(): Date;
 }
 
@@ -294,20 +321,27 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
     }
 
     /*
-     * Is there a second administrator at all?
+     * Is there anybody who could actually approve this?
      *
      * Checked before a draft is created, because creating one that nobody can ever approve
      * is worse than not having the control: it silently converts the action into a
-     * permanent failure, and leaves a row in the queue for ever.
+     * permanent failure, and leaves a row in the queue for ever. That is not
+     * hypothetical — it is what happened here, three times, before `approverRole` was
+     * passed through.
      *
-     * The check is "does anybody else exist", not "who is asking" — see
-     * `countEligibleApprovers`. A sole administrator proceeds; two administrators means the
-     * control applies to both of them, super-admin included.
+     * The check is "could anybody else approve THIS", not "who is asking" — see
+     * `countEligibleApprovers`. One eligible peer means the control applies to both of
+     * them, super-admin included.
      */
     if (deps.countEligibleApprovers) {
-      const others = await deps.countEligibleApprovers(actor.id);
+      const others = await deps.countEligibleApprovers(actor.id, action.approverRole);
       if (others === 0) {
-        deps.onSoleAdministrator?.({ actionKey: action.key, actorId: actor.id, ip: req.ip });
+        deps.onSoleAdministrator?.({
+          actionKey: action.key,
+          actorId: actor.id,
+          approverRole: action.approverRole,
+          ip: req.ip,
+        });
         return next();
       }
     }

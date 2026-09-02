@@ -317,6 +317,36 @@ export default function SecurityCenterScreen() {
             colors={colors}
             last
           />
+
+          {/*
+            Why it is off, when the device could do it.
+
+            Changing the transaction PIN, resetting it, changing the password or changing the
+            phone number all apply a transfer hold, and a transfer hold deliberately revokes
+            every shortcut to the PIN — this one, biometric login, and any passkey. That is
+            correct: a PIN change has to mean "nothing spends from this wallet until somebody
+            proves they know the NEW PIN", or a reset would change the PIN out from under the
+            real customer while leaving a way to spend that never needed it.
+
+            What was wrong is that it happened in silence. A security setting that switches
+            itself off with no explanation reads as the app losing your data — the reported
+            symptom was "I set my fingerprint and I don't know why it disappeared" — and the
+            natural response is to distrust the toggle rather than re-enable it.
+
+            Shown only when the hardware IS available and the credential is not enrolled, so a
+            customer who simply never turned it on is not told about a revocation that never
+            happened.
+          */}
+          {txnBioAvailable && !txnBioEnrolledHere && (
+            <View style={[styles.inlineNote, { borderTopColor: colors.border }]}>
+              <Feather name="info" size={12} color={colors.mutedForeground} />
+              <Text style={[styles.inlineNoteText, { color: colors.mutedForeground }]}>
+                Had this on before? Changing your PIN, password or phone number switches it off
+                on purpose, so a new PIN always has to be proven once. Turning it back on takes
+                a single PIN entry.
+              </Text>
+            </View>
+          )}
         </View>
 
         {showTxnBioPinPad && (
@@ -565,6 +595,21 @@ const styles = StyleSheet.create({
   postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 8 },
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
+  inlineNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingTop: 11,
+    paddingBottom: 13,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  inlineNoteText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 11.5,
+    lineHeight: 16.5,
+  },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
   rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },

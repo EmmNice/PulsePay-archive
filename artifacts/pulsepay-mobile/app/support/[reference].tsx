@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -7,7 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -43,8 +43,7 @@ export default function TicketDetailScreen() {
   const qc = useQueryClient();
   const { reference } = useLocalSearchParams<{ reference: string }>();
 
-  const [assistQuestion, setAssistQuestion] = useState('');
-  const [showAssist, setShowAssist] = useState(false);
+
   const [reopenReason, setReopenReason] = useState('');
   const [showReopen, setShowReopen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -59,34 +58,43 @@ export default function TicketDetailScreen() {
     retry: 1,
   });
 
+  /*
+   * Also refetch the moment the screen is looked at.
+   *
+   * The 20-second poll only helps somebody already sitting here. A customer who opens the case
+   * after an agent moved it to Under Review was served the cached copy first and then waited up
+   * to twenty seconds for the truth — which is the reported "it doesn't show on the app".
+   *
+   * On focus rather than on mount: expo-router keeps this screen mounted when you navigate away
+   * and back, so a mount-only refetch would not fire on the return trip.
+   */
+  useFocusEffect(
+    useCallback(() => {
+      void qc.invalidateQueries({ queryKey });
+    }, [reference]),
+  );
+
   const refresh = () => qc.invalidateQueries({ queryKey });
   const onError = (e: unknown) =>
     setActionError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
 
 
-  const askAssistant = useMutation({
-    mutationFn: () =>
-      api.post<{ escalated: boolean; degraded: boolean }>(
-        `/api/support/tickets/${reference}/assist`,
-        { message: assistQuestion.trim() },
-      ),
-    onSuccess: () => {
-      setAssistQuestion('');
-      setShowAssist(false);
-      setActionError(null);
-      refresh();
-    },
-    onError,
-  });
-
-  const requestHuman = useMutation({
-    mutationFn: () => api.post(`/api/support/tickets/${reference}/escalate`),
-    onSuccess: () => {
-      setActionError(null);
-      refresh();
-    },
-    onError,
-  });
+  /*
+   * `askAssistant` and `requestHuman` were here and are gone.
+   *
+   * `askAssistant` posted to /api/support/tickets/:reference/assist, which the server
+   * hard-disabled with HTTP 410. So the card offered a text box and a button that could only
+   * ever fail — broken UI sitting on top of dead code, on the screen a customer opens when a
+   * transfer has already gone wrong.
+   *
+   * `requestHuman` duplicated the assistant's own escalation. Every case is already routed to
+   * a human on creation (the timeline literally reads "Automatically routed to an agent: all
+   * tickets go to human support"), so a "Talk to a human" button on a case asked for something
+   * the customer already had.
+   *
+   * A case is a record you follow. The conversation lives in the assistant, which has its own
+   * handoff. Keeping both here is what blurred the two support routes.
+   */
 
   const confirmResolution = useMutation({
     mutationFn: () => api.post(`/api/support/tickets/${reference}/confirm`),
@@ -320,59 +328,11 @@ export default function TicketDetailScreen() {
           </View>
         </View>
 
-        {/* Assistance */}
-        {ticket.assistantAvailable && (
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.assistTop}>
-              <View style={[styles.assistIcon, { backgroundColor: `${colors.primary}18` }]}>
-                <Feather name="message-circle" size={16} color={colors.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardHeading, { color: colors.foreground }]}>Need help with this case?</Text>
-                <Text style={[styles.assistSub, { color: colors.mutedForeground }]}>
-                  PulsePay Support has already read your report{ticket.transaction ? ' and the transaction' : ''}.
-                </Text>
-              </View>
-            </View>
-
-            {showAssist ? (
-              <View style={{ gap: 10, marginTop: 12 }}>
-                <TextInput
-                  value={assistQuestion}
-                  onChangeText={setAssistQuestion}
-                  placeholder="Ask about this case…"
-                  placeholderTextColor={colors.mutedForeground}
-                  multiline
-                  textAlignVertical="top"
-                  style={[styles.textarea, { backgroundColor: colors.background, borderColor: colors.border, color: colors.foreground }]}
-                />
-                <View style={styles.resolutionActions}>
-                  <Button
-                    title="Ask PulsePay Support"
-                    size="sm"
-                    onPress={() => askAssistant.mutate()}
-                    loading={askAssistant.isPending}
-                    disabled={!assistQuestion.trim() || askAssistant.isPending}
-                    style={{ flex: 1 }}
-                  />
-                  <Button title="Cancel" size="sm" variant="ghost" onPress={() => setShowAssist(false)} style={{ flex: 1 }} />
-                </View>
-              </View>
-            ) : (
-              <View style={[styles.resolutionActions, { marginTop: 12 }]}>
-                <Button title="Ask PulsePay Support" size="sm" onPress={() => setShowAssist(true)} style={{ flex: 1 }} />
-                <Button
-                  title="Talk to a human"
-                  size="sm"
-                  variant="outline"
-                  onPress={() => requestHuman.mutate()}
-                  loading={requestHuman.isPending}
-                  style={{ flex: 1 }}
-                />
-              </View>
-            )}
-          </View>
-        )}
+        {/*
+          The "Need help with this case?" card lived here: a text box that posted to a route
+          returning HTTP 410, and a "Talk to a human" button asking for the human every case
+          already has. Both are gone rather than repaired — see the note by the mutations.
+        */}
 
         {actionError && <Text style={[styles.error, { color: colors.destructive }]}>{actionError}</Text>}
 

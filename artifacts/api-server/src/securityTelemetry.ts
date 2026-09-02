@@ -74,6 +74,16 @@ export type SecurityEventType =
    */
   | "admin_pii_unmask"
   /**
+   * An admin resolved an account number to a customer, at the customer-controls desk.
+   *
+   * Discloses nothing an admin could not already reach by listing customers, so this is
+   * not a privilege event. It is recorded because the desk makes account-number entry the
+   * primary interaction, and the shape of that traffic is the tell: an agent handling
+   * calls looks up a handful, and a stolen session enumerating account numbers looks
+   * nothing like that. Without the event the two are indistinguishable.
+   */
+  | "admin_customer_lookup"
+  /**
    * An admin provisioned a virtual account for a verified customer who had none.
    *
    * Recorded because it is an admin acting on a customer's financial identity. It is
@@ -507,6 +517,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * reveal is work, two hundred in an afternoon is an incident.
    */
   admin_pii_unmask: "medium",
+  /*
+   * Low. A successful lookup is the ordinary first step of nearly every support call, so
+   * anything higher would bury the events that matter — and unlike a PII reveal it exposes
+   * nothing new. The value is entirely in the rate.
+   */
+  admin_customer_lookup: "low",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on

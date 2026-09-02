@@ -37,19 +37,48 @@ const BASE: ReceiptData = {
   ],
 };
 
+/**
+ * What a person reads off the page, with the markup taken out.
+ *
+ * The sign lives in its own `<span>` so it can opt out of the headline's negative tracking — at
+ * 42px the "-₦" pair collided and the figure looked struck through. That is a rendering fix, but
+ * it broke assertions that matched `-₦1,500.00` as one string in the source.
+ *
+ * Asserting on the stripped text is the better test anyway: it checks that the sign and the
+ * amount end up adjacent to the READER, which is the actual requirement, and it stays true
+ * however the markup is arranged next.
+ */
+const readable = (html: string): string =>
+  html
+    .replace(/<style[\s\S]*?<\/style>/g, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ");
+
 describe("the money and the reference are on the document", () => {
   it("prints the amount exactly as given, with a direction sign", () => {
     // Formatting is the caller's job precisely so the receipt cannot round or re-format a
     // figure differently from the screen it was generated from.
     const out = buildReceiptHtml(BASE);
     expect(out).toContain("₦1,500.00");
-    expect(out).toMatch(/-₦1,500\.00/);
+    expect(readable(out)).toContain("-₦1,500.00");
   });
 
   it("marks incoming money with a plus, not a minus", () => {
     const out = buildReceiptHtml({ ...BASE, incoming: true });
-    expect(out).toMatch(/\+₦1,500\.00/);
+    expect(readable(out)).toContain("+₦1,500.00");
+    expect(readable(out)).not.toContain("-₦1,500.00");
     expect(out).toContain("Amount received");
+  });
+
+  it("keeps the sign out of the headline's tracking, or it overlaps the naira mark", () => {
+    /*
+     * The specific regression. `letter-spacing: -1.7px` is right for a long numeral and wrong for
+     * a sign followed by a currency mark: the minus landed across the naira glyph's crossbars.
+     * Only visible by rendering the document, so it is pinned here.
+     */
+    const out = buildReceiptHtml(BASE);
+    expect(out).toContain('<span class="sign">-</span>');
+    expect(out).toMatch(/\.amount \.sign \{[^}]*letter-spacing: 0/);
   });
 
   it("includes the reference the customer would quote to support", () => {
@@ -107,7 +136,9 @@ describe("it does not claim a payment that did not happen", () => {
 
   it("shows the status prominently, not only in the footnote", () => {
     const out = buildReceiptHtml({ ...BASE, statusLabel: "Pending", statusTone: "pending" });
-    expect(out).toMatch(/class="pill">Pending</);
+    // The pill became a drawn disc plus the word in the status colour — a tinted pill was one of
+    // four things competing for attention on the old page. The word is what must be prominent.
+    expect(out).toMatch(/class="statusword">Pending</);
   });
 });
 

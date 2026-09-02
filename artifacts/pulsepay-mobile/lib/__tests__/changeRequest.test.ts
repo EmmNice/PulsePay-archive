@@ -14,10 +14,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  approvedChangeNotYetVisible,
   changedFields,
   draftFromCurrent,
+  nameChangeCountdown,
+  outcomeStillRelevant,
   pendingRequest,
   requestPayload,
+  scheduledNameChangeOf,
+  scheduledNameIsDue,
+  scheduledNameText,
   statusPresentation,
   validateDraft,
   NAME_PATTERN,
@@ -168,5 +174,140 @@ describe('the mobile screen', () => {
     // page was still getting wrong. It stays.
     expect(screen).toContain('useAccountNumber');
     expect(screen).toContain('accountNumber ?? ');
+  });
+});
+
+describe('a name change that is authorised but not live yet', () => {
+  const armed = {
+    pendingFirstName: 'Adaeze',
+    pendingMiddleName: null,
+    pendingLastName: 'Okafor',
+    pendingNameEffectiveAt: '2026-09-01T15:00:00.000Z',
+  };
+
+  it('is read off the user the server already sends', () => {
+    const scheduled = scheduledNameChangeOf(armed)!;
+    expect(scheduled.firstName).toBe('Adaeze');
+    expect(scheduled.lastName).toBe('Okafor');
+    expect(scheduled.effectiveAt.toISOString()).toBe('2026-09-01T15:00:00.000Z');
+  });
+
+  it('is absent when nothing is scheduled', () => {
+    expect(scheduledNameChangeOf({})).toBeNull();
+    expect(scheduledNameChangeOf(null)).toBeNull();
+    expect(scheduledNameChangeOf(undefined)).toBeNull();
+  });
+
+  it('refuses a schedule with no name, rather than rendering a blank one', () => {
+    // Mirrors scheduledNameOf on the server: an effective time with no name is corrupt, and
+    // "your account will show  at 4:32" is worse than showing nothing at all.
+    expect(scheduledNameChangeOf({ ...armed, pendingFirstName: null })).toBeNull();
+    expect(scheduledNameChangeOf({ ...armed, pendingLastName: null })).toBeNull();
+    expect(scheduledNameChangeOf({ ...armed, pendingNameEffectiveAt: 'nonsense' })).toBeNull();
+  });
+
+  it('joins the name without a double space when there is no middle name', () => {
+    expect(scheduledNameText(scheduledNameChangeOf(armed)!)).toBe('Adaeze Okafor');
+    expect(
+      scheduledNameText(scheduledNameChangeOf({ ...armed, pendingMiddleName: 'Ngozi' })!),
+    ).toBe('Adaeze Ngozi Okafor');
+  });
+
+  it('reports due only once the time has passed', () => {
+    const s = scheduledNameChangeOf(armed);
+    expect(scheduledNameIsDue(s, new Date('2026-09-01T14:59:59.000Z'))).toBe(false);
+    expect(scheduledNameIsDue(s, new Date('2026-09-01T15:00:00.000Z'))).toBe(true);
+    expect(scheduledNameIsDue(null)).toBe(false);
+  });
+
+  it('never counts down past zero', () => {
+    // The sweep runs every two minutes, so "due" and "applied" are not the same instant.
+    // "in -1 minutes" is the kind of detail that makes an app feel unfinished.
+    const at = new Date('2026-09-01T15:00:00.000Z');
+    expect(nameChangeCountdown(at, new Date('2026-09-01T15:01:00.000Z'))).toBe('any moment now');
+    expect(nameChangeCountdown(at, new Date('2026-09-01T14:15:00.000Z'))).toBe('in about 45 minutes');
+    expect(nameChangeCountdown(at, new Date('2026-09-01T14:00:00.000Z'))).toBe('in about an hour');
+  });
+});
+
+describe('an approved change that is merely waiting is not stale', () => {
+  const approved = [
+    {
+      id: 7,
+      status: 'APPROVED',
+      reason: 'Deed poll',
+      reviewNote: null,
+      reviewedAt: '2026-09-01T14:00:00.000Z',
+      createdAt: '2026-09-01T13:00:00.000Z',
+      changes: [{ field: 'firstName', label: 'First name', from: 'Ada', to: 'Adaeze' }],
+    },
+  ];
+  const showing = { firstName: 'Ada', middleName: null, lastName: 'Okafor', dateOfBirth: null };
+
+  it('REGRESSION: reports nothing to refresh while the hour has not elapsed', () => {
+    /*
+     * Without this the delay reintroduces the original bug. The caller refreshes once per
+     * approval id; a mismatch that persists for an hour would fire the one-shot immediately,
+     * refetch, still see the old name, and never retry — leaving "Approved" above the old
+     * name for the whole hour with nothing left to correct it.
+     */
+    const scheduled = scheduledNameChangeOf({
+      pendingFirstName: 'Adaeze',
+      pendingMiddleName: null,
+      pendingLastName: 'Okafor',
+      pendingNameEffectiveAt: '2026-09-01T15:00:00.000Z',
+    });
+    expect(approvedChangeNotYetVisible(approved as any, showing, scheduled)).toBeNull();
+  });
+
+  it('still reports a genuine mismatch once nothing is scheduled', () => {
+    // The original bug must remain detected: approved, applied server-side, screen stale.
+    expect(approvedChangeNotYetVisible(approved as any, showing, null)?.id).toBe(7);
+    expect(approvedChangeNotYetVisible(approved as any, showing)?.id).toBe(7);
+  });
+
+  it('reports nothing once the screen agrees with the approval', () => {
+    expect(
+      approvedChangeNotYetVisible(approved as any, { ...showing, firstName: 'Adaeze' }, null),
+    ).toBeNull();
+  });
+});
+
+describe('an outcome does not stay on screen for ever', () => {
+  const decidedAt = '2026-09-01T12:00:00.000Z';
+  const approved = { id: 1, status: 'APPROVED', reason: 'x', reviewNote: null, reviewedAt: decidedAt, createdAt: decidedAt, changes: [] };
+  const declined = { ...approved, id: 2, status: 'REJECTED' };
+
+  it('REGRESSION: an approval stops being shown after a day', () => {
+    // The reported complaint: finishing a name update and still seeing the notice about it.
+    // `lastDecided` was simply the newest decided row in a 20-row history, so it never left.
+    expect(outcomeStillRelevant(approved as any, new Date('2026-09-01T18:00:00.000Z'))).toBe(true);
+    expect(outcomeStillRelevant(approved as any, new Date('2026-09-03T12:00:00.000Z'))).toBe(false);
+  });
+
+  it('a decline keeps for a month, because it carries the only copy of the reason', () => {
+    expect(outcomeStillRelevant(declined as any, new Date('2026-09-20T12:00:00.000Z'))).toBe(true);
+    expect(outcomeStillRelevant(declined as any, new Date('2026-10-20T12:00:00.000Z'))).toBe(false);
+  });
+
+  it('is not an outcome at all for PENDING or WITHDRAWN', () => {
+    expect(outcomeStillRelevant({ ...approved, status: 'PENDING' } as any)).toBe(false);
+    expect(outcomeStillRelevant({ ...approved, status: 'WITHDRAWN' } as any)).toBe(false);
+    expect(outcomeStillRelevant(undefined)).toBe(false);
+  });
+
+  it('shows a decision with no usable timestamp rather than swallowing it', () => {
+    // A decline whose reason is dropped because of a missing timestamp is a customer who
+    // never learns why. Lingering is the better failure.
+    expect(outcomeStillRelevant({ ...declined, reviewedAt: null } as any)).toBe(true);
+    expect(outcomeStillRelevant({ ...declined, reviewedAt: 'nonsense' } as any)).toBe(true);
+  });
+});
+
+describe('the approved copy does not claim more than it knows', () => {
+  it('says approved, not applied — it is not visible for an hour', () => {
+    const detail = statusPresentation('APPROVED').detail;
+    expect(detail).not.toMatch(/has been applied/i);
+    expect(detail).toMatch(/approved/i);
   });
 });

@@ -58,7 +58,12 @@ export interface SupportTicket {
   closedAt: string | null;
   canReopen: boolean;
   reopensRemaining: number;
-  assistantAvailable: boolean;
+  /*
+   * `assistantAvailable` is gone from here and from the server DTO. It gated an "Ask PulsePay
+   * Support" box that posted to a route returning HTTP 410, plus a "Talk to a human" button
+   * asking for the agent every case is already routed to on creation. A case is a record you
+   * follow; the conversation lives in the assistant, which has its own handoff.
+   */
   transaction: AttachedTransaction | null;
 }
 

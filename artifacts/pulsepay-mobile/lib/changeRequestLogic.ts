@@ -191,7 +191,14 @@ export function statusPresentation(status: string): {
         tone: "pending",
       };
     case "APPROVED":
-      return { label: "Approved", detail: "This change has been applied.", tone: "approved" };
+      /*
+       * "Approved", not "applied". A name change is armed on approval and becomes visible
+       * an hour later, so this copy must be true for that whole hour — the screen adds the
+       * "shows on your account at 4:32" line itself from `scheduledNameChangeOf`. Claiming
+       * it had been applied is what put "This change has been applied" directly above the
+       * old name.
+       */
+      return { label: "Approved", detail: "This change was approved.", tone: "approved" };
     case "REJECTED":
       return {
         label: "Declined",
@@ -238,9 +245,23 @@ export function pendingRequest(
 export function approvedChangeNotYetVisible(
   requests: readonly ChangeRequestSummary[] | undefined,
   current: CurrentDetails,
+  scheduled?: ScheduledNameChange | null,
 ): ChangeRequestSummary | null {
   const approved = requests?.find((r) => r.status === "APPROVED");
   if (!approved) return null;
+
+  /*
+   * A change that is APPROVED but not due yet is not stale — it is waiting, and the
+   * screen is showing the correct name for right now.
+   *
+   * This guard is what stops the delay from resurrecting the original bug. The caller
+   * refreshes once per approval id; with an hour-long delay the mismatch would persist
+   * for that hour, the one-shot would fire immediately, refetch, still see the old name,
+   * and never retry — leaving "Approved" above the old name with nothing left to correct
+   * it. Treating an armed schedule as "not stale" means the refresh happens when the
+   * change actually lands.
+   */
+  if (scheduled) return null;
 
   const shown: Record<string, string | null> = {
     firstName: current.firstName ?? "",
@@ -259,4 +280,150 @@ export function approvedChangeNotYetVisible(
   });
 
   return stale ? approved : null;
+}
+
+/**
+ * How long a name change waits before it is visible.
+ *
+ * Mirrors `NAME_CHANGE_DELAY_MS` in api-server/src/nameChangeSchedule.ts, which is the
+ * authority. Duplicated here only so the client can say how long the wait will be before
+ * the server has told it; a test asserts the two agree.
+ */
+export const NAME_CHANGE_DELAY_MS = 60 * 60 * 1000;
+
+/** A name change that has been authorised but is not live yet. */
+export interface ScheduledNameChange {
+  firstName: string;
+  middleName: string | null;
+  lastName: string;
+  effectiveAt: Date;
+}
+
+/**
+ * The scheduled name change on the signed-in user, if there is one.
+ *
+ * Reads the `pendingName*` columns that `toSafeUser` passes through. Mirrors
+ * `scheduledNameOf` on the server, including its refusal to report a schedule whose name
+ * is missing: an effective time with no name is a corrupt row, and rendering "your name
+ * becomes  at 4:32" is worse than rendering nothing.
+ */
+export function scheduledNameChangeOf(
+  user:
+    | {
+        pendingFirstName?: string | null;
+        pendingMiddleName?: string | null;
+        pendingLastName?: string | null;
+        pendingNameEffectiveAt?: string | Date | null;
+      }
+    | null
+    | undefined,
+): ScheduledNameChange | null {
+  if (!user?.pendingNameEffectiveAt) return null;
+  if (!user.pendingFirstName || !user.pendingLastName) return null;
+  const effectiveAt =
+    user.pendingNameEffectiveAt instanceof Date
+      ? user.pendingNameEffectiveAt
+      : new Date(user.pendingNameEffectiveAt);
+  if (Number.isNaN(effectiveAt.getTime())) return null;
+  return {
+    firstName: user.pendingFirstName,
+    middleName: user.pendingMiddleName ?? null,
+    lastName: user.pendingLastName,
+    effectiveAt,
+  };
+}
+
+/** The whole scheduled name, as one string, for showing what it will become. */
+export function scheduledNameText(scheduled: ScheduledNameChange): string {
+  return [scheduled.firstName, scheduled.middleName, scheduled.lastName]
+    .filter((part) => !!part && part.trim().length > 0)
+    .join(" ");
+}
+
+/**
+ * "at 4:32 PM" / "at 4:32 PM tomorrow".
+ *
+ * A clock time rather than a duration for the copy that has to be re-read later: a
+ * customer who reopens the screen twenty minutes on is not helped by a banner that still
+ * says "in about an hour", but "at 4:32 PM" is still exactly right.
+ */
+export function describeNameChangeTime(effectiveAt: Date, now: Date = new Date()): string {
+  const time = effectiveAt.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const sameDay = effectiveAt.toDateString() === now.toDateString();
+  return sameDay ? `at ${time}` : `at ${time} tomorrow`;
+}
+
+/**
+ * "in about 45 minutes" — the relative form, for the moment just after saving.
+ *
+ * Never counts below zero: once the effective time has passed the sweep may not have run
+ * yet (it runs every two minutes), and "in -1 minutes" is the kind of detail that makes a
+ * bank app feel unfinished.
+ */
+export function nameChangeCountdown(effectiveAt: Date, now: Date = new Date()): string {
+  const ms = effectiveAt.getTime() - now.getTime();
+  if (ms <= 0) return "any moment now";
+  const minutes = Math.ceil(ms / 60_000);
+  if (minutes <= 1) return "in less than a minute";
+  if (minutes < 60) return `in about ${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  return hours <= 1 ? "in about an hour" : `in about ${hours} hours`;
+}
+
+/** Has a scheduled change come due, so the screen should refetch the user? */
+export function scheduledNameIsDue(
+  scheduled: ScheduledNameChange | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  return !!scheduled && scheduled.effectiveAt.getTime() <= now.getTime();
+}
+
+/**
+ * How long a decided request stays on screen.
+ *
+ * ## Why this is not "for ever"
+ *
+ * The outcome card had no lifetime at all: `lastDecided` was simply the newest decided
+ * row in a twenty-row history, so "Approved" sat on the profile screen permanently. A
+ * customer who corrected their name in March was still being told about it in September,
+ * and the reported symptom was the plainer version of that — finishing an update and
+ * still seeing the notice about it afterwards.
+ *
+ * ## Why the two statuses differ
+ *
+ * An approval is a confirmation: once the new name is visible on the screen above it, the
+ * card is telling the customer something they can already see. A day is generous.
+ *
+ * A decline is actionable — it carries the reviewer's reason, and it is the only place
+ * that reason exists in the app. It outlives the email deliberately, so it keeps for a
+ * month.
+ */
+export const OUTCOME_VISIBLE_MS: Record<"APPROVED" | "REJECTED", number> = {
+  APPROVED: 24 * 60 * 60 * 1000,
+  REJECTED: 30 * 24 * 60 * 60 * 1000,
+};
+
+/** Should this decided request still be shown? */
+export function outcomeStillRelevant(
+  request: ChangeRequestSummary | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!request) return false;
+  const window = OUTCOME_VISIBLE_MS[request.status as "APPROVED" | "REJECTED"];
+  // A status with no window (PENDING, WITHDRAWN, or one this build does not know) is not
+  // an outcome and is not shown by the outcome card.
+  if (!window) return false;
+  /*
+   * No `reviewedAt` means the server did not record when this was decided. Shown rather
+   * than hidden: a decline whose reason is dropped because of a missing timestamp is a
+   * customer who never learns why, which is worse than a card that lingers.
+   */
+  if (!request.reviewedAt) return true;
+  const decidedAt = new Date(request.reviewedAt);
+  if (Number.isNaN(decidedAt.getTime())) return true;
+  return now.getTime() - decidedAt.getTime() < window;
 }

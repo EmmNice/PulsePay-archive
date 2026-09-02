@@ -1356,11 +1356,15 @@ export const inboundCreditQuarantine = pgTable("inbound_credit_quarantine", {
    * entry is reconciliation evidence, and the value of "who authorised this" does not
    * expire when that person leaves.
    *
-   * A foreign key would force one of two bad outcomes when an account is hard-deleted
-   * (`POST /api/admin/users/bulk-delete` does exactly that, walking an explicit table
-   * list): either the delete fails on a table it has never heard of, or the reference is
-   * cascaded away and the audit trail quietly loses its author. Storing the id plainly
-   * keeps the record intact and leaves it to the reader to notice the account is gone.
+   * A foreign key would force one of two bad outcomes when an account is erased: either
+   * the delete fails on a table it has never heard of, or the reference is cascaded away
+   * and the audit trail quietly loses its author. Storing the id plainly keeps the record
+   * intact and leaves it to the reader to notice the account is gone.
+   *
+   * (This used to cite `/api/admin/users/bulk-delete`, which walked an explicit table list
+   * and hard-deleted every customer. That route has been removed — erasure now goes through
+   * the staged lifecycle in `accountLifecycle.ts` — but the reasoning stands for any erasure
+   * path, which is why the column is still a plain varchar.)
    */
   resolvedBy: varchar("resolved_by"),
   creditedUserId: varchar("credited_user_id"),

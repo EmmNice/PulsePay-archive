@@ -15,6 +15,7 @@ import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
+import { describeNameChangeTime } from "@/features/profile/changeRequestLogic";
 import { useToast } from "@/hooks/use-toast";
 import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -77,7 +78,24 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/profile-change-requests"] });
       // The customer's own record changed, so anything showing their name is now stale.
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: input.action === "APPROVE" ? "Change applied" : "Request declined" });
+      /*
+       * "Scheduled", not "applied", when a name is involved.
+       *
+       * A name change is armed on approval and becomes visible an hour later, so telling the
+       * reviewer it is applied would send them to look at a record that still shows the old
+       * name and conclude the approval failed. The server reports the effective time for
+       * exactly this.
+       */
+      toast(
+        input.action !== "APPROVE"
+          ? { title: "Request declined" }
+          : _result?.nameChangeEffectiveAt
+            ? {
+                title: "Name change scheduled",
+                description: `It takes effect ${describeNameChangeTime(new Date(_result.nameChangeEffectiveAt))} — the record still shows the old name until then.`,
+              }
+            : { title: "Change applied" },
+      );
     },
     onError: (err: any) =>
       toast({ title: "Review failed", description: err?.message, variant: "destructive" }),
@@ -115,8 +133,9 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
           )}
         </h3>
         <p className="text-micro text-muted-foreground mt-1">
-          Name and date-of-birth corrections customers have asked for. Approving applies exactly
-          the values shown.
+          Name and date-of-birth corrections customers have asked for. Approving commits exactly
+          the values shown — a date of birth applies at once, a name goes live an hour later
+          because it is on the customer's statements and card.
         </p>
       </div>
 

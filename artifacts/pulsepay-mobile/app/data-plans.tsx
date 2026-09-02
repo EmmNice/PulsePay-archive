@@ -25,6 +25,8 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
+import { useAuth } from '@/context/AuthContext';
+import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -96,6 +98,7 @@ interface PlanCatalogue {
 export default function DataPlansScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   /*
    * No default network.
    *
@@ -109,6 +112,18 @@ export default function DataPlansScreen() {
    * the provider's own answer, which is the only source that knows about ported lines.
    */
   const [network, setNetwork] = useState<string | null>(null);
+  /*
+   * The network picker is hidden by default.
+   *
+   * It used to be the FIRST thing on the screen, above the phone number — five buttons asking a
+   * question the app answers itself a moment later from the number, and then answers again
+   * authoritatively from the provider. So a customer's manual choice was silently replaced, and
+   * the most prominent control on the screen was the one that mattered least.
+   *
+   * Now the number comes first and the network is shown as what it is: a detected value, with a
+   * way to correct it if detection has not landed yet.
+   */
+  const [showNetworkPicker, setShowNetworkPicker] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [planId, setPlanId] = useState('');
   const [bucketId, setBucketId] = useState<string | null>(null);
@@ -132,6 +147,26 @@ export default function DataPlansScreen() {
   // and show a catalogue for the wrong number halfway through typing.
   const digits = phoneNumber.replace(/\D/g, '');
   const phoneReady = digits.length >= 11;
+
+  /*
+   * Numbers this customer has bought data or airtime for before.
+   *
+   * Typing eleven digits is the slowest part of this screen and a mistyped digit sends the
+   * bundle to a stranger's phone, unrecoverably. There is no beneficiary table for airtime and
+   * data, so these come from the notes the purchase routes already write — see
+   * lib/recentRecipients.ts for why parsing them beats a migration that could backfill nothing.
+   */
+  const recentQ = useQuery({
+    queryKey: ['transactions'],
+    queryFn: () => api.get<{ note?: string | null; createdAt?: string | null }[]>('/api/transactions'),
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+  const myPhone = (user?.phone ?? '').replace(/\D/g, '');
+  const recents = useMemo(
+    () => recentRecipients(recentQ.data, { exclude: myPhone }),
+    [recentQ.data, myPhone],
+  );
 
   const catalogueQ = useQuery({
     queryKey: ['data-plans', digits],
@@ -306,32 +341,100 @@ export default function DataPlansScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <View style={{ gap: 8 }}>
-          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
-          <View style={styles.networkRow}>
-            {NETWORKS.map((n) => (
-              <TouchableOpacity
-                key={n.id}
-                style={[styles.networkBtn, { borderColor: network === n.id ? n.bg : colors.border, backgroundColor: network === n.id ? `${n.bg}18` : colors.card, borderRadius: colors.radius }]}
-                onPress={() => { setNetwork(n.id); setPlanId(''); }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: network === n.id }}
-              >
-                <ProviderMark id={n.id} kind="network" size={26} />
-                <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
+        {/*
+          ── Who is this for? ───────────────────────────────────────────────
+          The number first, because it is the only thing the customer actually knows and
+          everything else on the screen follows from it: the network is detected from it and
+          the plans are priced for it.
+        */}
+        <View style={{ gap: 10 }}>
+          <FormInput
+            label="Phone number"
+            placeholder="08012345678"
+            value={phoneNumber}
+            onChangeText={handlePhoneChange}
+            keyboardType="phone-pad"
+            leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
+          />
 
-        <FormInput
-          label="Phone number"
-          placeholder="08012345678"
-          value={phoneNumber}
-          onChangeText={handlePhoneChange}
-          keyboardType="phone-pad"
-          leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
-        />
+          {/* One tap for the numbers a customer actually buys for. */}
+          {(myPhone.length === 11 || recents.length > 0) && (
+            <View style={styles.quickRow}>
+              {myPhone.length === 11 && (
+                <TouchableOpacity
+                  style={[styles.quickChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                  onPress={() => handlePhoneChange(myPhone)}
+                  accessibilityRole="button"
+                  testID="data-my-number"
+                >
+                  <Feather name="user" size={13} color={colors.primary} />
+                  <Text style={[styles.quickChipText, { color: colors.foreground }]}>My number</Text>
+                </TouchableOpacity>
+              )}
+              {recents.map((r) => (
+                <TouchableOpacity
+                  key={r.phone}
+                  style={[styles.quickChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                  onPress={() => handlePhoneChange(r.phone)}
+                  accessibilityRole="button"
+                  testID={`data-recent-${r.phone}`}
+                >
+                  <Feather name="clock" size={13} color={colors.mutedForeground} />
+                  <Text style={[styles.quickChipText, { color: colors.foreground }]}>
+                    {formatNgPhone(r.phone)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {/*
+            The network, stated rather than asked for.
+
+            `providerNetwork` is the telco's own answer and is the only thing that is right about
+            a ported line, so when it arrives it is shown as confirmed. Before that, the prefix
+            guess is shown as a guess. The picker is only offered as a correction.
+          */}
+          {network && !showNetworkPicker && (
+            <TouchableOpacity
+              style={[styles.detectedRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+              onPress={() => setShowNetworkPicker(true)}
+              accessibilityRole="button"
+              testID="data-detected-network"
+            >
+              <ProviderMark id={network} kind="network" size={24} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.detectedLabel, { color: colors.foreground }]}>
+                  {networkLabel(network as any)}
+                </Text>
+                <Text style={[styles.detectedHint, { color: colors.mutedForeground }]}>
+                  {providerNetwork ? 'Confirmed on this line' : 'Detected from the number'}
+                </Text>
+              </View>
+              <Text style={[styles.changeLink, { color: colors.primary }]}>Change</Text>
+            </TouchableOpacity>
+          )}
+
+          {(!network || showNetworkPicker) && (
+            <View style={{ gap: 8 }}>
+              <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
+              <View style={styles.networkRow}>
+                {NETWORKS.map((n) => (
+                  <TouchableOpacity
+                    key={n.id}
+                    style={[styles.networkBtn, { borderColor: network === n.id ? n.bg : colors.border, backgroundColor: network === n.id ? `${n.bg}18` : colors.card, borderRadius: colors.radius }]}
+                    onPress={() => { setNetwork(n.id); setPlanId(''); setShowNetworkPicker(false); }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: network === n.id }}
+                  >
+                    <ProviderMark id={n.id} kind="network" size={26} />
+                    <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          )}
+        </View>
 
         <View style={{ gap: 8 }}>
           <View style={styles.plansHeader}>
@@ -473,17 +576,28 @@ export default function DataPlansScreen() {
           )}
         </View>
 
-        {chosenPlan && (
-          <View style={[styles.summary, { backgroundColor: colors.muted, borderRadius: colors.radius }]}>
-            <Text style={[styles.summaryText, { color: colors.mutedForeground }]}>
-              {chosenPlan.size} · {chosenPlan.validity}
-            </Text>
-            <Text style={[styles.summaryAmount, { color: colors.primary }]}>₦{chosenPlan.price.toLocaleString()}</Text>
-          </View>
-        )}
-
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <Button title="Buy Data" onPress={handleBuy} loading={loading} size="lg" disabled={!chosenPlan} />
+
+        {/*
+          The amount is on the button.
+
+          There used to be a summary strip above it repeating the size, validity and price of the
+          plan already highlighted a few rows up, and then a button that said "Buy Data" — so the
+          one moment the customer commits money was the one place the amount was not written.
+          Naming it here removes the duplicate and puts the figure where the decision is made.
+        */}
+        <Button
+          title={chosenPlan ? `Pay ₦${chosenPlan.price.toLocaleString()}` : 'Buy Data'}
+          onPress={handleBuy}
+          loading={loading}
+          size="lg"
+          disabled={!chosenPlan}
+        />
+        {chosenPlan && (
+          <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
+            {chosenPlan.size} · {chosenPlan.validity} · {formatNgPhone(phoneNumber)}
+          </Text>
+        )}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -537,9 +651,29 @@ const styles = StyleSheet.create({
   noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
-  summary: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14 },
-  summaryText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  summaryAmount: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    height: 34,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+  },
+  quickChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  detectedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+  },
+  detectedLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  detectedHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
+  changeLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+  ctaCaption: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', marginTop: -8 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },

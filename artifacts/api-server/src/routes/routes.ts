@@ -67,6 +67,7 @@ import {
   FIELD_LABELS,
   type FieldChange,
 } from "../profileChangeRequests";
+import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
@@ -997,25 +998,35 @@ export async function registerRoutes(
        * money-moving admin action proceeds with no second pair of eyes — the one
        * place where "it looks right" is not good enough.
        */
-      countEligibleApprovers: (actorId: string) => countOtherActiveAdmins(actorId),
-      onSoleAdministrator: ({ actionKey, actorId, ip }) => {
+      countEligibleApprovers: (actorId, approverRole) =>
+        countOtherActiveAdmins(actorId, approverRole),
+      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip }) => {
         /*
-         * The action went through without a second pair of eyes, because there is no
-         * second administrator. Recorded at CRITICAL severity — not because something
+         * The action went through without a second pair of eyes, because nobody else
+         * could have approved it. Recorded at CRITICAL severity — not because something
          * went wrong, but because this is the one circumstance in which a
          * balance adjustment has no witness, and that fact belongs in the audit trail
          * rather than being inferred later from the absence of an approval row.
          *
-         * It stops as soon as a second administrator is invited.
+         * The remedy differs depending on WHY there was no approver, so the event says
+         * which: "no other admin at all" is solved by inviting one, whereas "no admin
+         * holds Finance Admin" is solved by granting that role to an admin who already
+         * exists — and an operator reading only the first message would go looking for
+         * a second account that is already there.
          */
+        const remedy = approverRole
+          ? `Grant the ${approverRole} admin role to a second administrator to restore ` +
+            `dual control on this action.`
+          : `Invite a second administrator to restore dual control.`;
         logSecurityEvent("admin_dual_control_sole_administrator", {
           severity: "critical",
           userId: actorId,
           ipAddress: ip ?? null,
           details:
             `${actionKey} was performed without a second approver because no other active ` +
-            `administrator account exists. Invite a second administrator to restore dual ` +
-            `control — it re-applies automatically, including to super-admins.`,
+            `administrator account could approve it` +
+            (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
+            `. ${remedy} It re-applies automatically, including to super-admins.`,
         }).catch(() => {});
       },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
@@ -2778,199 +2789,32 @@ export async function registerRoutes(
     }
   });
 
-  // ── Admin: Bulk-delete non-admin users ──────────────────────────────────────
-  // Cooldown: prevent accidental replay of deleteAllNonAdmin within 30 seconds
-  let lastPurgeAllTimestamp = 0;
-  const PURGE_COOLDOWN_MS = 30_000;
-
-  app.delete("/api/admin/users/bulk-delete", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
-    try {
-      const { userIds, deleteAllNonAdmin, excludeIds, confirmationToken } = req.body || {};
-
-      // Validate input: must provide either userIds array or deleteAllNonAdmin flag
-      if (!deleteAllNonAdmin && (!Array.isArray(userIds) || userIds.length === 0)) {
-        res.status(400).json({ message: "Provide userIds array or set deleteAllNonAdmin to true" });
-        return;
-      }
-
-      // Replay protection for deleteAllNonAdmin: enforce cooldown
-      if (deleteAllNonAdmin) {
-        const now = Date.now();
-        if (now - lastPurgeAllTimestamp < PURGE_COOLDOWN_MS) {
-          res.status(429).json({ message: "Purge all was executed recently. Please wait before retrying." });
-          return;
-        }
-        lastPurgeAllTimestamp = now;
-      }
-
-      // Determine target users
-      let targetUsers: Array<{ id: string; isAdmin: boolean; isSuperAdmin: boolean; isFinanceAdmin: boolean; isComplianceAdmin: boolean; isSupportAdmin: boolean; isCardAdmin: boolean }>;
-
-      if (deleteAllNonAdmin) {
-        // Fetch all users, optionally excluding specific IDs
-        const excluded = Array.isArray(excludeIds) ? excludeIds : [];
-        const allDbUsers = await db.select({
-          id: users.id,
-          isAdmin: users.isAdmin,
-          isSuperAdmin: users.isSuperAdmin,
-          isFinanceAdmin: users.isFinanceAdmin,
-          isComplianceAdmin: users.isComplianceAdmin,
-          isSupportAdmin: users.isSupportAdmin,
-          isCardAdmin: users.isCardAdmin,
-        }).from(users);
-        targetUsers = allDbUsers.filter(u => !excluded.includes(u.id));
-      } else {
-        // Fetch specified users
-        targetUsers = await db.select({
-          id: users.id,
-          isAdmin: users.isAdmin,
-          isSuperAdmin: users.isSuperAdmin,
-          isFinanceAdmin: users.isFinanceAdmin,
-          isComplianceAdmin: users.isComplianceAdmin,
-          isSupportAdmin: users.isSupportAdmin,
-          isCardAdmin: users.isCardAdmin,
-        }).from(users).where(inArray(users.id, userIds));
-      }
-
-      // Separate admin users (never delete them) from non-admin users
-      const skippedAdmins: string[] = [];
-      const toDelete: string[] = [];
-
-      for (const u of targetUsers) {
-        if (u.isAdmin || u.isSuperAdmin || u.isFinanceAdmin || u.isComplianceAdmin || u.isSupportAdmin || u.isCardAdmin) {
-          skippedAdmins.push(u.id);
-        } else {
-          toDelete.push(u.id);
-        }
-      }
-
-      if (toDelete.length === 0) {
-        res.json({ deleted: 0, skippedAdmins });
-        return;
-      }
-
-      // Cascade-delete all related records inside a transaction for atomicity.
-      // Order matters: delete child records before parent records.
-      await db.transaction(async (tx) => {
-        // 1. Get wallet IDs for these users (needed for transactions & subscriptions)
-        const userWallets = await tx.select({ id: wallets.id }).from(wallets).where(inArray(wallets.userId, toDelete));
-        const walletIds = userWallets.map(w => w.id);
-
-        // 2. Get virtual card IDs for these users (needed for cardTransactions)
-        const userCards = await tx.select({ cardId: virtualCards.cardId }).from(virtualCards).where(inArray(virtualCards.userId, toDelete));
-        const cardIds = userCards.map(c => c.cardId);
-
-        // 3. Delete card transactions (references virtualCards.cardId)
-        if (cardIds.length > 0) {
-          await tx.delete(cardTransactions).where(inArray(cardTransactions.cardId, cardIds));
-        }
-
-        // 3b. Delete card chargebacks (references userId directly, not gated by card existence)
-        await tx.delete(cardChargebacks).where(inArray(cardChargebacks.userId, toDelete));
-
-        // 4. Delete virtual cards
-        if (cardIds.length > 0) {
-          await tx.delete(virtualCards).where(inArray(virtualCards.userId, toDelete));
-        }
-
-        // 5. Delete transactions (references wallets)
-        if (walletIds.length > 0) {
-          await tx.delete(transactions).where(
-            or(
-              inArray(transactions.fromWalletId, walletIds),
-              inArray(transactions.toWalletId, walletIds)
-            )
-          );
-          // Delete subscriptions (references wallets)
-          await tx.delete(subscriptions).where(inArray(subscriptions.walletId, walletIds));
-        }
-
-        // 6. Delete bank transfers (references users.id)
-        await tx.delete(bankTransfers).where(inArray(bankTransfers.userId, toDelete));
-
-        // 7. Delete vault savings (references users.id)
-        await tx.delete(vaultSavings).where(inArray(vaultSavings.userId, toDelete));
-
-        // 8. Delete virtual accounts
-        await tx.delete(virtualAccounts).where(inArray(virtualAccounts.userId, toDelete));
-
-        // 9. Delete saved beneficiaries
-        await tx.delete(savedBeneficiaries).where(inArray(savedBeneficiaries.userId, toDelete));
-
-        // 10. Delete chat messages (references chatRooms.id) then chat rooms
-        const userChatRooms = await tx.select({ id: chatRooms.id }).from(chatRooms).where(inArray(chatRooms.userId, toDelete));
-        const chatRoomIds = userChatRooms.map(r => r.id);
-        if (chatRoomIds.length > 0) {
-          await tx.delete(chatMessages).where(inArray(chatMessages.roomId, chatRoomIds));
-        }
-        await tx.delete(chatRooms).where(inArray(chatRooms.userId, toDelete));
-
-        // 11. Delete support messages
-        await tx.delete(supportMessages).where(inArray(supportMessages.userId, toDelete));
-
-        // 12. Delete security events
-        await tx.delete(securityEvents).where(inArray(securityEvents.userId, toDelete));
-
-        // 13. Delete referrals (both as referrer and referee)
-        await tx.delete(referrals).where(
-          or(
-            inArray(referrals.referrerId, toDelete),
-            inArray(referrals.refereeId, toDelete)
-          )
-        );
-
-        // 14. Delete OTP verifications by user emails
-        const userEmails = await tx.select({ email: users.email }).from(users).where(inArray(users.id, toDelete));
-        const emails = userEmails.map(u => u.email).filter(Boolean) as string[];
-        if (emails.length > 0) {
-          await tx.delete(otpVerifications).where(inArray(otpVerifications.email, emails));
-        }
-
-        // 15. Delete password reset tokens
-        await tx.delete(passwordResetTokens).where(inArray(passwordResetTokens.userId, toDelete));
-
-        /*
-         * 16. Delete push devices and anything queued for them.
-         *
-         * Both FKs cascade, so this is about ordering rather than reachability: the
-         * queue is emptied inside the same transaction that removes the account, so a
-         * notification cannot be sent to a deleted customer in the window between the
-         * delete committing and a cascade running.
-         */
-        await tx.delete(pushOutbox).where(inArray(pushOutbox.userId, toDelete));
-        await tx.delete(pushDevices).where(inArray(pushDevices.userId, toDelete));
-
-        // 17. Delete notifications
-        await tx.delete(notifications).where(inArray(notifications.userId, toDelete));
-
-        // 18. Delete disputes
-        await tx.delete(disputes).where(inArray(disputes.userId, toDelete));
-
-        // 19. Delete active sessions
-        await tx.delete(activeSessions).where(inArray(activeSessions.userId, toDelete));
-
-        // 20. Delete wallets (after all wallet-referencing records are gone)
-        if (walletIds.length > 0) {
-          await tx.delete(wallets).where(inArray(wallets.id, walletIds));
-        }
-
-        // 21. Finally delete the users themselves
-        await tx.delete(users).where(inArray(users.id, toDelete));
-      });
-
-      // Audit log entry (outside transaction - best effort)
-      await auditLog(req, "BULK_DELETE_USERS", "user", `count:${toDelete.length}`, {
-        deletedCount: toDelete.length,
-        skippedAdmins,
-        deleteAllNonAdmin: !!deleteAllNonAdmin,
-      });
-
-      res.json({ deleted: toDelete.length, skippedAdmins });
-    } catch (err: any) {
-      console.error("Bulk delete error:", err);
-      internalError(res, err, "Failed to bulk delete users");
-    }
-  });
+  /*
+   * ── There is deliberately no bulk delete ────────────────────────────────────
+   *
+   * `DELETE /api/admin/users/bulk-delete` used to live here. It accepted
+   * `deleteAllNonAdmin: true` and hard-deleted every non-admin customer along with their
+   * wallets, transactions, cards and card history, walking an explicit list of tables inside
+   * one transaction. The admin console called it from a button labelled "Purge All".
+   *
+   * It has been removed, not hidden. Three reasons, in order of how much they matter:
+   *
+   *   1. A one-click, irreversible "delete every customer" is a mis-click away from ending the
+   *      business, and no confirmation dialog makes that an acceptable thing to own. Deleting
+   *      the button and keeping the route would have moved the risk to a curl command rather
+   *      than removed it — still reachable by anybody holding an admin session.
+   *
+   *   2. Erasing a customer already has a process. `accountLifecycle.ts` runs
+   *      ACTIVE → DELETION_REQUESTED → RESTRICTED → ELIGIBLE_FOR_ERASURE with a cancellation
+   *      window, precisely because irreversibly destroying somebody's financial records should
+   *      not complete in one step. This route bypassed all of it.
+   *
+   *   3. It destroyed transaction history, which is the record a licensed operation is obliged
+   *      to retain — a compliance problem as much as an operational one.
+   *
+   * If a genuine need for targeted deletion appears, it belongs in the lifecycle above: a
+   * cooling-off window, an audited reason, and no argument that means "all of them".
+   */
 
   // Admin: refund a transaction (atomic credit back to wallet). Finance-admin only —
   // any wallet credit is a money movement and must be finance-approved.
@@ -3135,6 +2979,91 @@ export async function registerRoutes(
       internalError(res, e, "Failed to fetch user details");
     }
   });
+
+  /**
+   * GET /api/admin/customers/by-account?accountNumber= — resolve an account number to a customer id.
+   *
+   * ## Why this exists
+   *
+   * The admin console's customer-controls desk is driven by account number, because that is
+   * the identifier a customer reads out on the phone. Nobody knows their internal user id,
+   * and asking an agent to find a row in a list of every customer by eye is how the wrong
+   * account gets restricted.
+   *
+   * ## Why it returns only an id
+   *
+   * Deliberately the narrowest possible response. `GET /api/admin/users/:id/details`
+   * already returns the customer record through `toSafeUser` then `maskAdminUser`, is the
+   * shape the console already renders, and is the path that has been audited for what an
+   * admin may see. Duplicating any of that here would create a second, divergent view of a
+   * customer — and the copy that leaks more always wins. So this endpoint answers one
+   * question and hands off.
+   *
+   * (`support/lookup` in the AI-centre router resolves an account number too, but it
+   * returns a raw `SELECT *` through `maskAdminUser` alone — no `toSafeUser` — so it is not
+   * the right thing to build a general controls surface on.)
+   *
+   * ## Why it is rate limited
+   *
+   * An admin can already list every customer, so this discloses nothing new. But making
+   * account-number entry the primary interaction turns a typo into a probe, and a limiter
+   * is what makes "somebody is guessing account numbers with a stolen admin session"
+   * visible instead of indistinguishable from ordinary work.
+   */
+  app.get(
+    "/api/admin/customers/by-account",
+    isAuthenticated,
+    isAdminMiddleware,
+    accountLookupLimiter,
+    async (req: any, res) => {
+      try {
+        const raw = typeof req.query?.accountNumber === "string" ? req.query.accountNumber : "";
+        const digits = raw.replace(/\D/g, "");
+        /*
+         * Exactly ten digits. A prefix must not resolve: a partial match would let an agent
+         * act on a customer they only half-identified, which is the failure this desk exists
+         * to prevent.
+         */
+        if (digits.length !== 10) {
+          res.status(400).json({
+            code: "ACCOUNT_NUMBER_INVALID",
+            message: "Enter the customer's full 10-digit account number.",
+          });
+          return;
+        }
+
+        const [row] = await db
+          .select({ userId: virtualAccounts.userId })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.accountNumber, digits))
+          .limit(1);
+
+        if (!row?.userId) {
+          res.status(404).json({
+            code: "ACCOUNT_NOT_FOUND",
+            message: "No customer holds that account number.",
+          });
+          return;
+        }
+
+        /*
+         * Logged as a lookup, not as a read of the customer. The detail fetch that follows
+         * is separately audited; what this records is that somebody went looking for this
+         * account number, which is the part that tells you about probing.
+         */
+        logSecurityEvent("admin_customer_lookup", {
+          userId: getUserId(req),
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/customers/by-account",
+          details: `Resolved an account number to customer ${row.userId}`,
+        }).catch(() => {});
+
+        res.json({ userId: row.userId });
+      } catch (e: any) {
+        internalError(res, e, "Failed to look up that account number");
+      }
+    },
+  );
 
   // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
   app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), async (req: any, res) => {
@@ -3418,7 +3347,33 @@ export async function registerRoutes(
         return;
       }
 
-      if (nameEditAllowed) {
+      /*
+       * A name change is SCHEDULED here, not applied.
+       *
+       * `users.firstName` is what a stranger sees when they do an account-name enquiry
+       * before paying this customer, what is embossed on the card and what is printed on
+       * statements. It takes an hour to become visible — see nameChangeSchedule.ts for
+       * why, and note that the reviewed path (`.../profile-change-requests/:id/review`)
+       * schedules through the SAME helper, so the answer to "how long does a name change
+       * take" does not depend on which door was used.
+       *
+       * This endpoint only ever edits the caller's own row (`getUserId(req)`), so there is
+       * no support-correction case to exempt.
+       */
+      let nameChangeEffectiveAt: Date | null = null;
+      if (nameEditAllowed && nameFieldsSubmitted) {
+        const heldName = {
+          firstName: currentUser.firstName ?? "",
+          middleName: currentUser.middleName ?? null,
+          lastName: currentUser.lastName ?? "",
+        };
+        /*
+         * Seeded from the name on file, because a change is to the WHOLE name: the
+         * scheduled columns store the complete intended result, so a request that only
+         * sends `lastName` must still record the first name that goes with it.
+         */
+        const desired = { ...heldName };
+
         /*
          * Validated with the SAME rules as the reviewed path.
          *
@@ -3441,13 +3396,34 @@ export async function registerRoutes(
             res.status(400).json({ code: "NAME_INVALID", message: checked.message });
             return;
           }
-          if (field === "middleName") updateData.middleName = checked.value;
-          else if (checked.value) updateData[field] = checked.value;
+          if (field === "middleName") desired.middleName = checked.value ?? null;
+          else if (checked.value) desired[field] = checked.value;
         }
-        // After a successful name edit by non-admin, revoke the permission
-        if (!callerIsAdmin && (updateData.firstName || updateData.lastName)) {
-          updateData.allowNameEdit = false;
+
+        const schedulePatch = scheduleNamePatch(desired, heldName);
+        if (schedulePatch) {
+          Object.assign(updateData, schedulePatch);
+          nameChangeEffectiveAt = schedulePatch.pendingNameEffectiveAt as Date;
+          /*
+           * The one-time grant is spent only when a change was actually armed. It used to
+           * be revoked whenever a name field was written, so a customer who opened the
+           * form and saved it unchanged burned their single edit and had to go back to
+           * support for another one.
+           */
+          if (!callerIsAdmin) updateData.allowNameEdit = false;
         }
+      }
+
+      /*
+       * Submitting the name already on file is not a malformed request, and the generic
+       * "No valid fields to update" below reads as though the app is broken.
+       */
+      if (nameFieldsSubmitted && !nameChangeEffectiveAt && Object.keys(updateData).length === 0) {
+        res.status(400).json({
+          code: "NAME_UNCHANGED",
+          message: "That is already the name on your account, so nothing was changed.",
+        });
+        return;
       }
 
       /*
@@ -3513,6 +3489,15 @@ export async function registerRoutes(
       const safeUser = toSafeUser(updated as any);
       res.json({
         ...safeUser,
+        /*
+         * Returned explicitly as well as via the pending columns on the user, because the
+         * client has to be able to say "your new name shows at 4:32" on THIS response.
+         * Without it the screen refetches, sees the unchanged name, and has no way to tell
+         * "saved, waiting" apart from "did not save".
+         */
+        ...(nameChangeEffectiveAt
+          ? { nameChangeEffectiveAt: nameChangeEffectiveAt.toISOString() }
+          : {}),
         ...(phoneHoldUntil
           ? {
               transferHoldUntil: phoneHoldUntil.toISOString(),
@@ -6185,15 +6170,60 @@ export async function registerRoutes(
         }
 
         // ── APPROVE ───────────────────────────────────────────────────────────────
+        /*
+         * Approving ARMS the name change; it does not apply it.
+         *
+         * The name waits an hour before it is visible, through the same helper the
+         * customer's own `PATCH /api/auth/profile` uses — see nameChangeSchedule.ts. A
+         * date of birth is not on the card, not in an account-name enquiry and not on a
+         * statement header, so it has nothing to propagate and applies immediately.
+         */
         const patch = approvedPatch(changes);
+        const { firstName: pFirst, middleName: pMiddle, lastName: pLast, ...immediate } =
+          patch as Record<string, any>;
+
+        const nameWasRequested = affectsProviderIdentity(changes);
+        const schedulePatch = nameWasRequested
+          ? scheduleNamePatch(
+              {
+                // `approvedPatch` only carries the fields the customer asked to change, so
+                // the rest of the name comes from the row: the schedule stores the whole
+                // intended name, not a diff.
+                firstName: pFirst ?? user.firstName ?? "",
+                middleName: pMiddle !== undefined ? pMiddle : (user.middleName ?? null),
+                lastName: pLast ?? user.lastName ?? "",
+              },
+              {
+                firstName: user.firstName ?? "",
+                middleName: user.middleName ?? null,
+                lastName: user.lastName ?? "",
+              },
+            )
+          : null;
+
         await db
           .update(users)
-          .set({ ...patch, updatedAt: new Date() })
+          .set({
+            ...immediate,
+            ...(schedulePatch ?? {}),
+            /*
+             * The one-time `allowNameEdit` grant is spent by this approval.
+             *
+             * It was only ever cleared inside `PATCH /api/auth/profile`, so a customer who
+             * was granted a direct edit and then went through the review queue instead kept
+             * the grant for ever — and the "Update your name — one-time edit granted by
+             * support" card stayed on their profile permanently, offering a second bite that
+             * was never intended. Their correction has now been made either way.
+             */
+            allowNameEdit: false,
+            updatedAt: new Date(),
+          })
           .where(eq(users.id, request.userId));
         await db
           .update(profileChangeRequests)
           .set({ status: "APPROVED", reviewNote: note || null, reviewedBy: adminId, reviewedAt: new Date(), updatedAt: new Date() })
           .where(eq(profileChangeRequests.id, id));
+        const nameEffectiveAt = (schedulePatch?.pendingNameEffectiveAt as Date | undefined) ?? null;
 
         await auditLog(req, "PROFILE_CHANGE_APPROVE", "user", request.userId, {
           requestId: id,
@@ -6202,21 +6232,19 @@ export async function registerRoutes(
         });
 
         /*
-         * The name is not local data. It goes to 9PSB on identity calls, is pushed to the
-         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed on
-         * every statement. Without this re-sync the customer's PulsePay profile and their card
-         * would silently disagree about who they are.
+         * The card issuer re-sync deliberately does NOT happen here.
          *
-         * Best-effort by design, like every other enqueue in this file: the approval has
-         * already committed and must not be undone because a queue write failed.
+         * The name is not local data — it goes to 9PSB on identity calls, is pushed to the
+         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed
+         * on every statement. But `enqueueCardKycSync` reads the `users` row later, in a
+         * worker, and the name is not written until the schedule fires an hour from now.
+         * Enqueueing at approval time would push the OLD name to the issuer and then
+         * consider itself done, with nothing to correct it afterwards.
+         *
+         * So the re-sync is enqueued by nameChangePromoter.ts, immediately after the write.
+         * A date-of-birth-only change never had a provider side, hence the guard here is
+         * gone rather than inverted.
          */
-        if (affectsProviderIdentity(changes)) {
-          cardKycSync.enqueueCardKycSync({
-            userId: request.userId,
-            tier: user.kycTier ?? 0,
-            reason: "profile_name_change_approved",
-          }).catch(() => {});
-        }
 
         logSecurityEvent("profile_change_approved", {
           userId: request.userId,
@@ -6225,10 +6253,18 @@ export async function registerRoutes(
           details: `Admin ${adminId} approved — ${summariseChanges(changes)}`,
         }).catch(() => {});
 
+        /*
+         * Past tense only when it is actually true. A name change is approved now and
+         * visible in an hour, so "Your details have been updated" would be a claim the
+         * customer can immediately disprove by looking at their own profile — which is
+         * precisely the confusion this whole screen has already been fixed for once.
+         */
         notifyUser({
           userId: request.userId,
-          title: "Your details have been updated",
-          body: summariseChanges(changes),
+          title: nameEffectiveAt ? "Your name change was approved" : "Your details have been updated",
+          body: nameEffectiveAt
+            ? `${summariseChanges(changes)}. It shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
+            : summariseChanges(changes),
           type: "success",
           channelId: "security",
           dedupeKey: `profile-change-${id}-approved`,
@@ -6236,12 +6272,34 @@ export async function registerRoutes(
         if (user.email) {
           sendEmail({
             to: user.email,
-            subject: "Your PulsePay details have been updated",
-            html: profileChangeApprovedEmailHtml(user.firstName || "there", summariseChanges(changes)),
+            subject: nameEffectiveAt
+              ? "Your PulsePay name change was approved"
+              : "Your PulsePay details have been updated",
+            html: profileChangeApprovedEmailHtml(
+              user.firstName || "there",
+              nameEffectiveAt
+                ? `${summariseChanges(changes)} — this shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
+                : summariseChanges(changes),
+            ),
           }).catch(() => {});
         }
 
-        res.json({ success: true, status: "APPROVED", applied: patch });
+        /*
+         * `applied` names only what is live now. The scheduled name is reported separately
+         * so the admin console can say "takes effect at 4:32" instead of "Change applied",
+         * which would be untrue for an hour.
+         */
+        res.json({
+          success: true,
+          status: "APPROVED",
+          applied: immediate,
+          ...(nameEffectiveAt
+            ? {
+                scheduled: { firstName: pFirst, middleName: pMiddle, lastName: pLast },
+                nameChangeEffectiveAt: nameEffectiveAt.toISOString(),
+              }
+            : {}),
+        });
       } catch (e: any) { internalError(res, e, "Review failed"); }
     },
   );
@@ -11042,25 +11100,38 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const [totals] = await db
         .select({
           gross: sql<string>`coalesce(sum(${platformRevenue.amount}), 0)`,
-          cost: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
           // Rows predating the margin columns have no recorded cost; treat their
           // gross fee as net rather than silently counting them as zero profit.
           net: sql<string>`coalesce(sum(coalesce(${platformRevenue.netMargin}, ${platformRevenue.amount})), 0)`,
+          settlement: sql<string>`coalesce(sum(${platformRevenue.wholesaleCost}), 0)`,
           count: sql<number>`count(*)::int`,
         })
         .from(platformRevenue);
 
       const gross = Number(totals?.gross ?? 0);
+      const net = Number(totals?.net ?? 0);
+      /*
+       * Derived, not summed from `wholesale_cost` — the same correction made in
+       * adminFinance.ts, and the last place the old calculation survived.
+       *
+       * That column means a per-transaction provider fee for a transfer but the airtime FACE
+       * VALUE for a top-up, which the customer has already paid for. Summing the two reported
+       * ₦1,164 of cost against ₦181 of fees on live data: a loss that never happened. Derived
+       * from net margin, gross - cost = net holds by construction.
+       */
+      const cost = gross - net;
       res.json({
         rows,
         rowsAreRecentSample: true,
         totalRowCount: Number(totals?.count ?? 0),
-        // `total` retained for existing callers; it is GROSS, and overstates
-        // profit because we also pay the provider per transaction.
+        // `total` is GROSS and is not profit. Kept under that name only because it predates
+        // the clearer ones below.
         total: gross.toFixed(2),
         totalGross: gross.toFixed(2),
-        totalWholesaleCost: Number(totals?.cost ?? 0).toFixed(2),
-        totalNetMargin: Number(totals?.net ?? 0).toFixed(2),
+        totalWholesaleCost: cost.toFixed(2),
+        totalNetMargin: net.toFixed(2),
+        // Cash handed to providers, pass-through face value included. NOT a cost of revenue.
+        totalProviderSettlement: Number(totals?.settlement ?? 0).toFixed(2),
       });
     } catch (e: any) {
       internalError(res, e);

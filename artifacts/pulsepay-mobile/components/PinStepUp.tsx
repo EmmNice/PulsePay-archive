@@ -3,6 +3,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { PinPad } from '@/components/PinPad';
+import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 
 /**
@@ -180,6 +181,20 @@ export function PinStepUp({
         error={error}
         loading={loading}
       />
+
+      {/*
+        The processing screen, mounted HERE rather than in each flow.
+
+        All six PIN-authorised screens — airtime, data, electricity, cable, and both transfer
+        paths — already render this component and already pass `loading`, so putting the
+        overlay here gives every one of them the same state with no per-screen change, and no
+        flow added later can forget it. A convention that relies on six callers remembering is
+        a convention that decays.
+
+        It reuses `summary`, so the customer is told what is being authorised while they wait
+        rather than watching an anonymous spinner.
+      */}
+      <ProcessingOverlay visible={!!loading} summary={summary} />
 
       {/*
         The attempt budget, only once the server has actually reported it.

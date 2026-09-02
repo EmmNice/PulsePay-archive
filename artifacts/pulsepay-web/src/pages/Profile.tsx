@@ -254,6 +254,12 @@ export default function Profile() {
             lastName: user?.lastName ?? null,
             dateOfBirth: (user as any)?.dateOfBirth ?? null,
           }}
+          /*
+           * The pending-name columns, passed in rather than re-queried: this page already
+           * holds the auth user, and a second source for "what is this customer's name"
+           * is how the header and the card end up disagreeing.
+           */
+          scheduledNameSource={user as any}
         />
 
         {/* Name edit — the one-time unlock an admin can still grant directly. */}

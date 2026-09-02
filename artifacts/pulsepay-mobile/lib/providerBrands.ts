@@ -80,7 +80,29 @@ export const NETWORK_BRANDS: readonly ProviderBrand[] = [
   { id: 'MTN', label: 'MTN', kind: 'network', bg: '#FFCC00', fg: '#111111', mark: 'MTN' },
   { id: 'Airtel', label: 'Airtel', kind: 'network', bg: '#E40000', fg: '#FFFFFF', mark: 'airtel' },
   { id: 'Glo', label: 'Glo', kind: 'network', bg: '#00A651', fg: '#FFFFFF', mark: 'glo' },
-  { id: '9mobile', label: '9mobile', kind: 'network', bg: '#006F45', fg: '#9ED14F', mark: '9' },
+  /*
+   * ── 9mobile is T2 now, and I had this backwards ────────────────────────────
+   *
+   * The network rebranded to T2. An earlier version of this app knew that — the comments in
+   * `airtime.tsx` and `data-plans.tsx` still say "9mobile rebranded to T2, so the label is
+   * 'T2' while the id stays '9mobile'" — and I changed the label to "9mobile" believing the
+   * "T2" I found was a bug. It was correct, and I overwrote it, then wrote a test asserting
+   * the wrong answer.
+   *
+   * The lesson worth keeping: an unfamiliar brand name is not evidence of a bug. Two files
+   * documented the rename in prose and I read past both of them.
+   *
+   * The ID STAYS `9mobile`. It is what `POST /api/airtime/purchase` and the data-plan lookup
+   * expect and what `detectNetwork()` returns from a phone prefix; renaming it would be a
+   * silent payment failure discovered after somebody has typed an amount. Only the label and
+   * the mark are the brand.
+   *
+   * Colour is T2's orange, taken from the logo supplied. Drawn as a wordmark for the same
+   * reasons as every other brand here — see the file header — rather than bundling the logo:
+   * a trademarked image in a distributed binary is a rights question that is not ours to
+   * assume, and a remote one is a blank tile on the screen where money is committed.
+   */
+  { id: '9mobile', label: 'T2', kind: 'network', bg: '#FF6B00', fg: '#FFFFFF', mark: 'T2' },
 ];
 
 /**
