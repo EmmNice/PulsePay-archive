@@ -118,10 +118,22 @@ describe('the overlay does not lie about what can be undone', () => {
     expect(overlay).not.toMatch(/Cancel|cancel/);
   });
 
-  it('asks the customer to stay on the screen', () => {
-    // Leaving mid-flight is what produces a debit with no visible outcome, and this is the
-    // only moment it can be prevented.
-    expect(overlay).toMatch(/keep this screen open/i);
+  it('tells the customer what happens if they leave, without asking them to stay', () => {
+    /*
+     * This used to assert "keep this screen open". The intent was right — a customer
+     * who wanders off mid-flight does not see the outcome — but the premise was not:
+     * the debit and the vend complete server-side and the request carries an
+     * idempotency key, so leaving cannot lose the payment.
+     *
+     * So the instruction was asking somebody to hold still for something they cannot
+     * affect, which on a payment screen reads as "this might break". The overlay now
+     * states the true thing instead. The property still worth pinning is that the
+     * overlay SAYS something about leaving — going silent would leave the original
+     * "did my payment survive?" question unanswered.
+     */
+    expect(overlay).toMatch(/continues even if you leave/i);
+    // The old instruction must not come back.
+    expect(overlay).not.toMatch(/keep this screen open/i);
   });
 
   it('swallows the Android back button rather than dismissing', () => {
@@ -130,5 +142,68 @@ describe('the overlay does not lie about what can be undone', () => {
 
   it('announces itself to a screen reader', () => {
     expect(overlay).toMatch(/accessibilityLiveRegion="assertive"/);
+  });
+});
+
+
+/**
+ * A PIN prompt is a modal decision and has to look like one.
+ *
+ * ## What was wrong
+ *
+ * Confirming a PIN was presented two different wrong ways. Enabling face unlock
+ * rendered `PinPad` as a CARD INLINE IN THE SCROLLVIEW, so a numeric keypad
+ * appeared wedged between "Face unlock for payments" and "Where you're signed in",
+ * with the sessions list still visible and scrollable underneath and nothing
+ * indicating the rest of the screen was inert. It read as a layout accident.
+ *
+ * The other PIN entries pushed a whole route, which loses sight of the toggle that
+ * asked for it.
+ */
+describe('the transaction PIN is confirmed in a sheet, not inline', () => {
+  const security = code('app/security.tsx');
+  const sheet = code('components/PinSheet.tsx');
+
+  it('the security screen no longer renders a bare PinPad in its scroll content', () => {
+    // The exact shape of the bug: PinPad mounted directly by the screen.
+    expect(security).not.toMatch(/<PinPad\b/);
+    expect(security).toMatch(/<PinSheet\b/);
+  });
+
+  it('the sheet is a real overlay over the current screen', () => {
+    expect(sheet).toMatch(/<Modal\b/);
+    expect(sheet).toContain('transparent');
+    // Anchored to the bottom over a dimmed backdrop, like every other sheet here.
+    expect(sheet).toMatch(/justifyContent:\s*'flex-end'/);
+    expect(sheet).toMatch(/rgba\(0,0,0,/);
+    expect(sheet).toContain('accessibilityViewIsModal');
+  });
+
+  it('reuses PinPad rather than reimplementing the keypad', () => {
+    /*
+     * PinPad owns the parts that were previously got wrong — not clearing the dots
+     * the instant the fourth digit is handed over, and disabling input while a
+     * request is in flight. A second keypad would be a second chance to lose those.
+     */
+    expect(sheet).toMatch(/import \{ PinPad \}/);
+  });
+
+  it('can be dismissed the two ways people try', () => {
+    // Backdrop tap and Android back. Nothing has been sent at this point, so unlike
+    // the processing overlay a dismissal here is safe.
+    expect(sheet).toMatch(/onPress=\{onDismiss\}/);
+    expect(sheet).toMatch(/onRequestClose=\{onDismiss\}/);
+  });
+
+  it('cannot be cancelled out from under an in-flight request', () => {
+    // Dismissing mid-submit would hide the outcome of a PIN that is already being
+    // checked, and a second attempt would spend another try.
+    expect(sheet).toMatch(/disabled=\{loading\}/);
+  });
+
+  it('keeps the never-ask-for-your-PIN warning where the PIN is typed', () => {
+    // The one place it is worth saying, because it is the moment somebody is being
+    // socially engineered into typing it somewhere else.
+    expect(sheet).toMatch(/never ask for your PIN/i);
   });
 });

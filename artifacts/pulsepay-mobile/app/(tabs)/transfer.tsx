@@ -3,6 +3,8 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/lib/api';
 
 /**
  * The Pay hub — moving money only.
@@ -104,6 +106,33 @@ export default function PayScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
 
+  /*
+   * QR is for verified businesses only.
+   *
+   * It was shown to every account, which was wrong twice over: an individual
+   * cannot register as a QR merchant at all (9PSB require a TIN, which only comes
+   * from an approved business verification), so the rows led to a dead end — and
+   * "Get paid" on a personal account misrepresents what the product is.
+   *
+   * Gated on the merchant record rather than on account type, because that record
+   * only exists once the business verification has been approved AND a settlement
+   * account is provisioned. It is the narrowest true test of "this account can
+   * actually use QR".
+   *
+   * `enabled` is left on for every user because the endpoint is cheap and returns
+   * the eligibility summary; a 401/404 simply leaves `merchant` null and the group
+   * hidden, which is the correct default.
+   */
+  const qr = useQuery<{ merchant: { status: string } | null }>({
+    queryKey: ['qr-merchant'],
+    queryFn: () => api.get('/api/qr/merchant'),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const qrAvailable = qr.data?.merchant?.status === 'ACTIVE';
+
+  const groups = PAYMENT_GROUPS.filter((g) => g.id !== 'qr' || qrAvailable);
+
   return (
     <ScrollView
       style={[styles.flex, { backgroundColor: colors.background }]}
@@ -112,7 +141,7 @@ export default function PayScreen() {
     >
       <Text style={[styles.heading, { color: colors.foreground }]}>Pay</Text>
 
-      {PAYMENT_GROUPS.map((group) => (
+      {groups.map((group) => (
         <View key={group.id} style={styles.group}>
           <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>{group.title}</Text>
 

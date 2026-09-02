@@ -22,6 +22,13 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
+import { PurchaseResult } from '@/components/PurchaseResult';
+import {
+  describePurchaseOutcome,
+  shouldCelebrate,
+  type PurchaseOutcome,
+  type PurchaseResponse,
+} from '@/lib/purchaseOutcome';
 
 /**
  * Discos, from the shared catalogue — the same eight ids the API accepts, now with a brand
@@ -39,7 +46,7 @@ export default function ElectricityScreen() {
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
    * The PIN step. This screen had none, so every purchase was refused: the route
    * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
@@ -75,7 +82,7 @@ export default function ElectricityScreen() {
     setLoading(true);
     try {
       // Backend: { disco, meterNumber (min 10), type ('prepaid'|'postpaid'), amount (string) }
-      const res = await api.post<{ token?: string }>('/api/electricity/pay', {
+      const res = await api.post<PurchaseResponse & { token?: string }>('/api/electricity/pay', {
         disco,
         meterNumber: meterNumber.trim(),
         type: meterType,
@@ -83,9 +90,20 @@ export default function ElectricityScreen() {
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      /*
+       * The provider's verdict decides the claim, not the 2xx. A meter token only
+       * exists on a confirmed vend, so a pending payment shows no token — which is
+       * itself the honest signal that there is nothing to type into the meter yet.
+       */
+      const purchaseOutcome = describePurchaseOutcome(
+        res,
+        `\u20a6${amt} electricity for meter ${meterNumber.trim()}`,
+      );
+      if (shouldCelebrate(purchaseOutcome)) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
       setToken(res?.token ?? '');
-      setSuccess(true);
+      setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
        * Checked FIRST, because a lost response is not a PIN problem and must not be described
@@ -117,21 +135,16 @@ export default function ElectricityScreen() {
     }
   };
 
-  if (success) {
+  if (outcome) {
     return (
-      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-          <Feather name="zap" size={48} color={colors.success} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Payment Successful!</Text>
+      <PurchaseResult outcome={outcome}>
         {token ? (
           <View style={[styles.tokenBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <Text style={[styles.tokenLabel, { color: colors.mutedForeground }]}>Your token</Text>
             <Text style={[styles.token, { color: colors.primary }]}>{token}</Text>
           </View>
         ) : null}
-        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
-      </View>
+      </PurchaseResult>
     );
   }
 

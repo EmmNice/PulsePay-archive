@@ -115,9 +115,51 @@ describe('the amount is on the button', () => {
 
 describe('what the reorder must not have broken', () => {
   it('the data screen still prices from the provider catalogue, not the client', () => {
-    // Sending a client-computed amount was the original pricing hole.
-    expect(DATA).toContain("api.post('/api/data/topup'");
+    /*
+     * Sending a client-computed amount was the original pricing hole.
+     *
+     * The endpoint match tolerates a generic type parameter — `api.post<T>(...)` —
+     * because the property being guarded is "this endpoint is called and no amount
+     * is attached", not how the call site is typed. Pinning the literal text made
+     * this fail when the response started being read for `providerStatus`.
+     */
+    expect(DATA).toMatch(/api\.post(<[^>]*>)?\('\/api\/data\/topup'/);
     expect(DATA).not.toMatch(/amount:\s*chosenPlan/);
+  });
+
+  it('every bill screen reports the provider verdict rather than assuming success', () => {
+    /*
+     * The bug this pins: all four screens called `setSuccess(true)` on any 2xx and
+     * ignored the `providerStatus` the server had always been sending, so a vend
+     * that was merely ACCEPTED — or one later refunded by the reconciler — rendered
+     * a green "Successful".
+     */
+    for (const SRC of [DATA, AIRTIME]) {
+      expect(SRC).toContain('describePurchaseOutcome(');
+      expect(SRC).toContain('PurchaseResult');
+      // The unconditional claim must not come back.
+      expect(SRC).not.toMatch(/setSuccess\(true\)\s*;/);
+    }
+  });
+
+  it('fires the success haptic only behind the celebrate guard', () => {
+    /*
+     * A success buzz is itself a claim — feeling the confirmation pattern for a
+     * purchase nobody has confirmed teaches the customer to trust it, which makes
+     * the next real failure worse.
+     *
+     * The haptic is not removed, it is GUARDED, so the assertion is about ordering:
+     * `shouldCelebrate(` must appear before the success haptic, and immediately
+     * before it rather than somewhere else in the file.
+     */
+    for (const SRC of [DATA, AIRTIME]) {
+      const guard = SRC.indexOf('shouldCelebrate(');
+      const haptic = SRC.search(/Haptics\.notificationAsync\([^)]*Success\)/);
+      expect(guard).toBeGreaterThan(-1);
+      expect(haptic).toBeGreaterThan(guard);
+      // Within a few lines — i.e. the guard really wraps it.
+      expect(haptic - guard).toBeLessThan(120);
+    }
   });
 
   it('both screens still step up for a PIN before spending', () => {

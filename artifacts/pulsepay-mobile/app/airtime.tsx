@@ -26,6 +26,13 @@ import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
+import { PurchaseResult } from '@/components/PurchaseResult';
+import {
+  describePurchaseOutcome,
+  shouldCelebrate,
+  type PurchaseOutcome,
+  type PurchaseResponse,
+} from '@/lib/purchaseOutcome';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -86,7 +93,13 @@ export default function AirtimeScreen() {
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  /*
+   * The provider's verdict, not a boolean.
+   *
+   * A boolean could only say "we got a 2xx", which is what produced a green
+   * "Airtime Sent!" for a vend nobody had confirmed.
+   */
+  const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
    * The PIN step. This screen had none.
    *
@@ -168,7 +181,7 @@ export default function AirtimeScreen() {
     setLoading(true);
     try {
       // Backend: { network (enum), phoneNumber (string), amount (string) }
-      await api.post(
+      const result = await api.post<PurchaseResponse>(
         '/api/airtime/topup',
         {
           network,
@@ -180,8 +193,25 @@ export default function AirtimeScreen() {
         // Carried so a retry of THIS intent replays the receipt instead of debiting again.
         purchaseKey ? { idempotencyKey: purchaseKey } : undefined,
       );
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setSuccess(true);
+      /*
+       * The response decides what we claim — not the fact that it was a 2xx.
+       *
+       * This used to be an unconditional `setSuccess(true)`, so a vend the telco
+       * had merely ACCEPTED showed "Airtime Sent!", and one the reconciler later
+       * refunded had already been reported as a success.
+       */
+      const purchaseOutcome = describePurchaseOutcome(
+        result as PurchaseResponse,
+        `₦${amount} ${network} airtime for ${phoneNumber.trim()}`,
+      );
+      // The success buzz is itself a claim; only fire it for a confirmed delivery.
+      if (shouldCelebrate(purchaseOutcome)) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      // History is what the customer will check while a pending vend settles.
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+      setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
        * Checked BEFORE the PIN outcome, because this is not a PIN problem and must not be
@@ -239,19 +269,8 @@ export default function AirtimeScreen() {
     );
   }
 
-  if (success) {
-    return (
-      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-          <Feather name="check-circle" size={48} color={colors.success} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Airtime Sent!</Text>
-        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          ₦{amount} airtime sent to {phoneNumber}
-        </Text>
-        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
-      </View>
-    );
+  if (outcome) {
+    return <PurchaseResult outcome={outcome} />;
   }
 
   if (step === 'pin') {

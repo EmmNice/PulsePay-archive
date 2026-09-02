@@ -432,6 +432,46 @@ export function idleWindowFor(kind: SessionClientKind): number {
 }
 
 /**
+ * A human label for the device a session was created from.
+ *
+ * ## Why the raw user-agent was not enough
+ *
+ * `active_sessions.device_info` stored `req.headers["user-agent"]` verbatim, and the
+ * client labels it with a parser that looks for iPhone/Android/Windows and
+ * Chrome/Safari/Firefox tokens. A React Native request sends **`okhttp/4.x`** on
+ * Android and `PulsePay/… CFNetwork/… Darwin/…` on iOS — neither contains any token
+ * that parser recognises, so every phone in "Where you're signed in" rendered as
+ * **"Unknown device"**. On a screen whose entire purpose is "sign out anything you
+ * do not recognise", labelling the customer's own phone unrecognisable makes the
+ * feature unusable: there is nothing to compare against.
+ *
+ * The app already sends `X-Pulse-Client: mobile-ios | mobile-android` on every
+ * request, and nothing was reading it for this. So when it is present we store a
+ * label we can actually render, and fall back to the user-agent for browsers, where
+ * the existing parser works fine.
+ *
+ * Only the platform is taken from the header — never a free-text model name. This
+ * string is displayed back to the customer, and a client-supplied label would let a
+ * stolen session name itself "iPhone 15 Pro" to blend into the list.
+ */
+export function describeSessionDevice(headers: Request["headers"]): string {
+  const raw = headers["x-pulse-client"];
+  const value = String((Array.isArray(raw) ? raw[0] : raw) ?? "").toLowerCase();
+
+  if (value.startsWith("mobile")) {
+    const platform = value.includes("ios")
+      ? "iOS"
+      : value.includes("android")
+        ? "Android"
+        : null;
+    return platform ? `PulsePay app on ${platform}` : "PulsePay app";
+  }
+
+  const ua = headers["user-agent"];
+  return String((Array.isArray(ua) ? ua[0] : ua) ?? "Unknown").slice(0, 255);
+}
+
+/**
  * Tracks a last-activity timestamp on every authenticated request and destroys
  * the session once it has been idle past its window, answering 401 with
  * code SESSION_IDLE_EXPIRED.

@@ -15,7 +15,7 @@ import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
-import { authLimiter, registrationLimiter, requireRecentActivity } from "./security";
+import { authLimiter, registrationLimiter, requireRecentActivity, describeSessionDevice } from "./security";
 import {
   biometricEnrolmentStatus,
   issueBiometricToken,
@@ -1557,7 +1557,7 @@ export function registerLocalAuthRoutes(app: Express) {
         await db.insert(activeSessions).values({
           userId: user.id,
           sessionToken: req.session.id,
-          deviceInfo: ua.slice(0, 255),
+          deviceInfo: describeSessionDevice(req.headers),
           ipAddress: ip,
         });
       } catch (_) {}
@@ -1802,7 +1802,7 @@ export function registerLocalAuthRoutes(app: Express) {
         await db.insert(activeSessions).values({
           userId: user.id,
           sessionToken: req.session.id,
-          deviceInfo: ((req.headers["user-agent"] as string | undefined) ?? "Unknown").slice(0, 255),
+          deviceInfo: describeSessionDevice(req.headers),
           ipAddress: getClientIp(req),
         });
       } catch (_) {}
@@ -2833,7 +2833,7 @@ export function registerLocalAuthRoutes(app: Express) {
         await db.insert(activeSessions).values({
           userId: user.id,
           sessionToken: req.session.id,
-          deviceInfo: ua.slice(0, 255),
+          deviceInfo: describeSessionDevice(req.headers),
           ipAddress: ip,
         });
       } catch (_) {}

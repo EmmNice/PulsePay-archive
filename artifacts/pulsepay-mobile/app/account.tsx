@@ -119,9 +119,18 @@ export default function AccountScreen() {
           </View>
         </TouchableOpacity>
 
+        {/*
+          The label has to follow the tier.
+          
+          It read "Verify your identity" for everyone below Tier 3, so a customer who
+          had already completed BVN and NIN verification — and whose badge on this very
+          screen said "Tier 2 · Premium Wallet" — was still being told to verify an
+          identity that was already verified. At Tier 2 the remaining action is not
+          verification, it is raising the ceiling.
+        */}
         {tier < 3 && (
           <Button
-            title="Verify your identity"
+            title={tier >= 2 ? 'Upgrade to Tier 3' : 'Verify your identity'}
             variant="outline"
             size="sm"
             onPress={() => router.push('/kyc')}

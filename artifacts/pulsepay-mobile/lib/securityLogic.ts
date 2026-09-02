@@ -28,6 +28,19 @@ export function deviceIconName(ua: string | null): string {
 export function deviceName(ua: string | null): string {
   const s = ua ?? '';
   if (!s) return 'Unknown device';
+
+  /*
+   * Already a label, not a user-agent.
+   *
+   * The server now stores "PulsePay app on Android" for app sessions, because a
+   * React Native request's UA is `okhttp/4.x` — which contains none of the tokens
+   * parsed below, so every phone rendered as "Unknown device" on the one screen
+   * whose job is "sign out anything you do not recognise".
+   *
+   * Passed straight through. Running it through the OS/browser sniffing would find
+   * "Android" inside it and downgrade a precise label to a vaguer one.
+   */
+  if (s.startsWith('PulsePay app')) return s;
   const os = /iPhone/i.test(s)
     ? 'iPhone'
     : /iPad/i.test(s)

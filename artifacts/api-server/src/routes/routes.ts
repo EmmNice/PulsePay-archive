@@ -497,6 +497,43 @@ const requireNoLockout = async (req: any, res: any, next: any) => {
  */
 const KYC_MAY_BE_SIMULATED = testModeAllowed;
 
+/**
+ * The response body for a completed bill purchase.
+ *
+ * ── WHY THIS RE-READS THE ROW ──────────────────────────────────────────────
+ * Every bill route used to answer with `{ ...transaction, providerStatus }`,
+ * where `transaction` was the row captured by `debitWallet` BEFORE the vend. By
+ * the time the response is written, `deliverBill` has usually already moved that
+ * row on — to `completed`, `processing` or even `refunded`. So the `status` field
+ * the client received was the pre-vend value, and it was wrong precisely when it
+ * mattered most.
+ *
+ * The clients then compounded it: they called `setSuccess(true)` on any 2xx and
+ * ignored `providerStatus` entirely, so a vend that had merely been ACCEPTED — or
+ * one the reconciler would later refund — rendered a green "Successful". A
+ * customer was told their airtime had been sent when nobody knew yet.
+ *
+ * Re-reading is one indexed primary-key lookup on a path that has already done a
+ * debit and an external vend, so the cost is irrelevant next to being truthful.
+ *
+ * `providerStatus` stays separate from `status` on purpose. `status` is our
+ * ledger's view of the money; `providerStatus` is what the telco told us about
+ * delivery. They answer different questions and collapsing them would lose the
+ * distinction the client needs to decide what to show.
+ */
+async function billPurchaseResponse(
+  transactionId: number,
+  providerStatus: "delivered" | "pending",
+  extra?: Record<string, unknown>,
+) {
+  const [fresh] = await db
+    .select()
+    .from(transactions)
+    .where(eq(transactions.id, transactionId))
+    .limit(1);
+  return { ...(fresh ?? { id: transactionId }), providerStatus, ...(extra ?? {}) };
+}
+
 // ── QR helpers ───────────────────────────────────────────────────────────────
 
 /**
@@ -1448,7 +1485,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json({ ...transaction, providerStatus });
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process airtime");
     }
@@ -1561,7 +1598,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount: dataChargeAmount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json({ ...transaction, providerStatus });
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process data purchase");
     }
@@ -1626,7 +1663,7 @@ export async function registerRoutes(
         }).catch(() => {});
       }
       // `token` is only ever the provider's. Absent when the vend is still pending.
-      res.status(201).json({ ...transaction, providerStatus, token: delivery.token ?? null });
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { token: delivery.token ?? null }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process electricity payment");
     }
@@ -2691,7 +2728,7 @@ export async function registerRoutes(
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      res.status(201).json({ ...transaction, providerStatus });
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process cable TV payment");
     }

@@ -10,6 +10,7 @@ import {
   isSettled,
   monthlySummary,
   parseAmount,
+  transactionTimeline,
   statusPresentation,
   txDescription,
   txDirection,
@@ -236,5 +237,97 @@ describe('txDescription', () => {
     expect(txDescription(tx({ transferNote: 'for lunch', note: 'x' }))).toBe('for lunch');
     expect(txDescription(tx({ transferNote: null, note: 'groceries' }))).toBe('groceries');
     expect(txDescription(tx({ type: 'airtime', transferNote: null, note: null }))).toBe('Airtime');
+  });
+});
+
+
+/**
+ * The progress strip on the transaction detail screen.
+ *
+ * ## The bug
+ *
+ * The screen derived the steps from the TONE:
+ *
+ *     { label: 'Processing', done: status.tone !== 'pending' }
+ *
+ * `statusPresentation` maps both `pending` and `processing` to tone `'pending'`, so
+ * a transaction whose status was literally `processing` showed "Processing" as
+ * not-started. A customer looking at a real in-flight airtime purchase saw
+ * something that appeared stuck at "Created" and untouched — which is exactly what
+ * got reported as "stuck on Pending indefinitely".
+ *
+ * The two states are genuinely different and this strip is the one place that has
+ * to distinguish them: `pending` is "we have it, not yet with the provider";
+ * `processing` is "the provider has it and has not answered".
+ */
+describe('transactionTimeline', () => {
+  it('marks Processing as reached — and active — while the provider holds it', () => {
+    const steps = transactionTimeline('processing');
+    expect(steps[1].done).toBe(true);
+    expect(steps[1].active).toBe(true);
+    // Not settled yet, so the final step stays open.
+    expect(steps[2].done).toBe(false);
+  });
+
+  it('leaves Processing unreached while the transaction is only queued', () => {
+    const steps = transactionTimeline('pending');
+    expect(steps[1].done).toBe(false);
+    expect(steps[1].active).toBeFalsy();
+  });
+
+  it('distinguishes pending from processing at all', () => {
+    // The regression in one line: these two must not render identically.
+    expect(transactionTimeline('pending')[1].done).not.toBe(
+      transactionTimeline('processing')[1].done,
+    );
+  });
+
+  it.each(['completed', 'success', 'successful', 'delivered'])(
+    'completes every step for %s',
+    (status) => {
+      const steps = transactionTimeline(status);
+      expect(steps.every((s) => s.done)).toBe(true);
+      expect(steps[2].label).toBe('Completed');
+      // Nothing is in progress once it has settled.
+      expect(steps[1].active).toBe(false);
+    },
+  );
+
+  it.each(['failed', 'reversed'])('shows %s as a reached failure, not a gap', (status) => {
+    /*
+     * A failure has been through processing — it did not skip it. Leaving the
+     * middle step empty would suggest the provider never saw it, which changes what
+     * a support agent would do about it.
+     */
+    const steps = transactionTimeline(status);
+    expect(steps[1].done).toBe(true);
+    expect(steps[2].done).toBe(true);
+    expect(steps[2].label).toBe('Failed');
+  });
+
+  it('names a refund as a refund rather than as completed', () => {
+    // The money came back. Calling that "Completed" tells the customer their
+    // purchase went through.
+    const steps = transactionTimeline('refunded');
+    expect(steps[2].label).toBe('Refunded');
+    expect(steps.every((s) => s.done)).toBe(true);
+  });
+
+  it('never claims progress for an unknown status', () => {
+    // Fails closed: only Created, which is the one thing we know happened.
+    for (const status of ['', null, undefined, 'something_new']) {
+      const steps = transactionTimeline(status as any);
+      expect(steps[0].done).toBe(true);
+      expect(steps[1].done).toBe(false);
+      expect(steps[2].done).toBe(false);
+    }
+  });
+
+  it('always returns exactly three steps starting at Created', () => {
+    for (const status of ['pending', 'processing', 'completed', 'failed', 'refunded', 'weird']) {
+      const steps = transactionTimeline(status);
+      expect(steps).toHaveLength(3);
+      expect(steps[0]).toEqual({ label: 'Created', done: true });
+    }
   });
 });
