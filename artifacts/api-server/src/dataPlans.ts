@@ -343,7 +343,21 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
     network = null;
   }
 
-  const cacheKey = network ?? `phone:${phone.slice(-4)}`;
+  /*
+   * The FULL number when the network is unknown, not its last four digits.
+   *
+   * This was `phone:${phone.slice(-4)}`. Two different numbers on two different
+   * networks that happen to end in the same four digits — which is one in ten
+   * thousand, so routine at any real volume — shared a single cache entry for
+   * thirty minutes. A Glo customer could be shown MTN's catalogue, pick a bundle
+   * that does not exist on their line, and be debited for it.
+   *
+   * The last-four was presumably an attempt not to hold whole numbers in a
+   * module-global map. That is a fair instinct and the wrong trade: this cache is
+   * in-process memory that already holds the plans fetched for that number, and a
+   * mispriced bundle costs a customer money.
+   */
+  const cacheKey = network ?? `phone:${phone}`;
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return {
@@ -361,10 +375,54 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
     const plans = sortPlans(raw.map(normalise).filter((p): p is NormalisedDataPlan => p !== null));
 
     if (!plans.length) {
+      /*
+       * ── THIS BRANCH USED TO BE SILENT ──────────────────────────────────────
+       *
+       * It is reached when the provider answered successfully and we ended up with
+       * nothing usable, which has two very different causes that the customer-facing
+       * message cannot distinguish:
+       *
+       *   1. the provider genuinely has no bundles for this line (a network we do
+       *      not sell, or a sandbox tenancy that only stocks MTN), or
+       *   2. `normalise()` dropped every row because the field names differ from the
+       *      ones it reads — `product_id` instead of `productId`, `price` instead of
+       *      `amount` — in which case the bundles ARE there and we cannot see them.
+       *
+       * Nothing was logged here and `recordProviderFailure` was not called, so case 2
+       * was invisible: provider diagnostics showed a healthy endpoint while every
+       * customer on that network saw "unavailable". Logging the SHAPE of what came
+       * back — keys only, never values, since this is a live customer's catalogue —
+       * makes the difference readable from one production hit.
+       */
+      const shape = Array.isArray(raw)
+        ? raw.length === 0
+          ? "empty array"
+          : `array[${raw.length}] with keys: ${Object.keys(raw[0] ?? {}).join(", ") || "(none)"}`
+        : `not an array: ${typeof raw}`;
+      console.warn(
+        `[DataPlans] Provider returned no USABLE bundles (network=${network ?? "unknown"}). ` +
+        `Raw payload ${shape}. If keys are present but unrecognised, normalise() is ` +
+        `dropping them — compare against productId/amount/validity.`,
+      );
+
+      /*
+       * Say which of the two it is, as far as we can tell.
+       *
+       * `psb-vas` only sells MTN, Airtel, Glo and 9mobile. A Smile or Spectranet
+       * line legitimately has nothing, and blaming "our telecoms partner" for that
+       * tells the customer something is broken when the honest answer is that we do
+       * not sell it. That was on the reported list as SMILE showing an error.
+       */
+      const supported = ["MTN", "AIRTEL", "GLO", "9MOBILE"];
+      const unsupportedNetwork =
+        network !== null && !supported.includes(String(network).toUpperCase());
+
       return {
         ...base,
         available: false,
-        reason: "Our telecoms partner returned no data bundles for this number.",
+        reason: unsupportedNetwork
+          ? `We do not sell data bundles for ${network} yet.`
+          : "Our telecoms partner returned no data bundles for this number.",
         network,
         plans: [],
         buckets: [],

@@ -470,15 +470,14 @@ export default function SettingsScreen() {
                 </View>
               </View>
             )}
-            <TouchableOpacity style={styles.row} onPress={handleSetPin}>
-              <View style={[styles.rowIcon, { backgroundColor: `${colors.warning}18` }]}>
-                <Feather name="hash" size={18} color={colors.warning} />
-              </View>
-              <Text style={[styles.rowLabel, { color: colors.foreground }]}>
-                {user?.pinSet ? 'Change transaction PIN' : 'Set transaction PIN'}
-              </Text>
-              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-            </TouchableOpacity>
+            {/*
+              The transaction-PIN row lived here as well as in the Security centre,
+              which owns it. Two entry points to the same screen, in two places a
+              customer is told to look for different things — App preferences is for
+              appearance and privacy, and the PIN is neither. Removed rather than
+              relabelled: Security centre already groups it with the password,
+              devices and sessions, which is where somebody looking for it goes.
+            */}
           </View>
         </View>
 

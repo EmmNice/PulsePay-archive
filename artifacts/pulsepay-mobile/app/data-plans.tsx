@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -25,6 +25,13 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
+import { PurchaseResult } from '@/components/PurchaseResult';
+import {
+  describePurchaseOutcome,
+  shouldCelebrate,
+  type PurchaseOutcome,
+  type PurchaseResponse,
+} from '@/lib/purchaseOutcome';
 import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
 
@@ -98,6 +105,7 @@ interface PlanCatalogue {
 export default function DataPlansScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
   const { user } = useAuth();
   /*
    * No default network.
@@ -129,7 +137,7 @@ export default function DataPlansScreen() {
   const [bucketId, setBucketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
    * The PIN step. This screen had none, so every purchase was refused: the route
    * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
@@ -242,15 +250,31 @@ export default function DataPlansScreen() {
       // No `amount`: the server prices this from the provider's own catalogue
       // for this number — the exact fix web's comment documents, now applied
       // here too. Sending a client-computed amount was the pricing hole.
-      await api.post('/api/data/topup', {
+      const result = await api.post<PurchaseResponse>('/api/data/topup', {
         network,
         phoneNumber: phoneNumber.trim(),
         planId,
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setSuccess(true);
+      /*
+       * The provider's verdict decides the claim. This was an unconditional
+       * `setSuccess(true)`, so "accepted, outcome unknown" rendered a green "Data
+       * Activated!" — and a vend the reconciler later refunded had already been
+       * reported as a success.
+       */
+      const purchaseOutcome = describePurchaseOutcome(
+        result,
+        chosenPlan
+          ? `${chosenPlan.size} · ${chosenPlan.validity} for ${phoneNumber.trim()}`
+          : `Data for ${phoneNumber.trim()}`,
+      );
+      if (shouldCelebrate(purchaseOutcome)) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+      setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
        * Checked FIRST, because a lost response is not a PIN problem and must not be described
@@ -282,19 +306,8 @@ export default function DataPlansScreen() {
     }
   };
 
-  if (success) {
-    return (
-      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-          <Feather name="check-circle" size={48} color={colors.success} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Data Activated!</Text>
-        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          {chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data'} sent to {phoneNumber}
-        </Text>
-        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
-      </View>
-    );
+  if (outcome) {
+    return <PurchaseResult outcome={outcome} />;
   }
 
   if (unconfirmed) {

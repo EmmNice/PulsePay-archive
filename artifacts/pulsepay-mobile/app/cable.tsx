@@ -22,6 +22,13 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
+import { PurchaseResult } from '@/components/PurchaseResult';
+import {
+  describePurchaseOutcome,
+  shouldCelebrate,
+  type PurchaseOutcome,
+  type PurchaseResponse,
+} from '@/lib/purchaseOutcome';
 
 // Backend provider enum: 'DSTV' | 'GOTV' | 'Startimes'
 /**
@@ -65,7 +72,7 @@ export default function CableScreen() {
   const [planAmount, setPlanAmount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
    * The PIN step. This screen had none, so every purchase was refused: the route
    * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
@@ -97,7 +104,7 @@ export default function CableScreen() {
     setLoading(true);
     try {
       // Backend: { provider ('DSTV'|'GOTV'|'Startimes'), smartcardNumber, planName, amount (string) }
-      await api.post('/api/cable/pay', {
+      const res = await api.post<PurchaseResponse>('/api/cable/pay', {
         provider,
         smartcardNumber: smartcardNumber.trim(),
         planName,
@@ -105,8 +112,14 @@ export default function CableScreen() {
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setSuccess(true);
+      const purchaseOutcome = describePurchaseOutcome(
+        res,
+        `${providerLabel} ${planName} for smartcard ${smartcardNumber.trim()}`,
+      );
+      if (shouldCelebrate(purchaseOutcome)) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
        * Checked FIRST, because a lost response is not a PIN problem and must not be described
@@ -140,19 +153,8 @@ export default function CableScreen() {
 
   const providerLabel = PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
 
-  if (success) {
-    return (
-      <View style={[styles.successContainer, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-        <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-          <Feather name="tv" size={48} color={colors.success} />
-        </View>
-        <Text style={[styles.successTitle, { color: colors.foreground }]}>Subscription Renewed!</Text>
-        <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          {providerLabel} smartcard {smartcardNumber} renewed
-        </Text>
-        <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16, width: '80%' }} />
-      </View>
-    );
+  if (outcome) {
+    return <PurchaseResult outcome={outcome} />;
   }
 
   const packages = PACKAGES[provider] ?? [];

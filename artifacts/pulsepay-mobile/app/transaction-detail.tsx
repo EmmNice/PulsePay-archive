@@ -21,6 +21,7 @@ import {
   classifyTransaction,
   parseAmount,
   statusPresentation,
+  transactionTimeline,
   type StatusTone,
 } from '@/lib/transactionsLogic';
 import { exportReceiptImage, exportReceiptPdf } from '@/lib/receiptExport';
@@ -232,12 +233,15 @@ export default function TransactionDetailScreen() {
   const amount = parseAmount(tx.amount);
 
   const failed = status.tone === 'destructive';
-  const settled = status.tone === 'success' || failed;
-  const timeline = [
-    { label: 'Created', done: true },
-    { label: 'Processing', done: status.tone !== 'pending' },
-    { label: failed ? 'Failed' : 'Completed', done: settled },
-  ];
+  /*
+   * Derived from the RAW status, not the tone.
+   *
+   * The tone collapses `pending` and `processing` into one value, so computing the
+   * strip from it rendered "Processing" as not-started for a transaction that was
+   * literally in `processing` — the badge said Pending and the strip said nothing
+   * had begun. See `transactionTimeline`.
+   */
+  const timeline = transactionTimeline(tx.status);
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -312,10 +316,21 @@ export default function TransactionDetailScreen() {
                       ]}
                     />
                   )}
-                  <View style={[styles.timelineDot, { backgroundColor: stepColor }]}>
+                  {/*
+                    Three visual states, not two. A step that is IN PROGRESS gets a
+                    clock rather than a tick: ticking it would claim the provider had
+                    answered, and leaving it empty is what made an in-flight purchase
+                    look untouched.
+                  */}
+                  <View
+                    style={[
+                      styles.timelineDot,
+                      { backgroundColor: step.active ? colors.warning : stepColor },
+                    ]}
+                  >
                     {step.done && (
                       <Feather
-                        name={i === 2 && failed ? 'x' : 'check'}
+                        name={step.active ? 'clock' : i === 2 && failed ? 'x' : 'check'}
                         size={11}
                         color={colors.primaryForeground}
                       />

@@ -89,13 +89,25 @@ export function ProcessingOverlay({
           ) : null}
 
           {/*
-            The instruction, not the reassurance. Leaving mid-flight is what produces a debit
-            with no visible outcome, and this is the one moment it can be prevented.
+            Reassurance, not an instruction.
+            
+            This read "Please keep this screen open until it finishes." The intent was
+            good — a customer who wanders off mid-flight does not see the outcome — but
+            the premise was wrong: the debit and the vend both complete server-side and
+            the request carries an idempotency key, so leaving cannot lose the payment.
+            
+            Asking somebody to hold still for something they cannot affect makes a
+            normal two-second wait feel precarious, and on a payment screen that reads
+            as "this might break". Stating what is actually true removes the anxiety and
+            keeps the useful half of the original message.
+            
+            The genuine "we do not know what happened" case is a transport failure, and
+            UnconfirmedDebit handles that honestly and separately.
           */}
           <View style={[styles.hold, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-            <Feather name="lock" size={13} color={colors.mutedForeground} />
+            <Feather name="shield" size={13} color={colors.mutedForeground} />
             <Text style={[styles.holdText, { color: colors.mutedForeground }]}>
-              Please keep this screen open until it finishes.
+              This continues even if you leave this screen.
             </Text>
           </View>
         </View>

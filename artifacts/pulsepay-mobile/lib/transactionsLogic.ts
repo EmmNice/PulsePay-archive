@@ -213,6 +213,60 @@ export function statusPresentation(status: string | null | undefined): {
   }
 }
 
+export interface TimelineStep {
+  label: string;
+  done: boolean;
+  /** The step currently in progress — drawn differently from a finished one. */
+  active?: boolean;
+}
+
+/**
+ * The three-step progress strip on the transaction detail screen.
+ *
+ * ## The bug this replaces
+ *
+ * The screen computed its own steps from the TONE:
+ *
+ *     { label: 'Processing', done: status.tone !== 'pending' }
+ *
+ * `statusPresentation` maps BOTH `pending` and `processing` to tone `'pending'`,
+ * so a transaction whose status is literally `processing` rendered "Processing"
+ * as not-started. The badge said Pending, the strip said nothing had begun, and a
+ * customer looking at a real in-flight airtime purchase saw a transaction that
+ * appeared stuck at "Created" and untouched.
+ *
+ * They are genuinely different states and the strip is the one place that has to
+ * tell them apart: `pending` is "we have it, not yet sent to the provider";
+ * `processing` is "the provider has it and has not answered yet". Deriving from
+ * the raw status rather than the tone is what makes that possible.
+ *
+ * `active` exists so the in-progress step can be drawn as in-progress rather than
+ * either finished or untouched — the missing third visual state.
+ */
+export function transactionTimeline(status: string | null | undefined): TimelineStep[] {
+  const s = String(status ?? '').trim().toLowerCase();
+
+  const failed = s === 'failed' || s === 'reversed';
+  const atProvider = s === 'processing';
+  const settled =
+    s === 'completed' || s === 'success' || s === 'successful' || s === 'delivered' ||
+    s === 'refunded' || failed;
+
+  return [
+    { label: 'Created', done: true },
+    {
+      label: 'Processing',
+      // Reached once the provider has it, and obviously once it has settled.
+      done: atProvider || settled,
+      active: atProvider,
+    },
+    {
+      label: failed ? 'Failed' : s === 'refunded' ? 'Refunded' : 'Completed',
+      done: settled,
+    },
+  ];
+}
+
 export interface MonthlySummary {
   inflow: number;
   outflow: number;

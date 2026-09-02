@@ -378,7 +378,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           maskedEmail: body.maskedEmail as string | undefined,
           // Absent on an older server build; read as "limit applies", which matches the
           // server's own default for a challenge issued before the field existed.
-          cbnCeiling: body.cbnCeiling !== false,
+          /*
+           * Requires an explicit `true`.
+           *
+           * This was `body.cbnCeiling !== false`, which defaults a MISSING field to
+           * true — so any response that did not carry it (an older server build, a
+           * proxy dropping it, an error path) made the reactivate screen announce a
+           * CBN regulatory downgrade and a \u20a620,000 daily ceiling that had not
+           * been applied to anything. That is the false notice customers hit after
+           * simply logging out and back in.
+           *
+           * Defaulting to false is the right direction: the server sets this flag
+           * explicitly whenever the ceiling really applies, and wrongly telling
+           * somebody their account has been restricted is worse than staying quiet
+           * about a limit they will be told about at the point it bites.
+           */
+          cbnCeiling: body.cbnCeiling === true,
         };
       }
     }
@@ -427,7 +442,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         type: 'device_conflict',
         userId: String(body.userId ?? ''),
         maskedEmail: body.maskedEmail as string | undefined,
-        cbnCeiling: body.cbnCeiling !== false,
+        /*
+           * Requires an explicit `true`.
+           *
+           * This was `body.cbnCeiling !== false`, which defaults a MISSING field to
+           * true — so any response that did not carry it (an older server build, a
+           * proxy dropping it, an error path) made the reactivate screen announce a
+           * CBN regulatory downgrade and a \u20a620,000 daily ceiling that had not
+           * been applied to anything. That is the false notice customers hit after
+           * simply logging out and back in.
+           *
+           * Defaulting to false is the right direction: the server sets this flag
+           * explicitly whenever the ceiling really applies, and wrongly telling
+           * somebody their account has been restricted is worse than staying quiet
+           * about a limit they will be told about at the point it bites.
+           */
+          cbnCeiling: body.cbnCeiling === true,
       };
     }
 

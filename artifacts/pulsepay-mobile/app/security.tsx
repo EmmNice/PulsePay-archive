@@ -17,7 +17,7 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { PinPad } from '@/components/PinPad';
+import { PinSheet } from '@/components/PinSheet';
 import { api, ApiError } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/time';
 import {
@@ -349,22 +349,24 @@ export default function SecurityCenterScreen() {
           )}
         </View>
 
-        {showTxnBioPinPad && (
-          <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, padding: 16 }]}>
-            <PinPad
-              label={`Enter your transaction PIN to enable ${txnBioLabel}`}
-              onComplete={submitTxnBioEnrol}
-              error={txnBioPinError}
-              loading={txnBioBusy}
-            />
-            <Button
-              title="Cancel"
-              variant="ghost"
-              onPress={() => { setShowTxnBioPinPad(false); setTxnBioPinError(''); }}
-              style={{ marginTop: 4 }}
-            />
-          </View>
-        )}
+        {/*
+          A sheet over this screen, not a card wedged into it.
+          
+          This used to render `PinPad` inline in the ScrollView, so a numeric keypad
+          appeared between "Face unlock for payments" and "Where you're signed in",
+          with the sessions list still scrolling underneath and nothing indicating the
+          rest of the screen was inert. See components/PinSheet.
+        */}
+        <PinSheet
+          visible={showTxnBioPinPad}
+          onDismiss={() => { setShowTxnBioPinPad(false); setTxnBioPinError(''); }}
+          onComplete={submitTxnBioEnrol}
+          label={`Enter your transaction PIN to enable ${txnBioLabel}`}
+          subtitle="This proves the PIN once so you can pay with your face afterwards."
+          error={txnBioPinError}
+          loading={txnBioBusy}
+          testID="sheet-txn-bio-pin"
+        />
 
         {/* Sessions */}
         <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Where you're signed in</Text>
