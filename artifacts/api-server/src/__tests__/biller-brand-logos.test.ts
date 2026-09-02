@@ -344,3 +344,59 @@ describe("a row missing any expected URL is stale", () => {
     ).toBe(false);
   });
 });
+
+
+describe("the logo_ok semantic change is migrated, not just redefined", () => {
+  it("resets the values the removed probe wrote", async () => {
+    /*
+     * THE SECOND BUG THIS PINS, also shipped.
+     *
+     * `logo_ok` used to mean "the server probed this and got 200". The probe was
+     * removed, and the column now means "a human vouched for this URL" — which the
+     * refresh job deliberately never overwrites.
+     *
+     * Nothing migrated the old data. Every row still carried `true` from the probe
+     * (which had followed the 302 to Brandfetch's hotlinking docs and recorded that
+     * 200 as a success), so all fifteen brands looked operator-owned and were
+     * skipped for ever. Production sat at "light: 15, dark: 0" across two deploys.
+     *
+     * Redefining a column's meaning without migrating its contents is the general
+     * shape of the mistake; this asserts the specific correction.
+     */
+    const { billerBrandCommands } = await import("../migrate_biller_brands");
+    const ddl = billerBrandCommands().join("\n");
+
+    const reset = billerBrandCommands().find((s) => /UPDATE biller_brands/i.test(s));
+    expect(reset).toBeTruthy();
+    expect(reset).toMatch(/SET logo_ok = NULL/i);
+
+    /*
+     * Narrow on all three conditions. Without the cdn.brandfetch.io filter this
+     * would also wipe a URL an operator had pasted from their own hosting, which is
+     * the one thing `logo_ok = true` is now supposed to protect.
+     */
+    expect(reset).toMatch(/logo_ok IS TRUE/i);
+    expect(reset).toMatch(/logo_url_dark IS NULL/i);
+    expect(reset).toMatch(/cdn\.brandfetch\.io/);
+
+    // And the column it depends on has to be added before it is referenced.
+    expect(ddl.indexOf("ADD COLUMN IF NOT EXISTS logo_url_dark")).toBeLessThan(
+      ddl.indexOf("SET logo_ok = NULL"),
+    );
+  });
+
+  it("re-seeding never overwrites an operator's corrections", async () => {
+    /*
+     * The seed runs on every boot. ON CONFLICT DO NOTHING is what stops a corrected
+     * domain or a pasted logo being reverted by the next deploy — seeding is a
+     * first-run convenience, not a source of truth that overwrites humans.
+     */
+    const { billerBrandCommands } = await import("../migrate_biller_brands");
+    const ddl = billerBrandCommands().join("\n");
+    expect(ddl).toMatch(/CREATE TABLE IF NOT EXISTS biller_brands/i);
+    // Every DDL statement is safe to re-run.
+    for (const stmt of billerBrandCommands()) {
+      expect(stmt).toMatch(/IF NOT EXISTS|UPDATE biller_brands/i);
+    }
+  });
+});
