@@ -84,6 +84,29 @@ export type SecurityEventType =
    */
   | "admin_customer_lookup"
   /**
+   * A customer was registered as a QR merchant at 9PSB.
+   *
+   * Recorded because it binds a tax identity and a settlement account together at a
+   * third party, and it is the one QR action that cannot be undone from our side —
+   * 9PSB have no "delete merchant" endpoint. If a TIN ever turns out to belong to
+   * someone else, this event is the record of when it was used and which account it
+   * was pointed at.
+   */
+  | "qr_merchant_registered"
+  /**
+   * A provider sent a payload we could not classify, and it stated an amount.
+   *
+   * This is money we have been told about and cannot account for. The webhook was
+   * deliberately NOT acked so the provider keeps retrying, which means there is a
+   * window in which shipping a handler still recovers the credit — but that window
+   * is the provider's retry budget, not ours. It closes.
+   *
+   * Critical for that reason: the severity reflects the deadline, not the volume.
+   * It should fire approximately never, and when it does the correct response is to
+   * look at the logged payload keys and work out what shape arrived.
+   */
+  | "webhook_unrecognised_money"
+  /**
    * An admin provisioned a virtual account for a verified customer who had none.
    *
    * Recorded because it is an admin acting on a customer's financial identity. It is
@@ -523,6 +546,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * nothing new. The value is entirely in the rate.
    */
   admin_customer_lookup: "low",
+  /*
+   * Low. It happens once per merchant in the ordinary course of business, so paging on
+   * it would be noise. The value is in being able to answer "which account was this TIN
+   * attached to, and when" after the fact — a question that only gets asked when
+   * something has already gone wrong.
+   */
+  qr_merchant_registered: "low",
+  webhook_unrecognised_money: "critical",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on

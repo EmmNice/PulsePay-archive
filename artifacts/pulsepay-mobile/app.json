@@ -13,7 +13,9 @@
       "supportsTablet": false,
       "bundleIdentifier": "ng.com.pulsepay.app",
       "buildNumber": "1",
-      "associatedDomains": ["applinks:pulsepay.com.ng"],
+      "associatedDomains": [
+        "applinks:pulsepay.com.ng"
+      ],
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -21,7 +23,7 @@
     "android": {
       "package": "ng.com.pulsepay.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 13,
+      "versionCode": 14,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
@@ -52,7 +54,10 @@
               "pathPrefix": "/app"
             }
           ],
-          "category": ["BROWSABLE", "DEFAULT"]
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
         }
       ],
       "softwareKeyboardLayoutMode": "pan",
@@ -95,6 +100,13 @@
         {
           "photosPermission": "PulsePay needs access to your photos so you can upload identity documents for KYC verification.",
           "cameraPermission": "PulsePay needs your camera to capture identity documents and the selfie required for identity verification."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "PulsePay needs your camera to scan payment QR codes.",
+          "recordAudioAndroid": false
         }
       ],
       [

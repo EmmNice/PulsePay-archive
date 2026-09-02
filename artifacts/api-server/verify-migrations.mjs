@@ -118,6 +118,36 @@ const EXPECTATIONS = [
     detail: () => "table missing",
   },
   {
+    what: "qr_merchants and qr_codes tables",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name IN ('qr_merchants','qr_codes')`,
+    expect: (r) => r.n === 2,
+    detail: (r) => `found ${r.n} of 2`,
+  },
+  {
+    /*
+     * The attribution key for QR money.
+     *
+     * A scanned or settled code is resolved to its owner by `sub_merchant_no`. If two
+     * rows could share one, the lookup would resolve to two different users and the
+     * only safe answer would be to refuse — the same dead end as an ambiguous account
+     * number on an inbound credit. The uniqueness has to be in the database rather
+     * than in whichever code path happens to insert, so it is asserted here.
+     */
+    what: "the qr_codes sub_merchant_no unique index",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'qr_codes_sub_merchant_no_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    // One 9PSB merchant identity per user. A second would split their codes across
+    // two identities with nothing to say which is authoritative.
+    what: "the qr_merchants one-per-user unique index",
+    sql: `SELECT indexdef FROM pg_indexes WHERE indexname = 'qr_merchants_user_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE")),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
     what: "fraud_alerts table (pre-existing fatal migration)",
     sql: `SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = 'fraud_alerts'`,
     expect: (r) => r.n === 1,

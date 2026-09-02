@@ -19,6 +19,11 @@ import {
   appBanners,
   adminAuditTrails,
   notifications,
+  qrMerchants,
+  qrCodes,
+  QR_STATUS_ACTIVE,
+  type QrMerchant,
+  type QrCode,
   type Wallet,
   type Transaction,
   type Subscription,
@@ -1813,6 +1818,154 @@ export class DatabaseStorage implements IStorage {
       totalRevenueGross: Number(revTotal?.gross ?? 0).toFixed(2),
       customerFundsHeld: Number(funds?.v ?? 0).toFixed(2),
     };
+  }
+
+  // ── QR code acceptance ─────────────────────────────────────────────────────
+
+  async getQrMerchantByUser(userId: string): Promise<QrMerchant | undefined> {
+    const [row] = await db.select().from(qrMerchants).where(eq(qrMerchants.userId, userId)).limit(1);
+    return row;
+  }
+
+  /**
+   * Record the merchant 9PSB just created for us.
+   *
+   * `onConflictDoNothing` on user_id, then re-read, rather than insert-or-throw.
+   * Two registrations racing means 9PSB created two merchants; the second
+   * merchantNo is then orphaned at their end, which is untidy but harmless — the
+   * damage worth preventing is OUR row being ambiguous about which identity is
+   * authoritative. So the first write wins and the caller is handed the winner,
+   * not an error, because by this point the provider call has already succeeded
+   * and throwing would strand a real merchantNo with nowhere to live.
+   */
+  async createQrMerchant(params: {
+    userId: string;
+    merchantNo: string;
+    name: string;
+    email?: string | null;
+    address?: string | null;
+    tin: string;
+    accountNo: string;
+    accountName?: string | null;
+    merchantBearsFee: boolean;
+  }): Promise<QrMerchant> {
+    await db
+      .insert(qrMerchants)
+      .values({
+        userId: params.userId,
+        merchantNo: params.merchantNo,
+        name: params.name,
+        email: params.email ?? null,
+        address: params.address ?? null,
+        tin: params.tin,
+        accountNo: params.accountNo,
+        accountName: params.accountName ?? null,
+        merchantBearsFee: params.merchantBearsFee,
+      })
+      .onConflictDoNothing();
+
+    const existing = await this.getQrMerchantByUser(params.userId);
+    if (!existing) {
+      // Only reachable if the unique collision was on merchant_no belonging to a
+      // DIFFERENT user — i.e. 9PSB reissued an identifier already on our books.
+      // That is a genuine integrity problem and must not be papered over.
+      throw new Error(
+        `9PSB returned merchantNo ${params.merchantNo}, which is already recorded ` +
+        `against another user — refusing to attach it to a second account.`,
+      );
+    }
+    return existing;
+  }
+
+  async listQrCodes(userId: string): Promise<QrCode[]> {
+    return db
+      .select()
+      .from(qrCodes)
+      .where(eq(qrCodes.userId, userId))
+      .orderBy(desc(qrCodes.createdAt));
+  }
+
+  async getQrCodeById(userId: string, id: number): Promise<QrCode | undefined> {
+    const [row] = await db
+      .select()
+      .from(qrCodes)
+      .where(and(eq(qrCodes.userId, userId), eq(qrCodes.id, id)))
+      .limit(1);
+    return row;
+  }
+
+  /**
+   * Resolve a scanned code to its owner.
+   *
+   * The QR counterpart of `describeAccountOwner`, and it refuses in the same
+   * direction: `LIMIT 2` so that an impossible duplicate is detected rather than
+   * silently resolved to whichever row sorted first. The unique index should make
+   * two rows unreachable — this is here because "should be unreachable" is not a
+   * reason to pay the wrong person if it ever is.
+   *
+   * Returns a reason rather than null-with-no-explanation so the caller can tell
+   * "not one of ours" (a foreign NIBSS code, refuse politely) apart from
+   * "disabled" (ours, deliberately switched off) apart from "ambiguous" (a bug).
+   */
+  async resolveQrCodeOwner(subMerchantNo: string): Promise<
+    | { ok: true; code: QrCode }
+    | { ok: false; reason: "not_found" | "ambiguous" | "disabled" }
+  > {
+    const rows = await db
+      .select()
+      .from(qrCodes)
+      .where(eq(qrCodes.subMerchantNo, subMerchantNo))
+      .limit(2);
+
+    if (rows.length === 0) return { ok: false, reason: "not_found" };
+    if (rows.length > 1) return { ok: false, reason: "ambiguous" };
+    if (rows[0].status !== QR_STATUS_ACTIVE) return { ok: false, reason: "disabled" };
+    return { ok: true, code: rows[0] };
+  }
+
+  async createQrCode(params: {
+    userId: string;
+    merchantNo: string;
+    subMerchantNo: string;
+    reference: string;
+    providerReference?: string | null;
+    type: string;
+    codeUrl: string;
+    /** Naira. null means "payer chooses" — deliberately not 0. */
+    fixedAmount?: number | null;
+    orderNo?: string | null;
+    orderSn?: string | null;
+    label?: string | null;
+  }): Promise<QrCode> {
+    const [row] = await db
+      .insert(qrCodes)
+      .values({
+        userId: params.userId,
+        merchantNo: params.merchantNo,
+        subMerchantNo: params.subMerchantNo,
+        reference: params.reference,
+        providerReference: params.providerReference ?? null,
+        type: params.type,
+        codeUrl: params.codeUrl,
+        fixedAmount:
+          params.fixedAmount === undefined || params.fixedAmount === null
+            ? null
+            : params.fixedAmount.toFixed(2),
+        orderNo: params.orderNo ?? null,
+        orderSn: params.orderSn ?? null,
+        label: params.label ?? null,
+      })
+      .returning();
+    return row;
+  }
+
+  async setQrCodeStatus(userId: string, id: number, status: string): Promise<QrCode | undefined> {
+    const [row] = await db
+      .update(qrCodes)
+      .set({ status, updatedAt: new Date() })
+      .where(and(eq(qrCodes.userId, userId), eq(qrCodes.id, id)))
+      .returning();
+    return row;
   }
 }
 

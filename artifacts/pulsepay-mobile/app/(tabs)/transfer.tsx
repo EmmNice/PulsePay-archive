@@ -49,7 +49,16 @@ interface PayGroup {
   items: PayItem[];
 }
 
-/** Mirrors web's PAYMENT_GROUPS — same order, same labels, same descriptions. */
+/**
+ * Mirrors web's PAYMENT_GROUPS for the "Move money" group — same order, same
+ * labels, same descriptions.
+ *
+ * ── THE QR GROUP IS DELIBERATELY MOBILE-ONLY ────────────────────────────────
+ * It has no counterpart in web's `lib/navigation.ts`, and that is not drift to be
+ * tidied up. Scanning needs a camera the browser build cannot rely on, and the
+ * merchant showing a code needs the device they carry to the till. Adding these
+ * rows to web would mean shipping a "Scan to pay" that cannot scan.
+ */
 const PAYMENT_GROUPS: PayGroup[] = [
   {
     id: 'move-money',
@@ -68,6 +77,24 @@ const PAYMENT_GROUPS: PayGroup[] = [
         label: 'Add money',
         description: 'Fund your wallet',
         route: '/add-money',
+      },
+    ],
+  },
+  {
+    id: 'qr',
+    title: 'QR payments',
+    items: [
+      {
+        icon: 'maximize',
+        label: 'Scan to pay',
+        description: 'Pay a PulsePay business by scanning',
+        route: '/qr/scan',
+      },
+      {
+        icon: 'grid',
+        label: 'Get paid',
+        description: 'Show your code and take payments',
+        route: '/qr',
       },
     ],
   },
