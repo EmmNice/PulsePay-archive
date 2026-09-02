@@ -114,6 +114,43 @@ export function billerBrandCommands(): string[] {
      * and the column would never appear.
      */
     `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS logo_url_dark text;`,
+
+    /*
+     * ── ONE-TIME CORRECTION: logo_ok changed meaning ──────────────────────────
+     *
+     * `logo_ok` used to mean "our server probed this URL and it returned 200". That
+     * probe is gone — Brandfetch blocks datacenter traffic, so it was measuring
+     * that our server is a server, and it had additionally followed the 302 to
+     * their hotlinking docs and recorded that 200 as success. Every row got
+     * `logo_ok = true`.
+     *
+     * The column now means "a human vouched for this URL", and the refresh job
+     * deliberately never overwrites such a row. So the stale `true` values made all
+     * fifteen brands permanently unrefreshable — which is exactly what happened:
+     * production sat at "light: 15, dark: 0" through two deploys because every row
+     * looked operator-owned.
+     *
+     * Reset to NULL, narrowly. The three conditions together identify precisely the
+     * rows the old probe wrote and cannot touch anything an operator has since
+     * done:
+     *
+     *   logo_ok IS TRUE                      — only probe-written or human-vouched
+     *   logo_url_dark IS NULL                — predates the dark column, so it was
+     *                                          written before the probe was removed
+     *   logo_url LIKE 'https://cdn.brandfetch.io/%'
+     *                                        — composed by us, not pasted from
+     *                                          somewhere a human hosted a mark
+     *
+     * Idempotent by construction: once the refresh composes a dark URL the row stops
+     * matching, so this can run on every boot for ever without doing anything again.
+     */
+    `
+    UPDATE biller_brands
+       SET logo_ok = NULL
+     WHERE logo_ok IS TRUE
+       AND logo_url_dark IS NULL
+       AND logo_url LIKE 'https://cdn.brandfetch.io/%';
+    `,
   ];
 }
 
