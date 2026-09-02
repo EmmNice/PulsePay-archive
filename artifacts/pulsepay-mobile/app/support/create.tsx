@@ -29,7 +29,14 @@ export default function CreateTicketScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
-  const { transactionId } = useLocalSearchParams<{ transactionId?: string }>();
+  /*
+   * `category` and `issue` arrive from the help screen's topic grid and search results, so a
+   * customer who tapped "Transfer failed but I was debited" lands on the description field with
+   * both already chosen. Without them every case started as an unclassified blank form, and the
+   * quickest path through it was to leave the category as whatever was first.
+   */
+  const { transactionId, category: presetCategory, issue: presetIssue } =
+    useLocalSearchParams<{ transactionId?: string; category?: string; issue?: string }>();
 
   const txId = transactionId ? Number(transactionId) : NaN;
   const hasTransaction = Number.isFinite(txId) && txId > 0;
@@ -49,10 +56,15 @@ export default function CreateTicketScreen() {
   });
   const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
 
-  // A transaction complaint is almost always about the payment itself, so the
-  // category is pre-selected. The customer can still change it.
-  const [categoryId, setCategoryId] = useState(hasTransaction ? 'transfer' : '');
-  const [issueId, setIssueId] = useState('');
+  /*
+   * An explicit choice from the help screen wins over the transaction guess: the customer
+   * picked that topic, whereas 'transfer' is only what a transaction complaint usually is.
+   * Either way the chips below stay editable.
+   */
+  const [categoryId, setCategoryId] = useState(
+    presetCategory || (hasTransaction ? 'transfer' : ''),
+  );
+  const [issueId, setIssueId] = useState(presetIssue ?? '');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
