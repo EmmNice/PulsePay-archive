@@ -155,9 +155,17 @@ describe("building the URL", () => {
 });
 
 describe("deciding when to re-resolve", () => {
-  const row = (over: Partial<Parameters<any>[0]> = {}) => ({
+  /**
+   * A COMPLETE row — both variants present.
+   *
+   * `logoUrlDark` matters here: staleness means "is anything missing" as well as
+   * "how old is it", so a fixture without it is stale by definition and every
+   * freshness assertion below would pass for the wrong reason.
+   */
+  const row = (over: Record<string, unknown> = {}) => ({
     domain: "mtn.ng",
     logoUrl: "https://cdn.brandfetch.io/x.png?c=abc",
+    logoUrlDark: "https://cdn.brandfetch.io/x-dark.png?c=abc",
     logoCheckedAt: new Date(),
     logoOk: true,
     ...over,
@@ -292,5 +300,47 @@ describe("operator-supplied URLs", () => {
     ]) {
       expect(m.isRenderableLogoUrl(bad as any)).toBe(false);
     }
+  });
+});
+
+
+describe("a row missing any expected URL is stale", () => {
+  it("re-resolves when the dark variant is absent, however fresh the row is", async () => {
+    /*
+     * THE BUG THIS PINS, which actually shipped:
+     *
+     * `logo_url_dark` was added as a new column. Every row already had a `logo_url`
+     * composed minutes earlier, so the freshness check skipped all fifteen and the
+     * dark variants were never composed — production reported "with light logo: 15,
+     * with dark logo: 0".
+     *
+     * Staleness has to mean "is anything missing", not only "how old is it", so the
+     * next column added here backfills itself instead of needing someone to remember
+     * to force a refresh.
+     */
+    const m = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    expect(
+      m.shouldResolveLogo({
+        domain: "mtn.ng",
+        logoUrl: "https://cdn.brandfetch.io/x.png?c=abc",
+        logoUrlDark: null,
+        logoCheckedAt: new Date(), // seconds old
+        logoOk: null,
+      } as any),
+    ).toBe(true);
+  });
+
+  it("leaves a complete, fresh row alone", async () => {
+    // The caching guarantee: a fully composed row costs nothing on the next pass.
+    const m = await loadModule({ BRANDFETCH_CLIENT_ID: "abc123" });
+    expect(
+      m.shouldResolveLogo({
+        domain: "mtn.ng",
+        logoUrl: "https://cdn.brandfetch.io/x.png?c=abc",
+        logoUrlDark: "https://cdn.brandfetch.io/x-dark.png?c=abc",
+        logoCheckedAt: new Date(),
+        logoOk: null,
+      } as any),
+    ).toBe(false);
   });
 });
