@@ -71,7 +71,6 @@ import {
 } from '@/lib/supportLogic';
 import {
   QUICK_HELP_TABS,
-  quickHelpDestination,
   quickHelpFor,
   type QuickHelpGroup,
 } from '@/lib/supportQuickHelp';
@@ -86,6 +85,7 @@ export default function SupportHomeScreen() {
   const { bottomPad } = useScreenLayout();
   const { user } = useAuth();
   const [helpTab, setHelpTab] = useState<QuickHelpGroup>('hot');
+  const [expandedHelp, setExpandedHelp] = useState<string | null>(null);
   const [showAllFeedback, setShowAllFeedback] = useState(false);
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
@@ -293,7 +293,10 @@ export default function SupportHomeScreen() {
                 <TouchableOpacity
                   key={t.id}
                   style={[styles.helpTab, active && { backgroundColor: colors.background }]}
-                  onPress={() => setHelpTab(t.id)}
+                  onPress={() => {
+                    setHelpTab(t.id);
+                    setExpandedHelp(null);
+                  }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   testID={`support-help-tab-${t.id}`}
@@ -312,33 +315,38 @@ export default function SupportHomeScreen() {
           </View>
 
           <View>
-            {helpItems.map((item, i) => (
-              <View key={item.id}>
-                {i > 0 ? <View style={[styles.divider, { backgroundColor: `${colors.success}22` }]} /> : null}
-                <TouchableOpacity
-                  style={styles.helpRow}
-                  onPress={() => {
-                    const dest = quickHelpDestination(item);
-                    router.push(
-                      dest.params
-                        ? ({ pathname: dest.pathname, params: dest.params } as any)
-                        : (dest.pathname as any),
-                    );
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={item.question}
-                  testID={`support-quick-${item.id}`}
-                >
-                  {/* Numbered, as the reference does — the number tells the customer this is a
-                      short ordered list of common questions, not an open-ended menu. */}
-                  <Text style={[styles.helpIndex, { color: colors.primary }]}>{i + 1}</Text>
-                  <Text style={[styles.helpQuestion, { color: colors.foreground }]} numberOfLines={2}>
-                    {item.question}
-                  </Text>
-                  <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
-                </TouchableOpacity>
-              </View>
-            ))}
+            {helpItems.map((item, i) => {
+              const open = expandedHelp === item.id;
+              return (
+                <View key={item.id}>
+                  {i > 0 ? <View style={[styles.divider, { backgroundColor: `${colors.success}22` }]} /> : null}
+                  {/* An FAQ: tapping a question reveals its answer in place, rather than
+                      navigating away. The number is the scan anchor for a short ordered list. */}
+                  <TouchableOpacity
+                    style={styles.helpRow}
+                    onPress={() => setExpandedHelp(open ? null : item.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={item.question}
+                    accessibilityState={{ expanded: open }}
+                    testID={`support-quick-${item.id}`}
+                  >
+                    <Text style={[styles.helpIndex, { color: colors.primary }]}>{i + 1}</Text>
+                    <Text style={[styles.helpQuestion, { color: colors.foreground }]} numberOfLines={2}>
+                      {item.question}
+                    </Text>
+                    <Feather name={open ? 'chevron-up' : 'chevron-down'} size={17} color={colors.mutedForeground} />
+                  </TouchableOpacity>
+                  {open ? (
+                    <Text
+                      style={[styles.helpAnswer, { color: colors.mutedForeground }]}
+                      testID={`support-answer-${item.id}`}
+                    >
+                      {item.answer}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         </View>
 
@@ -425,6 +433,14 @@ const styles = StyleSheet.create({
   helpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 13 },
   helpIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 14, textAlign: 'center' },
   helpQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
+  helpAnswer: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 19,
+    paddingLeft: 28,
+    paddingRight: 4,
+    paddingBottom: 14,
+  },
 
   credit: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center', marginTop: 2 },
 

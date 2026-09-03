@@ -36,13 +36,13 @@ describe('the PIN dots survive submission', () => {
   const pad = code('components/PinPad.tsx');
 
   it('does not clear the pin at the moment it is handed over', () => {
-    // The exact shape of the bug: setPin('') inside the completion path.
-    expect(pad).not.toMatch(/onComplete\(next\);\s*setPin\(''\)/);
-    expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(next\), 100\)/);
+    // The exact shape of the bug: clearing the digits inside the completion path.
+    expect(pad).not.toMatch(/onComplete\(digits\);\s*setPin\(''\)/);
+    expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(digits\), 100\)/);
   });
 
   it('clears only when the PIN was rejected, which is the one time retyping is right', () => {
-    expect(pad).toMatch(/useEffect\(\(\) => \{\s*if \(error\) setPin\(''\);/);
+    expect(pad).toMatch(/if \(error\) \{\s*setPin\(''\)/);
   });
 
   it('still imports useEffect, so the clear-on-error actually runs', () => {
@@ -50,22 +50,25 @@ describe('the PIN dots survive submission', () => {
   });
 });
 
-describe('the keypad looks as inert as it behaves', () => {
+describe('the PIN field is inert while a request is in flight', () => {
+  /*
+   * The pad now uses the phone's own number keyboard rather than a drawn keypad, so
+   * "inert" is a non-editable field plus a guarded handler, not a dimmed grid — but the
+   * property is the same: while a PIN is being checked, nothing new can be typed.
+   */
   const pad = code('components/PinPad.tsx');
 
-  it('disables the touchable, not just the handler', () => {
-    // It was already inert via an early return. Looking live while being inert is what made
-    // the app feel frozen rather than busy.
-    expect(pad).toMatch(/disabled=\{loading\}/);
+  it('marks the input non-editable while loading', () => {
+    expect(pad).toMatch(/editable=\{!loading\}/);
   });
 
-  it('dims the keys while a request is in flight', () => {
-    expect(pad).toMatch(/loading \? styles\.keyDisabled : null/);
-    expect(pad).toMatch(/keyDisabled:\s*\{[^}]*opacity/);
-  });
-
-  it('still swallows presses, as defence in depth', () => {
+  it('still swallows input in the handler, as defence in depth', () => {
     expect(pad).toMatch(/if \(loading\) return;/);
+  });
+
+  it('uses the native numeric keyboard, not a bespoke keypad', () => {
+    // The reported "PIN format is not standard" fix: raise the OS number pad.
+    expect(pad).toMatch(/keyboardType="number-pad"/);
   });
 });
 

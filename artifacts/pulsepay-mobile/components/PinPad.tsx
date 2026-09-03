@@ -1,13 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Platform,
+  Pressable,
   StyleSheet,
   Text,
-  TouchableOpacity,
-  Vibration,
+  TextInput,
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 
 const PIN_LENGTH = 4;
@@ -19,116 +19,116 @@ interface PinPadProps {
   loading?: boolean;
 }
 
+/**
+ * PIN entry, driven by the phone's own number keyboard.
+ *
+ * ## Why the device keyboard, not a drawn keypad
+ *
+ * This used to render its own 3×4 grid of number keys. It was reported as
+ * non-standard — every other numeric field on the phone raises the OS number pad,
+ * and a bespoke grid is a second thing to learn and a different place to look. So
+ * the visible dots stay (they are the feedback that matters) but the input is a
+ * real, focused `TextInput` that brings up the native numeric keyboard.
+ *
+ * The input is present but visually hidden behind the dots; tapping the dots (or
+ * the automatic focus on mount) opens the keyboard. `secureTextEntry` keeps the
+ * digits out of any predictive strip, and `caretHidden` stops a cursor showing
+ * through the transparent field.
+ */
 export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }: PinPadProps) {
   const colors = useColors();
   const [pin, setPin] = useState('');
+  const inputRef = useRef<TextInput>(null);
 
-  const handleKey = useCallback(
-    (key: string) => {
+  const focusInput = useCallback(() => {
+    if (!loading) inputRef.current?.focus();
+  }, [loading]);
+
+  /*
+   * Raise the keyboard as soon as the pad appears. A short delay lets the screen's
+   * own transition settle first — focusing mid-transition is the classic way the
+   * keyboard fails to show on Android.
+   */
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (!loading) inputRef.current?.focus();
+    }, 350);
+    return () => clearTimeout(t);
+  }, [loading]);
+
+  const handleChange = useCallback(
+    (text: string) => {
       if (loading) return;
-      if (key === 'del') {
-        setPin((p) => p.slice(0, -1));
-        return;
-      }
-      if (pin.length >= PIN_LENGTH) return;
+      const digits = text.replace(/\D/g, '').slice(0, PIN_LENGTH);
+      setPin(digits);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      const next = pin + key;
-      setPin(next);
-      if (next.length === PIN_LENGTH) {
+      if (digits.length === PIN_LENGTH) {
         /*
-         * The dots STAY FILLED. This used to `setPin('')` immediately after handing the PIN
-         * over, so the instant the request went out the screen showed four EMPTY dots — the
-         * same thing an untouched prompt shows. Combined with `if (loading) return` swallowing
-         * every subsequent key, the app told the customer nothing had been entered and then
-         * ignored them. Retyping the PIN is the only reasonable response to that, and it is
-         * how somebody ends up authorising a payment twice.
-         *
-         * They are cleared by the effect below, on an error, which is the only case where
-         * retyping is the right thing to do. On success the screen navigates away.
+         * The dots STAY FILLED until an error clears them (see the effect below).
+         * Handing the PIN over and then blanking the field would show four empty
+         * dots the instant the request went out — indistinguishable from an
+         * untouched prompt, which is what makes a customer retype and authorise
+         * twice. On success the screen navigates away.
          */
-        setTimeout(() => onComplete(next), 100);
+        setTimeout(() => onComplete(digits), 100);
       }
     },
-    [pin, loading, onComplete],
+    [loading, onComplete],
   );
 
   /*
-   * Clear on a rejected PIN, so the next attempt starts from empty.
-   *
-   * Keyed on the error text rather than on `loading` going false: a wrong PIN is the one
-   * outcome that leaves the customer on this screen needing to type again.
+   * Clear on a rejected PIN so the next attempt starts empty, and re-focus so the
+   * customer can type again without hunting for the field.
    */
   useEffect(() => {
-    if (error) setPin('');
-  }, [error]);
-
-  const keys = [
-    ['1', '2', '3'],
-    ['4', '5', '6'],
-    ['7', '8', '9'],
-    ['', '0', 'del'],
-  ];
+    if (error) {
+      setPin('');
+      const t = setTimeout(() => {
+        if (!loading) inputRef.current?.focus();
+      }, 50);
+      return () => clearTimeout(t);
+    }
+  }, [error, loading]);
 
   return (
-    <View style={styles.container}>
+    <Pressable style={styles.container} onPress={focusInput} accessibilityRole="button" accessibilityLabel={label}>
       <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text>
 
-      {/* Dots */}
-      <View style={styles.dots}>
-        {Array.from({ length: PIN_LENGTH }).map((_, i) => (
-          <View
-            key={i}
-            style={[
-              styles.dot,
-              {
-                backgroundColor:
-                  i < pin.length ? colors.primary : colors.border,
-              },
-            ]}
-          />
-        ))}
+      {/* Dots — the visible state. The real input sits transparently on top. */}
+      <View style={styles.dotsWrap}>
+        <View style={styles.dots} pointerEvents="none">
+          {Array.from({ length: PIN_LENGTH }).map((_, i) => (
+            <View
+              key={i}
+              style={[
+                styles.dot,
+                { backgroundColor: i < pin.length ? colors.primary : colors.border },
+              ]}
+            />
+          ))}
+        </View>
+        <TextInput
+          ref={inputRef}
+          value={pin}
+          onChangeText={handleChange}
+          keyboardType="number-pad"
+          inputMode="numeric"
+          maxLength={PIN_LENGTH}
+          secureTextEntry
+          caretHidden
+          autoFocus
+          editable={!loading}
+          textContentType={Platform.OS === 'ios' ? 'oneTimeCode' : 'none'}
+          style={styles.hiddenInput}
+          accessibilityLabel={label}
+          testID="pin-input"
+        />
       </View>
 
       {error ? (
         <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text>
       ) : null}
-
-      {/* Keypad */}
-      <View style={styles.keypad}>
-        {keys.map((row, ri) => (
-          <View key={ri} style={styles.row}>
-            {row.map((key, ki) =>
-              key === '' ? (
-                <View key={ki} style={styles.keyPlaceholder} />
-              ) : (
-                <TouchableOpacity
-                  key={ki}
-                  style={[
-                    styles.key,
-                    { backgroundColor: key === 'del' ? 'transparent' : colors.card },
-                    // Visibly inert while the request is in flight. It was already inert —
-                    // `handleKey` returned early — but it LOOKED tappable, which is what made
-                    // the app feel frozen rather than busy.
-                    loading ? styles.keyDisabled : null,
-                  ]}
-                  onPress={() => handleKey(key)}
-                  // Also disabled at the touchable, not only inside the handler, so the press
-                  // feedback animation does not fire either.
-                  disabled={loading}
-                  activeOpacity={0.7}
-                >
-                  {key === 'del' ? (
-                    <Feather name="delete" size={22} color={colors.foreground} />
-                  ) : (
-                    <Text style={[styles.keyText, { color: colors.foreground }]}>{key}</Text>
-                  )}
-                </TouchableOpacity>
-              ),
-            )}
-          </View>
-        ))}
-      </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -142,6 +142,10 @@ const styles = StyleSheet.create({
     fontFamily: 'Outfit_600SemiBold',
     fontSize: 18,
   },
+  dotsWrap: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   dots: {
     flexDirection: 'row',
     gap: 16,
@@ -151,42 +155,18 @@ const styles = StyleSheet.create({
     height: 14,
     borderRadius: 7,
   },
+  // Real input, laid over the dots and made invisible: it must keep real size so it
+  // reliably takes focus on Android (a 0×0 field often will not), so it covers the
+  // dots area at zero opacity with the caret hidden.
+  hiddenInput: {
+    ...StyleSheet.absoluteFillObject,
+    opacity: 0,
+    color: 'transparent',
+  },
   error: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 13,
     textAlign: 'center',
     marginTop: -12,
-  },
-  keypad: {
-    gap: 4,
-    width: '100%',
-  },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  key: {
-    width: 80,
-    height: 64,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  keyPlaceholder: {
-    width: 80,
-    height: 64,
-  },
-  /*
-   * Dimmed while a request is in flight. Paired with `disabled` on the touchable so the
-   * keypad both looks and behaves inert — previously it behaved inert and looked live, which
-   * is the combination that reads as a frozen app.
-   */
-  keyDisabled: {
-    opacity: 0.35,
-  },
-  keyText: {
-    fontFamily: 'Outfit_500Medium',
-    fontSize: 24,
   },
 });

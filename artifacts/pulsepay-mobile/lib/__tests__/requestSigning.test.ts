@@ -51,11 +51,13 @@ describe('computeSignatureHeaders: interoperability with the server', () => {
     );
   });
 
-  it('matches for vault withdrawal, with no body', () => {
+  it('matches for card withdrawal, with no body', () => {
+    // The empty-body case (bodyHash of ""). Uses card withdraw, which is still signed —
+    // vault moves are no longer signed (internal wallet↔vault).
     Date.now = () => 1_700_000_000_002;
-    const headers = computeSignatureHeaders('POST', '/api/vault/9/withdraw', undefined, SECRET_HEX);
+    const headers = computeSignatureHeaders('POST', '/api/cards/9/withdraw', undefined, SECRET_HEX);
     expect(headers!['X-Signature']).toBe(
-      referenceSignature('POST', '/api/vault/9/withdraw', '1700000000002', ''),
+      referenceSignature('POST', '/api/cards/9/withdraw', '1700000000002', ''),
     );
   });
 
@@ -93,9 +95,11 @@ describe('the path allowlist', () => {
     expect(computeSignatureHeaders('POST', '/api/cards/xyz-123/withdraw', '{}', SECRET_HEX)).not.toBeNull();
   });
 
-  it('signs vault deposit and withdraw, for any vault id', () => {
-    expect(computeSignatureHeaders('POST', '/api/vault/42/deposit', '{}', SECRET_HEX)).not.toBeNull();
-    expect(computeSignatureHeaders('POST', '/api/vault/42/withdraw', '{}', SECRET_HEX)).not.toBeNull();
+  it('does NOT sign vault deposit or withdraw (internal wallet↔vault move)', () => {
+    // Money never leaves the customer here, so the signature layer buys nothing —
+    // and requiring it locked customers out of their own savings. Mirrors the server.
+    expect(computeSignatureHeaders('POST', '/api/vault/42/deposit', '{}', SECRET_HEX)).toBeNull();
+    expect(computeSignatureHeaders('POST', '/api/vault/42/withdraw', '{}', SECRET_HEX)).toBeNull();
   });
 
   it('does NOT sign card reveal or card termination — not wired server-side', () => {

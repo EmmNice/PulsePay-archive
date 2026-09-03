@@ -398,26 +398,12 @@ export default function SupportChatScreen() {
         />
 
         {/*
-          Always visible, never buried in a menu.
-          A customer who wants a person should not have to discover the phrasing that triggers
-          escalation, and should not have to ask the assistant for permission first. The
-          keyword path in `send` covers people who type the request; this covers everyone else.
+          No standing "Talk to a human" pill here any more — it was reported as clutter on an
+          assistant-first screen. Reaching a person is still covered three ways: the assistant
+          escalates and opens a case automatically when it cannot resolve something; typing the
+          request (handled by `wantsHuman` in `send`) brings up the handoff form; and if the
+          assistant is offline the banner above offers it directly.
         */}
-        <TouchableOpacity
-          onPress={() => appendHandoffForm()}
-          style={[
-            styles.handoffBar,
-            { backgroundColor: colors.card, borderColor: colors.border },
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Talk to a human"
-          testID="button-open-handoff"
-        >
-          <Feather name="user" size={13} color={colors.primary} />
-          <Text style={[styles.handoffBarText, { color: colors.primary }]}>
-            Talk to a human
-          </Text>
-        </TouchableOpacity>
 
         <View
           style={[
@@ -548,22 +534,6 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   offlineBannerAction: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 12.5,
-  },
-  handoffBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    alignSelf: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    marginBottom: 8,
-  },
-  handoffBarText: {
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 12.5,
   },
