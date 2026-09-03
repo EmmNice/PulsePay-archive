@@ -27,12 +27,24 @@ export default function ReactivateScreen() {
    * this one did not, and the cap is applied server-side regardless of which client asked.
    * They discovered it by having a transfer refused.
    *
-   * Defaults to true when the param is missing, matching the server's default for a
-   * challenge issued before the field existed. Under-warning is the worse error: a customer
-   * who is told about a limit that does not materialise is mildly misled, one who is not
-   * told about a limit that does is stranded mid-transfer.
+   * REQUIRES an explicit 'true'. This was `!== 'false'`, which shows the notice for any
+   * other value — including a missing param.
+   *
+   * The old reasoning was that under-warning is worse than over-warning, and that is true
+   * in the abstract. It was the wrong call here, for two reasons. First, `AuthContext` had
+   * already been corrected the opposite way — it computes `cbnCeiling: body.cbnCeiling === true`
+   * precisely so a response without the field does not announce a downgrade — so the two
+   * layers contradicted each other and the screen's default won. Second, a false regulatory
+   * notice is not a mild inconvenience: it tells a customer, citing the CBN, that their
+   * account has been restricted when it has not. That erodes trust in every future notice
+   * we show, including the real ones.
+   *
+   * The server sends this on both the 202 and 200 reactivation paths, computed from
+   * `accountState === "PENDING_REACTIVATION" || bindingStepUp` — so an absent value means
+   * "we were not told", and the honest response to that is to say nothing about limits.
+   * A genuine device change still carries the flag and still shows the warning.
    */
-  const cbnCeiling = params.cbnCeiling !== 'false';
+  const cbnCeiling = params.cbnCeiling === 'true';
 
   /*
    * Hold the app lock open for this screen.

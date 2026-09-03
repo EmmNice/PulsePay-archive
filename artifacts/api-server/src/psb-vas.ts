@@ -336,12 +336,62 @@ async function vasRequest<T = any>(method: string, path: string, body?: object, 
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error(`9PSB VAS non-JSON: ${method} ${path} → ${text.slice(0, 300)}`); }
 
-  // Doc's generic response shape: {status, responseCode, message, data}
+  /*
+   * ── THE PROVIDER'S OWN RESPONSE CODE IS THE VERDICT ────────────────────────
+   *
+   * From the VAS doc's response-code table:
+   *
+   *   200 SUCCESSFUL      202 PENDING/IN PROGRESS   300 FAILED
+   *   400 BAD REQUEST     401 UNAUTHORIZED          403 FORBIDDEN
+   *   404 NOT FOUND       500 SERVER ERROR
+   *
+   * Note the HTTP status is NOT the verdict: the sandbox answers `HTTP 200` with
+   * `{"status":"404","responseCode":"300"}` for a failed vend, and `HTTP 202` with
+   * `responseCode: "400"` for a malformed one. Only `responseCode` can be trusted.
+   *
+   * This used to throw a bare `Error` here, which lost the code — and that loss is a
+   * money bug, not untidiness. `deliverBill` could not tell "the provider says this
+   * FAILED" from "we never heard back", so it treated both as *maybe in flight*,
+   * marked the row `processing`, and told the customer their airtime "usually lands
+   * within a minute". It had already definitively failed.
+   *
+   * The code is attached so the caller can decide between refunding now and waiting.
+   */
   if (!res.ok || (data.responseCode && data.responseCode !== "200" && data.responseCode !== "202")) {
-    throw new Error(data.message || `9PSB VAS ${method} ${path} failed: ${res.status}`);
+    const err: any = new Error(
+      data.message || `9PSB VAS ${method} ${path} failed (responseCode ${data.responseCode ?? res.status})`,
+    );
+    err.providerResponseCode = data.responseCode ? String(data.responseCode) : String(res.status);
+    err.providerStatus = data.status ? String(data.status) : undefined;
+    throw err;
   }
 
   return data;
+}
+
+/**
+ * Response codes that mean the provider has REACHED A VERDICT: nothing was vended, or
+ * it tried and failed. Safe — and correct — to refund immediately.
+ *
+ * `500` is deliberately absent. A server error may have been raised after the vend was
+ * accepted downstream, so it belongs with timeouts: unknown, requery, do not assume.
+ */
+const DEFINITIVE_FAILURE_CODES = new Set(["300", "400", "401", "403", "404"]);
+
+/**
+ * Did the provider tell us, in terms, that this did not happen?
+ *
+ * Distinguishing this from silence is the whole point. A definitive failure should
+ * refund the customer now; silence must not, because the vend may have landed.
+ */
+export function isVasDefinitiveFailure(err: unknown): boolean {
+  const code = (err as { providerResponseCode?: string } | null)?.providerResponseCode;
+  return typeof code === "string" && DEFINITIVE_FAILURE_CODES.has(code);
+}
+
+/** The provider's response code, for logs and for explaining a refund. */
+export function vasResponseCode(err: unknown): string | null {
+  return (err as { providerResponseCode?: string } | null)?.providerResponseCode ?? null;
 }
 
 // ── TOPUP (airtime & data) ────────────────────────────────────────────────────

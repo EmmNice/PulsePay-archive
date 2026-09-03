@@ -55,7 +55,7 @@ interface SeedBrand {
 export const BILLER_BRAND_SEED: SeedBrand[] = [
   // ── Networks ───────────────────────────────────────────────────────────────
   { billerId: "MTN",       kind: "network", label: "MTN",    domain: "mtn.ng",          mark: "MTN",    bg: "#FFCC00", fg: "#111111", sort: 10 },
-  { billerId: "Airtel",    kind: "network", label: "Airtel", domain: "airtel.com.ng",   mark: "airtel", bg: "#E40000", fg: "#FFFFFF", sort: 20 },
+  { billerId: "Airtel",    kind: "network", label: "Airtel", domain: "airtel.com",      mark: "airtel", bg: "#E40000", fg: "#FFFFFF", sort: 20 },
   { billerId: "Glo",       kind: "network", label: "Glo",    domain: "gloworld.com",    mark: "glo",    bg: "#00A651", fg: "#FFFFFF", sort: 30 },
   // Label is T2 (the network rebranded); the ID stays `9mobile` because that is
   // what the purchase API and phone-prefix detection both use.
@@ -114,6 +114,40 @@ export function billerBrandCommands(): string[] {
      * and the column would never appear.
      */
     `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS logo_url_dark text;`,
+
+    /*
+     * ── ONE-TIME CORRECTION: Airtel's domain had no logo ──────────────────────
+     *
+     * Seeded as `airtel.com.ng`, which is a real Airtel Nigeria address but which the
+     * logo CDN has no record of — verified directly: `fallback/404` returns 404 for
+     * `airtel.com.ng` and 200 for `airtel.com`, and brand search puts `airtel.com` top
+     * with a score of 86. So the tile fell back to drawn initials while MTN, whose
+     * domain does resolve, showed a real logo. That inconsistency is what a customer
+     * notices.
+     *
+     * A one-time UPDATE is required because the seed below is `ON CONFLICT DO NOTHING`
+     * — correct, so an operator's edits survive a deploy, but it also means a wrong
+     * seeded value is never corrected by changing the seed.
+     *
+     * Scoped tightly: only the row that still holds the exact bad value, and only when
+     * no human has vouched for a logo on it (`logo_ok IS NOT TRUE`). Nulling the URLs
+     * lets the refresh job recompose them.
+     *
+     * NOT done for Glo or 9mobile. `gloworld.com` is genuinely Globacom's domain and the
+     * CDN simply has no logo for it; `glo.com` does resolve but brand search ranks it
+     * behind `glofiber.com`, so it cannot be confirmed as Globacom — and a confidently
+     * wrong logo on a payment screen is worse than initials. Nothing resolves for
+     * 9mobile/T2 at all. Both keep their drawn tiles until an operator supplies real
+     * artwork.
+     */
+    `
+    UPDATE biller_brands
+       SET domain = 'airtel.com', logo_url = NULL, logo_url_dark = NULL,
+           logo_checked_at = NULL, updated_at = now()
+     WHERE biller_id = 'Airtel'
+       AND domain = 'airtel.com.ng'
+       AND logo_ok IS NOT TRUE;
+    `,
 
     /*
      * ── ONE-TIME CORRECTION: logo_ok changed meaning ──────────────────────────

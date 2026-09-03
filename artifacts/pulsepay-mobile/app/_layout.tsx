@@ -63,8 +63,26 @@ function RootLayoutNav() {
    */
   useNotificationTaps();
 
+  /*
+   * `headerShown: false` is a DEFAULT on the stack below, not only a per-route option.
+   *
+   * Every route in this app draws its own header — back chevron, title and theme colours
+   * are all screen-level. This stack previously set only `headerBackTitle`, so
+   * `headerShown` fell through to react-navigation's default of `true`, and any route NOT
+   * explicitly listed below got a native header stacked on top of the one the screen had
+   * already drawn.
+   *
+   * That is what put a white bar reading a lowercase "business" above the dark Business
+   * verification screen. `app/business/_layout.tsx` does set `headerShown: false`, but
+   * that governs the screens INSIDE its stack — it cannot hide the header the ROOT stack
+   * draws for the `business` route itself, and `business` was never registered here.
+   * `app/qr/` had the identical latent bug.
+   *
+   * Defaulting to false fixes both, and means the next route group added cannot
+   * reintroduce it merely by being forgotten.
+   */
   return (
-    <Stack screenOptions={{ headerBackTitle: 'Back' }}>
+    <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="(auth)" options={{ headerShown: false }} />

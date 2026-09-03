@@ -71,7 +71,9 @@ describe('only a confirmed delivery is reported as done', () => {
     const out = describePurchaseOutcome({ status: 'refunded', providerStatus: 'pending' }, WHAT);
     expect(out.delivered).toBe(false);
     expect(out.title).toMatch(/not completed/i);
-    expect(out.body).toMatch(/returned to your wallet/i);
+    // Widened from /returned to your wallet/: the copy was restandardised to bank
+    // phrasing ("refunded in full"). What must hold is the PROMISE, not the wording.
+    expect(out.body).toMatch(/refunded|returned/i);
   });
 
   it('lets a ledger failure override a delivered provider status', () => {
@@ -98,6 +100,8 @@ describe('the copy is honest about what happened', () => {
     // the auto-refund is the reassurance that makes waiting acceptable.
     const body = describePurchaseOutcome({ providerStatus: 'pending' }, WHAT).body;
     expect(body).toMatch(/debited/i);
-    expect(body).toMatch(/return the money automatically/i);
+    // Same widening. The guarantee is that a failure self-corrects without the
+    // customer chasing it; "refunded automatically" states it as a bank would.
+    expect(body).toMatch(/refunded automatically|return the money automatically/i);
   });
 });

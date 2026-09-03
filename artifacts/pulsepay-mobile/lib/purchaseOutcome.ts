@@ -82,8 +82,8 @@ export function describePurchaseOutcome(
     return {
       delivered: false,
       tone: 'pending',
-      title: 'Not completed',
-      body: `${what} did not go through, and your money has been returned to your wallet.`,
+      title: 'Transaction not completed',
+      body: `${what} could not be completed. Your wallet has been refunded in full. No further action is required.`,
       showHistoryHint: true,
     };
   }
@@ -92,8 +92,8 @@ export function describePurchaseOutcome(
     return {
       delivered: true,
       tone: 'success',
-      title: 'Done',
-      body: `${what} was delivered.`,
+      title: 'Transaction successful',
+      body: `${what} was delivered successfully. A receipt is available in your transaction history.`,
       showHistoryHint: false,
     };
   }
@@ -101,10 +101,11 @@ export function describePurchaseOutcome(
   return {
     delivered: false,
     tone: 'pending',
-    title: 'Processing',
+    title: 'Transaction in progress',
     body:
-      `${what} has been sent to the network and your wallet has been debited. ` +
-      `It usually lands within a minute. If it does not, we return the money automatically.`,
+      `Your wallet has been debited for ${what}. The transaction is being processed and ` +
+      `is usually completed within a few minutes. If it cannot be completed, your wallet ` +
+      `will be refunded automatically.`,
     showHistoryHint: true,
   };
 }
