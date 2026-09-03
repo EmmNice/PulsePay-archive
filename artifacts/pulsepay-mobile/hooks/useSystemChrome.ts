@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import * as SystemUI from 'expo-system-ui';
-import * as NavigationBar from 'expo-navigation-bar';
 
 /**
  * Paint the Android system chrome to match the app, so no edge of the window is ever white.
@@ -60,9 +59,23 @@ export function useSystemChrome(background: string, isDark: boolean): void {
        * Android 15+ and warns on 14. Light buttons on our dark surface, dark on light.
        */
       try {
-        if (!cancelled) await NavigationBar.setButtonStyleAsync(isDark ? 'light' : 'dark');
+        /*
+         * Lazily required, because `expo-navigation-bar` is a NATIVE module and this code can
+         * reach an older build over the air that does not contain it. A top-level import would
+         * throw while the module is being evaluated and crash the app on launch.
+         *
+         * `expo-system-ui` above needs no such guard — it has been a dependency since before
+         * the current binary was built, so it is present. That is also why the window colour,
+         * which is the actual white-band fix, applies immediately while the button style waits
+         * for the next native build.
+         */
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const NavigationBar = require('expo-navigation-bar');
+        if (!cancelled && NavigationBar?.setButtonStyleAsync) {
+          await NavigationBar.setButtonStyleAsync(isDark ? 'light' : 'dark');
+        }
       } catch {
-        // Older Android versions and some OEM skins reject this; harmless.
+        // Absent on an older build, and rejected by some OEM skins. Both harmless.
       }
     })();
 
