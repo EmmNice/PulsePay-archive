@@ -305,6 +305,15 @@ import {
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { processSubscriptionQueue, billingHistory, resumeSubscription } from "../subscriptions/engine";
+import {
+  deactivateFundingCard,
+  forgetFundingCard,
+  listFundingCards,
+  loadChargeableToken,
+  rememberFundingCard,
+  touchFundingCard,
+} from "../wallet/fundingCards";
+import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
 import { FacialVerificationService } from "../biometrics";
 import {
@@ -18016,6 +18025,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const isTestMode = !flutterwave.flutterwaveEnabled;
       let creditAmount = parseFloat(amount || "0");
+      /*
+       * The card Flutterwave tokenized, hoisted out of the verification branch so it can
+       * be filed AFTER the credit succeeds.
+       *
+       * Declared here rather than saved inside the `else` because saving before the credit
+       * would leave a card in the customer's picker for a funding that then failed its cap
+       * check — a saved card they never successfully used. Stays undefined in test mode,
+       * where there is no real charge and so nothing legitimate to tokenize.
+       */
+      let savedCard: NonNullable<Awaited<ReturnType<typeof PaymentService.verifyCardPayment>>["savedCard"]> | undefined;
 
       if (isTestMode) {
         // Credits a wallet with no payment behind it, so it needs the
@@ -18075,6 +18094,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           { res.status(403).json({ message: "Reference does not belong to this account." }); return; }
         }
         creditAmount = verified.amount; // already converted from kobo → NGN inside adapter
+        savedCard = verified.savedCard;
       }
 
       if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
@@ -18130,6 +18150,34 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         throw err;
       }
 
+      /*
+       * File the card for one-tap funding next time, if Flutterwave tokenized it.
+       *
+       * AFTER the credit and deliberately un-awaited in spirit — `rememberFundingCard`
+       * cannot throw, and its outcome is reported in the response rather than being
+       * allowed to influence it. The money is already in the wallet at this point; a
+       * customer who funded ₦20,000 must never see an error, or worse a retry prompt,
+       * because a convenience token could not be filed.
+       *
+       * Idempotent on (user, card), which matters because the browser callback credits
+       * the same funding and will try to save the same token — whichever arrives first
+       * creates the row and the other updates it.
+       */
+      let cardSaved = false;
+      if (savedCard?.token) {
+        const remembered = await rememberFundingCard({
+          userId,
+          token: savedCard.token,
+          last4: savedCard.last4 ?? null,
+          brand: savedCard.brand ?? null,
+          issuer: savedCard.issuer ?? null,
+          expMonth: savedCard.expMonth ?? null,
+          expYear: savedCard.expYear ?? null,
+          sourceReference: String(reference),
+        });
+        cardSaved = remembered.saved;
+      }
+
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (u?.email) {
@@ -18140,7 +18188,211 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }).catch(() => {});
       }
 
-      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id });
+      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id, cardSaved });
+    } catch (e: any) { { internalError(res, e); return; } }
+  });
+
+  /*
+   * POST /api/wallet/fund-card/charge-saved — one-tap funding with a stored card.
+   *
+   * ## Why this is a separate route from /initialize
+   *
+   * /initialize returns a hosted link for the customer to complete in a browser. This
+   * completes server-side in one call and either credits or does not. Folding both into
+   * one endpoint would give it two different response contracts and two different failure
+   * modes behind one name, and the branch would be chosen by the presence of a body field.
+   *
+   * ## Why the same guard chain as /initialize
+   *
+   * It moves the same money in the same direction for the same customer. A saved card
+   * being more convenient is not a reason for it to face weaker KYC, compliance or fraud
+   * checks — that is exactly how a convenience path becomes the one attackers use.
+   *
+   * ## Why the credit reuses the marker discipline
+   *
+   * Same `creditNoteTag` + unique index as every other inbound path, so a retried request
+   * cannot credit twice. The reference keeps the `PP-CARD-` prefix and the ownership
+   * fingerprint so it is indistinguishable from a hosted-link funding downstream.
+   */
+  app.post(
+    "/api/wallet/fund-card/charge-saved",
+    isAuthenticated,
+    checkSuspension,
+    enforceKycLimits,
+    enforceComplianceLimits,
+    enforceFraudControls("wallet.fundCard"),
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const cardId = Number(req.body?.cardId);
+        const numAmount = parseFloat(req.body?.amount);
+
+        if (!Number.isInteger(cardId) || cardId <= 0) {
+          { res.status(400).json({ message: "Choose a saved card" }); return; }
+        }
+        // Same bounds as /initialize. Stated here rather than shared because a divergence
+        // would be silent, and a min/max that differs by path is a hole.
+        if (!numAmount || isNaN(numAmount) || numAmount < 100) {
+          { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
+        }
+        if (numAmount > 1_000_000) {
+          { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
+        }
+
+        /*
+         * Ownership is enforced inside the query, so a foreign card id cannot be reached
+         * from here at all. Null also covers deactivated and expired cards, which all fail
+         * the same closed way.
+         */
+        const saved = await loadChargeableToken(userId, cardId);
+        if (!saved) {
+          { res.status(404).json({
+            code: "CARD_UNAVAILABLE",
+            message: "That card can no longer be used. Add it again to continue.",
+          }); return; }
+        }
+
+        const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+        if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
+
+        const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
+
+        let charge: Awaited<ReturnType<typeof flutterwave.chargeSavedCard>>;
+        try {
+          charge = await flutterwave.chargeSavedCard({
+            token: saved.token,
+            email: u.email,
+            amountNgn: numAmount,
+            txRef: reference,
+            metadata: { userId, fundingType: "card", savedCardId: cardId },
+          });
+        } catch (e: any) {
+          console.error("[fund-card/charge-saved] provider failure:", e?.message);
+          { res.status(502).json({
+            code: "PROVIDER_REJECTED",
+            message: "Your bank declined the payment. Try another card or fund by transfer.",
+          }); return; }
+        }
+
+        if (charge.status !== "SUCCESSFUL") {
+          /*
+           * A refused token is retired, not retried.
+           *
+           * A card the issuer has declined for a structural reason — expired, mandate
+           * revoked — will decline every time, and leaving it in the picker means the
+           * customer taps it repeatedly and we spend a provider call each time. The row
+           * stays so they can see WHY it stopped working.
+           *
+           * PENDING is deliberately treated the same as FAILED for the token's purposes
+           * but must not deactivate: a 3DS-style pending charge may still settle, and the
+           * webhook credits it if it does.
+           */
+          if (charge.status === "FAILED") {
+            await deactivateFundingCard(userId, cardId, FUNDING_CARD_REVOKED).catch(() => {});
+          }
+          { res.status(402).json({
+            code: charge.status === "PENDING" ? "CHARGE_PENDING" : "CHARGE_FAILED",
+            message:
+              charge.status === "PENDING"
+                ? "Your bank is still authorising this payment. We'll credit your wallet as soon as it clears."
+                : "Your bank declined the payment. Try another card or fund by transfer.",
+          }); return; }
+        }
+
+        // The provider's figure, never the client's — same rule as every other credit.
+        const creditAmount = Number(charge.amount);
+        if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
+          { res.status(502).json({ message: "The payment provider returned an unusable amount." }); return; }
+        }
+
+        const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
+        const wallet = await getOrCreateWallet(userId);
+        const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+        const capLimit = balanceCapFor(capUser?.kycTier);
+
+        let credited: { transaction?: { id: number }; wallet: { balance: string } };
+        try {
+          const done = await storage.creditWallet(
+            wallet.id,
+            creditAmount,
+            noteTag,
+            "card_funding",
+            { gatewayReference: String(reference), capLimit },
+          );
+          credited = { transaction: done.transaction, wallet: done.wallet };
+        } catch (err: any) {
+          if (isDuplicateCreditMarker(err)) {
+            { res.status(409).json({ message: "This payment has already been credited." }); return; }
+          }
+          if (err?.message === "CAP_EXCEEDED") {
+            { res.status(400).json({
+              code: "KYC_BALANCE_CAP_EXCEEDED",
+              message: `This would take your balance past the ₦${(capLimit ?? 0).toLocaleString("en-NG")} limit for your verification tier. Complete the next KYC tier to raise it.`,
+            }); return; }
+          }
+          throw err;
+        }
+
+        // Ordering only, and it must not be able to fail a funding that succeeded.
+        await touchFundingCard(userId, cardId);
+
+        if (u.email) {
+          sendEmail({
+            to: u.email,
+            subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
+            html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
+          }).catch(() => {});
+        }
+
+        res.json({
+          success: true,
+          amount: creditAmount,
+          newBalance: credited.wallet.balance,
+          transactionId: credited.transaction?.id,
+        });
+      } catch (e: any) { { internalError(res, e); return; } }
+    },
+  );
+
+  // ── Saved funding cards ───────────────────────────────────────────────────
+  /*
+   * The cards a customer has kept for one-tap funding.
+   *
+   * Read-and-forget only. There is deliberately no route that creates one: a token comes
+   * into existence as a side effect of a charge that actually settled, in
+   * /fund-card/verify and the browser callback. A "save this card" endpoint would mean
+   * accepting a token from a client, and a client cannot be the source of a credential
+   * that moves money.
+   *
+   * Nothing here can return a token. `listFundingCards` returns a display shape that has
+   * no token field at all, so this handler cannot leak one by forgetting to strip it.
+   */
+  app.get("/api/wallet/funding-cards", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const cards = await listFundingCards(getUserId(req));
+      res.json({ cards });
+    } catch (e: any) { { internalError(res, e); return; } }
+  });
+
+  /*
+   * DELETE /api/wallet/funding-cards/:id — forget a card.
+   *
+   * A real delete, not a flag. "Remove my card" has to mean the credential is gone, and a
+   * `forgotten` boolean on a row still holding a chargeable token does not mean that.
+   *
+   * Ownership lives in the query's WHERE clause (see wallet/fundingCards.ts), so a
+   * mismatched id is indistinguishable from a missing one and both 404 — which is also
+   * what stops this being an enumeration oracle for other customers' card ids.
+   */
+  app.delete("/api/wallet/funding-cards/:id", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const cardId = Number(req.params.id);
+      if (!Number.isInteger(cardId) || cardId <= 0) {
+        { res.status(400).json({ message: "Invalid card id" }); return; }
+      }
+      const removed = await forgetFundingCard(getUserId(req), cardId);
+      if (!removed) { res.status(404).json({ message: "Card not found" }); return; }
+      res.json({ success: true });
     } catch (e: any) { { internalError(res, e); return; } }
   });
 

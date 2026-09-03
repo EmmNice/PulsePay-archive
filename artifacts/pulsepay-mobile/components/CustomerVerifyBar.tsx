@@ -47,8 +47,21 @@ export type VerifyState =
   | { kind: 'not_found' }
   | { kind: 'unavailable' };
 
-/** Long enough to be worth asking about. Below this it is still being typed. */
-const MIN_DIGITS = 8;
+/**
+ * Long enough to be worth asking about. Below this it is still being typed.
+ *
+ * Ten, because that is the shortest identifier any biller on the platform actually
+ * issues: DStv and GOtv IUC numbers are 10 digits, and prepaid meter numbers are 11 to
+ * 13. It was 8, which fired the lookup two keystrokes into a number nobody has finished
+ * typing — and each attempt is a billable provider call against a rate-limited endpoint,
+ * spent on a prefix whose answer is discarded a moment later.
+ *
+ * The failure mode if a biller ever issues something shorter is deliberately gentle: the
+ * bar stays idle, `onVerified` reports null, and the payment is NOT blocked — an
+ * unverified number has always been payable. So the cost of this floor being too high for
+ * some future biller is a missing confirmation, not a broken screen.
+ */
+const MIN_DIGITS = 10;
 const DEBOUNCE_MS = 650;
 
 export function CustomerVerifyBar({

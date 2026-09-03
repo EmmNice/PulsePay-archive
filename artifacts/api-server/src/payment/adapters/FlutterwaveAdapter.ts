@@ -124,6 +124,24 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         email: s.customerEmail ?? "",
         metadata: s.meta,
         channel: "card",
+        /*
+         * Only surfaced when there is a token to go with it. Without the token the other
+         * fields cannot be used for anything — they exist to describe a card the customer
+         * can charge again — so a `savedCard` without one would be a shape the caller has
+         * to defend against for no benefit.
+         */
+        ...(s.cardToken
+          ? {
+              savedCard: {
+                token: s.cardToken,
+                last4: s.cardLast4,
+                brand: s.cardType,
+                issuer: s.cardIssuer,
+                expMonth: s.cardExpiryMonth,
+                expYear: s.cardExpiryYear,
+              },
+            }
+          : {}),
       };
     } catch (err) {
       throw classifyProviderError(PROVIDER, err, "verifyCardPayment");
