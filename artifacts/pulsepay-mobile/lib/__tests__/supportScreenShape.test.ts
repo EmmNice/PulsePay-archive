@@ -1,20 +1,14 @@
 /**
- * The help screen leads with help.
+ * The support centre is a centre, not a ticket inbox.
  *
- * Reported as "look at how Opay does contact support, I need something almost as clean as that".
- * The concrete problems were structural rather than stylistic, and structure is what a source
- * assertion can actually hold:
+ * Reported against the reference the customer supplied ("this is what I wanted"): a titled
+ * support *centre* with a topic grid, the customer's own cases, a panel of common tasks under
+ * tabs, and one persistent way to reach a person. An earlier pass built a search-first screen
+ * instead and was rejected, so these assertions pin the arrangement the reference actually has.
  *
- *   - the screen opened with "Chat with support" and "Report an issue", so every question became
- *     a case, and the real content of the screen was a ticket inbox;
- *   - the taxonomy the server publishes — nine categories, ~45 specific issues — was used only
- *     to fill two dropdowns AFTER the customer had committed to opening a case;
- *   - "Email us" was rendered as the FlatList footer, so it sat after the cases and moved down
- *     the screen as a customer accumulated them. The one affordance on a support screen that
- *     should never move.
- *
- * These are assertions about arrangement, not appearance. They cannot tell you the screen looks
- * good; they can tell you it has not quietly reverted to a ticket list with a compose button.
+ * They are assertions about arrangement, not appearance. They cannot tell you the screen looks
+ * like the reference; they can tell you it has not drifted back into a search box over a ticket
+ * list, or lost the pieces that make it a support centre.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -31,143 +25,139 @@ const codeOnly = (source: string): string =>
 
 const SCREEN_CODE = codeOnly(SCREEN);
 
-describe('search comes first', () => {
-  it('renders a search box', () => {
-    expect(SCREEN_CODE).toContain('testID="support-search"');
-    expect(SCREEN_CODE).toContain('searchTopics(');
+describe('the header names the centre', () => {
+  it('is titled "Support center" with the 24/7 subtitle', () => {
+    expect(SCREEN_CODE).toContain('title="Support center"');
+    expect(SCREEN_CODE).toContain('subtitle="Here for you, 24/7"');
   });
 
-  it('the search box appears before the topic grid and before the cases', () => {
-    /*
-     * Order in the source is order on the screen here, because it is all one
-     * `ListHeaderComponent`. If the grid drifts above the search box the screen becomes a menu
-     * again, which is the thing being fixed.
-     */
-    const search = SCREEN_CODE.indexOf('testID="support-search"');
-    const grid = SCREEN_CODE.indexOf('support-topic-');
-    const cases = SCREEN_CODE.indexOf('My cases');
-    expect(search).toBeGreaterThan(-1);
-    expect(search).toBeLessThan(grid);
-    expect(grid).toBeLessThan(cases);
-  });
-
-  it('suppresses the case list while searching', () => {
-    // Two unrelated lists under one search box, with no way to tell which it filtered.
-    expect(SCREEN_CODE).toContain('searching ? [] :');
-  });
-
-  it('offers a way to report something the search does not cover', () => {
-    // A search box that dead-ends is worse than no search box.
-    expect(SCREEN_CODE).toContain('testID="support-report-anyway"');
-    expect(SCREEN_CODE).toContain('No topic matches that');
+  it('carries the account avatar top-right', () => {
+    // Tapping it goes to the account hub, as the reference's avatar does.
+    expect(SCREEN_CODE).toContain('testID="support-avatar"');
+    expect(SCREEN_CODE).toContain("router.push('/account')");
   });
 });
 
-describe('a topic goes straight to a classified case', () => {
-  it('a tile passes its category', () => {
+describe('the sections are in the reference order', () => {
+  it('runs notice → topics → my feedback → help panel → live chat', () => {
+    /*
+     * Order in the source is order on the screen — it is one ScrollView. If the help panel
+     * drifts above the topic grid, or feedback below the tasks, the screen stops matching the
+     * reference the customer approved.
+     */
+    const banner = SCREEN_CODE.indexOf('<PromoBanner placement="support"');
+    const grid = SCREEN_CODE.indexOf('support-topic-');
+    const feedback = SCREEN_CODE.indexOf('My feedback');
+    const help = SCREEN_CODE.indexOf('Help you may need');
+    const chat = SCREEN_CODE.indexOf('testID="support-live-chat"');
+
+    expect(banner).toBeGreaterThan(-1);
+    expect(banner).toBeLessThan(grid);
+    expect(grid).toBeLessThan(feedback);
+    expect(feedback).toBeLessThan(help);
+    expect(help).toBeLessThan(chat);
+  });
+});
+
+describe('the topic grid opens a classified case', () => {
+  it('renders taxonomy categories as tiles', () => {
+    expect(SCREEN_CODE).toContain('support-topic-');
+    expect(SCREEN_CODE).toContain('taxonomyQ');
+  });
+
+  it('a tile passes its category into the report form', () => {
     expect(SCREEN_CODE).toContain('openReport(c.id)');
   });
 
-  it('a search result passes the category AND the specific issue', () => {
-    /*
-     * The whole point: tapping "Transfer failed but I was debited" should land the customer on
-     * the description field with both already chosen, so the case arrives classified instead of
-     * as whatever category happened to be first in the list.
-     */
-    expect(SCREEN_CODE).toContain('openReport(topic.categoryId, topic.issueId)');
-  });
-
-  it('the report form honours both parameters', () => {
+  it('the report form honours the preset category', () => {
     const create = codeOnly(CREATE);
     expect(create).toContain('category: presetCategory');
-    expect(create).toContain('issue: presetIssue');
-    expect(create).toContain('useState(presetIssue');
   });
 
-  it('an explicit topic choice beats the transaction guess', () => {
-    // 'transfer' is only what a transaction complaint usually is; the customer's tap is a fact.
-    expect(codeOnly(CREATE)).toMatch(/presetCategory \|\| \(hasTransaction \? 'transfer' : ''\)/);
-  });
-
-  it('says up front when an issue goes to a person', () => {
-    // `sensitive` routes the case to a human. Somebody reporting fraud should know that before
-    // they type it out, not discover it afterwards.
-    expect(SCREEN_CODE).toContain('topic.sensitive');
-    expect(SCREEN_CODE).toContain('a person will handle this');
+  it('ends with a "More" tile that opens the form on no preset', () => {
+    expect(SCREEN_CODE).toContain('testID="support-topic-more"');
+    expect(SCREEN_CODE).toContain('openReport()');
   });
 });
 
-describe('the ways to reach a person do not move', () => {
-  it('chat and email are rendered in the header, not as the list footer', () => {
+describe('My feedback shows the customer their own cases', () => {
+  it('renders a case row that opens the case', () => {
+    expect(SCREEN_CODE).toContain('support-feedback-');
+    expect(SCREEN_CODE).toContain('openCase(t.reference)');
+  });
+
+  it('marks an open case with a dot', () => {
+    // The coral dot in the reference — an open case the customer is waiting on.
+    expect(SCREEN_CODE).toContain('isOpenTicket(t.status)');
+  });
+
+  it('previews a few and reveals the rest, rather than a second full list', () => {
+    expect(SCREEN_CODE).toContain('testID="support-feedback-more"');
+    expect(SCREEN_CODE).toContain('showAllFeedback');
+  });
+});
+
+describe('the Help you may need panel is tasks under tabs', () => {
+  it('renders the tabs and filters the list by the active one', () => {
+    expect(SCREEN_CODE).toContain('support-help-tab-');
+    expect(SCREEN_CODE).toContain('quickHelpFor(helpTab)');
+  });
+
+  it('renders each task as a numbered, tappable row', () => {
+    expect(SCREEN_CODE).toContain('support-quick-');
+    expect(SCREEN_CODE).toContain('quickHelpDestination(item)');
+  });
+});
+
+describe('reaching a person does not move', () => {
+  it('pins Live chat to the bottom, outside the scroll view', () => {
     /*
-     * As `ListFooterComponent` they were rendered after the cases, so "Email us" was in a
-     * different place depending on how many open cases the customer had.
+     * As a scrolling row it would sit in a different place depending on how much was above it —
+     * the one affordance on a support screen that should never move. Rendered after the
+     * ScrollView closes, in an absolutely-positioned footer.
      */
-    expect(SCREEN_CODE).toContain('testID="support-chat-row"');
-    expect(SCREEN_CODE).toContain('testID="support-email-row"');
-    expect(SCREEN_CODE).not.toContain('ListFooterComponent');
-  });
-
-  it('both sit above the cases section', () => {
-    const contact = SCREEN_CODE.indexOf('testID="support-chat-row"');
-    const cases = SCREEN_CODE.indexOf('My cases');
-    expect(contact).toBeLessThan(cases);
-  });
-
-  it('keeps the real support address', () => {
-    expect(SCREEN_CODE).toContain('support@pulsepay.com.ng');
-  });
-});
-
-describe('an open case is surfaced without hunting for it', () => {
-  it('shows a banner when something is in progress', () => {
-    expect(SCREEN_CODE).toContain('testID="support-open-banner"');
-    expect(SCREEN_CODE).toContain('cases in progress');
-  });
-
-  it('the banner opens that case directly', () => {
-    expect(SCREEN_CODE).toContain("reference: open[0]!.reference");
+    expect(SCREEN_CODE).toContain('testID="support-live-chat"');
+    expect(SCREEN_CODE).toContain("router.push('/support/chat')");
+    const scrollEnd = SCREEN_CODE.indexOf('</ScrollView>');
+    const chat = SCREEN_CODE.indexOf('testID="support-live-chat"');
+    expect(scrollEnd).toBeGreaterThan(-1);
+    expect(chat).toBeGreaterThan(scrollEnd);
   });
 });
 
 describe('what the screen no longer does', () => {
-  it('does not lead with a paragraph about how to report a transaction', () => {
-    // Three lines of instructions on the busiest support surface.
-    expect(SCREEN_CODE).not.toContain('Something gone wrong?');
-    expect(SCREEN_CODE).not.toContain('Report a problem');
+  it('has no search box', () => {
+    // The rejected design led with a search box over a ticket list. The reference has none.
+    expect(SCREEN_CODE).not.toContain('testID="support-search"');
+    expect(SCREEN_CODE).not.toContain('searchTopics(');
+    expect(SCREEN_CODE).not.toContain('<TextInput');
   });
 
-  it('keeps the engine credit, exactly where the brand rule puts it', () => {
-    /*
-     * An earlier version of this test asserted the opposite — that "PulseAssist" was absent —
-     * on the grounds that the vendor name was noise. That was wrong, and
-     * pulsepay-web/src/__tests__/support-brand.test.ts caught it: the rule is that PulsePay
-     * Support is the product and the engine is credited ONCE per surface, with that test
-     * explicitly guarding the credit because "no PulseAssist anywhere" is trivially satisfied
-     * by deleting it.
-     *
-     * So this asserts the arrangement rather than the absence: the credit is the subtitle, and
-     * the name appears nowhere else in the copy.
-     */
-    expect(SCREEN_CODE).toContain('title="PulsePay Support"');
-    expect(SCREEN_CODE).toContain('subtitle="Powered by PulseAssist"');
-    const mentions = SCREEN_CODE.match(/PulseAssist/g) ?? [];
-    expect(mentions).toHaveLength(1);
+  it('is not a FlatList of tickets with a compose button on top', () => {
+    expect(SCREEN_CODE).not.toContain('<FlatList');
   });
+});
 
-  it('does not repeat the screen title as a heading in the body', () => {
-    // "PulsePay Support" in the header and "How can we help?" directly beneath it was the same
-    // sentence twice, which is the kind of thing that makes a screen feel unedited.
-    expect(SCREEN_CODE).not.toContain('How can we help?');
-  });
-
+describe('the pieces that must survive a rewrite', () => {
   it('keeps the polling that made "Under review" show up', () => {
-    // Fixed earlier in this round; a rewrite of this screen is exactly where it would be lost.
     expect(SCREEN_CODE).toContain('refetchInterval: 20_000');
     expect(SCREEN_CODE).toContain('useFocusEffect');
   });
 
   it('keeps pull-to-refresh', () => {
+    expect(SCREEN_CODE).toContain('RefreshControl');
     expect(SCREEN_CODE).toContain('onRefresh={refetch}');
+  });
+
+  it('credits the engine once, at the foot, and names the product', () => {
+    /*
+     * The brand rule (pulsepay-web/src/__tests__/support-brand.test.ts): PulsePay Support is
+     * the product, PulseAssist is credited ONCE per surface and nowhere else in the copy.
+     * Asserted here too because a rewrite is exactly where the credit gets dropped — it has
+     * been, once already.
+     */
+    expect(SCREEN_CODE).toContain('PulsePay Support · Powered by PulseAssist');
+    const mentions = SCREEN_CODE.match(/PulseAssist/g) ?? [];
+    expect(mentions).toHaveLength(1);
   });
 });

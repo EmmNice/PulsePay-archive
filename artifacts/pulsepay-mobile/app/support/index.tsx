@@ -1,42 +1,54 @@
 /**
- * Help & Support.
+ * Support centre.
  *
- * ## What was wrong with this screen
+ * ## The shape this screen has, and why
  *
- * It opened with "Chat with support" and "Report an issue", so every question became a case. A
- * customer wondering why a transfer was slow had the same two options as one reporting fraud,
- * and the third card was a paragraph explaining how to report a transaction. Below that sat the
- * case list, which was the real subject of the screen — a ticket inbox with a compose button on
- * top, not a help centre.
+ * Modelled on the reference the customer asked for — a support *centre*, not a
+ * ticket inbox. Top to bottom:
  *
- * Meanwhile the server already publishes a real taxonomy: nine categories, around forty-five
- * specific issues, each flagged for whether it needs a person (`support/taxonomy.ts`). All of
- * that content existed and was only used to fill two dropdowns *after* the customer had already
- * committed to opening a case.
+ *   1. a title header ("Support center" / "Here for you, 24/7") with the account
+ *      avatar top-right, so the customer can jump to their profile from here;
+ *   2. the admin-posted notice (`PromoBanner placement="support"`) — a maintenance
+ *      or incident banner an operator publishes with no app release, rendering
+ *      NOTHING when there is nothing active;
+ *   3. a grid of topics as short text labels. Tapping one opens a case already
+ *      classified into that category. The categories are the server taxonomy, so a
+ *      new one needs no release; the last tile is "More", which opens the report
+ *      form on no preset;
+ *   4. "My feedback" — the customer's own cases, most-recent first, an open one
+ *      carrying a coral dot. A case is a record you follow, so this is a short
+ *      preview with a More toggle rather than a second full-screen list;
+ *   5. "Help you may need" — a distinct panel of common TASKS grouped under Hot
+ *      issues / Transaction / Account tabs. These route to the screen that
+ *      completes the task (raise your limit, change your number) rather than into a
+ *      report form, and the grouping lives in `lib/supportQuickHelp.ts`;
+ *   6. a persistent "Live chat" button, pinned to the bottom so the way to reach a
+ *      person never moves as the rest of the screen scrolls.
  *
- * ## What it is now
+ * ## What it deliberately is NOT
  *
- * Search first. A customer types "debited" and taps the exact issue — two taps from problem to a
- * correctly-classified case, instead of choosing a category from a dropdown and describing it
- * from scratch. Then the topics as a grid, then the ways to reach a person, then their cases.
+ * No search box and no invented FAQ answers: there is no knowledge base behind this
+ * screen, and writing one into the app would be fabricating answers that nothing
+ * keeps true. The topic grid and the task panel are the honest halves — one opens a
+ * tracked case, the other opens the screen that already does the thing.
  *
- * Deliberately NOT an FAQ with answers: there is no knowledge base behind this screen, and
- * writing one into the app would be inventing answers that nothing keeps true. Searching real
- * topics is honest and is the part that actually saves the customer time.
+ * No "Office address" row anywhere (see `lib/supportQuickHelp.ts`): PulsePay has no
+ * branch to walk into, so publishing one invites a wasted journey. Live chat is the
+ * way in.
  *
- * Cases moved below the help content and the contact rows moved out of the list footer. As a
- * footer they sat after the cases, so "Email us" was in a different place depending on how many
- * open cases you had — the one thing on a support screen that should never move.
+ * The engine is credited once, at the foot of the screen, as "Powered by
+ * PulseAssist" — the rule set out in pulsepay-web/src/__tests__/support-brand.test.ts.
+ * "PulsePay Support" is the product a customer talks to; PulseAssist is only ever a
+ * credit and appears nowhere else in the copy.
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
-  Linking,
+  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -46,31 +58,35 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { PromoBanner } from '@/components/PromoBanner';
-import { QUICK_HELP, quickHelpDestination } from '@/lib/supportQuickHelp';
+import { Avatar } from '@/components/Avatar';
+import { useAuth } from '@/context/AuthContext';
+import { initials } from '@/lib/profileLogic';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatDate } from '@/lib/api';
 import {
+  isOpenTicket,
   partitionTickets,
-  ticketStatusTone,
   type SupportCategory,
   type SupportTicket,
-  type TicketTone,
 } from '@/lib/supportLogic';
-import { searchTopics, topicIcon, type SupportTopic } from '@/lib/supportTopics';
+import {
+  QUICK_HELP_TABS,
+  quickHelpDestination,
+  quickHelpFor,
+  type QuickHelpGroup,
+} from '@/lib/supportQuickHelp';
 
-const SUPPORT_EMAIL = 'support@pulsepay.com.ng';
-
-function toneColor(tone: TicketTone, colors: ReturnType<typeof useColors>): string {
-  if (tone === 'success') return colors.success;
-  if (tone === 'warning') return colors.warning;
-  return colors.primary;
-}
+/** How many topic tiles precede the "More" tile — a 4-across grid, two rows. */
+const TOPIC_LIMIT = 7;
+/** How many cases show before the "More" toggle reveals the rest. */
+const FEEDBACK_PREVIEW = 3;
 
 export default function SupportHomeScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
-  const [tab, setTab] = useState<'open' | 'past'>('open');
-  const [query, setQuery] = useState('');
+  const { user } = useAuth();
+  const [helpTab, setHelpTab] = useState<QuickHelpGroup>('hot');
+  const [showAllFeedback, setShowAllFeedback] = useState(false);
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
     queryKey: ['support', 'tickets'],
@@ -79,17 +95,16 @@ export default function SupportHomeScreen() {
     /*
      * An agent can change a case's status at any moment, and this list is where the customer
      * looks to see it. Without a poll it showed whatever the 30-second global staleTime had
-     * cached and then never moved while somebody sat here waiting — which is most of the
-     * reported "Under review doesn't show on the app".
-     *
-     * 20 seconds, matching the detail screen, so the two cannot disagree about the same case.
+     * cached and then never moved while somebody sat here waiting — most of the reported
+     * "Under review doesn't show on the app". 20 seconds, matching the detail screen, so the
+     * two cannot disagree about the same case.
      */
     refetchInterval: 20_000,
   });
 
   /*
-   * The same taxonomy the report form uses, cached for an hour. Served from the server so a new
-   * category does not need an app release — which is why `topicIcon` has a fallback.
+   * The same taxonomy the report form uses, cached for an hour and served from the server so a
+   * new category does not need an app release.
    */
   const taxonomyQ = useQuery({
     queryKey: ['support', 'categories'],
@@ -97,12 +112,11 @@ export default function SupportHomeScreen() {
     staleTime: 60 * 60 * 1000,
     retry: 1,
   });
-  const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
 
   /*
-   * And immediately on focus. The poll only helps somebody already on the screen; arriving
-   * from elsewhere would otherwise render the cached statuses first. expo-router keeps this
-   * screen mounted across navigation, so on focus rather than on mount.
+   * Refetch cases on focus. The poll only helps somebody already on the screen; arriving from
+   * elsewhere would otherwise render the cached statuses first. expo-router keeps this screen
+   * mounted across navigation, so on focus rather than on mount.
    */
   useFocusEffect(
     useCallback(() => {
@@ -112,563 +126,324 @@ export default function SupportHomeScreen() {
 
   const tickets = useMemo(() => data?.tickets ?? [], [data]);
   const { open, past } = useMemo(() => partitionTickets(tickets), [tickets]);
+  // Open cases first — those are the ones a customer came here to check on.
+  const feedback = useMemo(() => [...open, ...past], [open, past]);
+  const shownFeedback = showAllFeedback ? feedback : feedback.slice(0, FEEDBACK_PREVIEW);
 
-  const results = useMemo(() => searchTopics(categories, query), [categories, query]);
-  const searching = query.trim().length > 0;
+  const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
+  const topics = categories.slice(0, TOPIC_LIMIT);
 
-  const openReport = (categoryId?: string, issueId?: string) =>
+  const helpItems = quickHelpFor(helpTab);
+
+  const openReport = (categoryId?: string) =>
     router.push({
       pathname: '/support/create',
-      params: {
-        ...(categoryId ? { category: categoryId } : {}),
-        ...(issueId ? { issue: issueId } : {}),
-      },
+      params: categoryId ? { category: categoryId } : {},
     });
 
-  /*
-   * While searching, the case list is suppressed. Results and cases in one scroll would put two
-   * unrelated lists under one search box, and it would be unclear which the search applied to.
-   */
-  const shown = searching ? [] : tab === 'open' ? open : past;
+  const openCase = (reference: string) =>
+    router.push({ pathname: '/support/[reference]', params: { reference } });
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      {/*
-        The engine is credited here and nowhere else a customer reads — the rule set out in
-        pulsepay-web/src/__tests__/support-brand.test.ts. An earlier pass at this redesign
-        removed the subtitle as vendor noise; that test caught it, correctly. "PulsePay Support"
-        is the product, "Powered by PulseAssist" is the one place the engine is named, and
-        deleting the credit is as much a violation as over-using it.
-      */}
-      <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
+      <ScreenHeader
+        title="Support center"
+        subtitle="Here for you, 24/7"
+        right={
+          <TouchableOpacity
+            onPress={() => router.push('/account')}
+            accessibilityRole="button"
+            accessibilityLabel="My account"
+            testID="support-avatar"
+          >
+            <Avatar url={user?.profileImageUrl} size={38} fallback={initials(user ?? {})} radius={19} />
+          </TouchableOpacity>
+        }
+      />
 
-      <FlatList
-        data={shown}
-        keyExtractor={(t) => t.reference}
-        contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
-        onRefresh={refetch}
-        refreshing={isRefetching}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <View style={styles.headerBlock}>
-            {/*
-              ── Ask ──────────────────────────────────────────────────────
-              The search leads the body. No second heading above it: the screen is already
-              titled "PulsePay Support", and "How can we help?" underneath that was the same
-              sentence twice.
-            */}
-            <View>
-              <View
-                style={[styles.searchBox, { backgroundColor: colors.card, borderColor: colors.border }]}
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 100 }]}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {/* ── Admin-posted notice ─────────────────────────────────────────
+            Replaces what would have been a hardcoded "scheduled maintenance"
+            card. An operator posts an incident or maintenance notice from the
+            banners screen and it appears here, no release. Renders nothing when
+            there is nothing active. */}
+        <PromoBanner placement="support" />
+
+        {/* ── Topics: a text grid, four across ────────────────────────────
+            No big icons — short labels, as the reference has them. Each opens a
+            case already classified into that category; "More" opens the report
+            form on no preset so the customer can pick. */}
+        {taxonomyQ.isLoading ? (
+          <ActivityIndicator style={styles.gridLoader} color={colors.primary} />
+        ) : (
+          <View style={styles.grid}>
+            {topics.map((c) => (
+              <TouchableOpacity
+                key={c.id}
+                style={[styles.topicTile, { backgroundColor: colors.card }]}
+                onPress={() => openReport(c.id)}
+                accessibilityRole="button"
+                accessibilityLabel={c.label}
+                testID={`support-topic-${c.id}`}
               >
-                <Feather name="search" size={17} color={colors.mutedForeground} />
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder="Tell us what happened"
-                  placeholderTextColor={colors.mutedForeground}
-                  style={[styles.searchInput, { color: colors.foreground }]}
-                  autoCorrect={false}
-                  returnKeyType="search"
-                  accessibilityLabel="Search help topics"
-                  testID="support-search"
-                />
-                {searching && (
-                  <TouchableOpacity onPress={() => setQuery('')} accessibilityLabel="Clear search">
-                    <Feather name="x" size={17} color={colors.mutedForeground} />
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
+                <Text style={[styles.topicLabel, { color: colors.foreground }]} numberOfLines={2}>
+                  {c.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              style={[styles.topicTile, { backgroundColor: colors.card }]}
+              onPress={() => openReport()}
+              accessibilityRole="button"
+              accessibilityLabel="More topics"
+              testID="support-topic-more"
+            >
+              <Feather name="grid" size={16} color={colors.primary} />
+              <Text style={[styles.topicLabel, { color: colors.primary, marginTop: 4 }]}>More</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
-            {/* ── Search results ─────────────────────────────────────────── */}
-            {searching && (
-              <View style={{ gap: 8 }} testID="support-search-results">
-                {results.length === 0 ? (
-                  <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                    <Text style={[styles.noMatchTitle, { color: colors.foreground }]}>
-                      No topic matches that
-                    </Text>
-                    <Text style={[styles.noMatchBody, { color: colors.mutedForeground }]}>
-                      Report it anyway and we'll open a case you can track.
-                    </Text>
-                    <TouchableOpacity
-                      style={[styles.noMatchAction, { borderColor: colors.border }]}
-                      onPress={() => openReport()}
-                      accessibilityRole="button"
-                      testID="support-report-anyway"
-                    >
-                      <Feather name="plus" size={15} color={colors.primary} />
-                      <Text style={[styles.noMatchActionText, { color: colors.primary }]}>
-                        Report an issue
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : (
-                  results.map((topic) => (
-                    <TopicResultRow
-                      key={`${topic.categoryId}:${topic.issueId}`}
-                      topic={topic}
-                      colors={colors}
-                      onPress={() => openReport(topic.categoryId, topic.issueId)}
-                    />
-                  ))
-                )}
-              </View>
-            )}
-
-            {!searching && (
-              <>
-                {/* ── A case already under way ──────────────────────────── */}
-                {open.length > 0 && (
-                  <TouchableOpacity
-                    style={[
-                      styles.openBanner,
-                      { backgroundColor: `${colors.warning}12`, borderColor: `${colors.warning}40` },
-                    ]}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/support/[reference]',
-                        params: { reference: open[0]!.reference },
-                      })
-                    }
-                    accessibilityRole="button"
-                    testID="support-open-banner"
-                  >
-                    <Feather name="clock" size={16} color={colors.warning} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.openBannerTitle, { color: colors.foreground }]}>
-                        {open.length === 1
-                          ? '1 case in progress'
-                          : `${open.length} cases in progress`}
-                      </Text>
-                      <Text
-                        style={[styles.openBannerSub, { color: colors.mutedForeground }]}
-                        numberOfLines={1}
-                      >
-                        {open[0]!.statusLabel} · {open[0]!.subject}
-                      </Text>
-                    </View>
-                    <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-                  </TouchableOpacity>
-                )}
-
-                {/* ── Notice, posted from the admin panel ──────────────── */}
-                {/*
-                  Replaces what would have been a hardcoded "scheduled maintenance"
-                  card. An operator posts a security tip, an incident notice or a
-                  maintenance warning from the banners screen and it appears here —
-                  no app release. Renders NOTHING when there is nothing active, so
-                  the screen does not carry an empty slot for most of its life.
-                */}
-                <PromoBanner placement="support" />
-
-                {/* ── Topics: two across ───────────────────────────────── */}
-                <View>
-                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
-                    What do you need help with?
-                  </Text>
-                  {taxonomyQ.isLoading ? (
-                    <ActivityIndicator style={{ marginTop: 20 }} color={colors.primary} />
-                  ) : (
-                    <View style={styles.topicGrid}>
-                      {categories.map((c) => (
-                        <TouchableOpacity
-                          key={c.id}
-                          style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
-                          onPress={() => openReport(c.id)}
-                          accessibilityRole="button"
-                          testID={`support-topic-${c.id}`}
-                        >
-                          <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}14` }]}>
-                            <Feather name={topicIcon(c.id) as any} size={18} color={colors.primary} />
-                          </View>
-                          {/*
-                            One line, beside the icon rather than under it. At three
-                            across every label wrapped to two truncated lines
-                            ("Transaction" / "dispute"), which is what made the grid
-                            look cramped rather than designed.
-                          */}
-                          <Text style={[styles.topicLabel, { color: colors.foreground }]} numberOfLines={2}>
-                            {c.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  )}
-                </View>
-
-                {/* ── Help you may need ────────────────────────────────── */}
-                {/*
-                  Distinct from the topic grid above, and the distinction is the
-                  point: those are problems and route into a report form, these are
-                  TASKS and route to the screen that completes them. Sending "how do
-                  I increase my limit" into report-an-issue would be absurd.
-                  
-                  No "Office address" row — PulsePay has no branch to visit, so
-                  publishing one invites a wasted journey.
-                */}
-                <View>
-                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
-                    Help you may need
-                  </Text>
-                  <View style={[styles.contactGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                    {QUICK_HELP.map((item, i) => (
-                      <View key={item.id}>
-                        {i > 0 ? <View style={[styles.divider, { backgroundColor: colors.border }]} /> : null}
-                        <TouchableOpacity
-                          style={styles.quickRow}
-                          onPress={() => {
-                            const dest = quickHelpDestination(item);
-                            router.push(
-                              dest.params
-                                ? ({ pathname: dest.pathname, params: dest.params } as any)
-                                : (dest.pathname as any),
-                            );
-                          }}
-                          accessibilityRole="button"
-                          accessibilityLabel={item.question}
-                          testID={`support-quick-${item.id}`}
-                        >
-                          {/*
-                            Numbered, as the reference does. The number is the scan
-                            anchor — it tells the customer this is a short ordered
-                            list of common questions rather than an open-ended menu.
-                          */}
-                          <Text style={[styles.quickIndex, { color: colors.primary }]}>{i + 1}</Text>
-                          <Text
-                            style={[styles.quickQuestion, { color: colors.foreground }]}
-                            numberOfLines={2}
-                          >
-                            {item.question}
-                          </Text>
-                          <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
-                        </TouchableOpacity>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-
-                {/* ── Reach a person ───────────────────────────────────── */}
-                <View>
-                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Talk to us</Text>
-                  <View style={[styles.contactGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                    <ContactRow
-                      icon="message-circle"
-                      title="Chat with support"
-                      subtitle="Instant answers, or we'll bring in the team"
-                      onPress={() => router.push('/support/chat')}
-                      colors={colors}
-                      testID="support-chat-row"
-                    />
-                    <View style={[styles.divider, { backgroundColor: colors.border }]} />
-                    <ContactRow
-                      icon="mail"
-                      title="Email us"
-                      subtitle={SUPPORT_EMAIL}
-                      onPress={() => Linking.openURL(`mailto:${SUPPORT_EMAIL}`)}
-                      colors={colors}
-                      testID="support-email-row"
-                    />
-                  </View>
-                </View>
-
-                {/* ── Cases ────────────────────────────────────────────── */}
-                {tickets.length > 0 && (
-                  <View style={styles.casesHeader}>
-                    <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My cases</Text>
-                    <View style={[styles.tabs, { backgroundColor: colors.muted }]}>
-                      <TabButton
-                        label={`Open (${open.length})`}
-                        active={tab === 'open'}
-                        onPress={() => setTab('open')}
-                        colors={colors}
-                      />
-                      <TabButton
-                        label={`Past (${past.length})`}
-                        active={tab === 'past'}
-                        onPress={() => setTab('past')}
-                        colors={colors}
-                      />
-                    </View>
-                  </View>
-                )}
-              </>
+        {/* ── My feedback: the customer's own cases ───────────────────────── */}
+        <View style={styles.section}>
+          <View style={styles.sectionHead}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My feedback</Text>
+            {feedback.length > FEEDBACK_PREVIEW && (
+              <TouchableOpacity
+                onPress={() => setShowAllFeedback((v) => !v)}
+                accessibilityRole="button"
+                testID="support-feedback-more"
+              >
+                <Text style={[styles.moreLink, { color: colors.primary }]}>
+                  {showAllFeedback ? 'Less' : 'More'}
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
-        }
-        renderItem={({ item }) => {
-          const tone = toneColor(ticketStatusTone(item.status), colors);
-          return (
-            <TouchableOpacity
-              style={[styles.ticketRow, { borderColor: colors.border, backgroundColor: colors.card }]}
-              onPress={() =>
-                router.push({ pathname: '/support/[reference]', params: { reference: item.reference } })
-              }
-              accessibilityRole="button"
-            >
-              <View style={styles.ticketBody}>
-                <View style={styles.ticketTop}>
-                  <Text style={[styles.ticketRef, { color: colors.mutedForeground }]}>{item.reference}</Text>
-                  <View style={[styles.badge, { backgroundColor: `${tone}18` }]}>
-                    <Text style={[styles.badgeText, { color: tone }]}>{item.statusLabel}</Text>
-                  </View>
-                </View>
-                <Text style={[styles.ticketSubject, { color: colors.foreground }]} numberOfLines={1}>
-                  {item.subject}
-                </Text>
-                <Text style={[styles.ticketMeta, { color: colors.mutedForeground }]}>
-                  {item.categoryLabel} · updated {formatDate(item.updatedAt)}
-                </Text>
-              </View>
-              <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-            </TouchableOpacity>
-          );
-        }}
-        ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
-        ListEmptyComponent={
-          /*
-           * Only about the cases, and only once there are some. An empty-case message under a
-           * help centre reads as though the screen itself is empty — and while searching, the
-           * results block is already saying whatever needs saying.
-           */
-          searching || tickets.length === 0 ? null : isLoading ? (
-            <ActivityIndicator style={styles.loader} color={colors.primary} />
-          ) : isError ? (
-            <View style={styles.empty}>
-              <Feather name="wifi-off" size={34} color={colors.mutedForeground} />
-              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-                Couldn't load your cases
+
+          {isError && feedback.length === 0 ? (
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                Couldn't load your cases.
               </Text>
-              <TouchableOpacity onPress={() => refetch()}>
+              <TouchableOpacity onPress={() => refetch()} accessibilityRole="button">
                 <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
               </TouchableOpacity>
             </View>
-          ) : (
-            <View style={styles.empty}>
+          ) : isLoading && feedback.length === 0 ? (
+            <ActivityIndicator style={{ marginVertical: 16 }} color={colors.primary} />
+          ) : feedback.length === 0 ? (
+            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                {tab === 'open'
-                  ? 'No open cases.'
-                  : 'Resolved cases will appear here.'}
+                You haven't raised anything yet. Pick a topic above or start a live chat.
               </Text>
             </View>
-          )
-        }
-      />
-    </View>
-  );
-}
+          ) : (
+            <View style={[styles.group, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              {shownFeedback.map((t, i) => (
+                <View key={t.reference}>
+                  {i > 0 ? <View style={[styles.divider, { backgroundColor: colors.border }]} /> : null}
+                  <TouchableOpacity
+                    style={styles.feedbackRow}
+                    onPress={() => openCase(t.reference)}
+                    accessibilityRole="button"
+                    testID={`support-feedback-${t.reference}`}
+                  >
+                    <View
+                      style={[
+                        styles.dot,
+                        { backgroundColor: isOpenTicket(t.status) ? colors.primary : colors.border },
+                      ]}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.feedbackSubject, { color: colors.foreground }]} numberOfLines={1}>
+                        {t.subject}
+                      </Text>
+                      <Text style={[styles.feedbackMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                        {t.statusLabel} · updated {formatDate(t.updatedAt)}
+                      </Text>
+                    </View>
+                    <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
 
-/** One search hit: the issue, its category, and whether it goes straight to a person. */
-function TopicResultRow({
-  topic,
-  colors,
-  onPress,
-}: {
-  topic: SupportTopic;
-  colors: ReturnType<typeof useColors>;
-  onPress: () => void;
-}) {
-  return (
-    <TouchableOpacity
-      style={[styles.resultRow, { backgroundColor: colors.card, borderColor: colors.border }]}
-      onPress={onPress}
-      accessibilityRole="button"
-      testID={`support-result-${topic.categoryId}-${topic.issueId}`}
-    >
-      <View style={[styles.resultIcon, { backgroundColor: `${colors.primary}14` }]}>
-        <Feather name={topicIcon(topic.categoryId) as any} size={16} color={colors.primary} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <Text style={[styles.resultLabel, { color: colors.foreground }]}>{topic.issueLabel}</Text>
-        <Text style={[styles.resultMeta, { color: colors.mutedForeground }]}>
-          {topic.categoryLabel}
-          {/*
-            Said here rather than discovered after submitting. `sensitive` means the case is
-            routed to a person instead of the assistant, and a customer reporting fraud should
-            know a human is coming before they type it out.
-          */}
-          {topic.sensitive ? ' · a person will handle this' : ''}
+        {/* ── Help you may need: tasks, on their own panel ────────────────── */}
+        <View
+          style={[
+            styles.helpPanel,
+            { backgroundColor: `${colors.success}12`, borderColor: `${colors.success}2E` },
+          ]}
+        >
+          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Help you may need</Text>
+
+          <View style={[styles.helpTabs, { backgroundColor: `${colors.success}1A` }]}>
+            {QUICK_HELP_TABS.map((t) => {
+              const active = helpTab === t.id;
+              return (
+                <TouchableOpacity
+                  key={t.id}
+                  style={[styles.helpTab, active && { backgroundColor: colors.background }]}
+                  onPress={() => setHelpTab(t.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  testID={`support-help-tab-${t.id}`}
+                >
+                  <Text
+                    style={[
+                      styles.helpTabText,
+                      { color: active ? colors.foreground : colors.mutedForeground },
+                    ]}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View>
+            {helpItems.map((item, i) => (
+              <View key={item.id}>
+                {i > 0 ? <View style={[styles.divider, { backgroundColor: `${colors.success}22` }]} /> : null}
+                <TouchableOpacity
+                  style={styles.helpRow}
+                  onPress={() => {
+                    const dest = quickHelpDestination(item);
+                    router.push(
+                      dest.params
+                        ? ({ pathname: dest.pathname, params: dest.params } as any)
+                        : (dest.pathname as any),
+                    );
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.question}
+                  testID={`support-quick-${item.id}`}
+                >
+                  {/* Numbered, as the reference does — the number tells the customer this is a
+                      short ordered list of common questions, not an open-ended menu. */}
+                  <Text style={[styles.helpIndex, { color: colors.primary }]}>{i + 1}</Text>
+                  <Text style={[styles.helpQuestion, { color: colors.foreground }]} numberOfLines={2}>
+                    {item.question}
+                  </Text>
+                  <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        </View>
+
+        {/*
+          The engine is credited here and nowhere else a customer reads — the rule in
+          pulsepay-web/src/__tests__/support-brand.test.ts. "PulsePay Support" is the product,
+          "Powered by PulseAssist" is the one place the engine is named.
+        */}
+        <Text style={[styles.credit, { color: colors.mutedForeground }]}>
+          PulsePay Support · Powered by PulseAssist
         </Text>
-      </View>
-      <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
-    </TouchableOpacity>
-  );
-}
+      </ScrollView>
 
-function ContactRow({
-  icon,
-  title,
-  subtitle,
-  onPress,
-  colors,
-  testID,
-}: {
-  icon: string;
-  title: string;
-  subtitle: string;
-  onPress: () => void;
-  colors: ReturnType<typeof useColors>;
-  testID: string;
-}) {
-  return (
-    <TouchableOpacity
-      style={styles.contactRow}
-      onPress={onPress}
-      accessibilityRole="button"
-      testID={testID}
-    >
-      <View style={[styles.contactIcon, { backgroundColor: `${colors.primary}14` }]}>
-        <Feather name={icon as any} size={16} color={colors.primary} />
+      {/* ── Live chat: pinned, so the way to a person never moves ─────────── */}
+      <View
+        style={[
+          styles.footer,
+          { paddingBottom: (bottomPad || 16) + 4, backgroundColor: colors.background, borderTopColor: colors.border },
+        ]}
+      >
+        <TouchableOpacity
+          style={[styles.liveChat, { backgroundColor: colors.primaryFill }]}
+          onPress={() => router.push('/support/chat')}
+          accessibilityRole="button"
+          accessibilityLabel="Live chat"
+          testID="support-live-chat"
+        >
+          <Feather name="message-circle" size={19} color="#FFFFFF" />
+          <Text style={styles.liveChatText}>Live chat</Text>
+        </TouchableOpacity>
       </View>
-      <View style={{ flex: 1 }}>
-        <Text style={[styles.contactTitle, { color: colors.foreground }]}>{title}</Text>
-        <Text style={[styles.contactSub, { color: colors.mutedForeground }]}>{subtitle}</Text>
-      </View>
-      <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
-    </TouchableOpacity>
-  );
-}
-
-function TabButton({
-  label,
-  active,
-  onPress,
-  colors,
-}: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-  colors: ReturnType<typeof useColors>;
-}) {
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      style={[styles.tab, active && { backgroundColor: colors.card }]}
-      accessibilityRole="button"
-    >
-      <Text style={[styles.tabText, { color: active ? colors.foreground : colors.mutedForeground }]}>
-        {label}
-      </Text>
-    </TouchableOpacity>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  list: { paddingHorizontal: 20, paddingTop: 4 },
-  headerBlock: { gap: 22, paddingBottom: 14 },
+  content: { paddingHorizontal: 20, paddingTop: 6, gap: 24 },
 
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+  gridLoader: { marginVertical: 24 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 },
+  /*
+   * FOUR across, as the reference lays it out, so every category label is a short
+   * scannable chip rather than a full-width row. `width: '23%'` with
+   * space-between leaves the inter-tile gaps without a fifth tile creeping onto a
+   * row. Two rows of four cover seven categories plus "More".
+   */
+  topicTile: {
+    width: '23%',
+    minHeight: 62,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 6,
   },
-  searchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, padding: 0 },
+  topicLabel: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
+    lineHeight: 15,
+    textAlign: 'center',
+  },
 
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
-  noMatchTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
-  noMatchBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 19, marginTop: 4 },
-  noMatchAction: {
+  section: { gap: 12 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  moreLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16, gap: 6 },
+  group: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
+  emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
+  retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, marginTop: 2 },
+
+  divider: { height: StyleSheet.hairlineWidth, marginLeft: 14 },
+  feedbackRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  feedbackSubject: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
+  feedbackMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
+
+  helpPanel: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, padding: 16, gap: 14 },
+  helpTabs: { flexDirection: 'row', borderRadius: 12, padding: 3, gap: 4 },
+  helpTab: { flex: 1, paddingVertical: 7, borderRadius: 9, alignItems: 'center' },
+  helpTabText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  helpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 13 },
+  helpIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 14, textAlign: 'center' },
+  helpQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
+
+  credit: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center', marginTop: 2 },
+
+  footer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  liveChat: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingVertical: 11,
-    marginTop: 14,
-  },
-  noMatchActionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-
-  resultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 13,
-  },
-  resultIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  resultLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  resultMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
-
-  openBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 14,
-  },
-  openBannerTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  openBannerSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
-
-  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, marginBottom: 12 },
-  topicGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  /*
-   * TWO across, not three.
-   *
-   * `48.5%` rather than `50%` leaves room for the 10px gap without the second tile
-   * wrapping to its own row — the classic two-column flex-wrap trap.
-   *
-   * The layout changed from a centred icon-above-label stack to a row: at three
-   * across every label wrapped to two truncated lines with the icon squeezed above
-   * it. Side by side, the label gets a readable line and the tile reads as
-   * deliberate.
-   */
-  topicTile: {
-    width: '48.5%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    paddingVertical: 13,
-    paddingHorizontal: 12,
     gap: 10,
+    borderRadius: 30,
+    paddingVertical: 16,
   },
-  topicIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  topicLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, flex: 1 },
-
-  quickRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 15 },
-  quickIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 12, textAlign: 'center' },
-  quickQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
-
-  contactGroup: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
-  contactRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  contactIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  contactTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
-  contactSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 1 },
-  divider: { height: StyleSheet.hairlineWidth, marginLeft: 60 },
-
-  casesHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  tabs: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2, marginBottom: 12 },
-  tab: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
-  tabText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
-
-  ticketRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 14,
-  },
-  ticketBody: { flex: 1, gap: 4 },
-  ticketTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  ticketRef: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
-  badgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5 },
-  ticketSubject: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
-  ticketMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-
-  loader: { marginTop: 30 },
-  empty: { alignItems: 'center', gap: 8, paddingVertical: 24, paddingHorizontal: 30 },
-  emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
-  emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center', lineHeight: 20 },
-  retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15, marginTop: 2 },
+  liveChatText: { fontFamily: 'Outfit_700Bold', fontSize: 16, color: '#FFFFFF' },
 });

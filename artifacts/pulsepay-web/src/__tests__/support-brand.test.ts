@@ -83,9 +83,15 @@ describe("the credit survives, on both platforms", () => {
    * deleting the credit too, and the credit is the one place the name belongs.
    */
   it("the mobile support hub credits it", () => {
+    /*
+     * The hub header is titled "Support center" (the layout the customer asked for), so the
+     * product name and the engine credit live together in the foot-of-screen credit line
+     * rather than in the ScreenHeader title. Both must still be present: PulsePay Support is
+     * the product, "Powered by PulseAssist" is the one place the engine is named.
+     */
     const hub = readFileSync(join(MOBILE, "app", "support", "index.tsx"), "utf8");
     expect(hub).toContain("Powered by PulseAssist");
-    expect(hub).toContain('title="PulsePay Support"');
+    expect(hub).toContain("PulsePay Support");
   });
 
   it("the mobile chat screen is titled PulsePay Support and credits it", () => {

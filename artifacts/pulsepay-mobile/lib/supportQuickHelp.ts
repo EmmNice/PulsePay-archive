@@ -22,9 +22,18 @@
  * slightly stale list. The topic grid can be server-driven precisely because its
  * destination is always the same form.
  *
- * Pure and separate from the screen so the routing can be tested without mounting
- * a FlatList.
+ * Pure and separate from the screen so the routing and the tab grouping can be
+ * tested without mounting the screen.
  */
+
+/**
+ * The tab a quick-help question sits under on the "Help you may need" panel.
+ *
+ * Mirrors the reference's Hot issues / Transaction / Account tabs. An item can
+ * belong to more than one — "How do I increase my limit?" is both a hot issue and
+ * an account task — so this is a set rather than a single value.
+ */
+export type QuickHelpGroup = 'hot' | 'transaction' | 'account';
 
 export interface QuickHelpItem {
   id: string;
@@ -38,21 +47,24 @@ export interface QuickHelpItem {
    */
   kind: 'route' | 'chat';
   route?: string;
-  /** Feather icon name. */
+  /** Feather icon name. Kept for callers that want an icon; the panel numbers rows. */
   icon: string;
+  /** Which panel tab(s) this appears under. Never empty. */
+  groups: readonly QuickHelpGroup[];
 }
 
 /**
- * Ordered by how often support is asked, most first.
+ * Ordered by how often support is asked, most first, and split across the panel
+ * tabs by `groups`.
  *
  * Deliberately short. A list of twenty "popular questions" is a directory nobody
- * reads; five is a list somebody scans. Anything not here is reachable through
- * search, which is directly above it on the screen.
+ * reads; a handful per tab is a list somebody scans. Anything not here is reachable
+ * from the topic grid above it, which opens a case on any category.
  *
  * ⚠ NO "Office address" entry. The reference design has one and it was explicitly
  * excluded: PulsePay has no branch a customer can walk into, so publishing an
- * address invites a wasted journey. Support is chat and email, and both are one
- * tap away on this screen.
+ * address invites a wasted journey. Support is Live chat, and it is one tap away
+ * at the bottom of this screen.
  */
 export const QUICK_HELP: readonly QuickHelpItem[] = [
   {
@@ -63,20 +75,7 @@ export const QUICK_HELP: readonly QuickHelpItem[] = [
     // actual answer — not a description of the answer.
     route: '/kyc',
     icon: 'trending-up',
-  },
-  {
-    id: 'change-phone',
-    question: 'How do I change my phone number?',
-    kind: 'route',
-    route: '/profile',
-    icon: 'smartphone',
-  },
-  {
-    id: 'reset-pin',
-    question: 'I forgot my transaction PIN',
-    kind: 'route',
-    route: '/security',
-    icon: 'lock',
+    groups: ['hot', 'account'],
   },
   {
     id: 'failed-transfer',
@@ -86,6 +85,48 @@ export const QUICK_HELP: readonly QuickHelpItem[] = [
     // chasing a transfer needs the reference before anything else can happen.
     route: '/transactions',
     icon: 'clock',
+    groups: ['hot', 'transaction'],
+  },
+  {
+    id: 'change-phone',
+    question: 'How do I change my phone number?',
+    kind: 'route',
+    route: '/profile',
+    icon: 'smartphone',
+    groups: ['hot', 'account'],
+  },
+  {
+    id: 'wrong-recipient',
+    question: 'I sent money to the wrong account',
+    // No screen resolves this — it needs a person to attempt a recall. Chat carries
+    // the question through and routes it, rather than dead-ending on a form.
+    kind: 'chat',
+    icon: 'alert-triangle',
+    groups: ['transaction'],
+  },
+  {
+    id: 'pending-transaction',
+    question: 'Why is my transaction still pending?',
+    kind: 'route',
+    route: '/transactions',
+    icon: 'loader',
+    groups: ['transaction'],
+  },
+  {
+    id: 'reset-pin',
+    question: 'I forgot my transaction PIN',
+    kind: 'route',
+    route: '/security',
+    icon: 'lock',
+    groups: ['account'],
+  },
+  {
+    id: 'statement',
+    question: 'How do I download my statement?',
+    kind: 'route',
+    route: '/transactions',
+    icon: 'file-text',
+    groups: ['account'],
   },
   {
     id: 'business-account',
@@ -93,8 +134,27 @@ export const QUICK_HELP: readonly QuickHelpItem[] = [
     kind: 'route',
     route: '/business',
     icon: 'briefcase',
+    groups: ['account'],
   },
 ] as const;
+
+/**
+ * The tabs on the "Help you may need" panel, in display order.
+ *
+ * Held here rather than in the screen so the grouping and its labels are one
+ * source of truth with the items, and so the "every tab has something under it"
+ * property can be tested without mounting the panel.
+ */
+export const QUICK_HELP_TABS: readonly { id: QuickHelpGroup; label: string }[] = [
+  { id: 'hot', label: 'Hot issues' },
+  { id: 'transaction', label: 'Transaction' },
+  { id: 'account', label: 'Account' },
+] as const;
+
+/** The quick-help questions under a given tab, in list order. */
+export function quickHelpFor(group: QuickHelpGroup): QuickHelpItem[] {
+  return QUICK_HELP.filter((item) => item.groups.includes(group));
+}
 
 /**
  * Where a quick-help item should take the customer.
@@ -116,13 +176,10 @@ export function quickHelpDestination(item: QuickHelpItem): {
 }
 
 /*
- * ── NOTE: there is no row-chunking helper here, deliberately ─────────────────
+ * ── NOTE: no row-chunking helper, deliberately ───────────────────────────────
  *
- * I wrote one, on the reasoning that flex-wrap would stretch a trailing odd tile
- * across the full row and break the grid's rhythm. That reasoning is wrong: it
- * applies to `flex: 1` children, not to ones with a fixed `width: '48.5%'`, which
- * is what the grid uses. A lone final tile keeps its half width without any help.
- *
- * So the helper was dead code justified by a false premise, and it is gone. The
- * grid is plain `flexWrap` with a fixed tile width.
+ * The topic grid on the screen is a plain `flexWrap` with fixed-width tiles, and a
+ * lone final tile keeps its width without help — a chunking helper would be dead
+ * code. Grouping for the panel tabs is `quickHelpFor`, above, which filters rather
+ * than chunks.
  */
