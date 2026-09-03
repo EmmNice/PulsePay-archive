@@ -20,6 +20,7 @@ import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { detectNetwork } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
@@ -145,6 +146,22 @@ export default function AirtimeScreen() {
    * number twice on purpose.
    */
   const [purchaseKey, setPurchaseKey] = useState<string | null>(null);
+  /** The order-review sheet, shown between the form and the PIN. */
+  const [reviewOpen, setReviewOpen] = useState(false);
+
+  /*
+   * The balance, shown as the funding source on the review sheet.
+   *
+   * Same `['wallet']` key the dashboard uses, so this is served from cache on a warm
+   * app and costs nothing extra. `retry: false` — a missing balance hides one line on
+   * the sheet and must never hold up a purchase.
+   */
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<{ balance: string }>('/api/wallet'),
+    retry: false,
+    staleTime: 30_000,
+  });
 
   const handlePhoneChange = (text: string) => {
     const cleaned = text.replace(/\D/g, '').slice(0, 11);
@@ -153,7 +170,13 @@ export default function AirtimeScreen() {
     if (detected) setNetwork(detected);
   };
 
-  /** Validate locally, then hand over to the PIN step. No debit is sent from here. */
+  /**
+   * Validate locally, then open the review sheet. No debit is sent from here.
+   *
+   * The review step sits between "Continue" and the PIN deliberately — see
+   * components/CheckoutSheet.tsx. The idempotency key is minted here, at the moment
+   * the customer commits to THIS purchase, so a retry of it reuses the key.
+   */
   const handleBuy = () => {
     if (!phoneNumber.trim() || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
     if (!network) { setError('Choose the network for this number'); return; }
@@ -164,7 +187,7 @@ export default function AirtimeScreen() {
     setAttemptsLeft(null);
     // One key for this intent, minted before anything is sent. See `purchaseKey`.
     setPurchaseKey(`airtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
-    setStep('pin');
+    setReviewOpen(true);
   };
 
   /**
@@ -423,8 +446,30 @@ export default function AirtimeScreen() {
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <Button title="Buy Airtime" onPress={handleBuy} loading={loading} size="lg" />
+        <Button title="Continue" onPress={handleBuy} loading={loading} size="lg" />
       </ScrollView>
+
+      {/*
+        Order review, between "Continue" and the PIN. Confirming only advances to the
+        PIN step — this sheet never sends anything, so dismissing it is free.
+      */}
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        onConfirm={() => {
+          setReviewOpen(false);
+          setStep('pin');
+        }}
+        amount={parseFloat(amount || '0')}
+        productName={`${NETWORKS.find((n) => n.id === network)?.label ?? ''} Airtime`}
+        brandId={network ?? undefined}
+        brandKind="network"
+        rows={[
+          { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
+          { label: 'Fee', value: 'Free', muted: true },
+        ]}
+        sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
+      />
     </KeyboardAvoidingView>
   );
 }

@@ -414,14 +414,24 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
        * not sell it. That was on the reported list as SMILE showing an error.
        */
       const supported = ["MTN", "AIRTEL", "GLO", "9MOBILE"];
-      const unsupportedNetwork =
-        network !== null && !supported.includes(String(network).toUpperCase());
+      /*
+       * An EMPTY string is "we could not tell", not "a network we do not sell".
+       *
+       * This tested `network !== null`, so when the provider's network lookup answered
+       * with `""` the row fell into the unsupported branch and the customer was told
+       * "We do not sell data bundles for  yet." — with a blank where the network name
+       * should be, which reads as a broken app rather than an honest limitation.
+       * Trimming first means only a genuinely NAMED network we do not stock gets the
+       * "we do not sell this" wording.
+       */
+      const named = typeof network === "string" ? network.trim() : "";
+      const unsupportedNetwork = named !== "" && !supported.includes(named.toUpperCase());
 
       return {
         ...base,
         available: false,
         reason: unsupportedNetwork
-          ? `We do not sell data bundles for ${network} yet.`
+          ? `We do not sell data bundles for ${named} yet.`
           : "Our telecoms partner returned no data bundles for this number.",
         network,
         plans: [],

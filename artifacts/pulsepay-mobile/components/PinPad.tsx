@@ -24,11 +24,16 @@ interface PinPadProps {
  *
  * ## Why the device keyboard, not a drawn keypad
  *
- * This used to render its own 3×4 grid of number keys. It was reported as
- * non-standard — every other numeric field on the phone raises the OS number pad,
- * and a bespoke grid is a second thing to learn and a different place to look. So
- * the visible dots stay (they are the feedback that matters) but the input is a
- * real, focused `TextInput` that brings up the native numeric keyboard.
+ * This is settled and should not flip again: the pad uses the OS number pad. A
+ * bespoke 3×4 grid was reported as non-standard — every other numeric field on the
+ * phone raises the system keypad, and a drawn one is a second thing to learn and a
+ * different place to look. The visible dots stay (they are the feedback that
+ * matters) but the input is a real, focused `TextInput`.
+ *
+ * A custom keypad was briefly reinstated as part of a "Tier-1 polish" pass and
+ * reverted on instruction. Recorded so the reasoning is not relitigated: the
+ * premium feel is carried by the review sheet and the amount typography around this
+ * component, not by drawing our own digits.
  *
  * The input is present but visually hidden behind the dots; tapping the dots (or
  * the automatic focus on mount) opens the keyboard. `secureTextEntry` keeps the
@@ -92,20 +97,25 @@ export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }:
 
   return (
     <Pressable style={styles.container} onPress={focusInput} accessibilityRole="button" accessibilityLabel={label}>
-      <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text>
+      {label ? <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text> : null}
 
       {/* Dots — the visible state. The real input sits transparently on top. */}
       <View style={styles.dotsWrap}>
         <View style={styles.dots} pointerEvents="none">
-          {Array.from({ length: PIN_LENGTH }).map((_, i) => (
-            <View
-              key={i}
-              style={[
-                styles.dot,
-                { backgroundColor: i < pin.length ? colors.primary : colors.border },
-              ]}
-            />
-          ))}
+          {Array.from({ length: PIN_LENGTH }).map((_, i) => {
+            const filled = i < pin.length;
+            return (
+              <View
+                key={i}
+                style={[
+                  styles.dot,
+                  filled
+                    ? { backgroundColor: colors.primary, borderColor: colors.primary }
+                    : { backgroundColor: 'transparent', borderColor: colors.border },
+                ]}
+              />
+            );
+          })}
         </View>
         <TextInput
           ref={inputRef}
@@ -148,12 +158,13 @@ const styles = StyleSheet.create({
   },
   dots: {
     flexDirection: 'row',
-    gap: 16,
+    gap: 18,
   },
   dot: {
     width: 14,
     height: 14,
     borderRadius: 7,
+    borderWidth: 1.5,
   },
   // Real input, laid over the dots and made invisible: it must keep real size so it
   // reliably takes focus on Android (a 0×0 field often will not), so it covers the
