@@ -90,12 +90,15 @@ describe('a processing screen is shown, for every PIN flow', () => {
 
   it('every PIN-authorised flow passes loading, so every one gets the overlay', () => {
     /*
-     * The four BILL flows are no longer here: airtime, data, cable and electricity all
-     * authorise inside `CheckoutSheet`, which renders its own in-sheet processing state
-     * from the same flag rather than mounting `PinStepUp`. They are covered by the
-     * assertion below. The transfer flows still use the full-screen step.
+     * The four BILL flows are not here, and neither is the bank transfer: airtime, data,
+     * cable, electricity and send-external all authorise inside `CheckoutSheet`, which
+     * renders its own in-sheet processing state from the same flag rather than mounting
+     * `PinStepUp`. They are covered by the assertion below.
+     *
+     * `send-internal` is the last full-screen step and stays here — it is a different
+     * shape of screen (no bank, no name lookup) and has not been moved yet.
      */
-    const flows = ['app/send-external.tsx', 'app/send-internal.tsx'];
+    const flows = ['app/send-internal.tsx'];
     for (const flow of flows) {
       const src = read(flow);
       const at = src.indexOf('<PinStepUp');
@@ -114,6 +117,8 @@ describe('a processing screen is shown, for every PIN flow', () => {
       'app/data-plans.tsx',
       'app/cable.tsx',
       'app/electricity.tsx',
+      // The bank transfer joined these: same sheet, same in-sheet PIN and biometrics.
+      'app/send-external.tsx',
     ]) {
       const src = code(flow);
       const at = src.indexOf('<CheckoutSheet');
@@ -121,6 +126,7 @@ describe('a processing screen is shown, for every PIN flow', () => {
       const element = src.slice(at, src.indexOf('/>', at) + 2);
       expect(element, `${flow} does not pass processing`).toMatch(/processing=\{loading\}/);
     }
+
 
     const sheet = code('components/CheckoutSheet.tsx');
     // The processing branch, and the dismissal guard that depends on it.
@@ -139,6 +145,7 @@ describe('a processing screen is shown, for every PIN flow', () => {
       'app/data-plans.tsx',
       'app/cable.tsx',
       'app/electricity.tsx',
+      'app/send-external.tsx',
     ]) {
       const src = code(flow);
       const element = src.slice(src.indexOf('<CheckoutSheet'), src.indexOf('/>', src.indexOf('<CheckoutSheet')) + 2);
