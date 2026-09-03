@@ -371,6 +371,7 @@ export default function DataPlansScreen() {
             ...(myPhone.length === 11 ? [myPhone] : []),
             ...recents.map((r) => r.phone),
           ]}
+          onPickContact={(phone) => handlePhoneChange(phone)}
           detected={!!network && !providerNetwork}
         />
 

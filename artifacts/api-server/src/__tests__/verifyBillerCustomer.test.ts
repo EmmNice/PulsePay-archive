@@ -102,6 +102,24 @@ describe("the route", () => {
     expect(route).toContain("isAuthenticated");
   });
 
+  it("calls a function the bills facade actually re-exports", () => {
+    /*
+     * This shipped broken once and nothing caught it. The route calls
+     * `bills.verifyBillerCustomer`, but `bills.ts` is a provider-abstraction facade that
+     * re-exports each capability explicitly — and the function had only been added to
+     * `psb-bills.ts`. So the call was `undefined(...)`, which the route's own try/catch
+     * turned into `{ status: "unavailable" }`: verification silently never ran, and every
+     * source-text assertion in this file still passed because the route and the
+     * implementation both existed, just not connected.
+     *
+     * The lesson worth encoding: for a facade, "the function exists somewhere" is not the
+     * property that matters — "the facade exposes it" is.
+     */
+    const facade = stripComments(read("bills.ts"));
+    expect(facade).toContain("verifyBillerCustomer");
+    expect(facade).toMatch(/psb\.verifyBillerCustomer/);
+  });
+
   it("is rate limited", () => {
     /*
      * It moves no money, but it is a billable provider call and an unlimited one is a way

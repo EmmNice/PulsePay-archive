@@ -247,6 +247,23 @@ export const getFlutterwaveElectricityBillers = () => flw.getElectricityBillers(
 
 // ── Product maps (per-provider; they use different code shapes) ───────────────
 
+/**
+ * Verify a meter / smartcard holder before the money moves.
+ *
+ * 9PSB-only, deliberately: the Flutterwave path has no equivalent lookup, and
+ * `verifyBillerCustomer` already answers `unsupported` when it cannot ask — which the
+ * client treats as silence rather than as a verdict. So a deployment on the fallback
+ * provider simply gets no name shown, exactly as before, instead of a spurious warning
+ * that a valid meter is wrong.
+ */
+export type VerifyCustomerResult = psb.VerifyCustomerResult;
+export const verifyBillerCustomer = (opts: {
+  kind: "electricity" | "cable";
+  productKey: string;
+  customerId: string;
+  itemId?: string;
+}) => psb.verifyBillerCustomer(opts);
+
 export const getProductMap = () => psb.getProductMap();
 export const setProductMap = (map: psb.ProductMap) => psb.setProductMap(map);
 

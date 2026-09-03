@@ -65,12 +65,45 @@ export function PhoneBillerBar({
   detected?: boolean;
   placeholder?: string;
   label?: string;
-  /** Reserved for the contact picker — see the docblock. */
-  onPickContact?: () => void;
+  /**
+   * Enables the contact-book button.
+   *
+   * Called with the chosen number already normalised to the 11-digit local form. Omit it
+   * and no button is rendered — a screen that has no use for contacts should not be
+   * asking for the permission.
+   */
+  onPickContact?: (phone: string, name: string) => void;
 }) {
   const colors = useColors();
   const [billerOpen, setBillerOpen] = useState(false);
   const [recentsOpen, setRecentsOpen] = useState(false);
+  const [contactNote, setContactNote] = useState<string | null>(null);
+
+  /*
+   * The contact picker.
+   *
+   * Every non-success outcome leaves the field exactly as it was and says at most one
+   * short line: a denied permission and a cancelled picker are ordinary choices, not
+   * errors, and the customer can still type the number. See lib/contactPicker.ts.
+   */
+  const chooseContact = async () => {
+    setContactNote(null);
+    const { pickContactPhone } = await import('@/lib/contactPicker');
+    const outcome = await pickContactPhone();
+    if (outcome.status === 'picked') {
+      onChangeText(outcome.contact.phone);
+      setContactNote(outcome.contact.name || null);
+      return;
+    }
+    if (outcome.status === 'denied') {
+      setContactNote('Contacts access is off. You can still type the number.');
+      return;
+    }
+    if (outcome.status === 'unavailable') {
+      setContactNote('Contacts are unavailable on this device.');
+    }
+    // 'cancelled' says nothing at all.
+  };
 
   const canOverride = !!billerOptions?.length && !!onSelectBiller;
   const hasRecents = !!recents?.length;
@@ -159,7 +192,7 @@ export function PhoneBillerBar({
           ) : null}
           {onPickContact ? (
             <Pressable
-              onPress={onPickContact}
+              onPress={() => void chooseContact()}
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Choose from contacts"
@@ -178,6 +211,13 @@ export function PhoneBillerBar({
         Naming it as detected — with the override one tap away on the mark — is what lets
         a customer notice and correct it before they pay.
       */}
+      {/* Who the chosen contact was, or why the picker gave nothing. One line, never a modal. */}
+      {contactNote ? (
+        <Text style={[styles.hint, { color: colors.mutedForeground }]} testID="phonebar-contact-note">
+          {contactNote}
+        </Text>
+      ) : null}
+
       {billerLabel ? (
         <Text style={[styles.hint, { color: colors.mutedForeground }]} testID="phonebar-hint">
           {billerLabel}

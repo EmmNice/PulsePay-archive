@@ -34,7 +34,8 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.VIBRATE"
+        "android.permission.VIBRATE",
+        "android.permission.READ_CONTACTS"
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
@@ -132,7 +133,13 @@
         }
       ],
       "./plugins/withAndroidReleaseSigning",
-      "./plugins/withAndroidAbiFilter"
+      "./plugins/withAndroidAbiFilter",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "PulsePay uses your contacts only to fill in a phone number you choose when buying airtime or data. Your contacts are never uploaded or stored."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
