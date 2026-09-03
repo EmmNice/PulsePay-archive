@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  bankShortCode,
   filterBanks,
   matchBeneficiaries,
   maskAccountForDisplay,
+  recipientInitials,
+  recipientShortName,
   validateTransferAmount,
   type Beneficiary,
 } from '../transferLogic';
@@ -120,5 +123,108 @@ describe('validateTransferAmount', () => {
     // Balance not loaded yet must not block a legitimate amount — the server is the
     // real gate.
     expect(validateTransferAmount('25000', null)).toEqual({ ok: true });
+  });
+});
+
+
+/*
+ * ─── The recents strip display helpers ──────────────────────────────────────
+ *
+ * These three turn provider strings into something that fits under a 52px avatar.
+ * They are tested because the alternative — a `.split(' ')[0]` inline in the JSX —
+ * is exactly the kind of thing that works on "GODSON CHUKWUEMEKA" and throws on a
+ * one-word account name, and the strip is the first thing on the transfer screen.
+ */
+describe('bankShortCode', () => {
+  it('uses the initialism people actually say, not the first word', () => {
+    /*
+     * The whole reason this is not `name.split(' ')[0]`: nobody calls GTB "Guaranty",
+     * and a tag reading GUARANTY under an avatar is not the bank the customer knows.
+     */
+    expect(bankShortCode('Guaranty Trust Bank')).toBe('GTB');
+    expect(bankShortCode('United Bank for Africa')).toBe('UBA');
+    expect(bankShortCode('First City Monument Bank')).toBe('FCMB');
+  });
+
+  it('matches regardless of punctuation, case or a Plc suffix', () => {
+    // Same institution, four ways the provider list writes it.
+    expect(bankShortCode('GTBank Plc')).toBe('GTB');
+    expect(bankShortCode('gtbank')).toBe('GTB');
+    expect(bankShortCode('Access Bank Plc')).toBe('ACCESS');
+    expect(bankShortCode('ZENITH BANK PLC')).toBe('ZENITH');
+  });
+
+  it('derives a tag for banks that are not in the map', () => {
+    // The map cannot list every microfinance bank in Nigeria, and should not try.
+    expect(bankShortCode('Sparkle Microfinance Bank')).toBe('SPARKLE');
+    expect(bankShortCode('Rubies Bank')).toBe('RUBIES');
+  });
+
+  it('strips the words every bank shares', () => {
+    // "Bank", "Nigeria", "Limited" and friends carry no identity.
+    expect(bankShortCode('Citibank Nigeria Limited')).toBe('CITIBANK');
+  });
+
+  it('never returns a blank tag for a non-blank name', () => {
+    /*
+     * The pathological case for the strip-then-take-first-word rule: a name made
+     * ENTIRELY of noise words. Falls back to the original first word rather than
+     * rendering an empty badge, which would read as a rendering bug.
+     */
+    expect(bankShortCode('Commercial Bank')).toBe('COMMERCIA');
+  });
+
+  it('returns an empty string for no name, so the caller can omit the badge', () => {
+    // Not a placeholder: "—" under an avatar is worse than nothing there.
+    expect(bankShortCode('')).toBe('');
+    expect(bankShortCode(null)).toBe('');
+    expect(bankShortCode(undefined)).toBe('');
+  });
+
+  it('respects the length cap on BOTH paths', () => {
+    /*
+     * Regression: the cap was applied only when the tag was derived, so it was silently
+     * conditional on whether a bank happened to be in the explicit map — the same call
+     * truncated "Sparkle" but not "Moniepoint".
+     */
+    expect(bankShortCode('Moniepoint Microfinance Bank', 4)).toBe('MONI'); // mapped
+    expect(bankShortCode('Sparkle Microfinance Bank', 4)).toBe('SPAR'); // derived
+  });
+});
+
+describe('recipientInitials', () => {
+  it('takes the first letter of the first two words', () => {
+    expect(recipientInitials('GODSON CHUKWUEMEKA')).toBe('GC');
+  });
+
+  it('handles a single-word name without reading past the end', () => {
+    // The crash case for `words[1][0]`.
+    expect(recipientInitials('GODSON')).toBe('G');
+  });
+
+  it('ignores punctuation the provider includes', () => {
+    expect(recipientInitials('ADEYEMI, TOLA B.')).toBe('AT');
+  });
+
+  it('falls back to a question mark rather than an empty circle', () => {
+    expect(recipientInitials('')).toBe('?');
+    expect(recipientInitials('12345')).toBe('?');
+    expect(recipientInitials(null)).toBe('?');
+  });
+});
+
+describe('recipientShortName', () => {
+  it('gives the first name, title-cased', () => {
+    /*
+     * Providers return names in full caps. A row of shouted names is what made the
+     * old suggestion list hard to scan, and a 62px tile cannot hold a surname anyway.
+     */
+    expect(recipientShortName('GODSON CHUKWUEMEKA')).toBe('Godson');
+    expect(recipientShortName('tola adeyemi')).toBe('Tola');
+  });
+
+  it('names something rather than nothing when there is no name', () => {
+    expect(recipientShortName('')).toBe('Recipient');
+    expect(recipientShortName(null)).toBe('Recipient');
   });
 });

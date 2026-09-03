@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,20 +22,41 @@ import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinStepUp } from '@/components/PinStepUp';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
 import {
+  bankShortCode,
   filterBanks,
   matchBeneficiaries,
   maskAccountForDisplay,
+  recipientInitials,
+  recipientShortName,
   validateTransferAmount,
   type Beneficiary,
 } from '@/lib/transferLogic';
 import type { Bank, Wallet } from '@/lib/types';
 
-type Step = 'form' | 'pin' | 'success' | 'outcome';
+/*
+ * No `'pin'` step any more.
+ *
+ * Authorising happens inside the checkout sheet (components/CheckoutSheet.tsx), the
+ * same one the four bill screens use: "Confirm & Pay" flips it into PIN mode, Face ID
+ * is offered there, and the fourth digit fires the transfer. The customer never leaves
+ * the summary they just agreed to, which is the whole point — a full-screen redirect
+ * replaced the figures being confirmed with an empty keypad.
+ */
+type Step = 'form' | 'success' | 'outcome';
+
+/**
+ * Tap-to-fill transfer amounts.
+ *
+ * The three most common round figures plus the balance. Deliberately not derived from
+ * the customer's history: a "you usually send ₦4,500" chip on a payment screen is a
+ * suggestion about someone else's money, and the point of these is speed, not insight.
+ */
+const AMOUNT_PRESETS = [1000, 5000, 10000] as const;
 
 export default function SendExternalScreen() {
   const colors = useColors();
@@ -52,6 +75,8 @@ export default function SendExternalScreen() {
   const [error, setError] = useState('');
   const [pinError, setPinError] = useState('');
   const [showBankPicker, setShowBankPicker] = useState(false);
+  /** The order-review sheet, between the form and the PIN. */
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [outcome, setOutcome] = useState<MoneyErrorView | null>(null);
   const [verifyFailed, setVerifyFailed] = useState(false);
   /** Why the last name lookup could not complete — shown inline, with a retry. */
@@ -117,6 +142,31 @@ export default function SendExternalScreen() {
     queryFn: () => api.get<Beneficiary[]>('/api/transfers/beneficiaries'),
     staleTime: 5 * 60 * 1000,
   });
+  /*
+   * The recents strip at the top of the screen.
+   *
+   * Same data as the type-ahead suggestions below, shown a second way and for a
+   * different moment: the strip is for "pay Tolu again", which the customer knows
+   * before they touch the keyboard, whereas the suggestion list can only appear once
+   * enough digits are typed to match on. Capped at eight — beyond that the strip is a
+   * directory, and a directory needs search, not horizontal scrolling.
+   *
+   * De-duplicated on (number, bank) because the endpoint returns one row per prior
+   * TRANSFER, so somebody paid weekly appears weekly and would otherwise fill the
+   * strip on their own.
+   */
+  const recentRecipients = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Beneficiary[] = [];
+    for (const b of beneficiariesQ.data ?? []) {
+      const key = `${b.recipientAccountNumber}:${b.recipientBankCode}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(b);
+      if (out.length === 8) break;
+    }
+    return out;
+  }, [beneficiariesQ.data]);
   // Suggestions are for the "pick a prior recipient" path: shown only while no bank is
   // chosen and no name confirmed. Once either is true the customer is in the manual
   // flow and the live lookup owns the name.
@@ -145,6 +195,20 @@ export default function SendExternalScreen() {
    * (which would compare false against everything and quietly pass the check again).
    */
   const availableBalance = parseAmount(walletQ.data?.balance);
+
+  /*
+   * Whether the CTA can state the transaction rather than say "Continue".
+   *
+   * Deliberately NOT the same test as `handleNext`. This only decides the wording, so
+   * it asks the cheap questions: is there a confirmed name, a bank, and a parseable
+   * amount. `handleNext` still runs the full `validateTransferAmount` — including the
+   * floor, the two-decimal rule and the balance — because a button that reads
+   * "Send ₦5.00" and then refuses is better than one that silently disables itself and
+   * never says why.
+   */
+  const parsedAmount = parseFloat(amount || '0');
+  const ctaReady =
+    !!accountName && !!bankCode && !internalOffer && Number.isFinite(parsedAmount) && parsedAmount > 0;
 
   /** Fill everything from a saved beneficiary in one tap. */
   const pickBeneficiary = (b: Beneficiary) => {
@@ -348,10 +412,11 @@ export default function SendExternalScreen() {
       return;
     }
     setError('');
+    setPinError('');
     // New intent, new key. Generated here rather than per attempt so that a
     // retry of THIS transfer reuses it.
     setIdempotencyKey(newIdempotencyKey());
-    setStep('pin');
+    setReviewOpen(true);
   };
 
   /*
@@ -388,19 +453,24 @@ export default function SendExternalScreen() {
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setReviewOpen(false);
       setStep('success');
     } catch (err: unknown) {
       const view = describeError(err);
 
       /*
-       * A wrong PIN belongs on the PIN pad so it can be retried in place.
+       * A wrong PIN belongs on the PIN pad so it can be retried in place — which now
+       * means inside the sheet, which stays open for exactly that reason.
        * Everything else is a decision about the transfer itself and gets its own
        * screen — most importantly the unconfirmed case, which must not leave the
-       * customer looking at a populated form with a working Send button.
+       * customer looking at a populated form with a working Send button. Those close
+       * the sheet, because a summary of a transfer that has already been attempted is
+       * not something to confirm again.
        */
       if (view.action === 'retry' || view.action === 'step-up') {
         setPinError(view.message);
       } else {
+        setReviewOpen(false);
         setOutcome(view);
         setStep('outcome');
       }
@@ -426,99 +496,228 @@ export default function SendExternalScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {step === 'form' && (
           <View style={styles.section}>
-            {/* Bank selector */}
-            <View style={{ gap: 6 }}>
-              <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>Bank</Text>
-              <TouchableOpacity
-                style={[styles.selector, { borderColor: colors.border, backgroundColor: colors.card, borderRadius: colors.radius }]}
-                onPress={() => setShowBankPicker(!showBankPicker)}
-              >
-                <Text style={[{ color: bankCode ? colors.foreground : colors.mutedForeground, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 }]}>
-                  {bankName || 'Select bank'}
-                </Text>
-                <Feather name="chevron-down" size={18} color={colors.mutedForeground} />
-              </TouchableOpacity>
-              {showBankPicker && (
-                <View style={[styles.bankPanel, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-                  {/* Search — the provider returns hundreds of banks; scrolling to find
-                      one is the difference between a 2-second and a 30-second transfer. */}
-                  <View style={[styles.bankSearch, { borderBottomColor: colors.border }]}>
-                    <Feather name="search" size={16} color={colors.mutedForeground} />
-                    <TextInput
-                      value={bankQuery}
-                      onChangeText={setBankQuery}
-                      placeholder="Search bank name"
-                      placeholderTextColor={colors.mutedForeground}
-                      autoFocus
-                      autoCorrect={false}
-                      style={[styles.bankSearchInput, { color: colors.foreground }]}
-                    />
-                    {bankQuery ? (
-                      <TouchableOpacity onPress={() => setBankQuery('')} hitSlop={8}>
-                        <Feather name="x-circle" size={16} color={colors.mutedForeground} />
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
+            {/*
+              ── Recent recipients ──────────────────────────────────────────────
+              The fastest transfer is the one where nothing is typed.
 
-                  {banksQ.isLoading ? (
-                    <View style={styles.bankState}>
-                      <ActivityIndicator size="small" color={colors.primary} />
-                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>Loading banks…</Text>
-                    </View>
-                  ) : banksQ.isError ? (
-                    /* A failed provider list is recoverable in place — the old screen
-                       showed an empty picker with no way forward, which is what
-                       "sometimes the banks don't load" was. */
-                    <View style={styles.bankState}>
-                      <Feather name="wifi-off" size={20} color={colors.mutedForeground} />
-                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
-                        Couldn't load the bank list.
-                      </Text>
-                      <Button title="Retry" variant="outline" size="sm" onPress={() => void banksQ.refetch()} />
-                    </View>
-                  ) : filteredBanks.length === 0 ? (
-                    <View style={styles.bankState}>
-                      <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
-                        {bankQuery ? `No bank matches "${bankQuery}".` : 'No banks available.'}
-                      </Text>
-                    </View>
-                  ) : (
-                    <ScrollView style={styles.bankList} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                      {filteredBanks.map((b) => (
-                        <TouchableOpacity
-                          key={b.code}
-                          style={[styles.bankItem, { borderBottomColor: colors.border }]}
-                          onPress={() => {
-                            setBankCode(b.code);
-                            setBankName(b.name);
-                            setShowBankPicker(false);
-                            setBankQuery('');
-                          }}
+              Most transfers on a wallet go to a handful of the same people, so the
+              people come before the form: a tap fills the number, the bank and the
+              name at once, and the lookup below re-confirms it against the provider so
+              a closed or renamed account is still caught rather than trusted.
+
+              Only rendered when there is something to show — an empty strip with a
+              heading over it is a promise the screen cannot keep on first use.
+            */}
+            {recentRecipients.length > 0 && (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.stripLabel, { color: colors.mutedForeground }]}>Recent</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.strip}
+                >
+                  {recentRecipients.map((b) => {
+                    const active =
+                      accountNumber === b.recipientAccountNumber && bankCode === b.recipientBankCode;
+                    const tag = bankShortCode(b.recipientBankName);
+                    return (
+                      <TouchableOpacity
+                        key={`${b.recipientAccountNumber}:${b.recipientBankCode}`}
+                        style={styles.stripItem}
+                        onPress={() => pickBeneficiary(b)}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`${b.recipientAccountName}, ${b.recipientBankName}`}
+                        testID={`transfer-recent-${b.recipientAccountNumber}`}
+                      >
+                        <View style={styles.stripAvatarWrap}>
+                          <View
+                            style={[
+                              styles.stripAvatar,
+                              {
+                                backgroundColor: active ? colors.primary : `${colors.primary}1F`,
+                                borderColor: active ? colors.primary : 'transparent',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.stripInitials,
+                                { color: active ? colors.primaryForeground : colors.primary },
+                              ]}
+                            >
+                              {recipientInitials(b.recipientAccountName)}
+                            </Text>
+                          </View>
+                          {/*
+                            The bank, as a badge on the avatar rather than a third line of
+                            text. Two people with the same first name at different banks are
+                            common enough that the tile has to distinguish them, and the
+                            badge does it without making the tile taller.
+                          */}
+                          {tag ? (
+                            <View
+                              style={[
+                                styles.stripBadge,
+                                { backgroundColor: colors.card, borderColor: colors.border },
+                              ]}
+                            >
+                              <Text
+                                style={[styles.stripBadgeText, { color: colors.mutedForeground }]}
+                                numberOfLines={1}
+                              >
+                                {tag.slice(0, 4)}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text
+                          style={[
+                            styles.stripName,
+                            { color: active ? colors.primary : colors.foreground },
+                          ]}
+                          numberOfLines={1}
                         >
-                          <Text style={[styles.bankName, { color: colors.foreground }]}>{b.name}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
-                  )}
-                </View>
-              )}
-            </View>
+                          {recipientShortName(b.recipientAccountName)}
+                        </Text>
+                        <Text style={[styles.stripTag, { color: colors.mutedForeground }]} numberOfLines={1}>
+                          {tag || maskAccountForDisplay(b.recipientAccountNumber)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
 
-            <FormInput
-              label="Account number"
-              placeholder="0000000000"
-              value={accountNumber}
-              onChangeText={(t) => setAccountNumber(t.replace(/\D/g, '').slice(0, 10))}
-              keyboardType="number-pad"
-              leftIcon={<Feather name="hash" size={16} color={colors.mutedForeground} />}
-              rightIcon={
-                verifyLoading ? (
-                  <Feather name="loader" size={16} color={colors.mutedForeground} />
-                ) : accountName ? (
-                  <Feather name="check" size={16} color={colors.success} />
-                ) : null
-              }
-            />
+            {/*
+              ── The smart account bar ──────────────────────────────────────────
+              One container: the ten digits, the bank, and the name that comes back.
+
+              These used to be two separate fields with the bank FIRST — a dropdown of
+              several hundred institutions asked before the only thing the customer
+              actually has to hand. The number now leads, the bank sits inside the same
+              bar as a secondary control, and the resolved name appears in the same
+              box rather than as a loose row somewhere underneath it. That matters
+              because the name is the answer to the number: putting them in one
+              container is what makes it read as confirmation rather than as a
+              separate, unrelated notice.
+            */}
+            <View
+              style={[
+                styles.smartBar,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: accountName
+                    ? colors.success
+                    : verifyFailed || resolveError
+                      ? colors.warning
+                      : colors.border,
+                  borderRadius: 18,
+                },
+              ]}
+            >
+              <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>
+                Recipient account number
+              </Text>
+
+              <View style={styles.smartRow}>
+                <TextInput
+                  value={accountNumber}
+                  onChangeText={(t) => setAccountNumber(t.replace(/\D/g, '').slice(0, 10))}
+                  placeholder="0000000000"
+                  placeholderTextColor={colors.mutedForeground}
+                  keyboardType="number-pad"
+                  maxLength={10}
+                  style={[styles.smartInput, { color: colors.foreground }]}
+                  accessibilityLabel="Recipient account number"
+                  testID="transfer-account-input"
+                />
+                {accountNumber.length > 0 && !verifyLoading ? (
+                  <Pressable
+                    onPress={() => setAccountNumber('')}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear account number"
+                  >
+                    <Feather name="x-circle" size={18} color={colors.mutedForeground} />
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {/* The bank, inside the bar. Secondary to the number, not a gate in front of it. */}
+              <TouchableOpacity
+                style={[styles.bankChip, { backgroundColor: colors.muted, borderColor: colors.border }]}
+                onPress={() => setShowBankPicker(true)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={bankName ? `Bank: ${bankName}. Change` : 'Choose the recipient bank'}
+                testID="transfer-bank-chip"
+              >
+                <Feather name="home" size={14} color={colors.mutedForeground} />
+                <Text
+                  style={[
+                    styles.bankChipText,
+                    { color: bankName ? colors.foreground : colors.mutedForeground },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {bankName || 'Choose bank'}
+                </Text>
+                <Feather name="chevron-down" size={15} color={colors.mutedForeground} />
+              </TouchableOpacity>
+
+              {/*
+                Every state of a lookup that runs by itself, rendered INSIDE the bar.
+
+                Because there is no button to press, the bar has to narrate: it is
+                working, this is the name, or this is why it stopped. An empty space
+                where the name should be reads as a broken app.
+              */}
+              {verifyLoading ? (
+                /*
+                  A skeleton, not a spinner on its own. It occupies the exact height the
+                  resolved name will, so the bar does not jump when the answer lands —
+                  and it reads as "a name is coming" rather than "something is busy".
+                */
+                <View style={[styles.skeletonCard, { backgroundColor: colors.muted }]} testID="transfer-resolving">
+                  <View style={[styles.skeletonDot, { backgroundColor: colors.border }]} />
+                  <View style={{ flex: 1, gap: 6 }}>
+                    <View style={[styles.skeletonLine, { backgroundColor: colors.border, width: '62%' }]} />
+                    <View style={[styles.skeletonLine, { backgroundColor: colors.border, width: '38%', height: 8 }]} />
+                  </View>
+                  <ActivityIndicator size="small" color={colors.mutedForeground} />
+                </View>
+              ) : accountName && !internalOffer ? (
+                /*
+                  The confirmed recipient. Solid success fill, because this is the one
+                  thing on the screen the customer must actually read before their money
+                  leaves — a 7%-alpha tint made it the faintest element in the form.
+                */
+                <View
+                  style={[styles.resolvedCard, { backgroundColor: colors.success }]}
+                  testID="transfer-resolved"
+                >
+                  <Feather name="check-circle" size={17} color={colors.successForeground} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={[styles.resolvedName, { color: colors.successForeground }]}
+                      numberOfLines={1}
+                    >
+                      {accountName}
+                    </Text>
+                    <Text
+                      style={[styles.resolvedBank, { color: colors.successForeground }]}
+                      numberOfLines={1}
+                    >
+                      {bankName || 'Verified account'}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+            </View>
 
             {/*
               Prior recipients, surfaced as the number is typed.
@@ -553,20 +752,16 @@ export default function SendExternalScreen() {
             )}
 
             {/*
-              Every state of a lookup that now runs by itself.
-
-              Because there is no button to press, the screen has to narrate: it is
-              working, this is the name, or this is why it stopped. An empty space
-              where the name should be reads as a broken app.
+              The outcomes that are NOT "here is the name".
+              
+              The working state and the confirmed name both render inside the smart bar
+              above, next to the digits they describe. What is left here are the cases
+              that need more room and their own action: a failed enquiry with a retry, a
+              PulsePay account with a better route, an unconfirmable account, and the one
+              remaining field. Keeping those out of the bar stops it growing to four
+              times its height on the unhappy paths.
             */}
-            {verifyLoading ? (
-              <View style={styles.resolvingRow}>
-                <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={[styles.verifiedText, { color: colors.mutedForeground }]}>
-                  Checking account name…
-                </Text>
-              </View>
-            ) : resolveError ? (
+            {verifyLoading ? null : resolveError ? (
               <View style={{ gap: 8 }}>
                 <Banner tone="error" message={resolveError} />
                 <Button title="Try again" variant="outline" onPress={() => void resolveAccount()} />
@@ -587,11 +782,6 @@ export default function SendExternalScreen() {
                   }
                 />
               </View>
-            ) : accountName ? (
-              <View style={[styles.verifiedRow, { backgroundColor: `${colors.success}12`, borderRadius: 8 }]}>
-                <Feather name="user-check" size={14} color={colors.success} />
-                <Text style={[styles.verifiedText, { color: colors.success }]}>{accountName}</Text>
-              </View>
             ) : verifyFailed ? (
               <Banner
                 tone="warning"
@@ -611,20 +801,115 @@ export default function SendExternalScreen() {
               </Text>
             ) : null}
 
-            <FormInput
-              label="Amount (₦)"
-              placeholder="0.00"
-              value={amount}
-              onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ''))}
-              keyboardType="decimal-pad"
-              leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
-            />
-            {/* Show the ceiling before they hit it, rather than only in an error. */}
-            {availableBalance !== null && (
-              <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
-                Balance: {formatNaira(availableBalance)}
-              </Text>
-            )}
+            {/*
+              ── The amount ─────────────────────────────────────────────────────
+              A figure, at the size of a figure.
+
+              This was a 15pt bordered text field identical to the narration box below
+              it, so the single most consequential number on the screen was styled the
+              same as an optional note. It is now the largest thing in the form, with
+              the naira sign set as a permanent prefix rather than an icon that
+              disappears once typing starts.
+            */}
+            <View style={{ gap: 12 }}>
+              <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>Amount</Text>
+              <View style={styles.amountRow}>
+                <Text style={[styles.amountPrefix, { color: amount ? colors.foreground : colors.mutedForeground }]}>
+                  ₦
+                </Text>
+                <TextInput
+                  value={amount}
+                  onChangeText={(t) => { setAmount(t.replace(/[^0-9.]/g, '')); setError(''); }}
+                  placeholder="0.00"
+                  placeholderTextColor={colors.mutedForeground}
+                  keyboardType="decimal-pad"
+                  style={[styles.amountInput, { color: colors.foreground }]}
+                  accessibilityLabel="Amount to send"
+                  testID="transfer-amount-input"
+                />
+              </View>
+              <View style={[styles.amountRule, { backgroundColor: colors.border }]} />
+
+              {/*
+                Tap-to-fill amounts, and the balance as one of them.
+
+                "Balance: ₦6,795.00" was a read-only caption sitting under the field —
+                information the customer had to act on by hand, retyping a figure that
+                was already on screen. As a chip it becomes the action it was always
+                describing: send everything. It is the only preset that is not a round
+                number, so it is styled apart from the other three.
+              */}
+              <View style={styles.pillRow}>
+                {AMOUNT_PRESETS.map((preset) => {
+                  const active = parseFloat(amount || '0') === preset;
+                  /*
+                    A preset above the balance is offered but marked, not hidden. Hiding
+                    it silently changes the row's contents between customers and hides the
+                    reason; `validateTransferAmount` still refuses it on Continue.
+                  */
+                  const affordable = availableBalance === null || preset <= availableBalance;
+                  return (
+                    <TouchableOpacity
+                      key={preset}
+                      style={[
+                        styles.pill,
+                        {
+                          backgroundColor: active ? colors.primary : colors.card,
+                          borderColor: active ? colors.primary : colors.border,
+                          opacity: affordable ? 1 : 0.45,
+                        },
+                      ]}
+                      onPress={() => { setAmount(String(preset)); setError(''); }}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      testID={`transfer-preset-${preset}`}
+                    >
+                      <Text
+                        style={[
+                          styles.pillText,
+                          { color: active ? colors.primaryForeground : colors.foreground },
+                        ]}
+                      >
+                        ₦{preset.toLocaleString()}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                {availableBalance !== null && availableBalance > 0 ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.pill,
+                      styles.pillBalance,
+                      {
+                        backgroundColor: `${colors.primary}14`,
+                        borderColor: colors.primary,
+                      },
+                    ]}
+                    onPress={() => {
+                      // Two decimals, because the field accepts at most two and the raw
+                      // numeric could carry float noise the validator would then reject.
+                      setAmount(availableBalance.toFixed(2));
+                      setError('');
+                    }}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use your full balance of ${formatNaira(availableBalance)}`}
+                    testID="transfer-use-balance"
+                  >
+                    <Feather name="zap" size={12} color={colors.primary} />
+                    <Text style={[styles.pillText, { color: colors.primary }]}>Use balance</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+
+              {availableBalance !== null && (
+                <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
+                  Available: {formatNaira(availableBalance)}
+                </Text>
+              )}
+            </View>
 
             <FormInput
               label="Narration (optional)"
@@ -635,20 +920,21 @@ export default function SendExternalScreen() {
             />
 
             {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-            <Button title="Continue" onPress={handleNext} />
-          </View>
-        )}
 
-        {step === 'pin' && (
-          <PinStepUp
-            title="Confirm with your transaction PIN"
-            summary={`Send ${formatNaira(parseFloat(amount || '0'))} to ${accountName}.`}
-            onComplete={(pin) => handlePin(pin)}
-            biometricScope="transfer"
-            onBiometricAuthorized={(nonce) => handlePin(undefined, nonce)}
-            error={pinError}
-            loading={loading}
-          />
+            {/*
+              The CTA names the amount and the recipient.
+
+              "Continue" said nothing about what continuing did. Once the form holds a
+              confirmed name and a valid figure the button states the transaction —
+              which is also the last chance to notice a mistyped amount before the
+              summary sheet opens.
+            */}
+            <Button
+              title={ctaReady ? `Send ${formatNaira(parseFloat(amount))}` : 'Continue'}
+              onPress={handleNext}
+              size="lg"
+            />
+          </View>
         )}
 
         {step === 'outcome' && outcome && (
@@ -708,6 +994,158 @@ export default function SendExternalScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/*
+        ── The bank selector ──────────────────────────────────────────────────
+        A real modal, not an inline panel.
+
+        This used to expand in place inside the form, which pushed the account number
+        field and the resolved name off-screen and gave a list of several hundred
+        institutions a 220px window to live in. As a sheet it gets the height the list
+        needs, the search field gets focus on open, and dismissing it puts the customer
+        back exactly where they were.
+      */}
+      <Modal
+        visible={showBankPicker}
+        animationType="slide"
+        transparent
+        onRequestClose={() => { setShowBankPicker(false); setBankQuery(''); }}
+      >
+        <View style={styles.modalRoot}>
+          {/* Tapping the dimmed area dismisses — the expected gesture for a sheet. */}
+          <Pressable
+            style={styles.modalScrim}
+            onPress={() => { setShowBankPicker(false); setBankQuery(''); }}
+            accessibilityRole="button"
+            accessibilityLabel="Close bank list"
+          />
+          <View
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: colors.background,
+                borderColor: colors.border,
+                paddingBottom: insets.bottom + 12,
+              },
+            ]}
+          >
+            <View style={[styles.modalGrip, { backgroundColor: colors.border }]} />
+            <View style={styles.modalHead}>
+              <Text style={[styles.modalTitle, { color: colors.foreground }]}>Choose bank</Text>
+              <TouchableOpacity
+                onPress={() => { setShowBankPicker(false); setBankQuery(''); }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+              >
+                <Feather name="x" size={20} color={colors.mutedForeground} />
+              </TouchableOpacity>
+            </View>
+
+            {/* Search — the provider returns hundreds of banks; scrolling to find
+                one is the difference between a 2-second and a 30-second transfer. */}
+            <View style={[styles.bankSearch, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Feather name="search" size={16} color={colors.mutedForeground} />
+              <TextInput
+                value={bankQuery}
+                onChangeText={setBankQuery}
+                placeholder="Search bank name"
+                placeholderTextColor={colors.mutedForeground}
+                autoFocus
+                autoCorrect={false}
+                style={[styles.bankSearchInput, { color: colors.foreground }]}
+                testID="transfer-bank-search"
+              />
+              {bankQuery ? (
+                <TouchableOpacity onPress={() => setBankQuery('')} hitSlop={8}>
+                  <Feather name="x-circle" size={16} color={colors.mutedForeground} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
+            {banksQ.isLoading ? (
+              <View style={styles.bankState}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>Loading banks…</Text>
+              </View>
+            ) : banksQ.isError ? (
+              /* A failed provider list is recoverable in place — the old screen
+                 showed an empty picker with no way forward, which is what
+                 "sometimes the banks don't load" was. */
+              <View style={styles.bankState}>
+                <Feather name="wifi-off" size={20} color={colors.mutedForeground} />
+                <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
+                  Couldn't load the bank list.
+                </Text>
+                <Button title="Retry" variant="outline" size="sm" onPress={() => void banksQ.refetch()} />
+              </View>
+            ) : filteredBanks.length === 0 ? (
+              <View style={styles.bankState}>
+                <Text style={[styles.bankStateText, { color: colors.mutedForeground }]}>
+                  {bankQuery ? `No bank matches "${bankQuery}".` : 'No banks available.'}
+                </Text>
+              </View>
+            ) : (
+              <ScrollView style={styles.bankList} keyboardShouldPersistTaps="handled">
+                {filteredBanks.map((b) => {
+                  const chosen = b.code === bankCode;
+                  return (
+                    <TouchableOpacity
+                      key={b.code}
+                      style={[styles.bankItem, { borderBottomColor: colors.border }]}
+                      onPress={() => {
+                        setBankCode(b.code);
+                        setBankName(b.name);
+                        setShowBankPicker(false);
+                        setBankQuery('');
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: chosen }}
+                    >
+                      {/* The short code doubles as the row's avatar — it is the tag the
+                          customer will see again on the recents strip, so the two agree. */}
+                      <View style={[styles.bankMark, { backgroundColor: `${colors.primary}14` }]}>
+                        <Text style={[styles.bankMarkText, { color: colors.primary }]} numberOfLines={1}>
+                          {bankShortCode(b.name).slice(0, 4) || '—'}
+                        </Text>
+                      </View>
+                      <Text style={[styles.bankName, { color: colors.foreground }]} numberOfLines={1}>
+                        {b.name}
+                      </Text>
+                      {chosen ? <Feather name="check" size={18} color={colors.primary} /> : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/*
+        The summary, with the PIN inside it. Same sheet the four bill screens use, so
+        authorising a transfer and authorising a bill purchase are the same gesture.
+      */}
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => { setReviewOpen(false); setPinError(''); }}
+        onAuthorize={(pin) => void handlePin(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void handlePin(undefined, nonce)}
+        processing={loading}
+        error={pinError}
+        title="Confirm transfer"
+        confirmLabel="Confirm & Send"
+        amount={parsedAmount}
+        productName={accountName || 'Bank transfer'}
+        rows={[
+          { label: 'Bank', value: bankName || '—' },
+          { label: 'Account', value: accountNumber },
+          ...(narration ? [{ label: 'Narration', value: narration }] : []),
+          { label: 'Fee', value: 'Free', muted: true },
+        ]}
+        sourceBalance={availableBalance ?? undefined}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -720,23 +1158,124 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 16 },
   section: { gap: 14 },
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
-  selector: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 50, paddingHorizontal: 14, borderWidth: 1.5 },
-  bankPanel: { borderWidth: 1, overflow: 'hidden' },
-  bankSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, height: 46, borderBottomWidth: StyleSheet.hairlineWidth },
+
+  /* ── Recent recipients strip ───────────────────────────────────────────── */
+  stripLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, letterSpacing: 0.3, textTransform: 'uppercase' },
+  strip: { gap: 14, paddingRight: 4, paddingBottom: 2 },
+  /* 62 wide holds a first name at 11.5pt without truncating the common cases. */
+  stripItem: { width: 62, alignItems: 'center', gap: 6 },
+  stripAvatarWrap: { width: 52, height: 52 },
+  stripAvatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
+  stripInitials: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  /* The bank badge overlaps the avatar's lower edge so the tile stays 52px tall. */
+  stripBadge: {
+    position: 'absolute',
+    bottom: -4,
+    left: -3,
+    right: -3,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 3,
+    paddingVertical: 1.5,
+    alignItems: 'center',
+  },
+  stripBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 8, letterSpacing: 0.2 },
+  stripName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, marginTop: 2 },
+  stripTag: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5 },
+
+  /* ── The smart account bar ─────────────────────────────────────────────── */
+  smartBar: { borderWidth: 1.5, padding: 14, gap: 12 },
+  smartRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  /* Tabular figures and wide tracking: a ten-digit NUBAN is read back digit by digit. */
+  smartInput: {
+    flex: 1,
+    fontFamily: 'Outfit_700Bold',
+    fontSize: 22,
+    letterSpacing: 2,
+    padding: 0,
+    fontVariant: ['tabular-nums'],
+  },
+  bankChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    paddingHorizontal: 12,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  bankChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, flexShrink: 1 },
+  /* Same footprint as `resolvedCard`, so the bar does not resize when the name lands. */
+  skeletonCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 12, minHeight: 58 },
+  skeletonDot: { width: 30, height: 30, borderRadius: 15 },
+  skeletonLine: { height: 10, borderRadius: 5 },
+  resolvedCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 14, padding: 12, minHeight: 58 },
+  resolvedName: { fontFamily: 'Outfit_700Bold', fontSize: 15.5 },
+  resolvedBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1, opacity: 0.85 },
+
+  /* ── Amount ────────────────────────────────────────────────────────────── */
+  amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  amountPrefix: { fontFamily: 'Outfit_700Bold', fontSize: 32 },
+  amountInput: { flex: 1, fontFamily: 'Outfit_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
+  amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
+  pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+  },
+  pillBalance: { borderStyle: 'dashed' },
+  pillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+
+  /* ── Bank selector modal ───────────────────────────────────────────────── */
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)' },
+  modalSheet: {
+    maxHeight: '85%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    gap: 12,
+  },
+  modalGrip: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center' },
+  modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  modalTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  bankSearch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    height: 48,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   bankSearchInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, paddingVertical: 0 },
-  bankState: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 24, paddingHorizontal: 16 },
+  bankState: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 32, paddingHorizontal: 16 },
   bankStateText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
-  bankList: { maxHeight: 220 },
-  bankItem: { padding: 14, borderBottomWidth: StyleSheet.hairlineWidth },
-  bankName: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
+  bankList: { flexGrow: 0 },
+  bankItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  bankMark: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 },
+  bankMarkText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9.5 },
+  bankName: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14.5, flex: 1 },
   beneList: { borderWidth: 1, overflow: 'hidden' },
   beneItem: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   beneAvatar: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   beneName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   beneMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
-  verifiedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
-  resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
-  verifiedText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { alignItems: 'center', gap: 12, paddingTop: 40, paddingHorizontal: 24 },
