@@ -59,6 +59,16 @@ interface Handoff {
   email: string | null;
   reason: string | null;
   transcript: string | null;
+  /*
+   * The case raised for this handoff.
+   *
+   * The column has existed since the table was created and nothing ever wrote to it, so
+   * a customer who asked for a human produced a queue entry that lived entirely outside
+   * the case system — no status transitions, no SLA clock, no audit trail. It is
+   * populated now; null means the handoff predates the link or the case could not be
+   * raised, which is visible below rather than silent.
+   */
+  ticket_id: number | null;
   status: string;
   claimed_by_admin_id: string | null;
   claimed_at: string | null;
@@ -326,6 +336,25 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                       <div className="grid sm:grid-cols-2 gap-3 pt-3">
                         <Field label="Account number they gave" value={h.account_number} mono />
                         <Field label="Email they gave" value={h.email} />
+                      </div>
+
+                      {/*
+                        The linked case. Shown even when absent: an unlinked handoff is
+                        recoverable but only if somebody can see that it is unlinked.
+                      */}
+                      <div className="text-xs">
+                        {h.ticket_id ? (
+                          <span className="text-muted-foreground">
+                            Linked case:{" "}
+                            <span className="font-mono text-foreground" data-testid={`handoff-ticket-${h.reference}`}>
+                              #{h.ticket_id}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400" data-testid={`handoff-unlinked-${h.reference}`}>
+                            No case linked to this handoff
+                          </span>
+                        )}
                       </div>
 
                       {h.transcript && (
