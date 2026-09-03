@@ -18,6 +18,8 @@ import { Button } from '@/components/Button';
 import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
+import { useDiscountRules } from '@/hooks/useDiscountRules';
+import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
 import type { BillerKind } from '@/lib/providerBrands';
 
 const PIN_LENGTH = 4;
@@ -83,6 +85,9 @@ export function CheckoutSheet({
   error,
   biometricScope,
   onBiometricAuthorized,
+  discountKind,
+  discountBiller,
+  discountPlanId,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -113,12 +118,62 @@ export function CheckoutSheet({
    * the PIN would have gone on — the server accepts either.
    */
   onBiometricAuthorized?: (nonce: string) => void;
+  /**
+   * Which discount table applies. Omit it and no saving line is shown at all — the
+   * sheet behaves exactly as it did before discounts existed.
+   */
+  discountKind?: DiscountKind;
+  /** The network / biller / disco the rule is keyed on. Defaults to `brandId`. */
+  discountBiller?: string | null;
+  /** The plan id, for the flat per-plan rules (data, cable bouquets). */
+  discountPlanId?: string | null;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
 
   const [mode, setMode] = useState<'review' | 'pin'>('review');
   const [pin, setPin] = useState('');
+
+  /*
+   * The instant discount, for DISPLAY.
+   *
+   * The server quotes and applies the real discount inside the purchase route from the
+   * same stored rules — this only decides what the sheet says. See lib/discountLogic.ts
+   * for why the two are deliberately separate.
+   *
+   * `discountKind` omitted means the caller does not participate in discounts, and the
+   * sheet renders exactly as it did before: one amount, no saving line.
+   */
+  const rules = useDiscountRules();
+  const quote = discountKind
+    ? quoteDiscount({
+        kind: discountKind,
+        faceValue: amount,
+        biller: discountBiller ?? brandId,
+        planId: discountPlanId,
+        rules,
+      })
+    : null;
+  const discount = quote?.discount ?? 0;
+  const percent = quote?.percent ?? null;
+  const payable = quote ? quote.payable : amount;
+
+  /*
+   * With a discount, the money lines are inserted after the caller's own rows so the
+   * card reads: what it is, where it goes, then original → discount. The total is the
+   * headline and the CTA, not a third row here.
+   */
+  const breakdownRows: CheckoutRow[] = discount > 0
+    ? [
+        ...rows,
+        { label: 'Original amount', value: formatNaira(amount) },
+        {
+          label: percent ? `Discount (${percent}%)` : 'Discount applied',
+          value: `-${formatNaira(discount)}`,
+          positive: true,
+        },
+      ]
+    : rows;
 
   const anim = useRef(new Animated.Value(0)).current;
   /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
@@ -290,15 +345,34 @@ export function CheckoutSheet({
                 showsVerticalScrollIndicator={false}
                 bounces={false}
               >
+                {/*
+                  The headline is what LEAVES the wallet. With a discount the face value
+                  is shown struck through above it, so the saving is visible at the
+                  moment of the decision rather than discovered on the receipt.
+                */}
+                {discount > 0 ? (
+                  <Text style={[styles.faceValue, { color: colors.mutedForeground }]}>
+                    {formatNaira(amount)}
+                  </Text>
+                ) : null}
                 <Text
-                  style={[styles.amount, { color: colors.foreground }]}
+                  style={[styles.amount, { color: colors.foreground }, discount > 0 && { marginTop: 0 }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.7}
                   testID="checkout-amount"
                 >
-                  {formatNaira(amount)}
+                  {formatNaira(payable)}
                 </Text>
+                {discount > 0 ? (
+                  <View style={[styles.savePill, { backgroundColor: `${colors.success}1A` }]}>
+                    <Feather name="tag" size={12} color={colors.success} />
+                    <Text style={[styles.saveText, { color: colors.success }]} testID="checkout-saving">
+                      You save {formatNaira(discount)}
+                      {percent ? ` (${percent}%)` : ''}
+                    </Text>
+                  </View>
+                ) : null}
 
                 <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                   <View style={styles.productRow}>
@@ -311,7 +385,7 @@ export function CheckoutSheet({
                     </View>
                   </View>
 
-                  {rows.map((row, i) => (
+                  {breakdownRows.map((row, i) => (
                     <View key={`${row.label}-${i}`}>
                       <View style={[styles.divider, { backgroundColor: colors.border }]} />
                       <View style={styles.row}>
@@ -358,7 +432,8 @@ export function CheckoutSheet({
 
               <View style={styles.footer}>
                 <Button
-                  title={confirmLabel ?? `Confirm & Pay ${formatNaira(amount)}`}
+                  // Names the amount that will actually be debited, not the face value.
+                  title={confirmLabel ?? `Confirm & Pay ${formatNaira(payable)}`}
                   onPress={() => setMode('pin')}
                   size="lg"
                   testID="checkout-confirm"
@@ -560,6 +635,23 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 2,
   },
+  faceValue: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 15,
+    textAlign: 'center',
+    textDecorationLine: 'line-through',
+  },
+  savePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    marginTop: -2,
+  },
+  saveText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, overflow: 'hidden' },
   productRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
   productName: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5, marginTop: 1 },

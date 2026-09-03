@@ -89,6 +89,11 @@ import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as billerBrandService from "../billers/brandService";
+import {
+  getDiscountRules,
+  quoteDiscount,
+  setDiscountRules,
+} from "../billerDiscounts.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
 import * as brandLogo from "../billers/brandLogo";
@@ -1437,11 +1442,39 @@ export async function registerRoutes(
       // Commission % is admin-managed (bank_controls.airtime_commission_percent,
       // default 5 — previously a hardcoded 0.95 multiplier). The user is debited
       // the discounted amount and the FULL face value is delivered.
-      const airtimeCommissionPct = await getControlNumber("airtime_commission_percent");
-      // Module 5A: derive the margin in kobo and subtract, rather than scaling by
-      // (1 - pct/100) in floating point where the .toFixed(2) can drop a kobo.
-      const airtimeCommissionKobo = percentOfKobo(toKobo(amount), airtimeCommissionPct);
-      const discountedAmount = koboToNumber(subKobo(toKobo(amount), airtimeCommissionKobo));
+      /*
+       * PER-NETWORK rate first, falling back to the global control.
+       *
+       * `airtime_commission_percent` is one rate for every network. The commercial
+       * reality is that each telco pays a different commission, so an operator can now
+       * set MTN 2% / Airtel 3% under `biller_instant_discounts` and the global control
+       * remains the default for any network without its own rule. Nothing regresses on
+       * a deployment that has set no rules.
+       *
+       * Computed SERVER-SIDE from stored rules, never taken from the request: the client
+       * shows this breakdown, so a client-supplied discount would be a customer-settable
+       * price.
+       */
+      const globalAirtimePct = await getControlNumber("airtime_commission_percent");
+      const discountRules = await getDiscountRules();
+      const perNetwork = quoteDiscount({
+        kind: "airtime",
+        faceValue: amount,
+        biller: input.network,
+        rules: discountRules,
+      });
+      const quote =
+        perNetwork.discount > 0
+          ? perNetwork
+          : quoteDiscount({
+              kind: "airtime",
+              faceValue: amount,
+              biller: input.network,
+              rules: { airtime: { [input.network]: globalAirtimePct } },
+            });
+      const airtimeCommissionPct = quote.percent ?? 0;
+      const airtimeCommissionKobo = toKobo(quote.discount);
+      const discountedAmount = quote.payable;
 
       const wallet = await getOrCreateWallet(userId);
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
@@ -1554,9 +1587,34 @@ export async function registerRoutes(
       const amount = resolved.plan.price;
       // Data margin, same model as airtime. Defaults to 0% so behaviour is
       // unchanged until an admin sets bank_controls.data_commission_percent.
+      /*
+       * A FLAT per-plan discount takes precedence over the percentage control.
+       *
+       * Data bundles are fixed-price products, so what a commercial team negotiates is
+       * "₦20 off this bundle", not a percentage. `biller_instant_discounts.data` holds
+       * those; `data_commission_percent` (default 0) stays as the blanket fallback so an
+       * unconfigured deployment behaves exactly as before.
+       */
       const dataCommissionPct = await getControlNumber("data_commission_percent");
-      const dataCommissionKobo = percentOfKobo(toKobo(amount), dataCommissionPct);
-      const dataChargeAmount = koboToNumber(subKobo(toKobo(amount), dataCommissionKobo));
+      const dataRules = await getDiscountRules();
+      const flatQuote = quoteDiscount({
+        kind: "data",
+        faceValue: amount,
+        biller: input.network,
+        planId: input.planId,
+        rules: dataRules,
+      });
+      const dataQuote =
+        flatQuote.discount > 0
+          ? flatQuote
+          : quoteDiscount({
+              kind: "airtime", // percentage branch — the blanket fallback rate
+              faceValue: amount,
+              biller: input.network,
+              rules: { airtime: { [input.network]: dataCommissionPct } },
+            });
+      const dataCommissionKobo = toKobo(dataQuote.discount);
+      const dataChargeAmount = dataQuote.payable;
 
       const wallet = await getOrCreateWallet(userId);
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
@@ -11596,6 +11654,51 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       console.error("[BillerBrands] list failed:", e?.message);
       res.setHeader("Cache-Control", "no-store");
       res.json({ brands: [] });
+    }
+  });
+
+  /**
+   * The instant-discount rules, for the clients that DISPLAY the breakdown.
+   *
+   * Read-only and authenticated. The apps use this to show "Original / Discount /
+   * Total" on the checkout sheet — they do NOT use it to compute what is charged. The
+   * debit is quoted server-side inside each purchase route from the same rules, so a
+   * tampered client can misrepresent the saving on its own screen but cannot change the
+   * price it is charged.
+   */
+  app.get("/api/billers/discounts", isAuthenticated, async (_req: any, res) => {
+    try {
+      res.json({ rules: await getDiscountRules() });
+    } catch (e: any) {
+      // A display feature must never fail the screen it sits on.
+      res.json({ rules: {} });
+    }
+  });
+
+  /** Admin: read the discount rules for the Biller Settings editor. */
+  app.get("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      res.json({ rules: await getDiscountRules() });
+    } catch (e: any) {
+      internalError(res, e, "Could not load discount rules");
+    }
+  });
+
+  /**
+   * Admin: replace the discount rules.
+   *
+   * Whole-object replace rather than a per-key patch, because the editor renders the
+   * whole table and a partial update would make "I deleted MTN" indistinguishable from
+   * "I did not mention MTN". Everything is validated through `parseDiscountRules`, so
+   * zero, negative and unparseable values are dropped rather than stored.
+   */
+  app.put("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const saved = await setDiscountRules(req.body?.rules ?? {});
+      await auditLog(req, "BILLER_DISCOUNTS_UPDATE", "bank_control", "biller_instant_discounts", saved);
+      res.json({ rules: saved });
+    } catch (e: any) {
+      internalError(res, e, "Could not save discount rules");
     }
   });
 
