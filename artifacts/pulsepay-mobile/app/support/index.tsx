@@ -54,6 +54,7 @@ import {
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
+import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
@@ -64,19 +65,28 @@ import { initials } from '@/lib/profileLogic';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatDate } from '@/lib/api';
 import {
-  isOpenTicket,
   partitionTickets,
+  ticketStatusTone,
   type SupportCategory,
   type SupportTicket,
 } from '@/lib/supportLogic';
+import { categoryIcon } from '@/lib/supportCategoryIcons';
 import {
   QUICK_HELP_TABS,
   quickHelpFor,
   type QuickHelpGroup,
 } from '@/lib/supportQuickHelp';
 
-/** How many topic tiles precede the "More" tile — a 4-across grid, two rows. */
-const TOPIC_LIMIT = 7;
+/**
+ * How many topic tiles precede the "More" tile.
+ *
+ * Eight, for a THREE-across grid: 8 + More fills three rows exactly with no ragged
+ * last row. It was seven for a four-across grid, and four-across is what made
+ * "Verification (KYC)" wrap across three lines — a 23%-wide tile is about 65px of
+ * usable width, which cannot hold a twelve-character word at a legible size. Three
+ * across gives ~93px and the same labels fit on one or two comfortable lines.
+ */
+const TOPIC_LIMIT = 8;
 /** How many cases show before the "More" toggle reveals the rest. */
 const FEEDBACK_PREVIEW = 3;
 
@@ -182,30 +192,62 @@ export default function SupportHomeScreen() {
         {taxonomyQ.isLoading ? (
           <ActivityIndicator style={styles.gridLoader} color={colors.primary} />
         ) : (
+          /*
+            Icon above label, on a raised tile.
+
+            The tiles were text-only: eight grey rectangles of wrapped words, which is
+            slower to scan than eight distinct shapes and left "Verification (KYC)"
+            breaking across three lines in a 23%-wide box. The glyph comes from
+            lib/supportCategoryIcons.ts, which derives it from the server-supplied id or
+            label and falls back to a neutral one — the taxonomy is server-driven, so a
+            category added tomorrow must not arrive with an empty tile.
+          */
           <View style={styles.grid}>
             {topics.map((c) => (
               <TouchableOpacity
                 key={c.id}
-                style={[styles.topicTile, { backgroundColor: colors.card }]}
+                style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
                 onPress={() => openReport(c.id)}
+                activeOpacity={0.75}
                 accessibilityRole="button"
                 accessibilityLabel={c.label}
                 testID={`support-topic-${c.id}`}
               >
-                <Text style={[styles.topicLabel, { color: colors.foreground }]} numberOfLines={2}>
+                <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
+                  <Feather name={categoryIcon(c.id, c.label)} size={18} color={colors.primary} />
+                </View>
+                <Text
+                  style={[styles.topicLabel, { color: colors.foreground }]}
+                  numberOfLines={2}
+                  /*
+                    Capped scaling. At 1.3× a two-word label becomes three lines and the
+                    tile grows past its neighbours, breaking the grid — the wrapping
+                    complaint. The label still scales for accessibility, just not far
+                    enough to reflow the row.
+                  */
+                  maxFontSizeMultiplier={1.2}
+                >
                   {c.label}
                 </Text>
               </TouchableOpacity>
             ))}
             <TouchableOpacity
-              style={[styles.topicTile, { backgroundColor: colors.card }]}
+              style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
               onPress={() => openReport()}
+              activeOpacity={0.75}
               accessibilityRole="button"
               accessibilityLabel="More topics"
               testID="support-topic-more"
             >
-              <Feather name="grid" size={16} color={colors.primary} />
-              <Text style={[styles.topicLabel, { color: colors.primary, marginTop: 4 }]}>More</Text>
+              <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
+                <Feather name="grid" size={18} color={colors.primary} />
+              </View>
+              <Text
+                style={[styles.topicLabel, { color: colors.primary }]}
+                maxFontSizeMultiplier={1.2}
+              >
+                More
+              </Text>
             </TouchableOpacity>
           </View>
         )}
@@ -255,18 +297,58 @@ export default function SupportHomeScreen() {
                     accessibilityRole="button"
                     testID={`support-feedback-${t.reference}`}
                   >
-                    <View
-                      style={[
-                        styles.dot,
-                        { backgroundColor: isOpenTicket(t.status) ? colors.primary : colors.border },
-                      ]}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.feedbackSubject, { color: colors.foreground }]} numberOfLines={1}>
+                    <View style={{ flex: 1, gap: 5 }}>
+                      {/*
+                        Reference first, subject bold under it.
+
+                        The reference is what a customer quotes to an agent and what they
+                        scan the list for, and it was not rendered at all — the row showed
+                        a subject and a date, so two cases about the same thing were
+                        indistinguishable.
+                      */}
+                      <View style={styles.feedbackTop}>
+                        <Text style={[styles.feedbackRef, { color: colors.mutedForeground }]} numberOfLines={1}>
+                          {t.reference}
+                        </Text>
+                        {/*
+                          A colour-coded badge, not a dot plus a word.
+
+                          `ticketStatusTone` already existed in lib/supportLogic.ts and was
+                          never used by this screen — the status was a 9px coral dot (open)
+                          or grey dot (closed) plus `statusLabel` buried in the grey meta
+                          line, so "Resolved" and "Under review" looked identical at a
+                          glance. The tone now drives a filled badge.
+
+                          Built from the palette's own `warning` / `success` / `primary`
+                          rather than fixed hexes so it stays legible on both themes: a soft
+                          tinted ground at 1A with the full-strength colour as the text,
+                          which is the same construction as the discount pills.
+                        */}
+                        {(() => {
+                          const tone = ticketStatusTone(t.status);
+                          const hue =
+                            tone === 'success'
+                              ? colors.success
+                              : tone === 'warning'
+                                ? colors.warning
+                                : colors.primary;
+                          return (
+                            <View
+                              style={[styles.badge, { backgroundColor: `${hue}1F`, borderColor: `${hue}47` }]}
+                              testID={`support-status-${t.reference}`}
+                            >
+                              <Text style={[styles.badgeText, { color: hue }]} numberOfLines={1}>
+                                {t.statusLabel}
+                              </Text>
+                            </View>
+                          );
+                        })()}
+                      </View>
+                      <Text style={[styles.feedbackSubject, { color: colors.foreground }]} numberOfLines={2}>
                         {t.subject}
                       </Text>
                       <Text style={[styles.feedbackMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
-                        {t.statusLabel} · updated {formatDate(t.updatedAt)}
+                        Updated {formatDate(t.updatedAt)}
                       </Text>
                     </View>
                     <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
@@ -286,17 +368,30 @@ export default function SupportHomeScreen() {
         >
           <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Help you may need</Text>
 
+          {/*
+            Segmented pills with a real selected state.
+
+            The active tab was `backgroundColor: colors.background` — the same colour as
+            the page behind the panel — so on a tinted panel the selection read as a hole
+            rather than a raised segment, and the label only differed from its neighbours
+            by going from grey to near-black. It is now a filled pill in the brand colour
+            with its own foreground, which is unambiguous at a glance.
+          */}
           <View style={[styles.helpTabs, { backgroundColor: `${colors.success}1A` }]}>
             {QUICK_HELP_TABS.map((t) => {
               const active = helpTab === t.id;
               return (
                 <TouchableOpacity
                   key={t.id}
-                  style={[styles.helpTab, active && { backgroundColor: colors.background }]}
+                  style={[
+                    styles.helpTab,
+                    active && { backgroundColor: colors.primaryFill, shadowColor: colors.foreground },
+                  ]}
                   onPress={() => {
                     setHelpTab(t.id);
                     setExpandedHelp(null);
                   }}
+                  activeOpacity={0.85}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   testID={`support-help-tab-${t.id}`}
@@ -304,8 +399,13 @@ export default function SupportHomeScreen() {
                   <Text
                     style={[
                       styles.helpTabText,
-                      { color: active ? colors.foreground : colors.mutedForeground },
+                      {
+                        color: active ? colors.primaryForeground : colors.mutedForeground,
+                        fontFamily: active ? 'Outfit_600SemiBold' : 'PlusJakartaSans_600SemiBold',
+                      },
                     ]}
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.15}
                   >
                     {t.label}
                   </Text>
@@ -318,33 +418,67 @@ export default function SupportHomeScreen() {
             {helpItems.map((item, i) => {
               const open = expandedHelp === item.id;
               return (
-                <View key={item.id}>
+                /*
+                  `layout` animates this row's own height change, so the rows below it
+                  slide rather than jump when an answer opens.
+
+                  Declarative Reanimated builders only — no `useAnimatedStyle`, no custom
+                  worklet. That is deliberate: `lib/__tests__/workletSafety.test.ts` exists
+                  because a hand-written worklet calling an imported function killed every
+                  Android release build with no error screen. `LinearTransition` and
+                  `FadeIn` are Reanimated's own pre-built animations and involve no code of
+                  ours crossing into the UI runtime.
+                */
+                <Animated.View key={item.id} layout={LinearTransition.duration(200)}>
                   {i > 0 ? <View style={[styles.divider, { backgroundColor: `${colors.success}22` }]} /> : null}
                   {/* An FAQ: tapping a question reveals its answer in place, rather than
                       navigating away. The number is the scan anchor for a short ordered list. */}
                   <TouchableOpacity
                     style={styles.helpRow}
                     onPress={() => setExpandedHelp(open ? null : item.id)}
+                    activeOpacity={0.7}
                     accessibilityRole="button"
                     accessibilityLabel={item.question}
                     accessibilityState={{ expanded: open }}
                     testID={`support-quick-${item.id}`}
                   >
                     <Text style={[styles.helpIndex, { color: colors.primary }]}>{i + 1}</Text>
-                    <Text style={[styles.helpQuestion, { color: colors.foreground }]} numberOfLines={2}>
+                    <Text
+                      style={[
+                        styles.helpQuestion,
+                        {
+                          color: colors.foreground,
+                          // The open question is the heading of what is below it.
+                          fontFamily: open ? 'PlusJakartaSans_700Bold' : 'PlusJakartaSans_500Medium',
+                        },
+                      ]}
+                      numberOfLines={2}
+                    >
                       {item.question}
                     </Text>
-                    <Feather name={open ? 'chevron-up' : 'chevron-down'} size={17} color={colors.mutedForeground} />
+                    <View
+                      style={[
+                        styles.helpChevron,
+                        { backgroundColor: open ? `${colors.primary}1F` : 'transparent' },
+                      ]}
+                    >
+                      <Feather
+                        name={open ? 'chevron-up' : 'chevron-down'}
+                        size={16}
+                        color={open ? colors.primary : colors.mutedForeground}
+                      />
+                    </View>
                   </TouchableOpacity>
                   {open ? (
-                    <Text
+                    <Animated.Text
+                      entering={FadeIn.duration(180)}
                       style={[styles.helpAnswer, { color: colors.mutedForeground }]}
                       testID={`support-answer-${item.id}`}
                     >
                       {item.answer}
-                    </Text>
+                    </Animated.Text>
                   ) : null}
-                </View>
+                </Animated.View>
               );
             })}
           </View>
@@ -367,15 +501,31 @@ export default function SupportHomeScreen() {
           { paddingBottom: (bottomPad || 16) + 4, backgroundColor: colors.background, borderTopColor: colors.border },
         ]}
       >
+        {/*
+          The icon, the label and the wait time on one baseline.
+
+          It was an icon and the words "Live chat" centred together with nothing said about
+          what happens next. The availability is the reason somebody presses it — "is
+          anyone actually there?" — so it is stated on the button rather than discovered
+          after tapping. A live dot beside it because the answer is yes, always.
+        */}
         <TouchableOpacity
           style={[styles.liveChat, { backgroundColor: colors.primaryFill }]}
           onPress={() => router.push('/support/chat')}
+          activeOpacity={0.9}
           accessibilityRole="button"
-          accessibilityLabel="Live chat"
+          accessibilityLabel="Live chat — instant, 24 hours a day"
           testID="support-live-chat"
         >
-          <Feather name="message-circle" size={19} color="#FFFFFF" />
-          <Text style={styles.liveChatText}>Live chat</Text>
+          <Feather name="message-circle" size={20} color="#FFFFFF" />
+          <View style={styles.liveChatCopy}>
+            <Text style={styles.liveChatText} numberOfLines={1}>Live chat</Text>
+            <View style={styles.liveChatMetaRow}>
+              <View style={styles.liveDot} />
+              <Text style={styles.liveChatMeta} numberOfLines={1}>Instant 24/7 support</Text>
+            </View>
+          </View>
+          <Feather name="arrow-right" size={19} color="rgba(255,255,255,0.85)" />
         </TouchableOpacity>
       </View>
     </View>
@@ -389,20 +539,29 @@ const styles = StyleSheet.create({
   gridLoader: { marginVertical: 24 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 },
   /*
-   * FOUR across, as the reference lays it out, so every category label is a short
-   * scannable chip rather than a full-width row. `width: '23%'` with
-   * space-between leaves the inter-tile gaps without a fifth tile creeping onto a
-   * row. Two rows of four cover seven categories plus "More".
+   * THREE across, not four.
+   *
+   * Four-across is what produced the wrapping complaint: `width: '23%'` is about 65px of
+   * usable width after padding, and "Verification (KYC)" cannot fit a twelve-character
+   * word into that at a legible size — it broke across three lines and made the tile
+   * taller than its neighbours. At 31.5% the same label has ~93px and sits on one or two
+   * comfortable lines. Eight categories plus "More" fills three rows exactly.
+   *
+   * `rowGap` only: `justifyContent: space-between` supplies the horizontal gaps, and a
+   * `columnGap` on top of it would double-count and push the third tile off the row.
    */
   topicTile: {
-    width: '23%',
-    minHeight: 62,
-    borderRadius: 14,
+    width: '31.5%',
+    minHeight: 92,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 6,
+    gap: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
   },
+  topicIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   topicLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 11.5,
@@ -422,15 +581,43 @@ const styles = StyleSheet.create({
 
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 14 },
   feedbackRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
-  dot: { width: 9, height: 9, borderRadius: 5 },
-  feedbackSubject: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  feedbackMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
+  feedbackTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  /* The reference is a code, so it gets tabular figures and a monospace-ish tracking. */
+  feedbackRef: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11,
+    letterSpacing: 0.5,
+    flexShrink: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  feedbackSubject: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5, lineHeight: 19 },
+  feedbackMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  /* Soft tinted ground + full-strength text: legible on both themes, unlike a fixed hex. */
+  badge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.2 },
 
   helpPanel: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, padding: 16, gap: 14 },
-  helpTabs: { flexDirection: 'row', borderRadius: 12, padding: 3, gap: 4 },
-  helpTab: { flex: 1, paddingVertical: 7, borderRadius: 9, alignItems: 'center' },
+  helpTabs: { flexDirection: 'row', borderRadius: 999, padding: 4, gap: 4 },
+  helpTab: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    /* Only takes effect on the active pill, which sets a shadowColor. */
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
   helpTabText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
-  helpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 13 },
+  helpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14 },
+  helpChevron: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   helpIndex: { fontFamily: 'Outfit_700Bold', fontSize: 14, width: 14, textAlign: 'center' },
   helpQuestion: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, flex: 1 },
   helpAnswer: {
@@ -453,13 +640,29 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  /*
+   * Standard padding and a fixed height, with the content laid out left-to-right rather
+   * than clustered in the centre: icon, then a two-line copy block, then the affordance
+   * arrow. Centring worked when the label was two words and stopped working the moment
+   * the wait time joined it.
+   */
   liveChat: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
+    gap: 14,
     borderRadius: 30,
-    paddingVertical: 16,
+    height: 62,
+    paddingHorizontal: 20,
   },
+  liveChatCopy: { flex: 1, minWidth: 0, gap: 2 },
   liveChatText: { fontFamily: 'Outfit_700Bold', fontSize: 16, color: '#FFFFFF' },
+  liveChatMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  /* A solid light dot on the coral fill — "someone is there" in one glyph. */
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#8FE3B0' },
+  liveChatMeta: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
+    color: 'rgba(255,255,255,0.88)',
+    flexShrink: 1,
+  },
 });
