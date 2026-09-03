@@ -41,6 +41,9 @@ interface BillerBrandRow {
   domain: string | null;
   logoUrl: string | null;
   logoUrlDark: string | null;
+  /** Operator-hosted logo that overrides Brandfetch. Null = use the composed URL. */
+  customLogoUrl: string | null;
+  customLogoUrlDark: string | null;
   logoOk: boolean | null;
   isActive: boolean;
 }
@@ -167,6 +170,24 @@ export function BrandsPanel() {
       invalidate();
     },
     onError: (e) => fail(e, "Could not update that biller."),
+  });
+
+  const saveBillerCustomLogo = useMutation({
+    mutationFn: async ({ billerId, customLogoUrl }: { billerId: string; customLogoUrl: string }) => {
+      // Empty string clears it (hands the biller back to Brandfetch); the server maps "" → null.
+      const r = await apiRequest("PATCH", `/api/admin/billers/brands/${billerId}`, { customLogoUrl });
+      return r.json();
+    },
+    onSuccess: (_d, vars) => {
+      toast({
+        title: vars.customLogoUrl.trim() ? "Custom logo saved" : "Custom logo cleared",
+        description: vars.customLogoUrl.trim()
+          ? "It now overrides Brandfetch for this biller."
+          : "This biller falls back to Brandfetch again.",
+      });
+      invalidate();
+    },
+    onError: (e) => fail(e, "Could not save that logo."),
   });
 
   const refreshBillers = useMutation({
@@ -368,9 +389,11 @@ export function BrandsPanel() {
           </Button>
         </div>
         <p className="text-sm text-muted-foreground mb-4">
-          These fifteen domains were seeded from best-known values and never verified against each
-          company's live site. A wrong domain gives a wrong logo or a letter badge rather than an
-          error, so it ships quietly — this table is how it gets caught.
+          These domains were seeded from best-known values and never verified against each company's
+          live site. A wrong domain gives a wrong logo or a letter badge rather than an error, so it
+          ships quietly — this table is how it gets caught. For billers Brandfetch has nothing for
+          (Glo, T2, some DISCOs), paste a <span className="font-medium text-foreground">Custom logo URL</span> to
+          a hosted image — it overrides Brandfetch and is never overwritten by a refresh.
         </p>
 
         {billersQ.isLoading ? (
@@ -387,48 +410,101 @@ export function BrandsPanel() {
               const editKey = `b:${b.billerId}`;
               const value = edits[editKey] ?? b.domain ?? "";
               const dirty = value.trim() !== (b.domain ?? "").trim();
+
+              const customKey = `bc:${b.billerId}`;
+              const customValue = edits[customKey] ?? b.customLogoUrl ?? "";
+              const customDirty = customValue.trim() !== (b.customLogoUrl ?? "").trim();
+              const hasCustom = !!(b.customLogoUrl && b.customLogoUrl.trim());
               return (
-                <div key={b.id} className="p-3 flex flex-wrap items-center gap-3">
-                  <LogoPreview url={b.logoUrl} label={b.label} />
-                  <div className="min-w-[160px] flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-foreground text-sm">{b.label}</span>
-                      <span className="px-2 py-0.5 rounded text-[11px] bg-muted text-muted-foreground">
-                        {b.kind}
-                      </span>
-                      {b.logoOk === true && (
-                        <span
-                          className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px]"
-                          title="A human vouched for this URL. The refresh job will not overwrite it."
-                        >
-                          <CheckCircle2 className="h-3 w-3" />
-                          vouched
+                <div key={b.id} className="p-3 space-y-3">
+                  <div className="flex items-center gap-3">
+                    {/* Preview the logo the CUSTOMER sees: custom wins over the composed URL. */}
+                    <LogoPreview url={b.customLogoUrl ?? b.logoUrl} label={b.label} />
+                    <div className="min-w-[160px] flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-foreground text-sm">{b.label}</span>
+                        <span className="px-2 py-0.5 rounded text-[11px] bg-muted text-muted-foreground">
+                          {b.kind}
                         </span>
-                      )}
+                        {hasCustom && (
+                          <span
+                            className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                            title="A hosted logo is set. It overrides Brandfetch and the refresh job never touches it."
+                          >
+                            custom
+                          </span>
+                        )}
+                        {b.logoOk === true && !hasCustom && (
+                          <span
+                            className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px]"
+                            title="A human vouched for this URL. The refresh job will not overwrite it."
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            vouched
+                          </span>
+                        )}
+                      </div>
+                      {/*
+                        The provider-facing id, shown because it is NOT editable and an
+                        operator must not confuse it with the label. Renaming it would be a
+                        silent vending failure — it is what gets sent on a real purchase.
+                      */}
+                      <p className="text-xs text-muted-foreground font-mono mt-0.5">{b.billerId}</p>
                     </div>
-                    {/*
-                      The provider-facing id, shown because it is NOT editable and an
-                      operator must not confuse it with the label. Renaming it would be a
-                      silent vending failure — it is what gets sent on a real purchase.
-                    */}
-                    <p className="text-xs text-muted-foreground font-mono mt-0.5">{b.billerId}</p>
                   </div>
-                  <Input
-                    value={value}
-                    placeholder="brand domain, e.g. mtn.ng"
-                    onChange={(e) => setEdits((p) => ({ ...p, [editKey]: e.target.value }))}
-                    className="w-full sm:w-56"
-                    data-testid={`input-biller-domain-${b.billerId}`}
-                  />
-                  <Button
-                    size="sm"
-                    variant={dirty ? "default" : "outline"}
-                    disabled={!dirty || saveBillerDomain.isPending}
-                    onClick={() => saveBillerDomain.mutate({ billerId: b.billerId, domain: value })}
-                    data-testid={`button-save-biller-${b.billerId}`}
-                  >
-                    Save
-                  </Button>
+
+                  {/* Brandfetch path: the brand domain the composed logo is built from. */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] text-muted-foreground w-full sm:w-32 shrink-0">
+                      Brand domain
+                    </label>
+                    <Input
+                      value={value}
+                      placeholder="brand domain, e.g. mtn.ng"
+                      onChange={(e) => setEdits((p) => ({ ...p, [editKey]: e.target.value }))}
+                      className="flex-1 min-w-[180px]"
+                      data-testid={`input-biller-domain-${b.billerId}`}
+                    />
+                    <Button
+                      size="sm"
+                      variant={dirty ? "default" : "outline"}
+                      disabled={!dirty || saveBillerDomain.isPending}
+                      onClick={() => saveBillerDomain.mutate({ billerId: b.billerId, domain: value })}
+                      data-testid={`button-save-biller-${b.billerId}`}
+                    >
+                      Save
+                    </Button>
+                  </div>
+
+                  {/*
+                    Custom logo: an operator-hosted asset that OVERRIDES Brandfetch. This is
+                    the escape hatch for billers Brandfetch has nothing for — Glo, T2, and
+                    several DISCOs. Paste an https URL to a hosted PNG/SVG; leave empty to
+                    fall back to Brandfetch. https-only is enforced server-side.
+                  */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] text-muted-foreground w-full sm:w-32 shrink-0">
+                      Custom logo URL
+                    </label>
+                    <Input
+                      value={customValue}
+                      placeholder="https://…/glo.png  (overrides Brandfetch)"
+                      onChange={(e) => setEdits((p) => ({ ...p, [customKey]: e.target.value }))}
+                      className="flex-1 min-w-[180px]"
+                      data-testid={`input-biller-custom-logo-${b.billerId}`}
+                    />
+                    <Button
+                      size="sm"
+                      variant={customDirty ? "default" : "outline"}
+                      disabled={!customDirty || saveBillerCustomLogo.isPending}
+                      onClick={() =>
+                        saveBillerCustomLogo.mutate({ billerId: b.billerId, customLogoUrl: customValue })
+                      }
+                      data-testid={`button-save-biller-custom-${b.billerId}`}
+                    >
+                      Save
+                    </Button>
+                  </div>
                 </div>
               );
             })}
