@@ -21,12 +21,17 @@ describe('the collapsed quick-action grid', () => {
     expect(HOME_COLLAPSED_COUNT % 4).toBe(0);
   });
 
-  it('shows the four most-used actions first', () => {
+  it('leads the quick section with the four bill services', () => {
+    /*
+     * Airtime, Data, Electricity, Cable TV — the services a customer opens the app to
+     * pay, and what was explicitly asked for as the first four. Transfer is not lost:
+     * the home screen carries a full-width "Send Money" button above this grid.
+     */
     expect(visibleQuickActions(false).map((a) => a.label)).toEqual([
-      'Transfer',
       'Airtime',
       'Data',
-      'Cards',
+      'Electricity',
+      'Cable TV',
     ]);
   });
 
@@ -37,9 +42,11 @@ describe('the collapsed quick-action grid', () => {
     expect(visibleQuickActions(true).slice(0, 4)).toEqual(visibleQuickActions(false));
   });
 
-  it('hides the periodic actions rather than the daily ones', () => {
+  it('keeps the non-service actions behind "View more"', () => {
+    // Transfer and Cards have their own prominent entry points (Send Money button; the
+    // Cards tab), so they sit behind the fold while the services lead.
     const hidden = visibleQuickActions(true).slice(HOME_COLLAPSED_COUNT).map((a) => a.label);
-    expect(hidden).toEqual(['Electricity', 'Cable TV', 'Subscriptions', 'Vault']);
+    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions', 'Vault']);
   });
 
   it('knows there is something to expand, and how much', () => {
