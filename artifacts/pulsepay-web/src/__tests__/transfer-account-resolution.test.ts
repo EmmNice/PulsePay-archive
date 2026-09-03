@@ -98,8 +98,44 @@ describe("a lookup that fails leaves the customer able to act", () => {
     expect(src).toMatch(/Try again|retryResolve/);
   });
 
-  it.each(SCREENS)("%s says the lookup is running", (_n, src) => {
+  /*
+   * Both clients must SHOW that the lookup is running, because it runs by itself: with
+   * no button to press, an empty space where the name should be reads as a broken app.
+   *
+   * They now do it differently, so this is asserted per-client rather than as one shared
+   * string. Mobile moved the in-flight state inside the account bar as a skeleton sized
+   * to the resolved name card, so the bar does not resize when the answer lands; web
+   * still uses the text line. What is guarded is the property — there is a visible
+   * in-flight state driven by `verifyLoading` — not the particular wording, which is
+   * what made this test fail on a change that improved the thing it was protecting.
+   */
+  it.each([
+    ["web Transfer", WEB],
+    ["mobile send-internal", MOBILE_INTERNAL],
+  ] as [string, string][])("%s says the lookup is running", (_n, src) => {
     expect(src).toContain("Checking account name…");
+  });
+
+  it("mobile renders an in-flight state for the lookup", () => {
+    // A skeleton rather than a sentence, but still gated on the same flag.
+    expect(MOBILE_EXTERNAL).toMatch(/verifyLoading \?/);
+    expect(MOBILE_EXTERNAL).toContain('testID="transfer-resolving"');
+  });
+
+  it("mobile does not resize the bar when the name arrives", () => {
+    /*
+     * The reason the skeleton exists at all. Both the placeholder and the resolved card
+     * carry the same `minHeight`, so the layout is stable across the transition — a bar
+     * that grows by 58px the instant a name lands moves the amount field under the
+     * customer's thumb.
+     */
+    const skeleton = MOBILE_EXTERNAL.match(/skeletonCard: \{[^}]*\}/)?.[0] ?? '';
+    const resolved = MOBILE_EXTERNAL.match(/resolvedCard: \{[^}]*\}/)?.[0] ?? '';
+    expect(skeleton, 'skeletonCard style not found').not.toBe('');
+    expect(resolved, 'resolvedCard style not found').not.toBe('');
+    const height = (s: string) => s.match(/minHeight: (\d+)/)?.[1];
+    expect(height(skeleton)).toBeDefined();
+    expect(height(skeleton)).toBe(height(resolved));
   });
 });
 
