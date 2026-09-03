@@ -7,13 +7,12 @@
  * form and its categories come from the server so a new one does not need an app
  * release. This list answers a different question: "how do I do X?"
  *
- * Those are the questions support actually receives most, and they have ANSWERS
- * rather than destinations. Sending "How do I increase my limit?" into a
- * report-an-issue form would be absurd — the customer does not have an issue,
- * they have a task, and the app already has a screen for it.
- *
- * So each entry routes somewhere that resolves it, and the ones with no screen
- * fall through to chat with the question pre-filled.
+ * Those are the questions support actually receives most, and they have ANSWERS.
+ * Tapping one opens the assistant (PulsePay Support) with the question already
+ * typed in, so the customer gets quick help on the issue in place — rather than
+ * being dropped on a task screen and left to work it out, which is what routing
+ * them straight to /kyc or /profile did, and which was reported as unhelpful.
+ * See `quickHelpDestination`.
  *
  * ## Why it is not fetched from the server
  *
@@ -157,21 +156,29 @@ export function quickHelpFor(group: QuickHelpGroup): QuickHelpItem[] {
 }
 
 /**
- * Where a quick-help item should take the customer.
+ * Where a quick-help item takes the customer: the assistant, with the question
+ * already typed in.
  *
- * Returns a route string plus optional params rather than navigating, so this is
- * testable and the screen keeps ownership of navigation.
+ * ## Why this stopped routing to the task screen
  *
- * A `chat` item carries its question through as `prefill`, because the point of
- * tapping a stated question is not having to type it again.
+ * These used to jump straight to the screen that performs the task — "How do I
+ * increase my limit?" opened the KYC screen, and so on. That was reported as the
+ * wrong thing: a customer tapping a question wants an ANSWER to it, not to be
+ * dropped on a screen and left to work out what to do there. So every quick-help
+ * question now opens PulsePay Support (the assistant) with the question prefilled,
+ * which is the actual "quick help on that issue" — the assistant answers it, and
+ * can hand off to a person or point at the right screen from inside that reply.
+ *
+ * `route` is kept on each item as a hint of where the answer ultimately leads, but
+ * it is no longer the destination; the assistant is.
+ *
+ * Returns a route string plus params rather than navigating, so it stays testable
+ * and the screen keeps ownership of navigation.
  */
 export function quickHelpDestination(item: QuickHelpItem): {
   pathname: string;
   params?: Record<string, string>;
 } {
-  if (item.kind === 'route' && item.route) {
-    return { pathname: item.route };
-  }
   return { pathname: '/support/chat', params: { prefill: item.question } };
 }
 

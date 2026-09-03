@@ -96,7 +96,15 @@ export const SUPPORT_CATEGORIES: Category[] = [
     label: "Account",
     hint: "Login, profile and account status.",
     issues: [
-      { id: "cannot_login", label: "I cannot log in", sensitive: true },
+      /*
+       * No "I cannot log in" here, deliberately. This taxonomy is only ever reached
+       * from INSIDE the app, by a customer who is already signed in — so "I cannot
+       * log in" is a contradiction at this entry point, and it was reported as
+       * confusing for exactly that reason. Someone who genuinely cannot sign in
+       * reaches the unauthenticated complaint form on the landing page instead
+       * (see support/routes.ts). "My account is locked or suspended" stays: a
+       * signed-in customer can be blocked from transacting and legitimately need it.
+       */
       { id: "account_locked", label: "My account is locked or suspended", sensitive: true },
       { id: "change_details", label: "I need to change my details" },
       { id: "close_account", label: "I want to close my account" },
