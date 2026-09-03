@@ -1972,6 +1972,13 @@ export const pushOutbox = pgTable(
     body: text("body").notNull(),
     /** Client-side routing hints, e.g. `{ url: "/cards" }`. */
     data: jsonb("data").notNull().default({}),
+    /**
+     * Optional banner image for a rich (big-picture) push — the OPay-style
+     * marketing notification. Carried through to Expo's `richContent.image`, which
+     * renders a big picture on Android automatically. Null for the ordinary
+     * transactional pushes, which are text-only by design.
+     */
+    imageUrl: text("image_url"),
     /** Android channel id. See notificationsLogic.ts in the mobile app. */
     channelId: varchar("channel_id", { length: 32 }).default("general").notNull(),
     /** pending | sent | abandoned */

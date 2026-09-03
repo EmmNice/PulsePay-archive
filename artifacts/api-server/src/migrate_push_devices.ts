@@ -63,6 +63,14 @@ export const CREATE_OUTBOX_SQL = `
   );
 `;
 
+/*
+ * Rich (big-picture) push. Added after the table shipped, so it is an ALTER rather
+ * than a change to CREATE_OUTBOX_SQL above — the table already exists in production,
+ * where editing the CREATE is a no-op. Null for every transactional push; set only
+ * for an admin marketing broadcast that carries a banner image.
+ */
+export const ALTER_OUTBOX_IMAGE_SQL = `ALTER TABLE ${OUTBOX_TABLE} ADD COLUMN IF NOT EXISTS image_url text;`;
+
 export const CREATE_RECEIPTS_SQL = `
   CREATE TABLE IF NOT EXISTS ${RECEIPTS_TABLE} (
     ticket_id  text PRIMARY KEY,
@@ -125,6 +133,7 @@ export async function runPushDevicesMigration(): Promise<void> {
   const { pool } = await import("./db.js");
   await pool.query(CREATE_DEVICES_SQL);
   await pool.query(CREATE_OUTBOX_SQL);
+  await pool.query(ALTER_OUTBOX_IMAGE_SQL);
   await pool.query(CREATE_RECEIPTS_SQL);
   for (const sql of INDEXES_SQL) await pool.query(sql);
   await pool.query(DROP_LEGACY_SQL);

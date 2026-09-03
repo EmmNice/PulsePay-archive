@@ -48,6 +48,11 @@ export interface NotifyUserInput {
   /** Routing hints for a tap, e.g. `{ url: "/cards" }`. Allowlisted client-side. */
   data?: Record<string, unknown>;
   /**
+   * Optional banner image for a rich (big-picture) push — the marketing broadcast
+   * case. Left unset for transactional notifications, which are text-only.
+   */
+  imageUrl?: string | null;
+  /**
    * Identifies the EVENT, not the message.
    *
    * Derive it from something the caller already treats as unique — the webhook
@@ -118,6 +123,7 @@ export async function notifyUser(input: NotifyUserInput): Promise<NotifyResult> 
         title,
         body,
         data: input.data ?? {},
+        imageUrl: input.imageUrl ?? null,
         channelId: input.channelId ?? "general",
       })
       .onConflictDoNothing({ target: pushOutbox.dedupeKey })
@@ -196,6 +202,7 @@ export async function notifyAllUsers(
             title,
             body,
             data: input.data ?? {},
+            imageUrl: input.imageUrl ?? null,
             channelId: input.channelId ?? "general",
           })),
         )
