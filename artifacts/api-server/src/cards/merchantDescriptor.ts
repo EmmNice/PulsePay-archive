@@ -304,13 +304,61 @@ export function parseMerchantDescriptor(raw: string | null | undefined): ParsedD
 }
 
 /**
- * The best available descriptor for a transaction row.
+ * Does this string look like a machine-generated card descriptor, as opposed to a
+ * sentence this codebase wrote itself?
  *
- * Prefers the provider's structured `merchant_name`, falling back to the legacy
- * flattened `description`. The `(category)` suffix the old write site appended is
- * removed first — `"NETFLIX.COM (subscription)"` is a description we generated,
- * and feeding our own formatting back into the parser would have it treat
- * "subscription" as part of the merchant's name.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THIS EXISTS BECAUSE OF A BUG FOUND IN PRODUCTION DATA
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Not every `card_transactions` row is a purchase. Fundings, fees, withdrawals and
+ * provider charges all write a HUMAN SENTENCE into `description`, and the first
+ * version of this module happily fed those to the descriptor parser. Run against
+ * the rows actually sitting in production, it produced:
+ *
+ *   "Fund from ₦2,000 at rate 1674.75"  →  "Fund From ₦2 At Rate"
+ *   "Withdraw to wallet — ₦3,300 received"  →  "Withdraw To Wallet — ₦3 Received"
+ *   "Monthly card maintenance fee"  →  "Monthly Maintenance Fee"
+ *   "Fund NGN card from wallet"  →  "Fund NGN From Wallet"
+ *
+ * The first two LOSE THE AMOUNT, because the parser strips digit-heavy tokens as
+ * authorisation references — correct for `P0ABC123`, catastrophic for `₦2,000`. The
+ * others silently drop the word "card", because it is on the channel-noise list.
+ *
+ * Five of the six descriptions in production were mangled. That would have shipped
+ * a statement where a funding row did not say how much was funded.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE TEST: CASE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Acquirers send descriptors in upper case — `POS-NETFLIX-US`, `NETFLIX.COM`. Every
+ * sentence this codebase generates contains lowercase prose. So the presence of a
+ * lowercase letter is a reliable, cheap signal that a string is ours and must be
+ * left exactly as written.
+ *
+ * It is deliberately biased toward NOT parsing. A genuinely mixed-case legacy
+ * descriptor like `AMZN Mktp US` is left raw, which is merely the status quo; the
+ * failure in the other direction rewrites a financial record. And the cost is
+ * temporary either way — rows written from now on carry the provider's
+ * `merchant_name`, which does not go through this check at all.
+ */
+function looksLikeMachineDescriptor(value: string): boolean {
+  return !/[a-z]/.test(value);
+}
+
+/**
+ * The best available descriptor for a transaction row, or null when there is none
+ * that is safe to parse.
+ *
+ * Prefers the provider's structured `merchant_name` — that field IS a descriptor by
+ * definition, whatever its casing, so it is returned as-is.
+ *
+ * The legacy `description` fallback is guarded, because that column holds both old
+ * flattened descriptors AND sentences we wrote. See `looksLikeMachineDescriptor`.
+ *
+ * The `(category)` suffix the old write site appended is removed before the check
+ * and before parsing: `"NETFLIX.COM (subscription)"` is a string WE composed, and
+ * feeding our own formatting back in would both defeat the case test and have the
+ * parser treat "subscription" as part of the merchant's name.
  */
 export function descriptorFor(row: {
   merchantName?: string | null;
@@ -326,5 +374,13 @@ export function descriptorFor(row: {
   if (legacy.toLowerCase() === "card transaction") return null;
 
   const withoutCategory = legacy.replace(/\s*\([^)]*\)\s*$/, "").trim();
-  return withoutCategory || null;
+  if (!withoutCategory) return null;
+
+  /*
+   * A sentence of ours. Returning null means the caller falls back to the raw
+   * description, which is what a customer should read for a funding or a fee.
+   */
+  if (!looksLikeMachineDescriptor(withoutCategory)) return null;
+
+  return withoutCategory;
 }
