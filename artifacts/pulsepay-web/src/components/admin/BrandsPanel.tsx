@@ -24,7 +24,7 @@
  * a safety net with no floor under it, which is worse than not claiming to have
  * one. Same category of defect as a retry loop with no consumer.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
@@ -74,6 +74,20 @@ interface CardMerchantRow {
  */
 function LogoPreview({ url, label }: { url: string | null; label: string }) {
   const [failed, setFailed] = useState(false);
+  /*
+   * Retry when the URL changes.
+   *
+   * Without this, `failed` was sticky per row: once a biller's preview failed to
+   * load a bad URL (e.g. an ImgBB *page* link pasted by mistake), it flipped to the
+   * initials tile and STAYED there — so after the operator pasted a correct link and
+   * saved, the same row kept showing letters and looked broken, while a row that had
+   * never failed rendered the very same URL fine. React keeps the component instance
+   * (keyed by biller id) across refetches, so the stale `failed` survived the fix.
+   * Resetting on every URL change makes a corrected link render immediately.
+   */
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
   const initials = label.trim().slice(0, 2).toUpperCase() || "?";
 
   if (!url || failed) {
