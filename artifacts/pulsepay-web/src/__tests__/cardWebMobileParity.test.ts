@@ -157,11 +157,37 @@ describe("neither card takes its colours from a merchant", () => {
      * Explicitly requested and easy to undo by accident. The card is PulsePay's, not
      * whoever the customer last paid — merchant branding belongs in the transaction
      * feed below it.
+     *
+     * The specific hexes moved once (the tinted face went from the UI accent at full
+     * saturation to a deep oxblood, and graphite was warmed off pure grey), so pinning
+     * literals here would just be a second place to update. What is asserted instead is
+     * the property that actually matters and that a copy-paste cannot satisfy by
+     * accident: web's two ramps are the SAME colours as mobile's, so one account's card
+     * cannot look like two products depending on which app opens it.
      */
-    expect(web).toContain("#F0563A");
-    expect(web).toContain("#1A1A1C");
     const visual = web.slice(web.indexOf("function CardVisual"));
     const body = visual.slice(0, visual.indexOf("\n}\n"));
     expect(body).not.toMatch(/merchant/i);
+  });
+
+  it("web and mobile draw the card from the same two ramps", () => {
+    /*
+     * Read out of mobile's own constants rather than restated here, so this test cannot
+     * drift from the source it is checking against.
+     */
+    const stops = (name: string): string[] => {
+      const line = mobile.split("\n").find((l) => l.includes(`const ${name} =`));
+      expect(line, `${name} is gone from mobile`).toBeTruthy();
+      return [...line!.matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0]);
+    };
+
+    const graphite = stops("GRAPHITE_STOPS");
+    const burgundy = stops("BURGUNDY_STOPS");
+    expect(graphite.length).toBeGreaterThan(2);
+    expect(burgundy.length).toBeGreaterThan(2);
+
+    for (const hex of [...graphite, ...burgundy]) {
+      expect(web, `web is missing mobile's ${hex}`).toContain(hex);
+    }
   });
 });

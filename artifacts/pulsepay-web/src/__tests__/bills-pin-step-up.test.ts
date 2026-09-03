@@ -94,10 +94,16 @@ describe("web bill flows have a PIN step", () => {
 });
 
 describe("mobile bill flows have a PIN step", () => {
-  it.each(MOBILE_BILLS)("%s has a 'pin' step and renders PinStepUp for it", (_n, src) => {
-    expect(src).toMatch(/useState<'form' \| 'pin'>/);
-    expect(src).toContain("step === 'pin'");
-    expect(src).toContain("PinStepUp");
+  it.each(MOBILE_BILLS)("%s gates the debit behind a PIN step", (_n, src) => {
+    /*
+     * The four mobile bill flows moved from a full-screen `step === 'pin'` route to an
+     * IN-SHEET PIN: `CheckoutSheet` switches to PIN mode on "Confirm & Pay" and fires on
+     * the fourth digit. The property being protected is unchanged — a debit cannot be
+     * reached without a PIN or a biometric grant — so it is asserted against the sheet
+     * rather than against the deleted route.
+     */
+    expect(src).toContain("CheckoutSheet");
+    expect(src).toContain("onAuthorize");
   });
 
   it.each(MOBILE_BILLS)("%s forwards the pin with the debit", (_n, src) => {
@@ -118,11 +124,14 @@ describe("mobile bill flows have a PIN step", () => {
 
   it.each(MOBILE_BILLS)("%s does not submit from the validation handler", (_n, src) => {
     /*
-     * The submit path must be reachable only from the PIN step. If a screen still
-     * posted straight from its Buy/Pay handler it would bypass the keypad entirely
-     * and reproduce the bug, so the handler is required to hand over via setStep.
+     * The submit path must be reachable only from the authorisation step. If a screen
+     * posted straight from its Buy/Pay handler it would bypass the keypad entirely and
+     * reproduce the original bug, so the handler is required to hand over — now by
+     * opening the review sheet, which is what owns the PIN.
      */
-    expect(src).toMatch(/setStep\('pin'\)/);
+    expect(src).toMatch(/setReviewOpen\(true\)/);
+    // And the submit is only ever wired to the sheet's authorise callbacks.
+    expect(src).toMatch(/onAuthorize=\{\(pin\) =>/);
   });
 });
 
