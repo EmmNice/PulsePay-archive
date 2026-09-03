@@ -1,6 +1,8 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
+import { useDiscountRules } from "@/hooks/use-discount-rules";
+import { quoteDiscount } from "@/lib/discountLogic";
 import { Input } from "@/components/ui/input";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -71,7 +73,23 @@ export default function Airtime() {
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
-  const youPay = +(numericAmount * 0.95).toFixed(2);
+  /*
+   * The instant discount, from the ADMIN-MANAGED rules rather than a hardcoded 5%.
+   *
+   * This page multiplied by 0.95 and printed "Discount (5%)". That number was the old
+   * global `airtime_commission_percent` default frozen into the UI, so once the rate
+   * became per-network (MTN 2%, Airtel 3%, …) web showed every customer a 5% saving and
+   * a total the server would not charge. Display only — the server quotes the real
+   * discount inside the purchase route from these same rules.
+   */
+  const discountRules = useDiscountRules();
+  const quote = quoteDiscount({
+    kind: "airtime",
+    faceValue: numericAmount,
+    biller: selectedNetwork,
+    rules: discountRules,
+  });
+  const youPay = quote.payable;
   const insufficient = youPay > 0 && youPay > balance;
 
   const mutation = useMutation({
@@ -348,10 +366,14 @@ export default function Airtime() {
                   <span className="text-muted-foreground">Airtime value</span>
                   <span className="font-semibold">₦{numericAmount.toLocaleString()}</span>
                 </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">5% discount</span>
-                  <span className="font-semibold text-success">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
-                </div>
+                {quote.discount > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">
+                      {quote.percent ? `${quote.percent}% discount` : "Discount"}
+                    </span>
+                    <span className="font-semibold text-success">-₦{quote.discount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                )}
                 <div className="border-t border-border/50 pt-2 flex justify-between">
                   <span className="font-bold text-foreground">You pay</span>
                   <span className="font-bold text-lg text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
@@ -411,10 +433,14 @@ export default function Airtime() {
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Airtime Value</span>
                   <span className="text-sm font-semibold text-right text-foreground">₦{numericAmount.toLocaleString()}</span>
                 </div>
-                <div className="flex items-start justify-between gap-4">
-                  <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Discount (5%)</span>
-                  <span className="text-sm font-semibold text-right text-success">-₦{(numericAmount * 0.05).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
-                </div>
+                {quote.discount > 0 && (
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="text-xs text-muted-foreground shrink-0 pt-0.5">
+                      {quote.percent ? `Discount (${quote.percent}%)` : "Discount"}
+                    </span>
+                    <span className="text-sm font-semibold text-right text-success">-₦{quote.discount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                )}
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">You Pay</span>
                   <span className="text-base font-black text-primary">₦{youPay.toLocaleString("en-NG", { minimumFractionDigits: 2 })}</span>

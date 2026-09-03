@@ -398,12 +398,30 @@ function CardVisual({ card, showDetails, revealedCard }: {
    * to the previous flatter treatment rather than gaining this depth, so a
    * disabled card visibly recedes instead of competing with an active one.
    */
+  /*
+   * ── THE TWO FINISHES, kept identical to mobile's CardItem.tsx ────────────────
+   *
+   * Both are the SAME five-stop recipe, one tinted, which is what makes the pair read
+   * as one product in two metals rather than two different cards.
+   *
+   * `coralBg` was the brand's UI accent at full saturation (#F0563A) used as a card
+   * finish: it read flat and printed rather than premium, and it fought the coral app
+   * chrome around it. It is now a deep oxblood — dark enough that white type and the
+   * metallic chip carry the contrast, saturated enough to still be unmistakably red.
+   *
+   * `graphiteBg` is warmed slightly off neutral for the same reason: a pure grey ramp
+   * reads as plastic, a hint of blue-black reads as anodised metal.
+   *
+   * These hexes MUST match `GRAPHITE_STOPS` / `BURGUNDY_STOPS` in
+   * pulsepay-mobile/components/CardItem.tsx — the same account's card should not look
+   * like two products depending on which app it is opened in.
+   */
   const coralBg =
     "radial-gradient(circle at 85% 92%, rgba(0,0,0,0.28), transparent 45%), " +
-    "linear-gradient(150deg, #F0563A 0%, #DA4A2E 26%, #B5371F 52%, #7E2417 78%, #5C180F 100%)";
+    "linear-gradient(150deg, #7E1F2A 0%, #5E1520 28%, #3D0C15 56%, #4A1019 80%, #651822 100%)";
   const graphiteBg =
     "radial-gradient(circle at 15% 8%, rgba(255,255,255,0.05), transparent 40%), " +
-    "linear-gradient(160deg, #1A1A1C 0%, #0C0C0D 30%, #050505 55%, #0A0A0B 78%, #141416 100%)";
+    "linear-gradient(160deg, #26262B 0%, #131316 28%, #08080A 56%, #101013 80%, #1C1C21 100%)";
 
   /*
    * Currency → colourway assignment: NGN carries the coral/espresso colourway,
@@ -416,6 +434,11 @@ function CardVisual({ card, showDetails, revealedCard }: {
    * Every visual decision below reads `coralTheme`, not the currency directly,
    * so a future re-pairing (e.g. once a physical card exists) only needs this
    * one line changed.
+   */
+  /*
+   * NGN takes the tinted (burgundy) face, USD takes the graphite. Settled: the dollar
+   * card is the dark metal one, the naira card is the oxblood one. Mirrors
+   * `getCardTheme` in mobile's CardItem.tsx, which carries the same note.
    */
   const coralTheme = !isUsd;
 
