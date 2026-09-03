@@ -219,3 +219,127 @@ export function attemptOutcomeLabel(outcome: string): string {
 export function attemptSucceeded(outcome: string): boolean {
   return String(outcome).toUpperCase() === 'CHARGED';
 }
+
+
+/*
+ * ─── Biller targets ─────────────────────────────────────────────────────────
+ *
+ * A subscription optionally carries `billerKind` + `billerParams` — what it actually buys.
+ * Absent means "debit only", which is the right shape for a standing commitment like rent
+ * that the customer only wants tracked.
+ *
+ * These helpers turn that stored target into something displayable. They deliberately do NOT
+ * re-implement the server's `resolveBillerTarget`: whether a target is chargeable is a
+ * server decision, and a second client-side validator with its own idea of "valid" is how a
+ * screen ends up disagreeing with the biller about a customer's money. These only describe.
+ */
+
+/** The bill kinds a subscription can deliver. Mirrors the server's list. */
+export type SubscriptionBillerKind = 'airtime' | 'data' | 'cable' | 'electricity';
+
+/** As stored on the subscription. Every field optional — it comes back from a jsonb column. */
+export interface SubscriptionBillerParams {
+  network?: string | null;
+  phoneNumber?: string | null;
+  planId?: string | null;
+  provider?: string | null;
+  planName?: string | null;
+  smartcardNumber?: string | null;
+  meterNumber?: string | null;
+  meterType?: string | null;
+  itemId?: string | null;
+}
+
+/**
+ * Which brand mark to draw for a subscription, or null when there is nothing to draw.
+ *
+ * Returns the `id`/`kind` pair `ProviderMark` expects. Null rather than a placeholder for a
+ * subscription with no biller: a generic icon on "Rent" would imply we are paying someone
+ * specific, and `ProviderMark` given an unknown id draws a tile for a brand that does not
+ * exist.
+ */
+export function subscriptionBrandMark(
+  billerKind: string | null | undefined,
+  billerParams: unknown,
+): { id: string; kind: 'network' | 'cable' | 'disco' } | null {
+  const p =
+    billerParams && typeof billerParams === 'object' && !Array.isArray(billerParams)
+      ? (billerParams as SubscriptionBillerParams)
+      : {};
+
+  switch (billerKind) {
+    case 'airtime':
+    case 'data': {
+      const network = String(p.network ?? '').trim();
+      return network ? { id: network, kind: 'network' } : null;
+    }
+    case 'cable': {
+      const provider = String(p.provider ?? '').trim();
+      return provider ? { id: provider, kind: 'cable' } : null;
+    }
+    case 'electricity': {
+      const disco = String(p.provider ?? '').trim();
+      return disco ? { id: disco, kind: 'disco' } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * One line saying what a renewal buys — "1.5GB data to 0803 123 4567".
+ *
+ * Derived from the target, not from `name`, because the name is whatever the customer typed
+ * and this has to describe what will really happen to their money. Returns null when there
+ * is no biller, so the caller renders nothing instead of an empty line.
+ */
+export function describeSubscriptionBiller(
+  billerKind: string | null | undefined,
+  billerParams: unknown,
+): string | null {
+  const p =
+    billerParams && typeof billerParams === 'object' && !Array.isArray(billerParams)
+      ? (billerParams as SubscriptionBillerParams)
+      : {};
+  const s = (v: unknown) => String(v ?? '').trim();
+
+  switch (billerKind) {
+    case 'airtime': {
+      const phone = s(p.phoneNumber);
+      if (!phone) return null;
+      return `${s(p.network) || 'Airtime'} airtime to ${formatNgPhone(phone) || phone}`;
+    }
+    case 'data': {
+      const phone = s(p.phoneNumber);
+      if (!phone) return null;
+      return `${s(p.network) || 'Data'} data to ${formatNgPhone(phone) || phone}`;
+    }
+    case 'cable': {
+      const card = s(p.smartcardNumber);
+      if (!card) return null;
+      const bouquet = s(p.planName);
+      return `${s(p.provider).toUpperCase()}${bouquet ? ` ${bouquet}` : ''} on ${card}`;
+    }
+    case 'electricity': {
+      const meter = s(p.meterNumber);
+      if (!meter) return null;
+      const type = s(p.meterType);
+      return `${s(p.provider)}${type ? ` (${type})` : ''} · meter ${meter}`;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Nigerian mobile numbers, grouped for reading aloud: 0803 123 4567.
+ *
+ * Local to this module rather than imported from `recentRecipients`, because that module
+ * pulls in transaction parsing this one does not need. Returns '' for anything that is not
+ * eleven digits so the caller can fall back to the raw value.
+ */
+function formatNgPhone(raw: string): string {
+  const d = raw.replace(/\D/g, '');
+  if (d.length !== 11) return '';
+  return `${d.slice(0, 4)} ${d.slice(4, 7)} ${d.slice(7)}`;
+}

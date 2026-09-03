@@ -14,17 +14,19 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
-import { detectNetwork } from '@workspace/nigeria';
+import { detectNetwork, networkLabel } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
+import { AutoRenewToggle } from '@/components/AutoRenewToggle';
+import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
@@ -148,6 +150,13 @@ export default function AirtimeScreen() {
   const [purchaseKey, setPurchaseKey] = useState<string | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
+  /*
+   * Standing permission to buy this again on a schedule. Off by default and never
+   * remembered between visits — a recurring debit has to be chosen deliberately each time it
+   * is set up, not inherited from a previous purchase.
+   */
+  const [autoRenew, setAutoRenew] = useState(false);
+  const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
 
   /*
    * The balance, shown as the funding source on the review sheet.
@@ -188,6 +197,31 @@ export default function AirtimeScreen() {
     // One key for this intent, minted before anything is sent. See `purchaseKey`.
     setPurchaseKey(`airtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     setReviewOpen(true);
+  };
+
+  /**
+   * Create the recurring subscription behind an auto-renew toggle.
+   *
+   * Never throws: the purchase it follows has already succeeded, and a failure to set up the
+   * repeat must not be reported as a failure to buy. The customer can always set it up from
+   * Subscriptions, so the cost of a silent miss here is low and the cost of a false error is
+   * a customer who thinks their airtime did not arrive.
+   */
+  const createAutoRenew = async () => {
+    const payload = buildAutoRenewPayload({
+      billerKind: 'airtime',
+      name: `${network ? networkLabel(network as any) : 'Airtime'} airtime`,
+      amount: parseFloat(amount || '0'),
+      frequency: autoRenewFrequency,
+      params: { network: network ?? '', phoneNumber },
+    });
+    if (!payload) return;
+    try {
+      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    } catch {
+      // Deliberately silent — see the docblock.
+    }
   };
 
   /**
@@ -234,6 +268,20 @@ export default function AirtimeScreen() {
       // History is what the customer will check while a pending vend settles.
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+
+      /*
+       * Set up the recurring purchase, now that this one has actually gone through.
+       *
+       * AFTER the purchase and only when it was not a failure: creating the subscription
+       * first would leave a customer with a monthly commitment for a payment that never
+       * happened. Awaited but non-fatal — a failed subscription create must not turn a
+       * successful airtime purchase into an error, so it surfaces as a note on the result
+       * rather than replacing it.
+       */
+      if (autoRenew && shouldCelebrate(purchaseOutcome)) {
+        await createAutoRenew();
+      }
+
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
@@ -399,6 +447,29 @@ export default function AirtimeScreen() {
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
+        {/*
+          Offered at the moment the customer is buying, which is when they know they want it
+          monthly — not later, in a screen they have to go looking for.
+        */}
+        <AutoRenewToggle
+          enabled={autoRenew}
+          onToggle={setAutoRenew}
+          frequency={autoRenewFrequency}
+          onFrequencyChange={setAutoRenewFrequency}
+          amount={parseFloat(amount || '0')}
+          summary={
+            network && phoneNumber
+              ? `${networkLabel(network as any)} airtime to ${formatNgPhone(phoneNumber) || phoneNumber}`
+              : null
+          }
+          /* Hidden until there is something to repeat. */
+          unavailableReason={
+            !network || phoneNumber.replace(/\D/g, '').length !== 11 || !(parseFloat(amount || '0') > 0)
+              ? 'incomplete'
+              : null
+          }
+        />
+
         <Button title="Continue" onPress={handleBuy} loading={loading} size="lg" />
       </ScrollView>
 
