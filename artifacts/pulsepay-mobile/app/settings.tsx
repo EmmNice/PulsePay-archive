@@ -358,21 +358,40 @@ export default function SettingsScreen() {
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>SECURITY</Text>
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-            {/* Biometrics - only on native */}
+            {/*
+              ── "Biometric unlock" WAS HERE, AND IT WAS A DUPLICATE ─────────────
+              
+              This row toggled `enableBiometric` — the exact same preference as
+              "Biometric login" on the Security screen, which also shows its On/Off
+              state. Two switches, two different names, one value: flipping either
+              moved the other, and a customer reasonably asked whether they were the
+              same setting or two they had to configure separately.
+              
+              Security ("Sign-in & account protection") is the canonical home for
+              sign-in controls, so the switch lives there and this screen links to
+              it. "Quick sign-in" below is NOT a duplicate — it provisions a
+              password-equivalent credential, which is a different power from lifting
+              the privacy lock — and "Lock after" is the timing for the lock itself,
+              so both stay.
+            */}
             {Platform.OS !== 'web' && (
-              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+              <TouchableOpacity
+                style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}
+                onPress={() => router.push('/security')}
+                accessibilityRole="button"
+                testID="settings-open-security"
+              >
                 <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
                   <Feather name="lock" size={18} color={colors.primary} />
                 </View>
-                <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
-                <Switch
-                  value={biometricEnabled}
-                  onValueChange={handleBiometricToggle}
-                  trackColor={{ false: colors.border, true: `${colors.primary}80` }}
-                  thumbColor={biometricEnabled ? colors.primary : colors.mutedForeground}
-                  disabled={biometricToggling}
-                />
-              </View>
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    {biometricEnabled ? 'On' : 'Off'} · manage in Security
+                  </Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
             )}
 
             {/*

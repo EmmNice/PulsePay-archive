@@ -14,7 +14,7 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
 import { toUserMessage } from '@/lib/errors';
-import type { Vault } from '@/lib/types';
+import { toVault, type RawVault } from '@/lib/vaultLogic';
 
 type Mode = 'detail' | 'deposit' | 'withdraw';
 /**
@@ -55,7 +55,13 @@ export default function VaultDetailScreen() {
 
   const vaultQ = useQuery({
     queryKey: ['vault', params.id],
-    queryFn: () => api.get<Vault>(`/api/vault/${params.id}`),
+    /*
+     * Normalised at the boundary. The API sends the raw row — `savedAmount` /
+     * `targetAmount` as strings — and this screen reads `balance` / `target`, so
+     * without `toVault` every figure here rendered ₦0.00 over a real balance. See
+     * lib/vaultLogic.ts.
+     */
+    queryFn: async () => toVault(await api.get<RawVault>(`/api/vault/${params.id}`)),
     enabled: !!params.id,
   });
 

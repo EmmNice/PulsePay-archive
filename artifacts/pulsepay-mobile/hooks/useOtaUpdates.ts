@@ -36,11 +36,33 @@ const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
 export function useOtaUpdates(): void {
   const checking = useRef(false);
   const lastCheck = useRef(0);
+  /**
+   * Whether this is still the launch check.
+   *
+   * ── THE BUG THIS FIXES ───────────────────────────────────────────────────────
+   *
+   * This hook used to `reloadAsync()` from the FOREGROUND handler as well. Reloading
+   * restarts the JS bundle, which remounts the whole tree — including `AppLockGate`,
+   * which fails closed and therefore locks. So any time a customer switched away and
+   * came back while an update happened to be published, the app restarted under them
+   * and threw up the biometric lock screen for no reason they could see.
+   *
+   * That is the reported "sometimes my app just flashes back to the biometric login
+   * screen", and "sometimes" was exactly right: it only happened when a new bundle was
+   * waiting. It was self-inflicted by this hook.
+   *
+   * A reload is only ever acceptable when nothing is in progress, and the only moment
+   * that is guaranteed is the launch check — before the customer has done anything. On
+   * a foreground return the update is still FETCHED, so it is already on disk and
+   * applies on the next natural launch; it just never yanks the app out from under
+   * somebody who is mid-transfer.
+   */
+  const isLaunchCheck = useRef(true);
 
   useEffect(() => {
     if (!Updates.isEnabled) return;
 
-    const run = async () => {
+    const run = async (allowReload: boolean) => {
       if (checking.current) return;
       const now = Date.now();
       if (now - lastCheck.current < FOREGROUND_CHECK_COOLDOWN_MS) return;
@@ -50,9 +72,12 @@ export function useOtaUpdates(): void {
         const result = await Updates.checkForUpdateAsync();
         if (result.isAvailable) {
           await Updates.fetchUpdateAsync();
-          // Restart into the freshly downloaded bundle. On the other side of this
-          // the next check finds nothing new, so this does not loop.
-          await Updates.reloadAsync();
+          /*
+           * Restart ONLY at launch. On the other side of this the next check finds
+           * nothing new, so it cannot loop. On a foreground return we stop here: the
+           * bundle is downloaded and `expo-updates` runs it at the next launch.
+           */
+          if (allowReload) await Updates.reloadAsync();
         }
       } catch {
         // Offline, mid-deploy, or the server briefly unreachable. The built-in
@@ -63,12 +88,13 @@ export function useOtaUpdates(): void {
       }
     };
 
-    // On launch.
-    void run();
+    // On launch — the one moment a restart interrupts nothing.
+    void run(true);
+    isLaunchCheck.current = false;
 
-    // And whenever the app comes back to the foreground.
+    // On every foreground return: download only, never restart. See `isLaunchCheck`.
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active') void run();
+      if (state === 'active') void run(false);
     });
     return () => sub.remove();
   }, []);

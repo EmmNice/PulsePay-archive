@@ -11,7 +11,7 @@ import { VaultItem } from '@/components/VaultItem';
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
 import { TIER_DISPLAY } from '@/lib/kyc';
-import type { Vault } from '@/lib/types';
+import { toVaults } from '@/lib/vaultLogic';
 import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
@@ -21,7 +21,9 @@ export default function MoreScreen() {
 
   const vaultQ = useQuery({
     queryKey: ['vaults'],
-    queryFn: () => api.get<Vault[]>('/api/vault'),
+    // Normalised at the boundary — see lib/vaultLogic.ts for why the raw row's
+    // `savedAmount`/`targetAmount` cannot be read directly.
+    queryFn: async () => toVaults(await api.get<unknown>('/api/vault')),
     retry: 1,
   });
 
