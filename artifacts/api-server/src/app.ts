@@ -53,6 +53,7 @@ import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
+import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
@@ -998,6 +999,20 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Card merchant migration FAILED — card transactions cannot be recorded until this is fixed",
+    );
+  }
+
+  try {
+    /*
+     * Saved funding cards. `warn`, not `error`: card funding goes through Flutterwave's
+     * hosted link and does not read this table, so a failure here costs one-tap funding
+     * and nothing else. Wallets still fund, money still moves.
+     */
+    await runFundingCardsMigration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Funding cards migration failed — one-tap card funding unavailable, continuing to serve",
     );
   }
 

@@ -268,6 +268,25 @@ export interface CardPaymentVerifyDTO {
   email: string;
   metadata?: Record<string, unknown>;
   channel?: string;         // card | bank | ussd | qr | mobile_money | bank_transfer
+  /**
+   * The card, when the charge was made with one and the provider tokenized it.
+   *
+   * Present so the funding routes can offer to save the card. Deliberately a nested
+   * optional object rather than five loose optional fields: either the provider gave us a
+   * reusable authorization and the details that describe it, or it gave us nothing, and
+   * those two states should not be representable as a half-filled DTO.
+   *
+   * `token` is a BEARER CREDENTIAL — it can charge the customer. It must not be logged,
+   * must not be returned to any client, and must be encrypted before it is stored.
+   */
+  savedCard?: {
+    token: string;
+    last4?: string;
+    brand?: string;
+    issuer?: string;
+    expMonth?: string;
+    expYear?: string;
+  };
 }
 
 // ── Virtual Cards ─────────────────────────────────────────────────────────────

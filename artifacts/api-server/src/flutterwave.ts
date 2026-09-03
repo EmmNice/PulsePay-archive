@@ -264,6 +264,23 @@ export interface CardChargeStatus {
   cardLast4?: string;
   cardIssuer?: string;
   cardType?: string;
+  /**
+   * The reusable charge authorization, when Flutterwave issues one.
+   *
+   * `data.card.token` on a successful card charge: a merchant-scoped handle that can be
+   * charged again without the card being present. It is what makes one-tap funding
+   * possible, and it is a BEARER CREDENTIAL — anyone holding it can debit the customer.
+   *
+   * So it is surfaced here but must never be logged, never returned to a client, and
+   * never stored in clear. See `fundingCards` in the schema for how it is kept.
+   *
+   * Optional because it is absent on every non-card channel and on failed charges, and
+   * because Flutterwave omits it for cards the issuer will not let us tokenize.
+   */
+  cardToken?: string;
+  /** Expiry of the tokenized card, for display in the picker. */
+  cardExpiryMonth?: string;
+  cardExpiryYear?: string;
   meta?: Record<string, unknown>;
   raw: unknown;
 }
@@ -292,9 +309,81 @@ function mapVerifyPayload(d: any, raw: unknown): CardChargeStatus {
     cardLast4: d?.card?.last_4digits ? String(d.card.last_4digits) : undefined,
     cardIssuer: d?.card?.issuer ? String(d.card.issuer) : undefined,
     cardType: d?.card?.type ? String(d.card.type) : undefined,
+    /*
+     * Flutterwave has moved this field twice across v3 responses: verify returns it as
+     * `card.token`, while some charge responses nest it under `card.authorization.token`
+     * or return a top-level `authorization`. All three are read, first match wins, so a
+     * response shape change degrades to "no token" — one-tap funding is simply not
+     * offered — rather than to a wrong token being stored against a card.
+     */
+    cardToken:
+      firstNonEmpty(
+        d?.card?.token,
+        d?.card?.authorization?.token,
+        d?.authorization?.token,
+      ) ?? undefined,
+    cardExpiryMonth: firstNonEmpty(d?.card?.expiry_month, d?.card?.expiryMonth) ?? undefined,
+    cardExpiryYear: firstNonEmpty(d?.card?.expiry_year, d?.card?.expiryYear) ?? undefined,
     meta: (d?.meta ?? undefined) as Record<string, unknown> | undefined,
     raw,
   };
+}
+
+/**
+ * The first of several candidate provider fields that carries a usable string.
+ *
+ * Provider payloads shift field names between versions, and the alternative to this is a
+ * chain of `??` that silently accepts `""` — which for a card token would mean storing an
+ * empty credential and offering the customer a saved card that can never be charged.
+ * Blank, whitespace and non-strings are all treated as absent.
+ */
+function firstNonEmpty(...candidates: unknown[]): string | null {
+  for (const c of candidates) {
+    if (typeof c !== "string" && typeof c !== "number") continue;
+    const s = String(c).trim();
+    if (s) return s;
+  }
+  return null;
+}
+
+/**
+ * Charge a previously saved card token.
+ *
+ * ## Why this is here at all
+ *
+ * The rule at the top of this module is that only documented, in-scope Flutterwave
+ * surfaces are implemented. This is one: `POST /v3/tokenized-charges` is how a stored
+ * `card.token` is reused, and it is the whole mechanism behind one-tap funding.
+ *
+ * ## Why it returns the same shape as a fresh charge
+ *
+ * A tokenized charge either settles or it does not, exactly like a hosted-link charge, and
+ * the caller has to make the same decision from the answer. Returning `CardChargeStatus`
+ * means the credit path does not care which of the two produced the money — there is one
+ * place that decides "settled, safe to credit", not two that could disagree.
+ */
+export async function chargeSavedCard(input: {
+  token: string;
+  email: string;
+  amountNgn: number;
+  txRef: string;
+  /** Forwarded to the provider and echoed back on verify — carries the beneficiary. */
+  metadata?: Record<string, unknown>;
+}): Promise<CardChargeStatus> {
+  const env = await flwRequest<any>("POST", "/v3/tokenized-charges", {
+    token: input.token,
+    currency: "NGN",
+    // Flutterwave expects a number here; the caller has already validated the bounds.
+    amount: input.amountNgn,
+    email: input.email,
+    tx_ref: input.txRef,
+    ...(input.metadata ? { meta: input.metadata } : {}),
+  });
+  const d = env?.data;
+  if (!d) {
+    throw new FlutterwaveError("Flutterwave returned no data for the tokenized charge", 502, env);
+  }
+  return mapVerifyPayload(d, env);
 }
 
 /**

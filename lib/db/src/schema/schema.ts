@@ -2966,3 +2966,88 @@ export const MERCHANT_SOURCE_EXACT = "exact" as const;
 export const MERCHANT_SOURCE_PREFIX = "prefix" as const;
 export const MERCHANT_SOURCE_OPERATOR = "operator" as const;
 export const MERCHANT_SOURCE_UNRESOLVED = "unresolved" as const;
+
+
+/**
+ * Debit cards a customer has chosen to keep for one-tap wallet funding.
+ *
+ * ## What is stored, and what deliberately is not
+ *
+ * NOT the card. Not the PAN, not the CVV, not the expiry as the customer typed it.
+ * What Flutterwave returns after a successful charge is an `authorization.token` — a
+ * merchant-scoped handle that can be charged again without the card being present. That
+ * handle is the only thing kept, and it is kept ENCRYPTED (`encryptPii`, AES-256-GCM,
+ * `KYC_ENCRYPTION_KEY`), for the same reason the PAN is: a reusable charge token is a
+ * bearer credential. Anyone holding it can take the customer's money. A database dump
+ * without the environment key must not be enough to do that.
+ *
+ * `last4`, `brand`, `issuer` and the expiry are held in clear because they are what the
+ * customer needs in order to recognise which card they are choosing, and none of them can
+ * charge anything on their own.
+ *
+ * ## Why `tokenFingerprint` exists rather than a unique index on the token
+ *
+ * Two reasons. A unique index over an encrypted column cannot work — AES-GCM is
+ * randomised, so the same token encrypts to a different string every time and every row
+ * would look distinct. And putting the token itself in an index would spread the
+ * credential into a second on-disk structure with different access controls.
+ *
+ * The fingerprint is a SHA-256 of the token. It dedupes exactly (same card, same
+ * merchant, same handle → same digest) without being reversible into a chargeable value.
+ * The unique index is `(userId, tokenFingerprint)`, so funding twice with the same card
+ * updates one row instead of accumulating duplicates in the customer's picker — and it is
+ * scoped per user so two people using the same corporate card each keep their own.
+ */
+export const fundingCards = pgTable("funding_cards", {
+  id: serial("id").primaryKey(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  /** Which gateway issued the token. Today always "flutterwave". */
+  provider: text("provider").default("flutterwave").notNull(),
+  /**
+   * The gateway's reusable authorization, AES-256-GCM encrypted.
+   *
+   * Never returned by any route, never logged, never placed in an index. Decrypted
+   * only at the moment a tokenized charge is sent.
+   */
+  tokenEncrypted: text("token_encrypted").notNull(),
+  /** SHA-256 of the plaintext token. Dedupe key only — not chargeable. */
+  tokenFingerprint: text("token_fingerprint").notNull(),
+  /** Last four digits, for recognition. Safe to display. */
+  last4: text("last4"),
+  /** visa | mastercard | verve — as the provider reported it. */
+  brand: text("brand"),
+  /** The issuing bank, when the provider names it. */
+  issuer: text("issuer"),
+  expMonth: text("exp_month"),
+  expYear: text("exp_year"),
+  /**
+   * Whether this token may still be charged.
+   *
+   * Set false rather than deleting the row when a tokenized charge is refused for a
+   * reason that will not improve — an expired card, a revoked mandate. Kept so the
+   * customer sees "this card no longer works" instead of a card silently vanishing
+   * from the picker, and so a stale token is never retried.
+   */
+  isActive: boolean("is_active").default(true).notNull(),
+  /** Why it was deactivated, for support. */
+  deactivatedReason: text("deactivated_reason"),
+  /** Ordering for the picker: the card they last used comes first. */
+  lastUsedAt: timestamp("last_used_at"),
+  /** The funding reference that produced this token, for tracing back to the charge. */
+  sourceReference: text("source_reference"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  // One row per (customer, card). See the docblock for why this is the digest and
+  // not the token.
+  uniqueIndex("funding_cards_user_fingerprint_idx").on(t.userId, t.tokenFingerprint),
+  // The picker's query: this customer's usable cards, most recently used first.
+  index("funding_cards_user_active_idx").on(t.userId, t.isActive, t.lastUsedAt),
+]);
+
+export type FundingCard = typeof fundingCards.$inferSelect;
+
+/** Reasons a stored token stops being chargeable. Text, per the no-pgEnum convention. */
+export const FUNDING_CARD_EXPIRED = "expired" as const;
+export const FUNDING_CARD_REVOKED = "revoked" as const;
+export const FUNDING_CARD_FORGOTTEN = "forgotten_by_customer" as const;
