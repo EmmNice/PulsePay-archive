@@ -89,6 +89,8 @@ import * as transfers from "../transfers";
 import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as billerBrandService from "../billers/brandService";
+import * as cardMerchantService from "../cards/merchantService";
+import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
 import * as brandLogo from "../billers/brandLogo";
 import {
   validateDirectors,
@@ -11593,6 +11595,87 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
+  // ── Admin: Card merchant brands ───────────────────────────────────────────────
+  //
+  // The review queue for auto-discovered merchants. Unlike billers, these rows are
+  // not seeded by anyone — they appear because a customer's card was used somewhere,
+  // and their domains are lookup results rather than operator knowledge. So a
+  // human-facing queue is not a nice-to-have: a `prefix`-sourced match is right
+  // often enough to show and wrong often enough to need confirming, and without a
+  // screen that judgement is invisible.
+
+  /**
+   * The queue: flagged-for-review first, then the most-seen merchants.
+   *
+   * Full rows, including `domain`, `resolutionSource`, `resolutionScore` and
+   * `reviewNeeded` — all the fields the customer projection deliberately withholds.
+   * They are exactly what an operator needs to answer "why is this logo wrong?".
+   */
+  app.get("/api/admin/cards/merchants", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Number(req.query.limit ?? 50);
+      const rows = await cardMerchantService.listMerchantsForReview(Number.isFinite(limit) ? limit : 50);
+      res.json({
+        merchants: rows,
+        counts: {
+          total: rows.length,
+          needsReview: rows.filter((r) => r.reviewNeeded).length,
+          unresolved: rows.filter((r) => !r.domain).length,
+        },
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not load card merchants");
+    }
+  });
+
+  /**
+   * Correct a merchant: its display label, its domain, a pasted logo, or hide it.
+   *
+   * The merchant KEY is not editable. It is derived from the descriptor and is what
+   * transactions join on, so editing it would orphan every row that referenced it
+   * and silently strand the history behind a name nobody sees.
+   */
+  app.patch("/api/admin/cards/merchants/:merchantKey", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const merchantKey = String(req.params.merchantKey ?? "").trim();
+      if (!merchantKey) { res.status(400).json({ message: "Unknown merchant." }); return; }
+
+      const { label, domain, logoUrl, isActive } = req.body ?? {};
+      const updated = await cardMerchantService.updateMerchant(
+        merchantKey,
+        { label, domain, logoUrl, isActive },
+        getUserId(req),
+      );
+      if (!updated) { res.status(404).json({ message: "Merchant not found." }); return; }
+
+      await auditLog(req, "CARD_MERCHANT_UPDATE", "card_merchant", merchantKey, { label, domain, logoUrl, isActive });
+      res.json(updated);
+    } catch (e: any) {
+      // A rejected logo URL or an empty label is the operator's mistake to see, not
+      // a 500 to swallow.
+      if (e?.code === "LOGO_URL_NOT_HTTPS" || e?.code === "MERCHANT_LABEL_REQUIRED") {
+        res.status(400).json({ message: e.message, code: e.code });
+        return;
+      }
+      internalError(res, e, "Could not update that merchant");
+    }
+  });
+
+  /** Run resolution now rather than waiting for the scheduled pass. */
+  app.post("/api/admin/cards/merchants/resolve", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const limit = Number(req.body?.limit ?? 50);
+      const outcome = await cardMerchantService.resolveOutstandingMerchants({
+        limit: Number.isFinite(limit) ? limit : 50,
+        force: req.body?.force === true,
+      });
+      await auditLog(req, "CARD_MERCHANT_RESOLVE", "card_merchant", "queue", outcome);
+      res.json(outcome);
+    } catch (e: any) {
+      internalError(res, e, "Could not resolve card merchants");
+    }
+  });
+
   app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
@@ -16802,7 +16885,54 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .where(and(eq(virtualCards.id, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
-      res.json(txs);
+
+      /*
+       * ── Attach the merchant ──────────────────────────────────────────────────
+       *
+       * One batched query for the whole page, not one per row: a hundred purchases
+       * at the same shop must not be a hundred lookups. Returns an empty map if the
+       * brand table is unreachable, in which case the history still renders with
+       * drawn tiles — a logo is never worth failing a statement over.
+       */
+      const brands = await cardMerchantService.merchantsForKeys(txs.map((t) => t.merchantKey));
+
+      const enriched = txs.map((tx) => {
+        const merchant = tx.merchantKey ? brands.get(tx.merchantKey) ?? null : null;
+
+        /*
+         * `displayLabel` is resolved server-side, in this order:
+         *
+         *   1. the curated brand label  — "Netflix"
+         *   2. the descriptor, parsed   — "POS-NETFLIX-US" → "Netflix"
+         *   3. the raw description      — funding/fee rows, already sentences
+         *
+         * Step 2 is what fixes HISTORY. Every row written before the merchant
+         * columns existed has a null `merchantKey` and only the old flattened
+         * description, so without it the app would show cleaned names for new
+         * purchases and raw acquirer strings for old ones — in the same list, which
+         * would look far more broken than leaving both raw.
+         *
+         * Computed here rather than in the app so there is one implementation for
+         * mobile, web and admin, and so improving the parser does not need a store
+         * release.
+         */
+        const parsed = merchant
+          ? null
+          : parseMerchantDescriptor(descriptorFor({ merchantName: tx.merchantName, description: tx.description }));
+
+        const displayLabel =
+          merchant?.label ?? parsed?.label ?? tx.description ?? "Card transaction";
+
+        /*
+         * `merchantMid` is withheld. It is the acquirer's internal merchant id —
+         * of real use for reconciliation, of none to a customer looking at a
+         * statement, so it stays in the database and out of the response.
+         */
+        const { merchantMid: _withheld, ...rest } = tx;
+        return { ...rest, displayLabel, merchant };
+      });
+
+      res.json(enriched);
     } catch (e: any) { internalError(res, e); }
   });
 
@@ -17316,6 +17446,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     // same startup, and a logo refresh is never worth racing it.
     setTimeout(() => void runRefresh("Boot run"), 30_000);
     setInterval(() => void runRefresh("Daily run"), 1000 * 60 * 60 * 24);
+  })();
+
+  /**
+   * ── Card merchant resolution ────────────────────────────────────────────────
+   *
+   * Hourly rather than daily, and capped per pass, because this catalogue is not
+   * like the biller one. Billers are fifteen fixed rows; merchants are discovered
+   * continuously from real card spend, so new keys keep arriving and a customer who
+   * shopped somewhere new this morning should see its logo today rather than
+   * tomorrow.
+   *
+   * Capped at 25 per pass deliberately. Brandfetch's search endpoint publishes no
+   * rate-limit headers at all — checked directly, the response carries none — so
+   * there is no budget to read and no signal to back off against. 25 an hour is
+   * slow enough to be obviously well-behaved against an endpoint whose limits are
+   * unknown, and fast enough to clear a realistic backlog: it only ever looks up
+   * merchant keys it has never seen, and it works through them busiest-first, so
+   * the merchants the most customers will actually look at are resolved in the
+   * first pass.
+   */
+  (function startCardMerchantResolution() {
+    const runResolve = (label: string) =>
+      cardMerchantService
+        .resolveOutstandingMerchants({ limit: 25 })
+        .then((r) => {
+          // Quiet unless work happened, same reasoning as the biller job above.
+          if (r.resolved > 0 || r.unresolved > 0) {
+            console.log(
+              `[CardMerchants] ${label}: resolved ${r.resolved}, unresolved ${r.unresolved}, ` +
+                `skipped ${r.skipped} of ${r.examined} examined`,
+            );
+          }
+        })
+        .catch((e: any) => console.warn(`[CardMerchants] ${label} failed:`, e?.message));
+
+    setTimeout(() => void runResolve("Boot run"), 45_000);
+    setInterval(() => void runResolve("Hourly run"), 1000 * 60 * 60);
   })();
 
   (function startTransferReconciliation() {

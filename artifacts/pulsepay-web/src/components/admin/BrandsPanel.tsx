@@ -1,0 +1,440 @@
+/**
+ * Brand review: biller logos, and the merchants a customer's card was used at.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY BOTH CATALOGUES LIVE ON ONE SCREEN
+ * ─────────────────────────────────────────────────────────────────────────────
+ * They are different data with the same operator task: look at a logo, decide
+ * whether it is the right one, fix the domain if it is not. Splitting that across
+ * two pages would mean two places to learn and two places to forget.
+ *
+ * They are NOT the same problem underneath, and the screen says so:
+ *
+ *   Billers   — a closed set of fifteen. Their domains were seeded from
+ *               best-known values that nobody verified against each company's
+ *               live site, so a wrong one yields a wrong logo rather than an
+ *               error. This table is the review that was owed.
+ *
+ *   Merchants — an open set, discovered from real card spend. Their domains come
+ *               from an automated lookup that REFUSES to guess when it cannot
+ *               corroborate a match, and flags its weaker matches for a human.
+ *               This table is where that flag is finally actionable.
+ *
+ * Until this existed, `review_needed` was set by the resolver and read by nobody —
+ * a safety net with no floor under it, which is worse than not claiming to have
+ * one. Same category of defect as a retry loop with no consumer.
+ */
+import { useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useToast } from "@/hooks/use-toast";
+import { AlertTriangle, CheckCircle2, RefreshCw, Search } from "lucide-react";
+
+interface BillerBrandRow {
+  id: number;
+  billerId: string;
+  kind: string;
+  label: string;
+  domain: string | null;
+  logoUrl: string | null;
+  logoUrlDark: string | null;
+  logoOk: boolean | null;
+  isActive: boolean;
+}
+
+interface CardMerchantRow {
+  id: number;
+  merchantKey: string;
+  label: string;
+  sampleDescriptor: string | null;
+  domain: string | null;
+  logoUrl: string | null;
+  logoUrlDark: string | null;
+  logoOk: boolean | null;
+  resolutionSource: string | null;
+  resolutionScore: string | null;
+  reviewNeeded: boolean;
+  seenCount: number;
+  isActive: boolean;
+}
+
+/**
+ * A logo exactly as a customer's device will request it.
+ *
+ * Rendered from the stored URL rather than recomposed here, so what an operator
+ * approves is the same string the apps are handed. A failure falls back to the
+ * initials tile — the same contract the apps use, so this screen cannot show a
+ * working logo for something that renders blank on a handset.
+ */
+function LogoPreview({ url, label }: { url: string | null; label: string }) {
+  const [failed, setFailed] = useState(false);
+  const initials = label.trim().slice(0, 2).toUpperCase() || "?";
+
+  if (!url || failed) {
+    return (
+      <div
+        className="h-10 w-10 shrink-0 rounded-lg bg-muted flex items-center justify-center text-xs font-bold text-muted-foreground"
+        title={url ? "Logo failed to load" : "No logo resolved"}
+      >
+        {initials}
+      </div>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={`${label} logo`}
+      className="h-10 w-10 shrink-0 rounded-lg object-contain bg-muted"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/** How a merchant's domain was arrived at, said plainly. */
+function SourceBadge({ source, score }: { source: string | null; score: string | null }) {
+  const tone =
+    source === "descriptor" || source === "operator"
+      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+      : source === "exact"
+        ? "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+        : source === "prefix"
+          ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+          : "bg-muted text-muted-foreground";
+
+  const explain: Record<string, string> = {
+    descriptor: "The merchant put its own domain in the descriptor. Certain.",
+    operator: "Set by hand. Never overwritten by the resolver.",
+    exact: "Brand search returned a name equal to the parsed label.",
+    prefix: "Brand search matched only a leading prefix — the weaker case.",
+    unresolved: "Searched, and nothing met the bar. Not an error.",
+  };
+
+  return (
+    <span className={`px-2 py-0.5 rounded text-[11px] font-medium ${tone}`} title={explain[source ?? ""] ?? ""}>
+      {source ?? "new"}
+      {score ? ` · ${Number(score).toFixed(0)}` : ""}
+    </span>
+  );
+}
+
+export function BrandsPanel() {
+  const { toast } = useToast();
+  const [merchantFilter, setMerchantFilter] = useState("");
+  const [edits, setEdits] = useState<Record<string, string>>({});
+
+  const billersQ = useQuery<{ brands: BillerBrandRow[] }>({
+    queryKey: ["/api/admin/billers/brands"],
+    queryFn: async () => {
+      const r = await apiRequest("GET", "/api/admin/billers/brands");
+      return r.json();
+    },
+  });
+
+  const merchantsQ = useQuery<{
+    merchants: CardMerchantRow[];
+    counts: { total: number; needsReview: number; unresolved: number };
+  }>({
+    queryKey: ["/api/admin/cards/merchants"],
+    queryFn: async () => {
+      const r = await apiRequest("GET", "/api/admin/cards/merchants?limit=200");
+      return r.json();
+    },
+  });
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["/api/admin/billers/brands"] });
+    void queryClient.invalidateQueries({ queryKey: ["/api/admin/cards/merchants"] });
+  };
+
+  /** Surface the server's own message: a rejected http:// URL is the operator's to see. */
+  const fail = (e: unknown, fallback: string) =>
+    toast({
+      title: "Could not save",
+      description: e instanceof Error && e.message ? e.message : fallback,
+      variant: "destructive",
+    });
+
+  const saveBillerDomain = useMutation({
+    mutationFn: async ({ billerId, domain }: { billerId: string; domain: string }) => {
+      const r = await apiRequest("PATCH", `/api/admin/billers/brands/${billerId}`, { domain });
+      return r.json();
+    },
+    onSuccess: () => {
+      toast({ title: "Domain saved", description: "The logo will re-resolve on the next refresh." });
+      invalidate();
+    },
+    onError: (e) => fail(e, "Could not update that biller."),
+  });
+
+  const refreshBillers = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("POST", "/api/admin/billers/brands/refresh", {});
+      return r.json();
+    },
+    onSuccess: (d: { composed?: number; skipped?: number }) => {
+      toast({
+        title: "Biller logos refreshed",
+        description: `Composed ${d?.composed ?? 0}, skipped ${d?.skipped ?? 0}.`,
+      });
+      invalidate();
+    },
+    onError: (e) => fail(e, "Could not refresh biller logos."),
+  });
+
+  const saveMerchant = useMutation({
+    mutationFn: async ({
+      merchantKey,
+      patch,
+    }: {
+      merchantKey: string;
+      patch: { domain?: string; label?: string; isActive?: boolean };
+    }) => {
+      const r = await apiRequest(
+        "PATCH",
+        `/api/admin/cards/merchants/${encodeURIComponent(merchantKey)}`,
+        patch,
+      );
+      return r.json();
+    },
+    onSuccess: () => {
+      // Saving marks the row operator-owned, so the resolver leaves it alone from
+      // now on. Worth saying, because it is the reason a fix does not get undone.
+      toast({ title: "Merchant saved", description: "This row is now operator-owned." });
+      invalidate();
+    },
+    onError: (e) => fail(e, "Could not update that merchant."),
+  });
+
+  const resolveMerchants = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("POST", "/api/admin/cards/merchants/resolve", { limit: 50 });
+      return r.json();
+    },
+    onSuccess: (d: { resolved?: number; unresolved?: number; skipped?: number }) => {
+      toast({
+        title: "Resolution run",
+        description: `Resolved ${d?.resolved ?? 0}, unresolved ${d?.unresolved ?? 0}, skipped ${d?.skipped ?? 0}.`,
+      });
+      invalidate();
+    },
+    onError: (e) => fail(e, "Could not resolve merchants."),
+  });
+
+  const merchants = (merchantsQ.data?.merchants ?? []).filter((m) => {
+    const q = merchantFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.label.toLowerCase().includes(q) ||
+      m.merchantKey.includes(q) ||
+      (m.domain ?? "").toLowerCase().includes(q)
+    );
+  });
+
+  const counts = merchantsQ.data?.counts;
+
+  return (
+    <div className="space-y-8">
+      {/* ── Card merchants ─────────────────────────────────────────────────── */}
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+          <h2 className="text-lg font-bold text-foreground">Card Merchants</h2>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => resolveMerchants.mutate()}
+            disabled={resolveMerchants.isPending}
+            data-testid="button-resolve-merchants"
+          >
+            <RefreshCw className={`h-4 w-4 mr-2 ${resolveMerchants.isPending ? "animate-spin" : ""}`} />
+            Resolve now
+          </Button>
+        </div>
+        <p className="text-sm text-muted-foreground mb-4">
+          Discovered from real card spend. The resolver refuses to guess when it cannot corroborate a
+          match, so an unresolved row is a correct outcome — not a failure. Rows marked{" "}
+          <span className="font-medium text-amber-600 dark:text-amber-400">prefix</span> matched only
+          on a leading prefix and are worth confirming.
+        </p>
+
+        {counts ? (
+          <div className="flex flex-wrap gap-2 mb-4 text-xs">
+            <span className="px-2 py-1 rounded bg-muted text-muted-foreground">
+              {counts.total} merchant{counts.total === 1 ? "" : "s"}
+            </span>
+            {counts.needsReview > 0 && (
+              <span className="px-2 py-1 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                {counts.needsReview} to review
+              </span>
+            )}
+            <span className="px-2 py-1 rounded bg-muted text-muted-foreground">
+              {counts.unresolved} without a logo
+            </span>
+          </div>
+        ) : null}
+
+        <div className="relative mb-3">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Filter by name, key or domain"
+            value={merchantFilter}
+            onChange={(e) => setMerchantFilter(e.target.value)}
+            className="pl-9"
+            data-testid="input-merchant-filter"
+          />
+        </div>
+
+        {merchantsQ.isLoading ? (
+          <div className="space-y-2">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : merchantsQ.isError ? (
+          <p className="text-sm text-destructive">Could not load merchants.</p>
+        ) : merchants.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6">
+            {merchantFilter
+              ? "No merchant matches that filter."
+              : "No card merchants recorded yet. They appear as customers use their cards."}
+          </p>
+        ) : (
+          <div className="rounded-lg border border-border divide-y divide-border">
+            {merchants.map((m) => {
+              const editKey = `m:${m.merchantKey}`;
+              const value = edits[editKey] ?? m.domain ?? "";
+              const dirty = value.trim() !== (m.domain ?? "").trim();
+              return (
+                <div key={m.id} className="p-3 flex flex-wrap items-center gap-3">
+                  <LogoPreview url={m.logoUrl} label={m.label} />
+                  <div className="min-w-[180px] flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-foreground text-sm">{m.label}</span>
+                      <SourceBadge source={m.resolutionSource} score={m.resolutionScore} />
+                      {m.reviewNeeded && (
+                        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                          review
+                        </span>
+                      )}
+                    </div>
+                    {/*
+                      The raw descriptor is shown, not hidden. It is the evidence the
+                      label was derived from, and an operator judging whether "Netflix"
+                      is right needs to see that it came from "POS-NETFLIX-US".
+                    */}
+                    <p className="text-xs text-muted-foreground font-mono mt-0.5">
+                      {m.sampleDescriptor ?? m.merchantKey} · seen {m.seenCount}×
+                    </p>
+                  </div>
+                  <Input
+                    value={value}
+                    placeholder="brand domain, e.g. netflix.com"
+                    onChange={(e) => setEdits((p) => ({ ...p, [editKey]: e.target.value }))}
+                    className="w-full sm:w-56"
+                    data-testid={`input-merchant-domain-${m.merchantKey}`}
+                  />
+                  <Button
+                    size="sm"
+                    variant={dirty ? "default" : "outline"}
+                    disabled={!dirty || saveMerchant.isPending}
+                    onClick={() => saveMerchant.mutate({ merchantKey: m.merchantKey, patch: { domain: value } })}
+                    data-testid={`button-save-merchant-${m.merchantKey}`}
+                  >
+                    Save
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ── Biller brands ──────────────────────────────────────────────────── */}
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+          <h2 className="text-lg font-bold text-foreground">Biller Logos</h2>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refreshBillers.mutate()}
+            disabled={refreshBillers.isPending}
+            data-testid="button-refresh-biller-logos"
+          >
+            <RefreshCw className={`h-4 w-4 mr-2 ${refreshBillers.isPending ? "animate-spin" : ""}`} />
+            Refresh logos
+          </Button>
+        </div>
+        <p className="text-sm text-muted-foreground mb-4">
+          These fifteen domains were seeded from best-known values and never verified against each
+          company's live site. A wrong domain gives a wrong logo or a letter badge rather than an
+          error, so it ships quietly — this table is how it gets caught.
+        </p>
+
+        {billersQ.isLoading ? (
+          <div className="space-y-2">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : billersQ.isError ? (
+          <p className="text-sm text-destructive">Could not load biller brands.</p>
+        ) : (
+          <div className="rounded-lg border border-border divide-y divide-border">
+            {(billersQ.data?.brands ?? []).map((b) => {
+              const editKey = `b:${b.billerId}`;
+              const value = edits[editKey] ?? b.domain ?? "";
+              const dirty = value.trim() !== (b.domain ?? "").trim();
+              return (
+                <div key={b.id} className="p-3 flex flex-wrap items-center gap-3">
+                  <LogoPreview url={b.logoUrl} label={b.label} />
+                  <div className="min-w-[160px] flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-foreground text-sm">{b.label}</span>
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-muted text-muted-foreground">
+                        {b.kind}
+                      </span>
+                      {b.logoOk === true && (
+                        <span
+                          className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px]"
+                          title="A human vouched for this URL. The refresh job will not overwrite it."
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          vouched
+                        </span>
+                      )}
+                    </div>
+                    {/*
+                      The provider-facing id, shown because it is NOT editable and an
+                      operator must not confuse it with the label. Renaming it would be a
+                      silent vending failure — it is what gets sent on a real purchase.
+                    */}
+                    <p className="text-xs text-muted-foreground font-mono mt-0.5">{b.billerId}</p>
+                  </div>
+                  <Input
+                    value={value}
+                    placeholder="brand domain, e.g. mtn.ng"
+                    onChange={(e) => setEdits((p) => ({ ...p, [editKey]: e.target.value }))}
+                    className="w-full sm:w-56"
+                    data-testid={`input-biller-domain-${b.billerId}`}
+                  />
+                  <Button
+                    size="sm"
+                    variant={dirty ? "default" : "outline"}
+                    disabled={!dirty || saveBillerDomain.isPending}
+                    onClick={() => saveBillerDomain.mutate({ billerId: b.billerId, domain: value })}
+                    data-testid={`button-save-biller-${b.billerId}`}
+                  >
+                    Save
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -91,6 +91,7 @@ const USER_ID = "user-1";
 
 async function resetDb() {
   await client.exec(`
+    DROP TABLE IF EXISTS card_merchants;
     DROP TABLE IF EXISTS card_withdrawals;
     DROP TABLE IF EXISTS card_failures;
     DROP TABLE IF EXISTS card_settings;
@@ -168,6 +169,15 @@ async function resetDb() {
       status text NOT NULL DEFAULT 'SUCCESS',
       description text,
       provider_ref text,
+      -- The merchant fields the handler now records. Present here because drizzle
+      -- selects every column the schema declares, so a table missing them fails
+      -- reads as well as writes.
+      merchant_name text,
+      merchant_key text,
+      merchant_mcc text,
+      merchant_mid text,
+      merchant_city text,
+      merchant_country text,
       source_amount_ngn numeric(14,2),
       fx_rate numeric(14,4),
       fx_base_rate numeric(14,4),
@@ -177,6 +187,47 @@ async function resetDb() {
       reversed_by text,
       created_at timestamp DEFAULT now()
     );
+
+    /*
+     * The discovered merchant catalogue.
+     *
+     * recordMerchantSighting upserts here on every card purchase. It swallows its
+     * own errors by design - a missing logo must never lose a record of a customer's
+     * money moving - so omitting this table would NOT fail any test. It would just
+     * mean the sighting path silently did nothing while looking exercised, which is
+     * the more expensive kind of gap.
+     *
+     * (No backticks in this comment: it lives inside a template literal, and one
+     * would terminate the string.)
+     */
+    CREATE TABLE card_merchants (
+      id serial PRIMARY KEY,
+      merchant_key text NOT NULL,
+      label text NOT NULL,
+      sample_descriptor text,
+      mcc text,
+      domain text,
+      logo_url text,
+      logo_url_dark text,
+      logo_checked_at timestamp,
+      logo_ok boolean,
+      resolution_source text,
+      resolution_score numeric(10,2),
+      resolved_at timestamp,
+      review_needed boolean NOT NULL DEFAULT false,
+      mark text,
+      bg_color text,
+      fg_color text,
+      seen_count integer NOT NULL DEFAULT 1,
+      last_seen_at timestamp DEFAULT now(),
+      is_active boolean NOT NULL DEFAULT true,
+      updated_by varchar,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    -- Required, not decorative: the upsert is ON CONFLICT (merchant_key) and
+    -- Postgres rejects that outright without a matching unique index.
+    CREATE UNIQUE INDEX card_merchants_merchant_key_idx ON card_merchants (merchant_key);
 
     /*
      * The tables the transaction handler now reaches into: a DECLINED event records a
@@ -583,6 +634,131 @@ describe("transaction recording", () => {
     );
     const [txn] = await rows("SELECT * FROM card_transactions");
     expect(txn.type).toBe("CREDIT");
+  });
+
+  /*
+   * ── The merchant fields ────────────────────────────────────────────────────
+   *
+   * Swerv sends seven structured merchant fields. This handler used to read ONE of
+   * them and flatten it into free text, so the MCC, the acquirer's merchant id, the
+   * city and the country were discarded on arrival and unrecoverable afterwards.
+   */
+  it("stores the structured merchant fields instead of discarding them", async () => {
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          merchant_name: "POS-NETFLIX-US",
+          merchant_mcc: "5815",
+          merchant_mid: "MID12345",
+          merchant_city: "LOS GATOS",
+          merchant_country: "US",
+        }),
+      ),
+      makeRes().res,
+    );
+
+    const [txn] = await rows("SELECT * FROM card_transactions");
+    // VERBATIM. This is the evidentiary record a disputed charge turns on, so it is
+    // never cleaned in place — the readable version is derived at read time.
+    expect(txn.merchant_name).toBe("POS-NETFLIX-US");
+    expect(txn.merchant_mcc).toBe("5815");
+    expect(txn.merchant_mid).toBe("MID12345");
+    expect(txn.merchant_city).toBe("LOS GATOS");
+    expect(txn.merchant_country).toBe("US");
+    // The parsed join key, which is what collapses descriptor spellings onto a brand.
+    expect(txn.merchant_key).toBe("netflix");
+  });
+
+  it("registers the merchant so its logo can be resolved later", async () => {
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ merchant_name: "POS-NETFLIX-US", merchant_mcc: "5815" })),
+      makeRes().res,
+    );
+
+    const [merchant] = await rows("SELECT * FROM card_merchants");
+    expect(merchant.merchant_key).toBe("netflix");
+    // The cleaned, displayable name — not the raw descriptor.
+    expect(merchant.label).toBe("Netflix");
+    // Kept for audit, so a wrong label can be traced to what produced it.
+    expect(merchant.sample_descriptor).toBe("POS-NETFLIX-US");
+    // A drawn tile is available immediately, before any logo is resolved.
+    expect(merchant.mark).toBe("NE");
+    expect(String(merchant.bg_color)).toMatch(/^#[0-9A-Fa-f]{6}$/);
+    // Discovery must not claim to have resolved anything.
+    expect(merchant.domain).toBeNull();
+    expect(merchant.resolved_at).toBeNull();
+  });
+
+  it("counts repeat visits to one merchant without duplicating the row", async () => {
+    for (const reference of ["r1", "r2", "r3"]) {
+      await handleSwervWebhook(
+        makeReq(transactionEvent({ merchant_name: "NETFLIX.COM", reference, id: reference })),
+        makeRes().res,
+      );
+    }
+    const merchants = await rows("SELECT * FROM card_merchants");
+    expect(merchants).toHaveLength(1);
+    // seen_count orders the resolution and review queues, so the busiest merchants
+    // get a logo first.
+    expect(Number(merchants[0].seen_count)).toBe(3);
+  });
+
+  it("does NOT overwrite an operator's corrected label on the next purchase", async () => {
+    /*
+     * The upsert bumps the counter and the timestamp and nothing else. Without that
+     * restriction, a human fixing "Amzn Mktp" to "Amazon" would have their
+     * correction undone by the customer's very next purchase there.
+     */
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ merchant_name: "POS-NETFLIX-US" })),
+      makeRes().res,
+    );
+    await client.exec(
+      `UPDATE card_merchants SET label = 'Netflix Inc', resolution_source = 'operator' WHERE merchant_key = 'netflix';`,
+    );
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ merchant_name: "POS-NETFLIX-US", reference: "r2", id: "r2" })),
+      makeRes().res,
+    );
+
+    const [merchant] = await rows("SELECT * FROM card_merchants");
+    expect(merchant.label).toBe("Netflix Inc");
+    expect(merchant.resolution_source).toBe("operator");
+  });
+
+  it("creates no merchant row for a descriptor with no merchant in it", async () => {
+    /*
+     * "POS 1234567 LAGOS" is a channel word, a terminal number and a city. A row
+     * called "Pos" or "1234567" would pollute the catalogue and then have a logo
+     * looked up for it.
+     */
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ merchant_name: "POS 1234567 LAGOS" })),
+      makeRes().res,
+    );
+
+    expect(await rows("SELECT * FROM card_merchants")).toHaveLength(0);
+    const [txn] = await rows("SELECT * FROM card_transactions");
+    // The transaction is still recorded in full, with the descriptor preserved.
+    expect(txn.merchant_name).toBe("POS 1234567 LAGOS");
+    expect(txn.merchant_key).toBeNull();
+  });
+
+  it("still records the transaction when the merchant catalogue is unavailable", async () => {
+    /*
+     * The most important guarantee here. A logo is decoration; a card transaction is
+     * a record of a customer's money moving. Dropping the brand table must not be
+     * able to lose one.
+     */
+    await client.exec(`DROP TABLE card_merchants;`);
+
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(makeReq(transactionEvent({ merchant_name: "NETFLIX.COM" })), res);
+
+    expect(captured.status).toBe(200);
+    const [txn] = await rows("SELECT * FROM card_transactions");
+    expect(txn.merchant_name).toBe("NETFLIX.COM");
+    expect(txn.merchant_key).toBe("netflix");
   });
 
   it("records a provider charge as a FEE without recharging the customer", async () => {

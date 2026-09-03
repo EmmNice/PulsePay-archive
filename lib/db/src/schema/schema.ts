@@ -1112,6 +1112,44 @@ export const cardTransactions = pgTable("card_transactions", {
   status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
   description: text("description"),
   providerRef: text("provider_ref"),
+
+  /*
+   * ── THE MERCHANT, AS THE PROVIDER STATED IT ─────────────────────────────────
+   *
+   * These are recorded because they were being thrown away. Swerv sends seven
+   * structured merchant fields on every `card.transaction`; the write site used
+   * exactly one of them and flattened it into `description` as
+   * `"NETFLIX.COM (subscription)"`. So the app had a packed acquirer string and
+   * nothing else to show a customer, which is the complaint these columns answer.
+   *
+   * `merchantName` is the provider's own value, stored VERBATIM and never
+   * cleaned. It is the evidentiary record — what a customer disputes a charge
+   * against, and what an operator needs when the pretty name is wrong. The
+   * cleaned, display version lives on `card_merchants`, keyed by `merchantKey`,
+   * so correcting a label fixes every past transaction at once instead of
+   * needing a backfill.
+   *
+   * All nullable: rows written before this existed have none of it, and an issuer
+   * that sends no merchant data must still be able to record a transaction.
+   * Readers must treat null as "unknown" and fall back to `description`.
+   */
+  merchantName: text("merchant_name"),
+  /**
+   * Normalised join key into `card_merchants`, derived from the descriptor.
+   *
+   * Not a foreign key. A transaction is a fact that happened; it must be
+   * insertable whether or not the brand row exists yet, and resolution runs
+   * afterwards on its own schedule. A FK here would make a webhook fail because
+   * a logo lookup had not happened.
+   */
+  merchantKey: text("merchant_key"),
+  /** Merchant Category Code, e.g. "5815" for digital goods. Useful for grouping. */
+  merchantMcc: text("merchant_mcc"),
+  /** The acquirer's merchant id. The stable identity behind a changing descriptor. */
+  merchantMid: text("merchant_mid"),
+  merchantCity: text("merchant_city"),
+  merchantCountry: text("merchant_country"),
+
   /*
    * FX SNAPSHOT — the rate this conversion actually happened at.
    *
@@ -2789,3 +2827,118 @@ export type BillerBrand = typeof billerBrands.$inferSelect;
 export const BILLER_KIND_NETWORK = "network" as const;
 export const BILLER_KIND_CABLE = "cable" as const;
 export const BILLER_KIND_DISCO = "disco" as const;
+
+
+// ── Card Merchant Brands ──────────────────────────────────────────────────────
+//
+// The brand catalogue for merchants a customer's card was actually used at.
+//
+// WHY THIS IS A SEPARATE TABLE FROM `biller_brands`
+// ─────────────────────────────────────────────────────────────────────────────
+// They look similar and they are not the same problem. `biller_brands` is a
+// CLOSED set — fifteen Nigerian billers, hand-seeded, each with a domain an
+// operator typed. Its natural key is a `biller_id` we send to a payment API.
+//
+// This set is OPEN and unbounded. Nobody can enumerate the merchants a customer
+// might tap a card at, so rows are DISCOVERED from transactions rather than
+// seeded, the key is derived from a descriptor rather than chosen, and every
+// domain is a lookup result rather than an operator's knowledge. That difference
+// drives three columns `biller_brands` has no use for: `resolutionSource`,
+// `resolutionScore` and `reviewNeeded`.
+//
+// Sharing one table would mean either polluting the biller catalogue with
+// thousands of auto-discovered rows, or teaching every biller read path to filter
+// them out. Separate tables keep "the billers we sell" and "the merchants a card
+// was used at" as the different things they are.
+export const cardMerchants = pgTable("card_merchants", {
+  id: serial("id").primaryKey(),
+  /**
+   * The normalised descriptor — lowercase alphanumerics only, e.g. "netflix".
+   *
+   * Derived, not chosen, by `cards/merchantDescriptor.ts`. Two descriptors that
+   * normalise the same ARE the same merchant for display purposes, which is what
+   * collapses "POS-NETFLIX-US" and "NETFLIX.COM" onto one brand row.
+   */
+  merchantKey: text("merchant_key").notNull(),
+  /**
+   * What the customer reads, e.g. "Netflix".
+   *
+   * Seeded from the parser and freely editable by an operator, because the parser
+   * is heuristic and a human correcting one row must not be undone by the next
+   * refresh. Never fed back into resolution.
+   */
+  label: text("label").notNull(),
+  /** The raw descriptor this row was first discovered from, for audit. */
+  sampleDescriptor: text("sample_descriptor"),
+  /** Merchant Category Code, when the provider sent one. */
+  mcc: text("mcc"),
+
+  /** The brand's domain. Null means unresolved — show the drawn tile. */
+  domain: text("domain"),
+  logoUrl: text("logo_url"),
+  logoUrlDark: text("logo_url_dark"),
+  logoCheckedAt: timestamp("logo_checked_at"),
+  /**
+   * Whether a human vouched for this URL. NOT "we probed it".
+   *
+   * Same meaning as on `biller_brands`, and for the same reason: Brandfetch
+   * blocks datacenter traffic, so there is no server-side probe. See
+   * `billers/brandLogo.ts`.
+   */
+  logoOk: boolean("logo_ok"),
+
+  /**
+   * How the domain was arrived at. The audit trail for a wrong logo.
+   *
+   *   descriptor — the merchant put its own domain in the descriptor. Certain.
+   *   exact      — brand-search returned a name equal to the parsed label.
+   *   prefix     — brand-search matched only on a leading prefix. Weaker.
+   *   operator   — a human set it.
+   *   unresolved — searched and nothing met the bar. Not an error.
+   *
+   * Stored because "why is there a US Bank logo on my Amazon charge?" must be
+   * answerable from the row rather than by re-running a heuristic.
+   */
+  resolutionSource: text("resolution_source"),
+  /** The brand-search relevance score behind `resolutionSource`, for tuning. */
+  resolutionScore: numeric("resolution_score", { precision: 10, scale: 2 }),
+  /** When resolution last ran, so misses are retried on a schedule not per render. */
+  resolvedAt: timestamp("resolved_at"),
+  /**
+   * Flagged for a human to confirm.
+   *
+   * Set for the weaker `prefix` matches. A prefix match is right often enough to
+   * be worth showing and wrong often enough to be worth checking, and this is
+   * what stops that judgement from being invisible.
+   */
+  reviewNeeded: boolean("review_needed").default(false).notNull(),
+
+  /** ≤4 characters drawn in the tile when there is no logo. */
+  mark: text("mark"),
+  bgColor: text("bg_color"),
+  fgColor: text("fg_color"),
+
+  /** How many transactions have referenced this merchant. Orders the review queue. */
+  seenCount: integer("seen_count").default(1).notNull(),
+  lastSeenAt: timestamp("last_seen_at").defaultNow(),
+
+  isActive: boolean("is_active").default(true).notNull(),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  // One row per merchant key, so "which logo for Netflix?" has one answer.
+  merchantKeyIdx: uniqueIndex("card_merchants_merchant_key_idx").on(t.merchantKey),
+  // The resolver's work queue: unresolved and stale rows, busiest first.
+  resolvedIdx: index("card_merchants_resolved_idx").on(t.resolvedAt),
+  reviewIdx: index("card_merchants_review_idx").on(t.reviewNeeded, t.seenCount),
+}));
+
+export type CardMerchant = typeof cardMerchants.$inferSelect;
+
+/** How `card_merchants.resolutionSource` was arrived at. */
+export const MERCHANT_SOURCE_DESCRIPTOR = "descriptor" as const;
+export const MERCHANT_SOURCE_EXACT = "exact" as const;
+export const MERCHANT_SOURCE_PREFIX = "prefix" as const;
+export const MERCHANT_SOURCE_OPERATOR = "operator" as const;
+export const MERCHANT_SOURCE_UNRESOLVED = "unresolved" as const;

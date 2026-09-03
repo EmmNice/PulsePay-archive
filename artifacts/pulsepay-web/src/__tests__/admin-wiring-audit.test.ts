@@ -134,24 +134,17 @@ const isReachable = (route: string): boolean => {
  */
 const OPS_ONLY: Record<string, string> = {
   /*
-   * ── Biller brands ──────────────────────────────────────────────────────────
+   * ── Biller brands: REMOVED FROM THIS LIST, and worth recording why ─────────
    *
-   * Recorded honestly rather than dressed up: these SHOULD have a screen, and not
-   * having one is a real gap, not a design choice.
+   * The three `billers/brands` endpoints sat here with the note "no screen yet —
+   * biller logo review table is the next admin build". They are now wired, by
+   * `components/admin/BrandsPanel.tsx`, so keeping them would fail the staleness
+   * check below — which is exactly what that check is for.
    *
-   * The catalogue's fifteen domains were seeded from best-known values that were
-   * never verified against each company's live site, and a wrong domain yields a
-   * wrong logo or a lettermark rather than an error — so it ships quietly. Somebody
-   * has to be able to look at the list and correct it, and right now that means
-   * curl rather than a page.
-   *
-   * Listed here to keep the audit honest in the meantime. The screen is a short
-   * build: a table of brand / domain / logo preview, an editable domain, and a
-   * refresh button pointed at the endpoint below.
+   * The screen went in alongside the card-merchant tables because they are the same
+   * operator task, and because the merchant resolver sets a `review_needed` flag
+   * that nothing could act on until a page existed to show it.
    */
-  "/api/admin/billers/brands": "no screen yet — biller logo review table is the next admin build",
-  "/api/admin/billers/brands/:billerId": "no screen yet — correcting a domain currently needs a PATCH by hand",
-  "/api/admin/billers/brands/refresh": "no screen yet — re-composes logo URLs after a domain is fixed",
 
   // ── Diagnostics: run by hand during an incident, against a specific hypothesis. A screen
   // for each would be a wall of buttons nobody reads. `diag/*` is a deliberate family.

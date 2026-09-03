@@ -32,6 +32,12 @@ import {
 } from '@/lib/cardFx';
 import { toUserMessage } from '@/lib/errors';
 import { PinPad } from '@/components/PinPad';
+import { MerchantMark } from '@/components/MerchantMark';
+import {
+  merchantLocation,
+  transactionTitle,
+  type CardTransaction,
+} from '@/lib/cardMerchants';
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
 
 /**
@@ -104,6 +110,8 @@ type Mode =
   | 'card-controls'
   /** Merchants holding a stored-credential token against this card. */
   | 'merchants'
+  /** What this card was spent on, by merchant. */
+  | 'transactions'
   /** The transaction PIN that authorises irreversible termination. */
   | 'terminate-pin';
 
@@ -646,6 +654,26 @@ export default function CardDetailScreen() {
     retry: false,
   });
 
+  /**
+   * What this card was spent on.
+   *
+   * The server sends each row a finished `displayLabel` and, where it resolved one, a
+   * `merchant` with logo URLs — so this screen renders a merchant name and mark
+   * without parsing anything itself. See `lib/cardMerchants.ts` for why the cleaning
+   * lives server-side.
+   *
+   * `enabled` scopes the fetch to the mode, matching every other sub-view here: a
+   * customer who only wants to freeze their card should not pay for a hundred-row
+   * statement they never open.
+   */
+  const txQ = useQuery({
+    queryKey: ['card-transactions', cardId],
+    queryFn: () => api.get<CardTransaction[]>(`/api/cards/${cardId}/transactions`),
+    enabled: mode === 'transactions' && !!cardId,
+    staleTime: 30_000,
+    retry: false,
+  });
+
   const revokeMerchant = async (token: MerchantToken) => {
     setBusy(true);
     setActionError('');
@@ -716,6 +744,7 @@ export default function CardDetailScreen() {
     'card-pin': 'Card PIN',
     'card-controls': 'Card Controls',
     merchants: 'Connected Subscriptions',
+    transactions: 'Transactions',
     'terminate-pin': 'Terminate Card',
   };
   const headerTitle = HEADER_TITLES[mode];
@@ -963,6 +992,28 @@ export default function CardDetailScreen() {
                         onPress={toggleFreeze}
                       />
                     )}
+
+                    {/*
+                      Transactions sits HERE, next to the primary actions, and not in
+                      Card Settings.
+
+                      "What did I spend this on?" is the most common question a card
+                      screen has to answer, and until now the app could not answer it at
+                      all — the endpoint existed and only the web dashboard called it.
+                      Filing it under Settings would put the most-wanted screen behind
+                      the least-visited one.
+                    */}
+                    <TouchableOpacity
+                      style={styles.settingsLink}
+                      onPress={() => { setActionError(''); setMode('transactions'); }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Card transactions"
+                    >
+                      <Feather name="list" size={15} color={colors.mutedForeground} />
+                      <Text style={[styles.settingsLinkText, { color: colors.mutedForeground }]}>
+                        Transactions
+                      </Text>
+                    </TouchableOpacity>
 
                     <TouchableOpacity
                       style={styles.settingsLink}
@@ -1704,6 +1755,122 @@ export default function CardDetailScreen() {
                     <Text style={[styles.noticeText, { color: colors.destructive }]}>{actionError}</Text>
                   </View>
                 ) : null}
+              </>
+            )}
+
+            {/* ── TRANSACTIONS ── */}
+            {mode === 'transactions' && (
+              <>
+                <Text style={[styles.h2, { color: colors.foreground }]}>Transactions</Text>
+                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
+
+                {txQ.isLoading ? (
+                  <View style={{ paddingVertical: 28, alignItems: 'center' }}>
+                    <ActivityIndicator color={colors.primary} />
+                  </View>
+                ) : txQ.isError ? (
+                  <Banner tone="error" message={toUserMessage(txQ.error)} />
+                ) : (txQ.data?.length ?? 0) === 0 ? (
+                  /*
+                   * A card with no spend yet is a normal state, not an error. Says what
+                   * WILL appear here rather than only that nothing has, so a customer who
+                   * just created a card is not left wondering whether it is broken.
+                   */
+                  <View style={{ paddingVertical: 28, alignItems: 'center', gap: 8 }}>
+                    <Feather name="credit-card" size={26} color={colors.mutedForeground} />
+                    <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+                      No transactions yet
+                    </Text>
+                    <Text
+                      style={[styles.rowHint, { color: colors.mutedForeground, textAlign: 'center' }]}
+                    >
+                      Purchases you make with this card will appear here.
+                    </Text>
+                  </View>
+                ) : (
+                  <View
+                    style={[
+                      styles.rows,
+                      { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 },
+                    ]}
+                  >
+                    {(txQ.data ?? []).map((tx, i, arr) => {
+                      const title = transactionTitle(tx);
+                      const location = merchantLocation(tx);
+                      const amount = Number(tx.amount);
+                      /*
+                       * A credit or a reversal returns money TO the card; everything else
+                       * takes it away. Derived from the type rather than from the sign of
+                       * `amount`, which the ledger stores unsigned.
+                       */
+                      const incoming = tx.type === 'CREDIT' || tx.status === 'REVERSED';
+                      /*
+                       * Only SUCCESS is presented as settled money.
+                       *
+                       * Everything else — PENDING, FAILED, DECLINED, REVERSED — is shown
+                       * with its status spelled out, because the same mistake was already
+                       * shipped once on the bill screens: rendering an unconfirmed payment
+                       * as though it had completed. A pending authorisation that a
+                       * customer reads as final is how a card gets used twice.
+                       */
+                      const settled = tx.status === 'SUCCESS';
+                      return (
+                        <View
+                          key={tx.id}
+                          style={[
+                            styles.row,
+                            i < arr.length - 1 && {
+                              borderBottomColor: colors.border,
+                              borderBottomWidth: StyleSheet.hairlineWidth,
+                            },
+                          ]}
+                        >
+                          <MerchantMark merchant={tx.merchant} title={title} size={40} />
+                          <View style={{ flex: 1, marginLeft: 12 }}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.rowLabel, { color: colors.foreground }]}
+                            >
+                              {title}
+                            </Text>
+                            <Text numberOfLines={1} style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                              {[
+                                tx.createdAt
+                                  ? new Date(tx.createdAt).toLocaleDateString('en-NG', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                    })
+                                  : null,
+                                location,
+                                // Spelled out rather than colour-coded alone: colour is
+                                // not available to every customer and is lost in a
+                                // screenshot sent to support.
+                                settled ? null : tx.status,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.rowLabel,
+                              {
+                                color: !settled
+                                  ? colors.mutedForeground
+                                  : incoming
+                                    ? colors.primary
+                                    : colors.foreground,
+                              },
+                            ]}
+                          >
+                            {incoming ? '+' : '−'}
+                            {formatCardAmount(Math.abs(amount), tx.currency)}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
               </>
             )}
 

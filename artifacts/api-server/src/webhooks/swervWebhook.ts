@@ -74,6 +74,8 @@ import type {
 } from "../payment/adapters/swerv/types.js";
 import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
+import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
+import { recordMerchantSighting } from "../cards/merchantService.js";
 import * as cardWithdrawal from "../cards/withdrawal.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
@@ -723,10 +725,39 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     }
   }
 
-  const descriptionParts = [
-    data.merchant_name?.trim(),
-    data.category ? `(${data.category})` : undefined,
-  ].filter(Boolean);
+  /*
+   * ── THE MERCHANT ────────────────────────────────────────────────────────────
+   *
+   * Swerv sends seven structured merchant fields (see `SwervCardTransactionEventData`).
+   * This site used to read exactly one of them and flatten it into free text:
+   *
+   *     description: "NETFLIX.COM (subscription)"
+   *
+   * So the only merchant information that survived was a packed acquirer string
+   * with our own category note glued on, and the apps had nothing better to show
+   * than `POS-NETFLIX-US`. The MCC, the acquirer's merchant id, the city and the
+   * country were all discarded on arrival and were unrecoverable afterwards.
+   *
+   * They are now stored. `merchantName` keeps the provider's value VERBATIM — it is
+   * the evidentiary record a disputed charge turns on, so it is never cleaned in
+   * place. The cleaned, displayable name lives on `card_merchants` keyed by
+   * `merchantKey`, which means correcting one label fixes every past transaction at
+   * that merchant instead of requiring a backfill.
+   */
+  const rawMerchant = data.merchant_name?.trim() || null;
+  const parsedMerchant = parseMerchantDescriptor(rawMerchant);
+
+  /*
+   * `description` is still written, unchanged in format.
+   *
+   * It is not redundant and it is not legacy: `pulsepay-web`'s ledger renders
+   * `tx.description` today, and rows for fundings, fees and withdrawals have a
+   * human sentence there and no merchant at all. Dropping it to avoid duplication
+   * would blank the web ledger for every non-merchant row.
+   */
+  const descriptionParts = [rawMerchant, data.category ? `(${data.category})` : undefined].filter(
+    Boolean,
+  );
 
   await db.insert(cardTransactions).values({
     cardId: providerCardId,
@@ -737,7 +768,36 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     status,
     description: descriptionParts.join(" ") || "Card transaction",
     providerRef,
+    merchantName: rawMerchant,
+    merchantKey: parsedMerchant.key,
+    merchantMcc: data.merchant_mcc?.trim() || null,
+    merchantMid: data.merchant_mid?.trim() || null,
+    merchantCity: data.merchant_city?.trim() || null,
+    merchantCountry: data.merchant_country?.trim() || null,
   });
+
+  /*
+   * Register the merchant so its logo can be resolved later.
+   *
+   * AFTER the insert and deliberately not awaited for its result: this is a local
+   * upsert that bumps a counter, it makes no external call, and it must not be
+   * able to affect whether the transaction above was recorded. `recordMerchantSighting`
+   * swallows its own errors for the same reason — a missing logo is not a reason to
+   * lose a record of a customer's money moving.
+   *
+   * Gated on the parser having produced BOTH a key and a label. A descriptor like
+   * "POS 1234567 LAGOS" yields neither, and creating a row called "Pos" or
+   * "1234567" would put a garbage entry in the brand catalogue and then try to find
+   * a logo for it.
+   */
+  if (parsedMerchant.key && parsedMerchant.label) {
+    await recordMerchantSighting({
+      key: parsedMerchant.key,
+      label: parsedMerchant.label,
+      descriptor: rawMerchant,
+      mcc: data.merchant_mcc?.trim() || null,
+    });
+  }
 
   /*
    * Keep the card's own balance in step with the issuer.

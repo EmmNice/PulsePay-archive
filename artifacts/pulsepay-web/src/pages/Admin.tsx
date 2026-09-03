@@ -10,6 +10,7 @@ import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { FraudQueue } from "@/components/admin/FraudQueue";
+import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -24,7 +25,7 @@ import {
   BarChart3, DollarSign, Activity, TrendingDown, Loader2,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
   Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
-  Bot,
+  Bot, Image as ImageIcon,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -52,7 +53,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3058,6 +3059,7 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
     ...(isSuperAdmin || isCardAdmin ? [{ key: "cards" as const, label: isSuperAdmin ? "Card Settings" : "Card Support", icon: CreditCard }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
+    { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
@@ -3560,7 +3562,7 @@ export default function Admin() {
     { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -4391,6 +4393,14 @@ export default function Admin() {
             </div>
           )
         )}
+
+        {/*
+          ── Brand Logos Tab ──
+          Biller logos and card-merchant brands. Both are "is this the right logo?",
+          and until this existed the resolver's `review_needed` flag was set by the
+          server and read by nobody.
+        */}
+        {tab === "brands" && <BrandsPanel />}
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (
