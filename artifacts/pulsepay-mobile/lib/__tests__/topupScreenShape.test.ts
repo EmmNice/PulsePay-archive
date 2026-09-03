@@ -163,10 +163,22 @@ describe('what the reorder must not have broken', () => {
   });
 
   it('both screens still step up for a PIN before spending', () => {
-    for (const SRC of [DATA, AIRTIME]) {
-      expect(SRC).toContain('PinStepUp');
-      expect(SRC).toContain("setStep('pin')");
-    }
+    /*
+     * The PROPERTY is "a PIN is required before money moves", not "a particular
+     * component renders it". Airtime now authorises inside the checkout sheet —
+     * `CheckoutSheet` switches to PIN mode and fires on the fourth digit — so it no
+     * longer pushes a `PinStepUp` route. Data still uses the full-screen step.
+     *
+     * Asserted per screen against whichever gate it uses, so neither can lose its PIN
+     * step without failing here.
+     */
+    expect(DATA).toContain('PinStepUp');
+    expect(DATA).toContain("setStep('pin')");
+
+    expect(AIRTIME).toContain('CheckoutSheet');
+    expect(AIRTIME).toContain('onAuthorize');
+    // The purchase is only ever called with a PIN (or a biometric grant) in hand.
+    expect(AIRTIME).toMatch(/onAuthorize=\{\(pin\) => void submitPurchase\(pin\)\}/);
   });
 
   it('both screens still handle a debit with no answer', () => {

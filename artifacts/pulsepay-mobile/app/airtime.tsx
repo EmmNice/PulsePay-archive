@@ -19,7 +19,6 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinStepUp } from '@/components/PinStepUp';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { detectNetwork } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
@@ -296,47 +295,39 @@ export default function AirtimeScreen() {
     return <PurchaseResult outcome={outcome} />;
   }
 
-  if (step === 'pin') {
-    return (
-      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
-        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
-          {/*
-            Back returns to the form with the entered details intact. It does NOT
-            submit anything: nothing has been sent at this point, so abandoning the
-            PIN step cannot leave a half-finished purchase.
-          */}
-          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
-            <Feather name="arrow-left" size={22} color={colors.foreground} />
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
-          <View style={{ width: 32 }} />
-        </View>
-        <PinStepUp
-          summary={`Buy ₦${parseFloat(amount || '0').toLocaleString('en-NG')} ${
-            NETWORKS.find((n) => n.id === network)?.label ?? ''
-          } airtime for ${phoneNumber}.`}
-          onComplete={(pin) => void submitPurchase(pin)}
-          biometricScope="transfer"
-          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
-          error={pinError}
-          loading={loading}
-          attemptsLeft={attemptsLeft}
-        />
-      </View>
-    );
-  }
-
+  /*
+   * There is NO full-screen PIN step any more.
+   *
+   * Authorising happens inside the checkout sheet (components/CheckoutSheet.tsx):
+   * "Confirm & Pay" switches that sheet into PIN mode and the fourth digit fires the
+   * purchase, so the customer never leaves the summary they just confirmed. The old
+   * `step === 'pin'` route pushed a near-empty screen that repeated one sentence of
+   * the sheet it had just replaced.
+   */
   return (
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
+      {/*
+        Back chevron left, History right — the standard bill-screen header. The close
+        "X" was replaced with a chevron: this screen is pushed, so going back is what
+        the gesture actually does, and History is where a customer checks a top-up
+        that is still settling.
+      */}
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.back}>
-          <Feather name="x" size={22} color={colors.foreground} />
+        <TouchableOpacity onPress={() => router.back()} style={styles.back} accessibilityLabel="Go back">
+          <Feather name="chevron-left" size={24} color={colors.foreground} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Buy Airtime</Text>
-        <View style={{ width: 32 }} />
+        <TouchableOpacity
+          onPress={() => router.push('/transactions')}
+          accessibilityRole="button"
+          accessibilityLabel="Transaction history"
+          testID="button-airtime-history"
+        >
+          <Text style={[styles.headerAction, { color: colors.primary }]}>History</Text>
+        </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -349,35 +340,62 @@ export default function AirtimeScreen() {
           leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
         />
 
-        {/* One tap for the numbers a customer actually tops up. */}
+        {/*
+          Recent numbers as a horizontal avatar strip.
+          
+          These were a wrapped grid of grey pill boxes, which grew downward and pushed
+          the network and amount choices off screen — and read as four unrelated
+          buttons rather than one list of people. A single scrolling row keeps the form
+          one screen tall however many numbers there are, and the circle carries the
+          network mark so a customer recognises the line before tapping it.
+        */}
         {(myPhone.length === 11 || recents.length > 0) && (
-          <View style={styles.recentRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.recentRow}
+            keyboardShouldPersistTaps="handled"
+          >
             {myPhone.length === 11 && (
               <TouchableOpacity
-                style={[styles.recentChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                style={styles.recentItem}
                 onPress={() => handlePhoneChange(myPhone)}
                 accessibilityRole="button"
                 testID="airtime-my-number"
               >
-                <Feather name="user" size={13} color={colors.primary} />
-                <Text style={[styles.recentChipText, { color: colors.foreground }]}>My number</Text>
-              </TouchableOpacity>
-            )}
-            {recents.map((r) => (
-              <TouchableOpacity
-                key={r.phone}
-                style={[styles.recentChip, { borderColor: colors.border, backgroundColor: colors.card }]}
-                onPress={() => handlePhoneChange(r.phone)}
-                accessibilityRole="button"
-                testID={`airtime-recent-${r.phone}`}
-              >
-                <Feather name="clock" size={13} color={colors.mutedForeground} />
-                <Text style={[styles.recentChipText, { color: colors.foreground }]}>
-                  {formatNgPhone(r.phone)}
+                <View style={[styles.recentAvatar, { backgroundColor: `${colors.primary}1F`, borderColor: `${colors.primary}59` }]}>
+                  <Feather name="user" size={18} color={colors.primary} />
+                </View>
+                <Text style={[styles.recentName, { color: colors.foreground }]} numberOfLines={1}>
+                  My number
                 </Text>
               </TouchableOpacity>
-            ))}
-          </View>
+            )}
+            {recents.map((r) => {
+              const net = detectNetwork(r.phone);
+              return (
+                <TouchableOpacity
+                  key={r.phone}
+                  style={styles.recentItem}
+                  onPress={() => handlePhoneChange(r.phone)}
+                  accessibilityRole="button"
+                  testID={`airtime-recent-${r.phone}`}
+                >
+                  {/* The network badge when we can tell, initials otherwise. */}
+                  {net ? (
+                    <ProviderMark id={net} kind="network" size={44} />
+                  ) : (
+                    <View style={[styles.recentAvatar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                      <Feather name="clock" size={17} color={colors.mutedForeground} />
+                    </View>
+                  )}
+                  <Text style={[styles.recentName, { color: colors.foreground }]} numberOfLines={1}>
+                    {formatNgPhone(r.phone)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         )}
         {/* Network selector */}
         <View style={{ gap: 8 }}>
@@ -455,11 +473,15 @@ export default function AirtimeScreen() {
       */}
       <CheckoutSheet
         visible={reviewOpen}
-        onClose={() => setReviewOpen(false)}
-        onConfirm={() => {
-          setReviewOpen(false);
-          setStep('pin');
-        }}
+        onClose={() => { setReviewOpen(false); setPinError(''); }}
+        /*
+         * Authorised in place. The sheet switches to its PIN mode, fires this on the
+         * fourth digit and shows its own processing state — no navigation, so the
+         * customer never leaves the summary they just confirmed.
+         */
+        onAuthorize={(pin) => void submitPurchase(pin)}
+        processing={loading}
+        error={pinError}
         amount={parseFloat(amount || '0')}
         productName={`${NETWORKS.find((n) => n.id === network)?.label ?? ''} Airtime`}
         brandId={network ?? undefined}
@@ -479,20 +501,22 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  headerAction: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   content: { padding: 20, gap: 20 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  recentRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  recentChip: {
-    flexDirection: 'row',
+  // A scrolling strip, so the number of saved lines cannot grow the form downward.
+  recentRow: { flexDirection: 'row', gap: 16, paddingVertical: 2, paddingRight: 4 },
+  recentItem: { alignItems: 'center', gap: 7, width: 68 },
+  recentAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    height: 34,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
+    justifyContent: 'center',
   },
-  recentChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  recentName: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, textAlign: 'center' },
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
   networkDot: { width: 10, height: 10, borderRadius: 5 },
   networkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },

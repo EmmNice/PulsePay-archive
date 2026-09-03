@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Easing,
   Modal,
@@ -9,6 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
@@ -17,43 +19,47 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import type { BillerKind } from '@/lib/providerBrands';
 
+const PIN_LENGTH = 4;
+
 /**
- * The order-confirmation sheet: what you are about to pay, before the PIN.
+ * Checkout: review → PIN → processing, all in ONE bottom sheet.
  *
- * ## Why this exists
+ * ## Why the PIN lives here and not on its own screen
  *
- * Tapping "Continue" used to go straight to a PIN prompt whose only description of
- * the purchase was one sentence of prose ("Buy ₦200 T2 airtime for 0908…"). Every
- * Tier-1 app in this market — OPay, Kuda, Revolut — puts a review step in between,
- * and it is not decoration: the amount, the destination and the funding source are
- * the three things a customer checks before authorising, and a sentence makes them
- * read rather than scan. A structured card lets the eye confirm each in turn.
+ * Tapping "Confirm & Pay" used to dismiss the sheet and push a full-screen PIN
+ * route. That is two navigations for one decision, and it threw away the context the
+ * sheet had just established — the customer left a screen showing the amount, the
+ * recipient and the source, and arrived at a near-empty page repeating a sentence of
+ * it. The sheet now switches modes in place, so authorising is a continuation of the
+ * same gesture rather than a trip somewhere else.
  *
- * ## Shape
+ * ## Why the PIN step is deliberately bare
  *
- * Amount first and large, because it is the number somebody sanity-checks. Then a
- * breakdown card — brand logo + product, destination, fee, cashback — then the
- * funding source as its own block, because "which balance is this coming from" is a
- * separate question from "what am I buying". The CTA names the amount again so the
- * commitment is unambiguous at the moment of the tap.
+ * No summary card, no reassurance copy, no second heading. The customer read all of
+ * that one tap ago and confirmed it; repeating it is noise at the moment they need to
+ * concentrate on four digits. Just the boxes and the keypad.
  *
- * ## Presentation
+ * ## Why a DRAWN keypad here specifically
  *
- * A real bottom sheet: it slides up over the screen the customer was on, so the
- * context they came from is still visible behind the scrim and dismissing returns
- * them to it unchanged. `Animated` (RN's own driver) rather than a sheet library —
- * this is a translate and a fade, and a new native dependency could not ship over
- * the air.
+ * `PinPad` uses the phone's own number keyboard, which is correct for a full-screen
+ * PIN and is unchanged. It cannot be used inside a sheet: the system keyboard would
+ * cover the sheet it is meant to be typing into, and its height varies per device and
+ * per keyboard app, so the sheet could not be laid out to a fixed height. A sheet
+ * needs its keypad drawn — that is why every app that puts a PIN in a sheet draws
+ * one. Haptics per digit are ours to control as a result.
  *
- * Nothing is submitted here. `onConfirm` hands control back to the screen, which
- * moves to the PIN step. This sheet cannot spend money, which is why dismissing it
- * is always safe.
+ * ## What this component cannot do
+ *
+ * It does not verify or submit anything. `onAuthorize` hands the PIN to the screen,
+ * which owns the request, the idempotency key and the outcome. Dismissal is blocked
+ * only while `processing` is true, because that is the one window in which something
+ * really is in flight.
  */
 
 export interface CheckoutRow {
   label: string;
   value: string;
-  /** Renders in the brand colour — for a discount or a reward. */
+  /** Renders in the success colour — for a discount or a reward. */
   positive?: boolean;
   /** Muted, for a zero fee. */
   muted?: boolean;
@@ -62,7 +68,7 @@ export interface CheckoutRow {
 export function CheckoutSheet({
   visible,
   onClose,
-  onConfirm,
+  onAuthorize,
   title = 'Confirm payment',
   amount,
   productName,
@@ -72,48 +78,116 @@ export function CheckoutSheet({
   sourceLabel = 'PulsePay wallet',
   sourceBalance,
   confirmLabel,
-  busy = false,
+  processing = false,
+  error,
 }: {
   visible: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  /** Called with the 4-digit PIN once entry completes. The screen owns the request. */
+  onAuthorize: (pin: string) => void;
   title?: string;
-  /** The total that will leave the wallet. Drives the headline and the CTA. */
   amount: number;
-  /** What is being bought — "Airtime", "1.5GB · 30 days", "DStv Compact". */
   productName: string;
-  /** Biller id for the logo tile, e.g. 'MTN', 'IKEJA', 'DSTV'. */
   brandId?: string;
   brandKind?: BillerKind;
-  /** Destination and money rows, in display order. */
   rows: CheckoutRow[];
   sourceLabel?: string;
   sourceBalance?: number;
-  /** Overrides the CTA text. Defaults to "Confirm & Pay ₦X". */
   confirmLabel?: string;
-  busy?: boolean;
+  /** True while the payment request is in flight — drives the in-sheet animation. */
+  processing?: boolean;
+  /** A rejected PIN. Clears the boxes and returns the customer to entry. */
+  error?: string;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
 
-  /*
-   * One driver for both the scrim and the panel: they are the same gesture, and two
-   * values could drift out of step on a slow frame. `useNativeDriver` keeps it off
-   * the JS thread so it stays smooth while the screen behind is still settling.
-   */
+  const [mode, setMode] = useState<'review' | 'pin'>('review');
+  const [pin, setPin] = useState('');
+
   const anim = useRef(new Animated.Value(0)).current;
+  /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
+  const spin = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     Animated.timing(anim, {
       toValue: visible ? 1 : 0,
       duration: visible ? 260 : 180,
-      // Decelerate on the way in so it reads as arriving rather than snapping.
       easing: visible ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
       useNativeDriver: true,
     }).start();
   }, [visible, anim]);
 
-  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [420, 0] });
+  /*
+   * Reset to review whenever the sheet is reopened. Without this a sheet dismissed on
+   * the PIN step would reopen straight back onto a keypad, with no chance to check the
+   * amount — for a DIFFERENT purchase than the one those digits were meant for.
+   */
+  useEffect(() => {
+    if (!visible) {
+      setMode('review');
+      setPin('');
+    }
+  }, [visible]);
+
+  /** A rejected PIN empties the boxes so the next attempt starts clean. */
+  useEffect(() => {
+    if (error) setPin('');
+  }, [error]);
+
+  useEffect(() => {
+    if (!processing) {
+      spin.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 900,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [processing, spin]);
+
+  const handleKey = useCallback(
+    (key: string) => {
+      if (processing) return;
+
+      if (key === 'del') {
+        setPin((p) => {
+          if (!p) return p;
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          return p.slice(0, -1);
+        });
+        return;
+      }
+
+      setPin((prev) => {
+        if (prev.length >= PIN_LENGTH) return prev;
+        const next = prev + key;
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        if (next.length === PIN_LENGTH) {
+          /*
+           * The fourth digit fires the payment immediately — no extra confirm button.
+           * The boxes are left FILLED and the processing state takes over the sheet, so
+           * there is never a frame that looks like nothing was entered. A short delay
+           * lets the fourth box paint first.
+           */
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          setTimeout(() => onAuthorize(next), 140);
+        }
+        return next;
+      });
+    },
+    [processing, onAuthorize],
+  );
+
+  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [460, 0] });
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const dismissable = !processing;
 
   return (
     <Modal
@@ -121,19 +195,13 @@ export function CheckoutSheet({
       transparent
       animationType="none"
       statusBarTranslucent
-      onRequestClose={busy ? () => {} : onClose}
+      onRequestClose={dismissable ? onClose : () => {}}
     >
       <View style={styles.fill} accessibilityViewIsModal>
-        {/*
-          The scrim. Tapping it dismisses — nothing has been sent at this point, so
-          unlike the processing overlay a dismissal here is free. Guarded while busy
-          so the sheet cannot be pulled out from under a confirm that is already in
-          flight.
-        */}
         <Animated.View style={[styles.scrim, { opacity: anim }]}>
           <Pressable
             style={styles.fill}
-            onPress={busy ? undefined : onClose}
+            onPress={dismissable ? onClose : undefined}
             accessibilityLabel="Dismiss"
           />
         </Animated.View>
@@ -148,113 +216,220 @@ export function CheckoutSheet({
             },
           ]}
         >
-          {/* Grabber — the affordance that says "this is a sheet you can dismiss". */}
           <View style={[styles.grabber, { backgroundColor: colors.border }]} />
 
-          <View style={styles.header}>
-            <Text style={[styles.title, { color: colors.mutedForeground }]}>{title}</Text>
-            <Pressable
-              onPress={busy ? undefined : onClose}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Close"
-              testID="checkout-close"
-            >
-              <Feather name="x" size={20} color={colors.mutedForeground} />
-            </Pressable>
-          </View>
-
-          <ScrollView
-            contentContainerStyle={styles.body}
-            showsVerticalScrollIndicator={false}
-            bounces={false}
-          >
-            {/* The number, given the weight it deserves. */}
-            <Text
-              style={[styles.amount, { color: colors.foreground }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.7}
-              testID="checkout-amount"
-            >
-              {formatNaira(amount)}
-            </Text>
-
-            {/* Breakdown */}
-            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.productRow}>
-                {brandId ? <ProviderMark id={brandId} kind={brandKind} size={38} /> : null}
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.productLabel, { color: colors.mutedForeground }]}>Product</Text>
-                  <Text style={[styles.productName, { color: colors.foreground }]} numberOfLines={2}>
-                    {productName}
-                  </Text>
-                </View>
+          {/* ── Processing: takes over the sheet entirely ────────────────────── */}
+          {processing ? (
+            <View style={styles.processing}>
+              <Animated.View
+                style={[
+                  styles.spinner,
+                  { borderColor: `${colors.primary}26`, borderTopColor: colors.primary, transform: [{ rotate }] },
+                ]}
+              />
+              <Text style={[styles.processingTitle, { color: colors.foreground }]}>
+                Paying {formatNaira(amount)}
+              </Text>
+              <Text style={[styles.processingBody, { color: colors.mutedForeground }]}>
+                This continues even if you leave.
+              </Text>
+            </View>
+          ) : mode === 'pin' ? (
+            /* ── PIN: boxes and keypad, nothing else ───────────────────────── */
+            <View style={styles.pinWrap}>
+              <View style={styles.pinHeader}>
+                <Pressable
+                  onPress={() => {
+                    setPin('');
+                    setMode('review');
+                  }}
+                  hitSlop={12}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to summary"
+                  testID="checkout-pin-back"
+                >
+                  <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
+                </Pressable>
+                <Text style={[styles.title, { color: colors.mutedForeground }]}>Enter PIN</Text>
+                <View style={{ width: 20 }} />
               </View>
 
-              {rows.map((row, i) => (
-                <View key={`${row.label}-${i}`}>
-                  <View style={[styles.divider, { backgroundColor: colors.border }]} />
-                  <View style={styles.row}>
-                    <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>{row.label}</Text>
-                    <Text
+              <View style={styles.boxes}>
+                {Array.from({ length: PIN_LENGTH }).map((_, i) => {
+                  const filled = i < pin.length;
+                  return (
+                    <View
+                      key={i}
                       style={[
-                        styles.rowValue,
+                        styles.box,
                         {
-                          color: row.positive
-                            ? colors.success
-                            : row.muted
-                              ? colors.mutedForeground
-                              : colors.foreground,
+                          borderColor: filled ? colors.primary : colors.border,
+                          backgroundColor: filled ? `${colors.primary}14` : colors.card,
                         },
                       ]}
-                      numberOfLines={1}
                     >
-                      {row.value}
-                    </Text>
-                  </View>
-                </View>
-              ))}
-            </View>
-
-            {/*
-              Funding source as its own block, not another row in the card above.
-              "What am I buying" and "what is paying for it" are different questions,
-              and on a wallet product the second one is where a customer checks they
-              have the balance.
-            */}
-            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.row}>
-                <View style={styles.sourceLeft}>
-                  <View style={[styles.sourceIcon, { backgroundColor: `${colors.primary}18` }]}>
-                    <Feather name="credit-card" size={15} color={colors.primary} />
-                  </View>
-                  <View>
-                    <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>Paying with</Text>
-                    <Text style={[styles.sourceName, { color: colors.foreground }]}>{sourceLabel}</Text>
-                  </View>
-                </View>
-                {typeof sourceBalance === 'number' ? (
-                  <Text style={[styles.sourceBalance, { color: colors.mutedForeground }]}>
-                    {formatNaira(sourceBalance)}
-                  </Text>
-                ) : null}
+                      {filled ? (
+                        <View style={[styles.boxDot, { backgroundColor: colors.primary }]} />
+                      ) : null}
+                    </View>
+                  );
+                })}
               </View>
-            </View>
-          </ScrollView>
 
-          <View style={styles.footer}>
-            <Button
-              title={confirmLabel ?? `Confirm & Pay ${formatNaira(amount)}`}
-              onPress={onConfirm}
-              loading={busy}
-              size="lg"
-              testID="checkout-confirm"
-            />
-          </View>
+              {error ? (
+                <Text style={[styles.pinError, { color: colors.destructive }]}>{error}</Text>
+              ) : null}
+
+              <Keypad onKey={handleKey} colors={colors} />
+            </View>
+          ) : (
+            /* ── Review ────────────────────────────────────────────────────── */
+            <>
+              <View style={styles.header}>
+                <Text style={[styles.title, { color: colors.mutedForeground }]}>{title}</Text>
+                <Pressable
+                  onPress={onClose}
+                  hitSlop={12}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                  testID="checkout-close"
+                >
+                  <Feather name="x" size={20} color={colors.mutedForeground} />
+                </Pressable>
+              </View>
+
+              <ScrollView
+                contentContainerStyle={styles.body}
+                showsVerticalScrollIndicator={false}
+                bounces={false}
+              >
+                <Text
+                  style={[styles.amount, { color: colors.foreground }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  testID="checkout-amount"
+                >
+                  {formatNaira(amount)}
+                </Text>
+
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <View style={styles.productRow}>
+                    {brandId ? <ProviderMark id={brandId} kind={brandKind} size={38} /> : null}
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>Product</Text>
+                      <Text style={[styles.productName, { color: colors.foreground }]} numberOfLines={2}>
+                        {productName}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {rows.map((row, i) => (
+                    <View key={`${row.label}-${i}`}>
+                      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+                      <View style={styles.row}>
+                        <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>{row.label}</Text>
+                        <Text
+                          style={[
+                            styles.rowValue,
+                            {
+                              color: row.positive
+                                ? colors.success
+                                : row.muted
+                                  ? colors.mutedForeground
+                                  : colors.foreground,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {row.value}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <View style={styles.row}>
+                    <View style={styles.sourceLeft}>
+                      <View style={[styles.sourceIcon, { backgroundColor: `${colors.primary}18` }]}>
+                        <Feather name="credit-card" size={15} color={colors.primary} />
+                      </View>
+                      <View>
+                        <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>Paying with</Text>
+                        <Text style={[styles.sourceName, { color: colors.foreground }]}>{sourceLabel}</Text>
+                      </View>
+                    </View>
+                    {typeof sourceBalance === 'number' ? (
+                      <Text style={[styles.sourceBalance, { color: colors.mutedForeground }]}>
+                        {formatNaira(sourceBalance)}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              </ScrollView>
+
+              <View style={styles.footer}>
+                <Button
+                  title={confirmLabel ?? `Confirm & Pay ${formatNaira(amount)}`}
+                  onPress={() => setMode('pin')}
+                  size="lg"
+                  testID="checkout-confirm"
+                />
+              </View>
+            </>
+          )}
         </Animated.View>
       </View>
     </Modal>
+  );
+}
+
+/** The drawn keypad. In-sheet only — see the component docblock. */
+function Keypad({
+  onKey,
+  colors,
+}: {
+  onKey: (key: string) => void;
+  colors: ReturnType<typeof useColors>;
+}) {
+  const rows = [
+    ['1', '2', '3'],
+    ['4', '5', '6'],
+    ['7', '8', '9'],
+    ['', '0', 'del'],
+  ];
+  return (
+    <View style={styles.keypad}>
+      {rows.map((row, ri) => (
+        <View key={ri} style={styles.keyRow}>
+          {row.map((key, ki) =>
+            key === '' ? (
+              <View key={ki} style={styles.keySpacer} />
+            ) : (
+              <Pressable
+                key={ki}
+                onPress={() => onKey(key)}
+                accessibilityRole="button"
+                accessibilityLabel={key === 'del' ? 'Delete' : key}
+                testID={`checkout-key-${key}`}
+                style={({ pressed }) => [
+                  styles.key,
+                  key !== 'del' && { backgroundColor: colors.card, borderColor: colors.border },
+                  pressed && key !== 'del' && { backgroundColor: colors.muted, transform: [{ scale: 0.97 }] },
+                ]}
+              >
+                {key === 'del' ? (
+                  <Feather name="delete" size={22} color={colors.mutedForeground} />
+                ) : (
+                  <Text style={[styles.keyText, { color: colors.foreground }]}>{key}</Text>
+                )}
+              </Pressable>
+            ),
+          )}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -266,7 +441,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    maxHeight: '90%',
+    maxHeight: '92%',
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
     paddingHorizontal: 20,
@@ -285,7 +460,6 @@ const styles = StyleSheet.create({
   },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, overflow: 'hidden' },
   productRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  productLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   productName: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5, marginTop: 1 },
   divider: { height: StyleSheet.hairlineWidth },
   row: {
@@ -296,11 +470,50 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     gap: 12,
   },
-  rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
+  rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, flexShrink: 1, textAlign: 'right' },
   sourceLeft: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   sourceIcon: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   sourceName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, marginTop: 1 },
   sourceBalance: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   footer: { paddingTop: 14 },
+
+  // ── PIN mode ──────────────────────────────────────────────────────────────
+  pinWrap: { paddingBottom: 4 },
+  pinHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 14, marginTop: 26, marginBottom: 10 },
+  box: {
+    width: 54,
+    height: 60,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boxDot: { width: 12, height: 12, borderRadius: 6 },
+  pinError: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 6,
+    paddingHorizontal: 10,
+  },
+  keypad: { gap: 10, marginTop: 18 },
+  keyRow: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
+  key: {
+    width: 92,
+    height: 56,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  keySpacer: { width: 92, height: 56 },
+  keyText: { fontFamily: 'Outfit_600SemiBold', fontSize: 24 },
+
+  // ── Processing ────────────────────────────────────────────────────────────
+  processing: { alignItems: 'center', justifyContent: 'center', paddingVertical: 54, gap: 14 },
+  spinner: { width: 52, height: 52, borderRadius: 26, borderWidth: 3 },
+  processingTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, marginTop: 6 },
+  processingBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, textAlign: 'center' },
 });
