@@ -52,6 +52,7 @@ import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
+import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
@@ -976,6 +977,27 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Biller brand migration failed — apps will fall back to their built-in brand tiles and remote logos will not appear",
+    );
+  }
+
+  try {
+    /*
+     * Card merchant identity.
+     *
+     * NOT the same severity as the biller brand migration above, despite sitting
+     * next to it and looking similar. That one only affects whether a logo appears.
+     * This one adds the merchant columns that `handleCardTransaction` writes on every
+     * card purchase — so if it does not run, that INSERT fails, its retry fails, and
+     * card spend silently stops being recorded while every health check stays green.
+     *
+     * Hence `error`, not `warn`: the consequence is lost financial records, and it
+     * must not be filtered out with the decorative failures.
+     */
+    await runCardMerchantMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Card merchant migration FAILED — card transactions cannot be recorded until this is fixed",
     );
   }
 

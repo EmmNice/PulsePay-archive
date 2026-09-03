@@ -179,6 +179,15 @@ beforeAll(async () => {
       status text NOT NULL DEFAULT 'SUCCESS',
       description text,
       provider_ref text,
+      -- Merchant identity, added with migrate_card_merchants.ts. Present here
+      -- because drizzle selects every column in the schema, so a table without
+      -- them fails the SELECT rather than just the INSERT.
+      merchant_name text,
+      merchant_key text,
+      merchant_mcc text,
+      merchant_mid text,
+      merchant_city text,
+      merchant_country text,
       source_amount_ngn numeric(14,2),
       fx_rate numeric(14,4),
       fx_base_rate numeric(14,4),

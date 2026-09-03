@@ -1,0 +1,186 @@
+/**
+ * The merchant on a card transaction.
+ *
+ * ## Why this file holds almost no logic
+ *
+ * The server does the work. It stores the provider's raw descriptor, parses it,
+ * looks the brand up once for the whole platform, and sends each transaction a
+ * finished `displayLabel` plus an optional `merchant` object with complete logo
+ * URLs. This module only picks a theme variant and refuses a URL it cannot render.
+ *
+ * That split is deliberate and it is the same one `lib/billerLogos.ts` documents:
+ * no client-side URL composition, no CDN hostname, no client id, no knowledge of
+ * which logo provider is in use. Replacing the provider is a server change plus a
+ * backfill, not a release that has to reach every installed handset.
+ *
+ * It also means the descriptor parser — which is heuristic and will keep improving
+ * — lives in exactly one place. If it lived here, every improvement would need a
+ * store release, and old and new app versions would disagree about what the same
+ * transaction was called.
+ */
+
+/** The `merchant` object the server attaches to a card transaction. */
+export interface CardTransactionMerchant {
+  key: string;
+  label: string;
+  logoUrl: string | null;
+  /** The dark-theme mark. Null when the server has not composed one. */
+  logoUrlDark: string | null;
+  mark: string | null;
+  bg: string | null;
+  fg: string | null;
+}
+
+/**
+ * A card transaction as `GET /api/cards/:cardId/transactions` returns it.
+ *
+ * Only the fields this app actually reads. The endpoint returns more — FX
+ * snapshots, reversal columns — and listing them here would imply a dependency
+ * the screens do not have.
+ */
+export interface CardTransaction {
+  id: number;
+  amount: string;
+  currency: string;
+  type: string;
+  status: string;
+  description: string | null;
+  /**
+   * What to show the customer, resolved server-side.
+   *
+   * Already falls back through curated label → parsed descriptor → raw
+   * description, so this is never empty for a row the server produced. Typed
+   * optional anyway: an app build can outlive a server rollback, and a missing
+   * field must degrade to the description rather than render "undefined".
+   */
+  displayLabel?: string | null;
+  merchantName?: string | null;
+  merchantCity?: string | null;
+  merchantCountry?: string | null;
+  merchant?: CardTransactionMerchant | null;
+  createdAt: string | null;
+}
+
+/**
+ * Brandfetch requires a Referer on logo requests and React Native's `Image` sends
+ * none.
+ *
+ * Re-exported from the biller module rather than redeclared, so the two cannot
+ * drift apart — a logo working on the airtime screen and silently failing in the
+ * card ledger would be a genuinely confusing bug to chase.
+ */
+export { LOGO_REQUEST_HEADERS } from './billerLogos';
+
+/**
+ * The logo to render for a merchant, or null.
+ *
+ * Dark preferred on a dark theme, light as the fallback rather than nothing: a
+ * merchant with no dark variant composed is the common case, and a light mark on a
+ * dark screen is a cosmetic compromise where no mark at all is a worse one.
+ */
+export function merchantLogoUrl(
+  merchant: CardTransactionMerchant | null | undefined,
+  theme: 'light' | 'dark' = 'light',
+): string | null {
+  if (!merchant) return null;
+  const preferred = theme === 'dark' ? merchant.logoUrlDark : merchant.logoUrl;
+  const url = (preferred ?? merchant.logoUrl ?? '').trim();
+  if (!url) return null;
+
+  /*
+   * https only. This value goes straight into an image source, and an http:// URL
+   * is blocked by App Transport Security on iOS and by cleartext policy on modern
+   * Android — producing a blank tile that looks like a bug in this app rather than
+   * a bad row on the server.
+   */
+  if (!url.startsWith('https://')) return null;
+  return url;
+}
+
+/** Fallback tile colours for a merchant the server sent no palette for. */
+const NEUTRAL_TILE = { bg: '#44506B', fg: '#FFFFFF' } as const;
+
+/**
+ * Tile colours, always. Never null.
+ *
+ * A transaction row must render whether or not the merchant is known, so this is
+ * total by design — the caller has no null branch to forget.
+ */
+export function merchantTile(merchant: CardTransactionMerchant | null | undefined): {
+  bg: string;
+  fg: string;
+} {
+  const bg = merchant?.bg?.trim();
+  const fg = merchant?.fg?.trim();
+  return {
+    bg: bg && bg.startsWith('#') ? bg : NEUTRAL_TILE.bg,
+    fg: fg && fg.startsWith('#') ? fg : NEUTRAL_TILE.fg,
+  };
+}
+
+/**
+ * What to print on the row.
+ *
+ * The order matters and mirrors the server's own: the curated brand label wins,
+ * then the server's parsed label, then the raw description. The final literal is
+ * for a row that somehow has none of those, which should be impossible and must
+ * still not render blank.
+ */
+export function transactionTitle(tx: CardTransaction): string {
+  const merchantLabel = tx.merchant?.label?.trim();
+  if (merchantLabel) return merchantLabel;
+
+  const display = tx.displayLabel?.trim();
+  if (display) return display;
+
+  const description = tx.description?.trim();
+  if (description) return description;
+
+  return 'Card transaction';
+}
+
+/**
+ * Up to two initials, for a merchant with no logo and no server-supplied mark.
+ *
+ * Duplicates `cards/merchantTheme.ts` on the server, deliberately. The server's
+ * value is preferred and this is only reached when a row predates the merchant
+ * columns — so the alternative to a small duplicated helper is a blank tile on
+ * every historical transaction.
+ */
+export function initialsFor(title: string): string {
+  const words = String(title ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /[a-z0-9]/i.test(w));
+
+  if (words.length === 0) return '?';
+  if (words.length === 1) {
+    return (words[0].replace(/[^a-z0-9]/gi, '').slice(0, 2) || '?').toUpperCase();
+  }
+  return (
+    words
+      .slice(0, 2)
+      .map((w) => w.replace(/[^a-z0-9]/gi, '').charAt(0))
+      .filter(Boolean)
+      .join('') || '?'
+  ).toUpperCase();
+}
+
+/**
+ * The secondary line: where the card was used.
+ *
+ * Returns null rather than an empty string when there is no location, so the
+ * caller renders no element at all instead of an empty one that still takes
+ * vertical space and misaligns the row.
+ */
+export function merchantLocation(tx: CardTransaction): string | null {
+  const parts = [tx.merchantCity?.trim(), tx.merchantCountry?.trim()].filter(
+    (p): p is string => !!p && p.length > 0,
+  );
+  if (parts.length === 0) return null;
+  // Title-case a city the acquirer sent in capitals, so "LEKKI" reads as "Lekki"
+  // next to a title that has already been cleaned up.
+  return parts
+    .map((p) => (p === p.toUpperCase() && p.length > 3 ? p.charAt(0) + p.slice(1).toLowerCase() : p))
+    .join(', ');
+}
