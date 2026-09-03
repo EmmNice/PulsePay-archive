@@ -111,25 +111,106 @@ function StatusBadge({ card }: { card: { status: string; state?: string; stateLa
   );
 }
 
-function MastercardLogo({ size = 36 }: { size?: number }) {
-  const overlap = size * 0.28;
+/**
+ * The Mastercard symbol: two interlocking circles.
+ *
+ * ## What was wrong, and it is the same defect the mobile card had
+ *
+ * The previous version drew both circles at 95% opacity and let them overlap, so the
+ * intersection was a translucent blend whose colour depended on the gradient behind
+ * it — and on a card whose background is a gradient, that means the mark changed
+ * colour across its own width.
+ *
+ * In the real symbol the intersection is its OWN shape in a third colour, `#FF5F00`,
+ * and the interlock is what makes the mark read as Mastercard rather than as two
+ * coincidental discs. Both circles are now fully opaque with the lens drawn on top.
+ *
+ * The spacing was also wrong. Centres were `size - 0.28·size = 0.72·size` apart,
+ * which gives a 1.72:1 mark and a lens only 28% of a diameter wide. Rendered side by
+ * side in a browser against 0.62 and 0.55, only **0.55** — the official 1.55:1
+ * proportion, 45% lens — reads as the real thing. Identical geometry to
+ * `CardItem.tsx` on mobile, so the two apps cannot drift.
+ */
+function MastercardLogo({ size = 30 }: { size?: number }) {
+  const r = size / 2;
+  const gap = size * 0.55;
+  const width = gap + size;
+  const lensId = `mc-lens-${size}`;
   return (
-    <div className="flex flex-col items-center gap-0.5">
-      <div className="flex items-center" style={{ width: size + overlap }}>
-        <div
-          className="rounded-full bg-[#EB001B] opacity-95"
-          style={{ width: size, height: size, flexShrink: 0 }}
-        />
-        <div
-          className="rounded-full bg-[#F79E1B] opacity-95"
-          style={{ width: size, height: size, marginLeft: -overlap, flexShrink: 0 }}
-        />
-      </div>
-      <span className="text-white/70 font-bold tracking-[0.08em] uppercase"
-        style={{ fontSize: size * 0.19, letterSpacing: "0.06em" }}>
+    <div className="flex flex-col items-center">
+      <svg width={width} height={size} viewBox={`0 0 ${width} ${size}`} aria-hidden="true">
+        <defs>
+          {/* The lens is the left circle clipped by the right one, so it is the exact
+              intersection at any size rather than a hand-drawn approximation. */}
+          <clipPath id={lensId}>
+            <circle cx={r + gap} cy={r} r={r} />
+          </clipPath>
+        </defs>
+        <circle cx={r} cy={r} r={r} fill="#EB001B" />
+        <circle cx={r + gap} cy={r} r={r} fill="#F79E1B" />
+        <circle cx={r} cy={r} r={r} fill="#FF5F00" clipPath={`url(#${lensId})`} />
+      </svg>
+      <span
+        className="text-white/85 font-semibold"
+        // Floored at 6px: at size·0.2 a 30px symbol gave a ~6px wordmark, and below
+        // that it renders as a grey smudge rather than a word, which is worse than
+        // omitting it.
+        style={{ fontSize: Math.max(6, size * 0.22), letterSpacing: "0.01em", marginTop: 2 }}
+      >
         mastercard
       </span>
     </div>
+  );
+}
+
+/**
+ * The Visa wordmark.
+ *
+ * ## Why this did not exist
+ *
+ * `NetworkLogo` handled exactly one network — Mastercard — and rendered everything
+ * else as the literal string in `card_type`. Since `virtual_cards.card_type`
+ * **defaults to `'VISA'`**, that was the common case: the majority of cards showed
+ * the word "VISA" set in the app's UI font, in the corner where the network's mark
+ * belongs.
+ *
+ * Vector paths on a 132×44 grid, obliqued the way the logotype is, with the two
+ * features that make it read as Visa rather than as italic text: the `A` has **no
+ * crossbar**, and terminals are cut square. `fillRule="evenodd"` on the `A` so its
+ * counter is punched out — under the default nonzero rule the hole only appears if
+ * the inner contour happens to wind the opposite way, which is a silent dependency
+ * on the order the points were typed.
+ *
+ * The viewBox is cropped to `8 3 124 40` rather than left at `0 0 132 44`: the ink
+ * starts at x=10 and ends at x=132, so the untrimmed box carries blank space on the
+ * left and none on the right, which pushed the mark visibly off-centre in its slot.
+ *
+ * Byte-identical geometry to `CardItem.tsx`, and rendered in a browser to check the
+ * letterforms rather than committed on faith.
+ *
+ * NOTE ON ARTWORK: a faithful vector reconstruction, not the licensed file. Visa
+ * distribute approved SVGs through their brand portal and those should replace this
+ * before a store release; the geometry is right, only provenance differs.
+ */
+function VisaLogo({ width = 38 }: { width?: number }) {
+  const height = (width * 40) / 124;
+  return (
+    <svg width={width} height={height} viewBox="8 3 124 40" fill="none" aria-hidden="true">
+      <path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill="#FFFFFF" />
+      <path d="M63 6 L75 6 L67 38 L55 38 Z" fill="#FFFFFF" />
+      <path
+        d="M104 7.5 C100.5 6 96 5 91 5 C81 5 74 10 74 17.5 C74 23 79 26 84 28.2
+           C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
+           L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
+           C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
+        fill="#FFFFFF"
+      />
+      <path
+        d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
+        fill="#FFFFFF"
+        fillRule="evenodd"
+      />
+    </svg>
   );
 }
 
@@ -190,9 +271,73 @@ function EMVChip({ variant = "gold" }: { variant?: "gold" | "silver" }) {
  * the instrument, so it must follow what the issuer actually returned. Unknown
  * networks render the provider's own string rather than a guessed logo.
  */
+/**
+ * A merchant's mark in the card ledger.
+ *
+ * The coloured tile with initials is ALWAYS painted and the logo composites over it —
+ * the same contract `MerchantMark` uses on mobile and `ProviderMark` uses for billers.
+ * Rendering the initials only after a failure would leave an empty square for the
+ * duration of every image decode.
+ *
+ * No `Referer` header is needed here, unlike React Native: a browser sends one, and
+ * the logo CDN requires it. That difference is why the mobile component has to set it
+ * explicitly and this one does not.
+ */
+function MerchantLogo({
+  merchant,
+  title,
+}: {
+  merchant: { label: string; logoUrl?: string | null; mark?: string | null; bg?: string | null; fg?: string | null };
+  title: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const bg = merchant.bg && merchant.bg.startsWith("#") ? merchant.bg : "#44506B";
+  const fg = merchant.fg && merchant.fg.startsWith("#") ? merchant.fg : "#FFFFFF";
+  const mark =
+    merchant.mark?.trim() ||
+    title
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w.replace(/[^a-z0-9]/gi, "").charAt(0))
+      .join("")
+      .toUpperCase() ||
+    "?";
+  // https only: an http:// image is blocked as mixed content on an https page, which
+  // would render as a broken square rather than falling back cleanly.
+  const url = merchant.logoUrl && merchant.logoUrl.startsWith("https://") ? merchant.logoUrl : null;
+
+  return (
+    <div
+      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 relative overflow-hidden"
+      style={{ backgroundColor: bg }}
+    >
+      <span className="text-[10px] font-bold" style={{ color: fg }}>
+        {mark}
+      </span>
+      {url && !failed && (
+        <img
+          src={url}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-contain p-[3px]"
+          onError={() => setFailed(true)}
+          loading="lazy"
+        />
+      )}
+    </div>
+  );
+}
+
 function NetworkLogo({ cardType }: { cardType: string }) {
   const network = (cardType || "").trim().toUpperCase();
-  if (network === "MASTERCARD") return <MastercardLogo size={30} />;
+  /*
+   * 24 and 38 so the two marks occupy near-identical width — the Mastercard symbol is
+   * 1.55×24 ≈ 37px, the Visa wordmark 38px. Without that the card's bottom row reflows
+   * depending on which network issued it.
+   */
+  if (network === "MASTERCARD") return <MastercardLogo size={24} />;
+  if (network === "VISA") return <VisaLogo width={38} />;
   return (
     <span
       className="text-white/85 font-bold tracking-[0.1em]"
@@ -2362,14 +2507,50 @@ export default function VirtualCards() {
                   const color = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
                   const bgColor = isCredit ? "bg-money-in-surface" : isFee ? "bg-warning-surface" : "bg-money-out-surface";
                   const iconColor = isCredit ? "text-money-in" : isFee ? "text-warning" : "text-money-out";
+                  /*
+                   * `displayLabel` before `description`.
+                   *
+                   * The server has been sending a cleaned merchant name and a `merchant`
+                   * object with logo URLs on every row since the card-merchant work landed,
+                   * and this list ignored both — so web still showed the raw acquirer
+                   * descriptor, `POS-NETFLIX-US`, while mobile showed "Netflix" with a logo.
+                   * The data was already in the response; nothing here read it.
+                   *
+                   * The fallback chain is the server's own: curated brand label →
+                   * server-parsed descriptor → raw description → type.
+                   */
+                  const title = tx.merchant?.label || tx.displayLabel || tx.description || tx.type;
+                  const location = [tx.merchantCity, tx.merchantCountry]
+                    .filter(Boolean)
+                    .map((p: string) =>
+                      p === p.toUpperCase() && p.length > 3 ? p.charAt(0) + p.slice(1).toLowerCase() : p,
+                    )
+                    .join(", ");
                   return (
                     <div key={tx.id} className="flex items-center gap-3 px-4 py-3" data-testid={`card-history-${tx.id}`}>
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${bgColor}`}>
-                        <span className={`text-sm font-bold ${iconColor}`}>{sign}</span>
-                      </div>
+                      {/*
+                        The merchant's mark where one resolved, the +/- badge otherwise.
+                        Same contract the mobile list uses: the coloured tile is always
+                        painted and the logo composites over it, so there is no state in
+                        which the row has a blank square while an image loads.
+                      */}
+                      {tx.merchant ? (
+                        <MerchantLogo merchant={tx.merchant} title={title} />
+                      ) : (
+                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${bgColor}`}>
+                          <span className={`text-sm font-bold ${iconColor}`}>{sign}</span>
+                        </div>
+                      )}
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate">{tx.description || tx.type}</p>
-                        <p className="text-xs text-muted-foreground">{tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : ""}</p>
+                        <p className="text-sm font-medium truncate" data-testid={`card-history-title-${tx.id}`}>{title}</p>
+                        <p className="text-xs text-muted-foreground truncate">
+                          {[
+                            tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : null,
+                            location || null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
                       </div>
                       <div className="text-right shrink-0">
                         <p className={`text-sm font-bold ${color}`}>
