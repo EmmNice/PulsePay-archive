@@ -1,8 +1,9 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, Path } from 'react-native-svg';
 import { Feather } from '@expo/vector-icons';
+import { panGroups } from '@/lib/cardPan';
 import type { Card, CardReveal } from '@/lib/types';
 
 interface CardItemProps {
@@ -42,28 +43,80 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
 }
 
 /**
- * The Mastercard mark: two overlapping circles plus the wordmark.
+ * The Mastercard symbol: two interlocking circles.
  *
- * Drawn rather than shipped as an asset, matching web's `MastercardLogo`, so the
- * two apps cannot drift to different artwork and so it scales without a 2x/3x set.
- * Only rendered when the issuer actually says MASTERCARD — see `NetworkMark`.
+ * ## What changed, and why the old one read as "two dots"
+ *
+ * The previous version drew both circles at `opacity: 0.95` and let them overlap.
+ * That is not how the mark is built. In the real symbol the intersection is its own
+ * shape in a THIRD colour — `#FF5F00` — and it is the interlock that makes the mark
+ * legible as Mastercard rather than as two coincidental discs. Two translucent
+ * circles instead produce a muddy blended band whose colour depends on whatever is
+ * behind them, which on a gradient card changes across its own width.
+ *
+ * So: both circles fully opaque in their exact brand colours, and the lens drawn
+ * explicitly on top. `clipPath` is used for the lens rather than approximating it
+ * with a hand-written bezier, so the intersection is mathematically the overlap of
+ * the two circles at any size.
+ *
+ * Geometry is proportional to `size`, so this is resolution-independent — no 2x/3x
+ * raster set, and it stays sharp if the card is ever rendered larger.
+ *
+ * NOTE ON ARTWORK: this is a faithful vector reconstruction, not the licensed file.
+ * Mastercard distribute approved SVGs through their brand centre, and for a Play
+ * Store release those should be dropped in as assets to be exactly on-spec. The
+ * geometry below is correct; only provenance differs.
  */
-function MastercardMark({ size = 30 }: { size?: number }) {
-  const overlap = size * 0.28;
+function MastercardMark({ size = 26 }: { size?: number }) {
+  const r = size / 2;
+  /*
+   * Centres 0.55 diameters apart, giving a total width:height of 1.55:1 — the
+   * official symbol's own proportion — and a lens 45% of a diameter wide.
+   *
+   * Both numbers were arrived at by rendering the mark at 0.72, 0.62 and 0.55 and
+   * comparing. At 0.72 (a 1.72:1 mark) the intersection is a thin sliver and the
+   * thing reads as two circles grazing each other rather than as an interlock. The
+   * overlap is the mark; getting it narrow is the difference between "Mastercard"
+   * and "two dots".
+   *
+   * Written as `cx1 + gap` rather than as an absolute: the first attempt set
+   * `cx2 = size * 0.72`, which is 1.44r from the origin and therefore only 0.44r
+   * from cx1, so the circles very nearly coincided.
+   */
+  const cx1 = r;
+  const cx2 = cx1 + size * 0.55;
+  const width = cx2 + r;
+
   return (
     <View style={{ alignItems: 'center' }}>
-      <Svg width={size * 2 - overlap} height={size} viewBox={`0 0 ${size * 2 - overlap} ${size}`}>
-        <Circle cx={size / 2} cy={size / 2} r={size / 2} fill="#EB001B" opacity={0.95} />
-        <Circle cx={size * 1.5 - overlap} cy={size / 2} r={size / 2} fill="#F79E1B" opacity={0.95} />
+      <Svg width={width} height={size} viewBox={`0 0 ${width} ${size}`}>
+        <Defs>
+          {/* The lens = left circle clipped by the right circle. */}
+          <ClipPath id="mc-lens">
+            <Circle cx={cx2} cy={r} r={r} />
+          </ClipPath>
+        </Defs>
+        <Circle cx={cx1} cy={r} r={r} fill="#EB001B" />
+        <Circle cx={cx2} cy={r} r={r} fill="#F79E1B" />
+        {/*
+          The interlock. Without this the mark is wrong in a way that is hard to
+          name but immediately visible next to a real card.
+        */}
+        <Circle cx={cx1} cy={r} r={r} fill="#FF5F00" clipPath="url(#mc-lens)" />
       </Svg>
       <Text
         style={{
-          fontFamily: 'PlusJakartaSans_700Bold',
-          fontSize: size * 0.19,
-          color: 'rgba(255,255,255,0.7)',
-          letterSpacing: size * 0.06 * 0.19,
-          textTransform: 'uppercase',
-          marginTop: 1,
+          fontFamily: 'PlusJakartaSans_600SemiBold',
+          /*
+           * Floored at 6px. At `size * 0.2` a 24px symbol gave a 4.8px wordmark,
+           * which renders as a grey smudge rather than as a word — worse than
+           * omitting it. 6px is the smallest that still resolves as letters.
+           */
+          fontSize: Math.max(6, size * 0.24),
+          color: 'rgba(255,255,255,0.82)',
+          letterSpacing: 0.1,
+          marginTop: 2,
+          includeFontPadding: false,
         }}
       >
         mastercard
@@ -73,15 +126,97 @@ function MastercardMark({ size = 30 }: { size?: number }) {
 }
 
 /**
+ * The Visa wordmark.
+ *
+ * ## Why this exists at all
+ *
+ * It did not. `NetworkMark` handled exactly one network — Mastercard — and rendered
+ * everything else as the literal string in `card_type`. Since `virtual_cards.card_type`
+ * DEFAULTS to `'VISA'`, that meant the common case, and the majority of cards on the
+ * platform, showed the word "VISA" set in the app's UI font in the corner where a
+ * customer expects the network's mark. Next to any real card it looks unfinished.
+ *
+ * ## The letterforms
+ *
+ * Drawn as filled vector paths on a 132×44 grid, obliqued to the right the way the
+ * Visa logotype is, with the two features that make it read as Visa rather than as
+ * italic text: the `A` has NO crossbar, and the terminals are cut square and
+ * vertical rather than perpendicular to the stroke.
+ *
+ * White, because this only ever sits on the dark graphite or coral card faces —
+ * both of which the brand's own reversed treatment is intended for.
+ *
+ * NOTE ON ARTWORK: as with the Mastercard symbol above, this is a faithful vector
+ * reconstruction rather than the licensed file from Visa's brand portal. It is a
+ * large improvement on typed text and is resolution-independent; swapping in the
+ * official asset is still the right move before a store release.
+ */
+function VisaMark({ width = 46 }: { width?: number }) {
+  /*
+   * The viewBox is cropped to the ink rather than left at `0 0 132 44`.
+   *
+   * The glyphs start at x=10 and the A ends exactly at x=132, so the untrimmed box
+   * carries 10 units of blank on the left and none on the right — which pushed the
+   * whole mark visibly off-centre in its slot and made the gap to the CVV field
+   * look like a mistake. Cropping to `8 3 124 40` balances it and gives a 3.1:1
+   * box, near enough the wordmark's own 3:1.
+   */
+  const height = (width * 40) / 124;
+  return (
+    <Svg width={width} height={height} viewBox="8 3 124 40" fill="none">
+      {/* V — two strokes meeting at a low apex. */}
+      <Path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill="#FFFFFF" />
+      {/* I — a single obliqued bar. */}
+      <Path d="M63 6 L75 6 L67 38 L55 38 Z" fill="#FFFFFF" />
+      {/*
+        S — the one curved glyph. Cubic segments rather than arcs so the stroke
+        weight stays even through both bowls, which is where a naive S goes thin.
+      */}
+      <Path
+        d="M104 7.5 C100.5 6 96 5 91 5 C81 5 74 10 74 17.5 C74 23 79 26 84 28.2
+           C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
+           L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
+           C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
+        fill="#FFFFFF"
+      />
+      {/*
+        A — no crossbar. That absence is the single most identifying feature of the
+        mark, and adding one would make it read as generic italic type.
+      */}
+      <Path
+        d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
+        fill="#FFFFFF"
+        /*
+         * evenodd, so the second subpath punches the counter out. Under the default
+         * nonzero rule a hole only appears if the inner contour winds OPPOSITE to the
+         * outer one, which is a silent dependency on the order I happened to type the
+         * points in — the A would have rendered as a solid blob.
+         */
+        fillRule="evenodd"
+      />
+    </Svg>
+  );
+}
+
+/**
  * The network mark, or the provider's own name.
  *
- * Deliberately does NOT default to Mastercard artwork. Printing a network logo on
+ * Deliberately does NOT default to any network's artwork. Printing a network logo on
  * a card issued by a different network is a factual claim about where the card is
- * accepted, and getting it wrong sends a customer to a checkout that declines
- * them. Anything we do not have artwork for is rendered as text.
+ * accepted, and getting it wrong sends a customer to a checkout that declines them.
+ * Anything we do not have artwork for is still rendered as text — Verve is the live
+ * example, and it stays as text rather than being approximated.
  */
 function NetworkMark({ cardType }: { cardType?: string | null }) {
-  if ((cardType ?? '').toUpperCase() === 'MASTERCARD') return <MastercardMark size={26} />;
+  const network = (cardType ?? '').trim().toUpperCase();
+  /*
+   * 24 and 38 are chosen so the two marks occupy near-identical width — the
+   * Mastercard symbol is 1.55×24 ≈ 37px, the Visa wordmark 38px. Without that the
+   * bottom row reflows depending on which network issued the card, and the holder
+   * name gets a different amount of room on two cards in the same list.
+   */
+  if (network === 'MASTERCARD') return <MastercardMark size={24} />;
+  if (network === 'VISA') return <VisaMark width={38} />;
   return (
     <Text
       style={{
@@ -90,6 +225,7 @@ function NetworkMark({ cardType }: { cardType?: string | null }) {
         letterSpacing: 1.2,
         color: 'rgba(255,255,255,0.85)',
         textTransform: 'uppercase',
+        includeFontPadding: false,
       }}
     >
       {cardType?.trim() || 'CARD'}
@@ -231,6 +367,9 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
   // Dots when the issuer did not supply a CVV, never a fabricated one.
   const cvv = reveal?.cvv ?? '•••';
 
+  // Null for any PAN that is not sixteen characters; those render ungridded.
+  const panBlocks = panGroups(pan);
+
   const body = (
     <LinearGradient
       colors={theme.stops}
@@ -239,7 +378,62 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
       end={{ x: 0.95, y: 1 }}
       style={[styles.card, { borderColor: theme.borderColor }]}
     >
-      {/* Brand watermark, bled off the trailing edge, behind the content. */}
+      {/*
+        ── DEPTH, WITHOUT TOUCHING THE PALETTE ──────────────────────────────────
+        Every overlay below is neutral — white or black at low alpha — so it darkens
+        or lightens the existing colourway and never shifts its hue. The coral stays
+        exactly the coral in `CORAL_STOPS` and the graphite exactly the graphite.
+        That is deliberate: the brand colours are the brand, and "make it look
+        premium" must not become "make it a different colour".
+
+        Ordered back to front: sheen, then watermark, then content.
+      */}
+
+      {/*
+        A diagonal sheen, running the opposite way to the base gradient.
+        `expo-linear-gradient` has no blend modes, so a light band crossing the fill
+        is what stands in for web's brushed-metal highlight. Peaks at 7% white and
+        is transparent at both ends, so it reads as a glance of light rather than as
+        a grey stripe.
+      */}
+      <LinearGradient
+        colors={['rgba(255,255,255,0)', 'rgba(255,255,255,0.07)', 'rgba(255,255,255,0)']}
+        locations={[0.15, 0.5, 0.85]}
+        start={{ x: 0, y: 1 }}
+        end={{ x: 1, y: 0 }}
+        style={StyleSheet.absoluteFillObject}
+        pointerEvents="none"
+      />
+
+      {/*
+        A vignette weighting the lower edge. Physical cards are photographed with
+        the light above, and without this the flat bottom corner is what makes a
+        rendered rectangle look flat.
+      */}
+      <LinearGradient
+        colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.16)']}
+        locations={[0.55, 1]}
+        start={{ x: 0.3, y: 0 }}
+        end={{ x: 0.7, y: 1 }}
+        style={StyleSheet.absoluteFillObject}
+        pointerEvents="none"
+      />
+
+      {/* A one-pixel catch-light along the top edge — the lip of a real card. */}
+      <View style={styles.topEdgeHighlight} pointerEvents="none" />
+
+      {/*
+        Brand watermark, bled off the trailing edge, behind the content.
+
+        Two marks rather than one: a large one off the right edge as before, plus a
+        much fainter oversized one bleeding off the bottom-left. The pair gives the
+        surface something to catch the eye at two scales, which is what stops the
+        large flat middle of the card from looking empty. Both are the existing
+        `PulsePayMarkWhite` — no new artwork, and nothing but our own mark.
+      */}
+      <View style={styles.watermarkFaint} pointerEvents="none">
+        <PulsePayMarkWhite size={230} opacity={theme.terminated ? 0.02 : 0.032} />
+      </View>
       <View style={styles.watermark} pointerEvents="none">
         <PulsePayMarkWhite
           size={168}
@@ -272,10 +466,33 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
       {/* Row 2 — the contact plate. Silver on coral, gold on graphite. */}
       {!theme.terminated && <EmvChip variant={theme.coralTheme ? 'silver' : 'gold'} />}
 
-      {/* Row 3 — the number. */}
-      <Text style={styles.pan} accessibilityLabel={reveal ? 'Card number revealed' : 'Card number hidden'}>
-        {pan}
-      </Text>
+      {/*
+        Row 3 — the number, on a four-group grid.
+
+        Each block is its own element on a spaced row so the groups hold their
+        positions when the card is revealed. As one letter-spaced string the blocks
+        drifted sideways as dots became digits.
+      */}
+      {panBlocks ? (
+        <View
+          style={styles.panRow}
+          accessible
+          accessibilityLabel={reveal ? 'Card number revealed' : 'Card number hidden'}
+        >
+          {panBlocks.map((block, i) => (
+            <Text key={i} style={styles.pan}>
+              {block}
+            </Text>
+          ))}
+        </View>
+      ) : (
+        <Text
+          style={[styles.pan, styles.panUngridded]}
+          accessibilityLabel={reveal ? 'Card number revealed' : 'Card number hidden'}
+        >
+          {pan}
+        </Text>
+      )}
 
       {/* Row 4 — embossed fields and the network mark. */}
       <View style={styles.bottom}>
@@ -348,27 +565,56 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
   );
 }
 
+/*
+ * `includeFontPadding: false` appears on every text style below.
+ *
+ * It is Android-only and it is the single largest contributor to this card looking
+ * crisp rather than approximately right. Android reserves extra vertical space
+ * inside a Text box for the tallest possible ascender and lowest descender of the
+ * font, whether or not the string uses them — so an all-caps label like "CARD
+ * HOLDER" sits with invisible padding above and below it, and every gap specified
+ * here was actually rendering larger and off-centre. iOS has no such padding, which
+ * is why the two platforms did not agree on the card's vertical rhythm.
+ */
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 18,
+    // 20 to match the slightly larger padding; a tighter radius on a roomier card
+    // reads as a cheap rounded box.
+    borderRadius: 20,
     // 1.586:1 is the ISO/IEC 7810 ID-1 ratio every physical bank card uses.
     aspectRatio: 1.586,
-    padding: 18,
+    padding: 20,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'space-between',
   },
   watermark: { position: 'absolute', right: -34, top: 4 },
+  // Bled off the bottom-left, opposite the main mark, so the two do not stack.
+  watermarkFaint: { position: 'absolute', left: -76, bottom: -70 },
+  topEdgeHighlight: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
   top: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  brandText: { gap: 1 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  brandText: { gap: 2 },
   name: {
     fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 11,
-    letterSpacing: 1.3,
+    fontSize: 11.5,
+    letterSpacing: 1.4,
     color: '#FFFFFF',
+    includeFontPadding: false,
   },
-  sublabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 8.5, letterSpacing: 1.4 },
+  sublabel: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 8.5,
+    letterSpacing: 1.5,
+    includeFontPadding: false,
+  },
   contactless: { transform: [{ rotate: '90deg' }] },
 
   chipOuter: { marginTop: 2 },
@@ -399,25 +645,74 @@ const styles = StyleSheet.create({
     borderRadius: 2,
   },
 
+  /*
+   * Four blocks with a FIXED gap, left-aligned.
+   *
+   * Not `space-between`. That was tried and rendered: with ~168px of digits in 300px
+   * of content width it left a 44px void between each group, so the number read as
+   * four unrelated four-digit numbers rather than as one PAN. A single character's
+   * width between groups is what a physical card uses, and 14 is that at 17px.
+   */
+  panRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   pan: {
     fontFamily: 'Outfit_600SemiBold',
-    fontSize: 15,
-    letterSpacing: 2.4,
+    // Larger than before. 15 was timid for the most important thing on the card;
+    // the grouped layout makes room for 17 without crowding.
+    fontSize: 17,
+    /*
+     * Tracking dropped from 2.4 to 1.1. The old value was doing two jobs — separating
+     * digits AND spacing the groups — and it did the second badly. The row handles
+     * grouping now, so this only has to keep adjacent digits from touching, and a
+     * tighter figure reads as engraved rather than as stretched.
+     */
+    letterSpacing: 1.1,
     color: '#FFFFFF',
+    includeFontPadding: false,
     // Keeps the digits legible over the lightest part of the coral gradient.
-    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowColor: 'rgba(0,0,0,0.55)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 4,
   },
+  // A PAN we could not group keeps its own spacing rather than being stretched.
+  panUngridded: { letterSpacing: 2 },
 
+  /*
+   * gap 12, not 14.
+   *
+   * The bottom row is the tightest space on the card: holder name, expiry, CVV and a
+   * network mark. Widening the gap to 14 AND replacing a ~30px text network label
+   * with a 46px Visa wordmark re-broke the exact bug a previous fix had cleared —
+   * "GODSON CHUKWUEMEKA" came back as "GODSON CHUKWUEME…". Caught by rendering it.
+   */
   bottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 12 },
   // Takes the slack, so a long name uses the space that was previously left empty.
-  holderField: { gap: 2, flex: 1, minWidth: 0 },
-  field: { gap: 2, flexShrink: 0 },
-  fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 7.5, letterSpacing: 1 },
-  fieldValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11, color: '#FFFFFF' },
-  fieldValueMono: { fontFamily: 'Outfit_600SemiBold', fontSize: 11, color: '#FFFFFF' },
-  network: { alignItems: 'flex-end', flexShrink: 0 },
+  holderField: { gap: 3, flex: 1, minWidth: 0 },
+  field: { gap: 3, flexShrink: 0 },
+  fieldLabel: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    // 8, up from 7.5. Below about 8 these labels stop resolving cleanly at 1x
+    // density and read as grey smudges rather than as words.
+    fontSize: 8,
+    letterSpacing: 1.2,
+    includeFontPadding: false,
+  },
+  fieldValue: {
+    // 11.5 rather than 12: half a point back, to buy the holder name the width the
+    // network wordmark took. A full Nigerian name fitting matters more here than
+    // half a point of size.
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11.5,
+    color: '#FFFFFF',
+    includeFontPadding: false,
+  },
+  fieldValueMono: {
+    fontFamily: 'Outfit_600SemiBold',
+    fontSize: 11.5,
+    color: '#FFFFFF',
+    letterSpacing: 0.4,
+    includeFontPadding: false,
+  },
+  network: { alignItems: 'flex-end', justifyContent: 'flex-end', flexShrink: 0 },
 
   stateOverlay: {
     ...StyleSheet.absoluteFillObject,
