@@ -240,6 +240,8 @@ export default function ElectricityScreen() {
         productName={`${disco} · Electricity`}
         brandId={disco ?? undefined}
         brandKind="disco"
+        discountKind="electricity"
+        discountBiller={disco ?? undefined}
         rows={[
           { label: 'Meter number', value: meterNumber },
           { label: 'Fee', value: 'Free', muted: true },

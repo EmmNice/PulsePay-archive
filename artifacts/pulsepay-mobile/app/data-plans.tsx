@@ -614,6 +614,9 @@ export default function DataPlansScreen() {
         productName={chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data plan'}
         brandId={network ?? undefined}
         brandKind="network"
+        discountKind="data"
+        discountBiller={network ?? undefined}
+        discountPlanId={chosenPlan?.planId}
         rows={[
           { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
           { label: 'Fee', value: 'Free', muted: true },

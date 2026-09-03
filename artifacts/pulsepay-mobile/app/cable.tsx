@@ -246,6 +246,9 @@ export default function CableScreen() {
         productName={`${providerLabel} · ${planName}`}
         brandId={provider ?? undefined}
         brandKind="cable"
+        discountKind="cable"
+        discountBiller={provider ?? undefined}
+        discountPlanId={planName || undefined}
         rows={[
           { label: 'Smartcard / IUC', value: smartcardNumber },
           { label: 'Fee', value: 'Free', muted: true },

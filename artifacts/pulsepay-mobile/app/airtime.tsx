@@ -488,6 +488,8 @@ export default function AirtimeScreen() {
         productName={`${NETWORKS.find((n) => n.id === network)?.label ?? ''} Airtime`}
         brandId={network ?? undefined}
         brandKind="network"
+        discountKind="airtime"
+        discountBiller={network ?? undefined}
         rows={[
           { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
           { label: 'Fee', value: 'Free', muted: true },

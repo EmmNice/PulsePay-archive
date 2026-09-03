@@ -1,0 +1,249 @@
+import { koboToNumber, percentOfKobo, subKobo, toKobo } from "./money.js";
+
+/**
+ * Instant checkout discounts for bills — the pure arithmetic.
+ *
+ * ## What a "discount" is here, precisely
+ *
+ * The customer chooses a FACE VALUE (₦1,000 of airtime). We deliver that full face
+ * value to the telco and debit the customer LESS than it (₦980). The difference is
+ * our commission on the sale, handed to the customer as an instant saving instead of
+ * being kept as margin.
+ *
+ * Two things follow, and both are load-bearing:
+ *
+ *   1. **The discount never reduces what is delivered.** A ₦1,000 top-up at 2% is
+ *      still ₦1,000 of airtime; only the debit is ₦980. Applying the discount to the
+ *      vend instead would silently give the customer less than they asked for.
+ *   2. **There is no second ledger entry.** Nothing is credited back afterwards, so
+ *      there is no payout to reconcile and no window in which the customer is owed
+ *      money. One debit, already net.
+ *
+ * This mechanism is not new — airtime has shipped it since `airtime_commission_percent`
+ * replaced a hardcoded `0.95` multiplier. What is new is that the rate can differ per
+ * network, that data/cable/electricity can carry a FLAT naira discount per plan, and
+ * that the client can be told the breakdown so the sheet can show it.
+ *
+ * ## Why the arithmetic is in kobo
+ *
+ * `1000 * (1 - 2/100)` in floating point, then `.toFixed(2)`, can lose a kobo. Every
+ * figure here is an integer number of kobo until the last step, which is the same rule
+ * the rest of the money path follows (see `money.ts`).
+ *
+ * ## Why this module has no database import
+ *
+ * It takes the rules as an argument. That makes the money math unit-testable without a
+ * database, and it keeps "what is the discount" separate from "where are the rules
+ * stored" — the second has already changed once.
+ */
+
+export type BillKind = "airtime" | "data" | "cable" | "electricity";
+
+/**
+ * The admin-managed rules, as stored.
+ *
+ * `airtime` is PERCENT per network — a percentage is the only sane unit when the
+ * customer picks an arbitrary amount. The rest are FLAT NAIRA per plan/biller, because
+ * those are fixed-price products and a flat "₦20 off this bundle" is what a commercial
+ * team actually negotiates.
+ *
+ * Keys are matched case-insensitively (see `lookup`), because the same biller arrives
+ * as `MTN`, `mtn` and `Mtn` from three different directions.
+ */
+export interface DiscountRules {
+  /** network → percent off. e.g. `{ MTN: 2, AIRTEL: 3 }` */
+  airtime?: Record<string, number>;
+  /** planId → flat naira off. e.g. `{ "mtn-1.5gb-30": 20 }` */
+  data?: Record<string, number>;
+  /** biller or `BILLER:plan` → flat naira off. */
+  cable?: Record<string, number>;
+  /** disco → flat naira off. */
+  electricity?: Record<string, number>;
+}
+
+export const EMPTY_RULES: DiscountRules = {};
+
+/** Case- and separator-insensitive lookup, so `MTN`/`mtn`/`9mobile` all resolve. */
+function lookup(table: Record<string, number> | undefined, ...keys: Array<string | null | undefined>): number {
+  if (!table) return 0;
+  const normalise = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const index = new Map<string, number>();
+  for (const [k, v] of Object.entries(table)) index.set(normalise(k), Number(v));
+  for (const key of keys) {
+    if (!key) continue;
+    const hit = index.get(normalise(key));
+    if (hit !== undefined && Number.isFinite(hit) && hit > 0) return hit;
+  }
+  return 0;
+}
+
+export interface DiscountQuote {
+  /** What the customer chose, and what gets delivered. Naira. */
+  faceValue: number;
+  /** The saving. Naira, never negative, never ≥ faceValue. */
+  discount: number;
+  /** What the wallet is debited. Naira. */
+  payable: number;
+  /** For display: the percent, when the rule was a percentage. */
+  percent: number | null;
+}
+
+/**
+ * The quote for one purchase.
+ *
+ * Deliberately total: every branch returns a valid quote, and a missing or malformed
+ * rule yields `discount: 0` — i.e. the customer pays face value, which is exactly the
+ * behaviour before any rule existed. A discount system that can throw would take the
+ * whole purchase down with it.
+ */
+export function quoteDiscount(input: {
+  kind: BillKind;
+  faceValue: number;
+  /** Airtime/data: the network. Cable: the biller. Electricity: the disco. */
+  biller?: string | null;
+  /** Data: the provider's plan id. Cable: the plan/bouquet code. */
+  planId?: string | null;
+  rules?: DiscountRules;
+}): DiscountQuote {
+  const rules = input.rules ?? EMPTY_RULES;
+  const face = Number(input.faceValue);
+
+  // A non-positive or unparseable face value has no discount to compute. The caller's
+  // own validation refuses the purchase; this must not turn it into NaN first.
+  if (!Number.isFinite(face) || face <= 0) {
+    return { faceValue: 0, discount: 0, payable: 0, percent: null };
+  }
+
+  const faceKobo = toKobo(face);
+  let discountKobo = 0;
+  let percent: number | null = null;
+
+  if (input.kind === "airtime") {
+    const pct = lookup(rules.airtime, input.biller);
+    if (pct > 0) {
+      /*
+       * Clamped at 100%. A fat-fingered "200" in the admin panel would otherwise
+       * produce a negative payable — i.e. paying the customer to buy airtime.
+       */
+      percent = Math.min(pct, 100);
+      discountKobo = percentOfKobo(faceKobo, percent);
+    }
+  } else {
+    const table =
+      input.kind === "data" ? rules.data : input.kind === "cable" ? rules.cable : rules.electricity;
+    /*
+     * Plan-specific first, then the biller as a fallback, so an operator can set one
+     * rate for all of DStv and override a single bouquet.
+     */
+    const flat = lookup(
+      table,
+      input.planId && input.biller ? `${input.biller}:${input.planId}` : null,
+      input.planId,
+      input.biller,
+    );
+    if (flat > 0) discountKobo = toKobo(flat);
+  }
+
+  /*
+   * A discount can never reach the face value.
+   *
+   * Left unclamped, a ₦20 flat rule on a ₦20 electricity top-up would debit ₦0 — a
+   * free purchase that still costs us the full vend — and a rule larger than the
+   * amount would go negative, which `debitWallet` would treat as a CREDIT. Capping
+   * one kobo short keeps every purchase a real debit.
+   */
+  const maxDiscountKobo = Math.max(0, faceKobo - 1);
+  if (discountKobo > maxDiscountKobo) discountKobo = maxDiscountKobo;
+  if (discountKobo < 0) discountKobo = 0;
+
+  const payableKobo = subKobo(faceKobo, discountKobo);
+  return {
+    faceValue: koboToNumber(faceKobo),
+    discount: koboToNumber(discountKobo),
+    payable: koboToNumber(payableKobo),
+    percent,
+  };
+}
+
+/** Parse the stored JSON, tolerating anything malformed as "no discounts". */
+export function parseDiscountRules(raw: string | null | undefined): DiscountRules {
+  if (!raw) return EMPTY_RULES;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return EMPTY_RULES;
+    const out: DiscountRules = {};
+    for (const kind of ["airtime", "data", "cable", "electricity"] as const) {
+      const table = (parsed as Record<string, unknown>)[kind];
+      if (!table || typeof table !== "object" || Array.isArray(table)) continue;
+      const clean: Record<string, number> = {};
+      for (const [k, v] of Object.entries(table as Record<string, unknown>)) {
+        const n = typeof v === "number" ? v : parseFloat(String(v));
+        // Zero and negatives are dropped rather than stored: "no discount" is the
+        // absence of a rule, and a negative would be a surcharge nobody asked for.
+        if (Number.isFinite(n) && n > 0) clean[k] = n;
+      }
+      if (Object.keys(clean).length > 0) out[kind] = clean;
+    }
+    return out;
+  } catch {
+    /*
+     * Malformed JSON disables discounts rather than failing the purchase. Logged by
+     * the caller — the storage layer knows which key it was reading.
+     */
+    return EMPTY_RULES;
+  }
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Storage. Kept below the pure functions above, which import no database.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * The `bank_controls` key the rules live under.
+ *
+ * A single JSON row rather than a column per biller, and rather than a new table: the
+ * shape is a small map that an operator edits as a unit, the set of billers changes
+ * without a migration, and `bills_product_map_9psb` already establishes the pattern for
+ * admin-managed JSON config in this table.
+ */
+export const DISCOUNT_RULES_KEY = "biller_instant_discounts";
+
+/** Read the rules. Never throws — a bad row means "no discounts", not a failed sale. */
+export async function getDiscountRules(): Promise<DiscountRules> {
+  try {
+    const { db } = await import("./db.js");
+    const { bankControls } = await import("@workspace/db");
+    const { eq } = await import("drizzle-orm");
+    const [row] = await db
+      .select({ value: bankControls.value })
+      .from(bankControls)
+      .where(eq(bankControls.key, DISCOUNT_RULES_KEY));
+    const parsed = parseDiscountRules(row?.value);
+    if (row?.value && Object.keys(parsed).length === 0) {
+      // Distinguishes "nothing configured" from "configured wrongly": the second is a
+      // commercial setting silently not applying, which nobody would otherwise notice.
+      console.warn(
+        `[BillerDiscounts] ${DISCOUNT_RULES_KEY} is present but yielded no usable rules — ` +
+          `check it is an object of { airtime|data|cable|electricity: { key: number } }.`,
+      );
+    }
+    return parsed;
+  } catch (err: any) {
+    console.error(`[BillerDiscounts] could not read ${DISCOUNT_RULES_KEY}: ${err?.message}`);
+    return EMPTY_RULES;
+  }
+}
+
+/** Replace the rules. Validated through `parseDiscountRules` so only clean values land. */
+export async function setDiscountRules(rules: unknown): Promise<DiscountRules> {
+  const clean = parseDiscountRules(typeof rules === "string" ? rules : JSON.stringify(rules ?? {}));
+  const value = JSON.stringify(clean);
+  const { db } = await import("./db.js");
+  const { bankControls } = await import("@workspace/db");
+  await db
+    .insert(bankControls)
+    .values({ key: DISCOUNT_RULES_KEY, value })
+    .onConflictDoUpdate({ target: bankControls.key, set: { value, updatedAt: new Date() } });
+  return clean;
+}
