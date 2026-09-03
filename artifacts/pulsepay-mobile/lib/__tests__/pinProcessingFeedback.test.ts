@@ -89,8 +89,12 @@ describe('a processing screen is shown, for every PIN flow', () => {
   });
 
   it('every PIN-authorised flow passes loading, so every one gets the overlay', () => {
+    /*
+     * Airtime is NOT in this list any more: it authorises inside `CheckoutSheet`, which
+     * renders its own in-sheet processing state from the same `processing` flag rather
+     * than mounting `PinStepUp`. It is covered by the assertion below instead.
+     */
     const flows = [
-      'app/airtime.tsx',
       'app/data-plans.tsx',
       'app/electricity.tsx',
       'app/cable.tsx',
@@ -105,6 +109,20 @@ describe('a processing screen is shown, for every PIN flow', () => {
       const element = src.slice(at, src.indexOf('/>', at) + 2);
       expect(element, `${flow} does not pass loading to PinStepUp`).toMatch(/loading=/);
     }
+  });
+
+  it('the in-sheet checkout flow reports its own in-flight state', () => {
+    // Same guarantee as the overlay above: while the request is in flight the customer
+    // is told so, and the sheet cannot be dismissed out from under it.
+    const airtime = code('app/airtime.tsx');
+    const at = airtime.indexOf('<CheckoutSheet');
+    expect(at, 'airtime does not render CheckoutSheet').toBeGreaterThan(-1);
+    expect(airtime.slice(at, airtime.indexOf('/>', at) + 2)).toMatch(/processing=\{loading\}/);
+
+    const sheet = code('components/CheckoutSheet.tsx');
+    // The processing branch, and the dismissal guard that depends on it.
+    expect(sheet).toMatch(/processing \?/);
+    expect(sheet).toContain('const dismissable = !processing');
   });
 });
 

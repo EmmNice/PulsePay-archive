@@ -26,10 +26,30 @@ describe('the PulsePay colourways are untouched', () => {
   /*
    * Exact values, copied from the card as shipped. If a change is ever genuinely
    * intended, this test is the place it has to be argued for — which is the point.
+   *
+   * ── ARGUED AND CHANGED: the two live faces were re-tinted on instruction ──────
+   *
+   * `CORAL_STOPS` is gone and `BURGUNDY_STOPS` replaces it, and the currency mapping
+   * swapped: NGN now takes graphite, USD takes the tinted face. The reasons, so this
+   * is a decision on the record rather than a test somebody edited to go green:
+   *
+   *   - the old tinted ramp began at #F0563A — the brand's UI accent at full
+   *     saturation. As a card finish it read flat and printed rather than premium,
+   *     and it clashed with the coral app chrome it sat inside.
+   *   - graphite moved to the NGN card because the naira card is the everyday one and
+   *     reads as the flagship in black; the dollar card is the one that benefits from
+   *     being distinguishable at a glance.
+   *   - both ramps are now the SAME five-stop recipe, one tinted, so the pair reads as
+   *     one product in two metals.
+   *
+   * What this test still guards is unchanged and is the part that matters: the
+   * colourway is a fixed, small set driven ONLY by currency and status, and no
+   * merchant, brand or logo can reach the card face (see the assertions below).
+   * TERMINATED and FROZEN are untouched.
    */
   const PALETTES: Record<string, string[]> = {
-    GRAPHITE_STOPS: ['#1A1A1C', '#0C0C0D', '#050505', '#0A0A0B', '#141416'],
-    CORAL_STOPS: ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'],
+    GRAPHITE_STOPS: ['#26262B', '#131316', '#08080A', '#101013', '#1C1C21'],
+    BURGUNDY_STOPS: ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'],
     TERMINATED_STOPS: ['#2E2A29', '#262322', '#1F1D1C'],
     FROZEN_STOPS: ['#241A1B', '#2E2124', '#1D1617'],
   };

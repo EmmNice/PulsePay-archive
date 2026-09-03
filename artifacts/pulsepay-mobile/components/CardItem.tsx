@@ -275,10 +275,27 @@ function EmvChip({ variant }: { variant: 'gold' | 'silver' }) {
  * TYPE level, so it can catch a single-colour gradient at compile time. Casting
  * the stop lists to `string[]` throws that guarantee away silently.
  */
-const GRAPHITE_STOPS = ['#1A1A1C', '#0C0C0D', '#050505', '#0A0A0B', '#141416'] as const;
-const GRAPHITE_LOCATIONS = [0, 0.3, 0.55, 0.78, 1] as const;
-const CORAL_STOPS = ['#F0563A', '#DA4A2E', '#B5371F', '#7E2417', '#5C180F'] as const;
-const CORAL_LOCATIONS = [0, 0.26, 0.52, 0.78, 1] as const;
+/*
+ * ── THE TWO FINISHES ──────────────────────────────────────────────────────────
+ *
+ * Both are the SAME five-stop recipe, one tinted. That is what makes the pair read
+ * as one product in two metals rather than two different cards: a bright band near
+ * the top-left where light catches, a deep core, and a slight lift again at the
+ * bottom-right so the face is never flat.
+ *
+ * `GRAPHITE` (NGN) is warmed very slightly off neutral — a pure grey ramp reads as
+ * plastic, a hint of blue-black reads as anodised metal.
+ *
+ * `BURGUNDY` (USD) replaced a bright coral ramp that started at #F0563A. That was
+ * the brand's UI accent used as a card finish, and at full saturation it looked
+ * flat and printed — the opposite of premium — and it also fought the coral app
+ * chrome around it. This is a deep oxblood: dark enough that white type and the
+ * metallic chip carry the contrast, saturated enough to still be unmistakably red.
+ */
+const GRAPHITE_STOPS = ['#26262B', '#131316', '#08080A', '#101013', '#1C1C21'] as const;
+const GRAPHITE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
+const BURGUNDY_STOPS = ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'] as const;
+const BURGUNDY_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
 const TERMINATED_LOCATIONS = [0, 0.5, 1] as const;
 const FROZEN_STOPS = ['#241A1B', '#2E2124', '#1D1617'] as const;
@@ -292,36 +309,57 @@ const FROZEN_LOCATIONS = [0, 0.5, 1] as const;
  * dashboard clash lives in the Cards page's own hero colour, not here.)
  */
 function getCardTheme(currency: string | undefined, status: Card['status']) {
+  /*
+   * NGN = graphite (dark metal). USD = burgundy (deep oxblood).
+   *
+   * This is the reverse of what it was — USD used to take graphite and NGN the bright
+   * coral — and the swap was specified deliberately: the naira card is the everyday
+   * card and reads as the flagship in black, and the dollar card is the one that wants
+   * distinguishing at a glance. Only the colourway swapped; the structure, the chip,
+   * the contactless mark, the watermark and the type are untouched.
+   */
   const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
-  const coralTheme = !isUsd;
   const terminated = status === 'terminated';
   const frozen = status === 'frozen';
 
   return {
-    coralTheme,
+    /*
+     * Kept under its original name so every call site below is unchanged. It means
+     * "this is the tinted (red) face", which is now the USD card.
+     */
+    coralTheme: isUsd,
     terminated,
     frozen,
     stops: terminated
       ? TERMINATED_STOPS
       : frozen
         ? FROZEN_STOPS
-        : coralTheme
-          ? CORAL_STOPS
+        : isUsd
+          ? BURGUNDY_STOPS
           : GRAPHITE_STOPS,
     locations: terminated
       ? TERMINATED_LOCATIONS
       : frozen
         ? FROZEN_LOCATIONS
-        : coralTheme
-          ? CORAL_LOCATIONS
+        : isUsd
+          ? BURGUNDY_LOCATIONS
           : GRAPHITE_LOCATIONS,
-    labelColor: coralTheme ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.42)',
+    /*
+     * Label legibility, raised on both faces.
+     *
+     * Graphite's captions sat at 0.42 alpha, which is under the readable floor for
+     * 11px uppercase on a near-black ground — "CARD HOLDER" and "EXPIRES" were guesses
+     * rather than labels. Burgundy is darker than the old coral, so it carries the
+     * same value comfortably. One number for both keeps the pair consistent.
+     */
+    labelColor: 'rgba(255,255,255,0.62)',
     borderColor: terminated
       ? 'rgba(255,255,255,0.06)'
-      : coralTheme
-        ? 'rgba(255,255,255,0.14)'
-        : 'rgba(255,255,255,0.07)',
-    contactlessColor: coralTheme ? 'rgba(255,255,255,0.55)' : 'rgba(232,93,74,0.5)',
+      : // A brighter hairline reads as the bevelled edge of a metal card.
+        'rgba(255,255,255,0.15)',
+    // The contactless mark stays white on both, at the same weight — on burgundy a
+    // coral-tinted mark disappeared into the face.
+    contactlessColor: 'rgba(255,255,255,0.55)',
   };
 }
 
