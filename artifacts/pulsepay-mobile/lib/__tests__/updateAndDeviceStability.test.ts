@@ -28,8 +28,27 @@ describe('the device id survives a reinstall', () => {
      * the CBN ₦20,000 / 24-hour ceiling. The customer had been using that phone all along.
      */
     expect(api).toMatch(/deriveHardwareDeviceId/);
-    expect(api).toMatch(/Application\.getAndroidId\(\)/);
-    expect(api).toMatch(/Application\.getIosIdForVendorAsync\(\)/);
+    expect(api).toMatch(/Application\.getAndroidId\?\.\(\)/);
+    expect(api).toMatch(/Application\.getIosIdForVendorAsync\?\.\(\)/);
+  });
+
+  it('loads the native modules lazily, so an OTA cannot crash an older build', () => {
+    /*
+     * `expo-application` and `expo-crypto` are compiled into the binary, not shipped in the JS
+     * bundle. An over-the-air update carrying this code CAN land on a build that does not
+     * contain them, and a top-level `import` would throw during module evaluation and take the
+     * app down on launch — worse than the bug being fixed.
+     *
+     * So they are `require`d inside the try, and their absence is a normal outcome that falls
+     * back to the stored random id. This assertion is the difference between "works on my
+     * build" and "cannot break anyone else's".
+     */
+    expect(api).not.toMatch(/^import \* as Application from/m);
+    expect(api).not.toMatch(/^import \* as Crypto from/m);
+    expect(api).toMatch(/require\('expo-application'\)/);
+    expect(api).toMatch(/require\('expo-crypto'\)/);
+    // And it bails rather than calling into a half-present module.
+    expect(api).toMatch(/if \(!Application \|\| !Crypto\?\.digestStringAsync\) return null;/);
   });
 
   it('prefers an already-stored id, so existing installs are not all reset at once', () => {
@@ -121,8 +140,15 @@ describe('the Android window is never white', () => {
      * covers the first frame; only a runtime call can follow the customer's chosen theme.
      */
     const chrome = code('hooks/useSystemChrome.ts');
+    /*
+     * `expo-system-ui` is imported normally: it has been a dependency since before the current
+     * binary was built, so it IS present, which is why the window colour — the actual
+     * white-band fix — applies over the air today. `expo-navigation-bar` is new and therefore
+     * lazily required, so the button style simply waits for the next native build.
+     */
     expect(chrome).toMatch(/SystemUI\.setBackgroundColorAsync/);
-    expect(chrome).toMatch(/NavigationBar\.setButtonStyleAsync/);
+    expect(chrome).not.toMatch(/^import \* as NavigationBar from/m);
+    expect(chrome).toMatch(/require\('expo-navigation-bar'\)/);
     // And it is mounted.
     expect(code('app/_layout.tsx')).toMatch(/<SystemChrome \/>/);
   });

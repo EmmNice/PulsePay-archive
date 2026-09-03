@@ -1,7 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import * as Application from 'expo-application';
-import * as Crypto from 'expo-crypto';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
@@ -109,15 +107,43 @@ let deviceIdPromise: Promise<string> | null = null;
  */
 async function deriveHardwareDeviceId(): Promise<string | null> {
   try {
+    /*
+     * Loaded lazily, and a missing module is a normal outcome.
+     *
+     * `expo-application` and `expo-crypto` are NATIVE modules. They are compiled into the
+     * binary, not shipped in the JS bundle — so an over-the-air update carrying this code can
+     * land on an older build that does not contain them. A top-level `import` would throw
+     * during module evaluation and take the whole app down on launch, which is a far worse
+     * outcome than the bug being fixed here.
+     *
+     * `require` inside the try means an older build simply gets `null` from this function and
+     * falls back to the stored random id — the previous behaviour, no crash — while a build
+     * that has the modules gets the stable hardware id. The app self-upgrades the moment the
+     * native side catches up, with no second code path to maintain.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Application = require('expo-application');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Crypto = require('expo-crypto');
+    if (!Application || !Crypto?.digestStringAsync) return null;
+
+    const sha256Hex = async (input: string): Promise<string> => {
+      const digest = await Crypto.digestStringAsync(
+        Crypto.CryptoDigestAlgorithm.SHA256,
+        input,
+      );
+      return String(digest).slice(0, 32);
+    };
+
     if (Platform.OS === 'android') {
-      const ssaid = Application.getAndroidId();
+      const ssaid = Application.getAndroidId?.();
       if (ssaid && ssaid.trim() && !/^0+$/.test(ssaid.trim())) {
         return `a:${await sha256Hex(ssaid.trim())}`;
       }
       return null;
     }
     if (Platform.OS === 'ios') {
-      const idfv = await Application.getIosIdForVendorAsync();
+      const idfv = await Application.getIosIdForVendorAsync?.();
       if (idfv && idfv.trim()) return `i:${await sha256Hex(idfv.trim())}`;
       return null;
     }
@@ -126,12 +152,6 @@ async function deriveHardwareDeviceId(): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-/** SHA-256 → hex, truncated. Keeps the transmitted id short and non-reversible. */
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, input);
-  return digest.slice(0, 32);
 }
 
 export async function getOrCreateDeviceId(): Promise<string> {
