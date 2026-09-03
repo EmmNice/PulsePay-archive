@@ -552,3 +552,90 @@ export async function reconcilePendingBills(): Promise<void> {
  *  4. Verify one real sandbox airtime + data + electricity transaction end-to-end
  *     before flipping any production traffic.
  */
+
+
+/**
+ * Who does this meter / smartcard belong to?
+ *
+ * ## Why this exists
+ *
+ * A meter number and an IUC number are long strings of digits with no checksum a client
+ * can verify, and paying the wrong one is effectively unrecoverable: the value lands on
+ * a stranger's meter and the only remedy is a dispute against a customer we cannot
+ * identify. The provider can already answer "whose is this" — `validateBillerInputs` is
+ * called on the delivery path — but it was called AFTER the wallet had been debited, so
+ * the one piece of information that could have prevented the mistake arrived too late to
+ * be shown to anybody.
+ *
+ * This exposes the same lookup BEFORE the money moves, so the customer confirms a name
+ * rather than a number they cannot check.
+ *
+ * ## Why every outcome is a distinct status, and none of them throws
+ *
+ * The three cases have to be told apart because the correct UI for each is different,
+ * and conflating them is how a verification feature becomes a false accusation:
+ *
+ *   - `ok` — the provider named a customer. Show it.
+ *   - `not_found` — the provider answered, and has no such customer. This is the case
+ *     worth interrupting for: the number is very probably mistyped.
+ *   - `unsupported` — no biller mapping is configured for this product, so there is
+ *     nothing to ask. Silent; the payment proceeds exactly as it did before.
+ *   - `unavailable` — we could not reach the provider, or it errored. ALSO silent about
+ *     validity: "we cannot check right now" must never render as "this meter is wrong".
+ *
+ * `unsupported` and `unavailable` deliberately do not block payment. A verification
+ * service that is down would otherwise take electricity and cable with it, and these
+ * bills are the ones customers pay under time pressure.
+ */
+export type VerifyCustomerResult =
+  | { status: "ok"; customerName: string; detail?: string }
+  | { status: "not_found" }
+  | { status: "unsupported" }
+  | { status: "unavailable"; reason: string };
+
+export async function verifyBillerCustomer(opts: {
+  kind: "electricity" | "cable";
+  /** The same `${provider}:${type}` product key the payment uses. */
+  productKey: string;
+  /** Meter number or smartcard / IUC number. */
+  customerId: string;
+  itemId?: string;
+}): Promise<VerifyCustomerResult> {
+  if (!psbVasEnabled) return { status: "unsupported" };
+
+  const billerId = await resolveBillerId(opts.kind, opts.productKey);
+  if (!billerId) return { status: "unsupported" };
+
+  try {
+    const validated = await validateBillerInputs({
+      billerId,
+      customerId: opts.customerId,
+      itemId: opts.itemId,
+      /*
+       * No amount. Validation is being used here purely to identify the account, and
+       * some billers echo back an authoritative price for the amount they are given —
+       * sending one would invite a figure that then looks like a quote.
+       */
+    });
+
+    const name = String(validated.customerName ?? "").trim();
+    if (!name) {
+      /*
+       * The provider answered and named nobody. Distinct from an outage: this is the
+       * signal that the number does not exist, which is exactly what a mistyped meter
+       * looks like.
+       */
+      return { status: "not_found" };
+    }
+    const detail = String(validated.otherField ?? "").trim();
+    return { status: "ok", customerName: name, detail: detail || undefined };
+  } catch (err: any) {
+    /*
+     * A DEFINITIVE provider rejection means it processed the request and refused it, so
+     * "no such customer" is the honest reading. Anything else — a timeout, a 500, a
+     * socket failure — is our problem and must not be reported as the customer's.
+     */
+    if (isVasDefinitiveFailure(err)) return { status: "not_found" };
+    return { status: "unavailable", reason: err?.message ?? "Verification is unavailable" };
+  }
+}

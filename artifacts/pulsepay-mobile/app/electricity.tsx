@@ -19,6 +19,7 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -44,6 +45,12 @@ export default function ElectricityScreen() {
   // Backend expects field 'type' with values 'prepaid' | 'postpaid'
   const [meterType, setMeterType] = useState<'prepaid' | 'postpaid'>('prepaid');
   const [meterNumber, setMeterNumber] = useState('');
+  /*
+   * The provider-confirmed account holder. Carried onto the checkout sheet, because the
+   * name is the thing worth restating at the moment of payment — a customer re-reading
+   * digits has already mistyped them once.
+   */
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -208,13 +215,19 @@ export default function ElectricityScreen() {
           </ScrollView>
         </View>
 
-        <FormInput
+        {/*
+          The meter number, with the account holder's name confirmed under it before any
+          money moves. A meter number has no checksum, and paying the wrong one is
+          unrecoverable — see components/CustomerVerifyBar.tsx.
+        */}
+        <CustomerVerifyBar
           label="Meter number"
           placeholder="0123456789"
           value={meterNumber}
           onChangeText={(t) => setMeterNumber(t.replace(/\D/g, ''))}
-          keyboardType="number-pad"
-          leftIcon={<Feather name="hash" size={16} color={colors.mutedForeground} />}
+          kind="electricity"
+          productKey={disco ? `${disco}:${meterType}` : null}
+          onVerified={setVerifiedName}
         />
         <FormInput
           label="Amount (₦)"
@@ -244,6 +257,7 @@ export default function ElectricityScreen() {
         discountBiller={disco ?? undefined}
         rows={[
           { label: 'Meter number', value: meterNumber },
+          ...(verifiedName ? [{ label: 'Account name', value: verifiedName }] : []),
           { label: 'Fee', value: 'Free', muted: true },
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}

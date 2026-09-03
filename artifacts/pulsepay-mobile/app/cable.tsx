@@ -19,6 +19,7 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -69,6 +70,8 @@ export default function CableScreen() {
   const insets = useSafeAreaInsets();
   const [provider, setProvider] = useState('DSTV');
   const [smartcardNumber, setSmartcardNumber] = useState('');
+  /** The provider-confirmed account holder, restated on the checkout sheet. */
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
   const [planName, setPlanName] = useState('');
   const [planAmount, setPlanAmount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -208,13 +211,19 @@ export default function CableScreen() {
           </View>
         </View>
 
-        <FormInput
+        {/*
+          The smartcard / IUC number, with the account holder confirmed under it before
+          any money moves. Same reasoning as the meter number — no checksum, and a wrong
+          one is unrecoverable.
+        */}
+        <CustomerVerifyBar
           label="Smartcard / IUC number"
           placeholder="1234567890"
           value={smartcardNumber}
           onChangeText={(t) => setSmartcardNumber(t.replace(/\D/g, ''))}
-          keyboardType="number-pad"
-          leftIcon={<Feather name="hash" size={16} color={colors.mutedForeground} />}
+          kind="cable"
+          productKey={provider && planName ? `${provider}:${planName}` : provider || null}
+          onVerified={setVerifiedName}
         />
 
         <View style={{ gap: 8 }}>
@@ -251,6 +260,7 @@ export default function CableScreen() {
         discountPlanId={planName || undefined}
         rows={[
           { label: 'Smartcard / IUC', value: smartcardNumber },
+          ...(verifiedName ? [{ label: 'Account name', value: verifiedName }] : []),
           { label: 'Fee', value: 'Free', muted: true },
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
