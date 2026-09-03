@@ -44,6 +44,8 @@
  * can feed the web app later. `components/ProviderMark.tsx` is the only thing that draws it.
  */
 
+import { DISCOS as SHARED_DISCOS } from '@workspace/nigeria';
+
 export type BillerKind = 'network' | 'cable' | 'disco';
 
 export interface ProviderBrand {
@@ -137,16 +139,46 @@ export const CABLE_BRANDS: readonly ProviderBrand[] = [
  * that the API refuses, which is a worse defect than an absent one — the customer picks it,
  * enters a meter number and an amount, and only then finds out.
  */
-export const DISCO_BRANDS: readonly ProviderBrand[] = [
-  { id: 'IKEJA', label: 'Ikeja Electric', kind: 'disco', bg: '#C8102E', fg: '#FFFFFF', mark: 'IE', hint: 'Lagos mainland — Ikeja, Shomolu, Oshodi' },
-  { id: 'EKO', label: 'Eko Electric', kind: 'disco', bg: '#0B6E4F', fg: '#FFFFFF', mark: 'EKO', hint: 'Lagos island — Lekki, Ajah, Victoria Island' },
-  { id: 'AEDC', label: 'Abuja Electric', kind: 'disco', bg: '#1F4E9C', fg: '#FFFFFF', mark: 'AEDC', hint: 'FCT, Niger, Kogi, Nasarawa' },
-  { id: 'PHED', label: 'Port Harcourt Electric', kind: 'disco', bg: '#00707A', fg: '#FFFFFF', mark: 'PHED', hint: 'Rivers, Bayelsa, Cross River, Akwa Ibom' },
-  { id: 'KANO', label: 'Kano Electric', kind: 'disco', bg: '#6B3FA0', fg: '#FFFFFF', mark: 'KEDCO', hint: 'Kano, Jigawa, Katsina' },
-  { id: 'ENUGU', label: 'Enugu Electric', kind: 'disco', bg: '#0E7C3A', fg: '#FFFFFF', mark: 'EEDC', hint: 'Enugu, Anambra, Abia, Imo, Ebonyi' },
-  { id: 'IBEDC', label: 'Ibadan Electric', kind: 'disco', bg: '#B8860B', fg: '#141414', mark: 'IBEDC', hint: 'Oyo, Ogun, Osun, Kwara' },
-  { id: 'BEDC', label: 'Benin Electric', kind: 'disco', bg: '#1B5E7E', fg: '#FFFFFF', mark: 'BEDC', hint: 'Edo, Delta, Ondo, Ekiti' },
-];
+/**
+ * The tile treatment for each DISCO — the only part that is this app's business.
+ *
+ * The ids, labels and coverage hints come from `@workspace/nigeria` so they cannot
+ * drift from the server's product map or from the web app. That drift was real: web
+ * had its own nine entries whose ids shared NOTHING with these eight, so every web
+ * electricity payment built a product key the server could not resolve, after
+ * debiting the customer.
+ *
+ * Keyed by id, so a DISCO added to the shared list appears here automatically with a
+ * neutral tile rather than vanishing, and one removed from it disappears from the UI
+ * without anybody having to remember this file.
+ */
+const DISCO_TILES: Record<string, { bg: string; fg: string; mark: string }> = {
+  IKEJA: { bg: '#C8102E', fg: '#FFFFFF', mark: 'IE' },
+  EKO:   { bg: '#0B6E4F', fg: '#FFFFFF', mark: 'EKO' },
+  AEDC:  { bg: '#1F4E9C', fg: '#FFFFFF', mark: 'AEDC' },
+  PHED:  { bg: '#00707A', fg: '#FFFFFF', mark: 'PHED' },
+  KANO:  { bg: '#6B3FA0', fg: '#FFFFFF', mark: 'KEDCO' },
+  ENUGU: { bg: '#0E7C3A', fg: '#FFFFFF', mark: 'EEDC' },
+  IBEDC: { bg: '#B8860B', fg: '#141414', mark: 'IBEDC' },
+  BEDC:  { bg: '#1B5E7E', fg: '#FFFFFF', mark: 'BEDC' },
+};
+
+export const DISCO_BRANDS: readonly ProviderBrand[] = SHARED_DISCOS.map((d) => {
+  const tile = DISCO_TILES[d.id] ?? {
+    // A DISCO the shared list knows about but this app has no artwork for still gets a
+    // usable tile. Neutral slate rather than a guess at their brand colour.
+    bg: '#44506B',
+    fg: '#FFFFFF',
+    mark: d.id.slice(0, 5),
+  };
+  return {
+    id: d.id,
+    label: d.label,
+    kind: 'disco' as const,
+    hint: d.hint,
+    ...tile,
+  };
+});
 
 /** Every biller, in one place. */
 export const ALL_BRANDS: readonly ProviderBrand[] = [

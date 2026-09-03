@@ -112,3 +112,22 @@ export {
   normaliseNetworkName,
   type NetworkId,
 } from "./phone";
+
+
+/*
+ * Electricity distribution companies.
+ *
+ * Same reason as the phone prefixes above: the list was duplicated per app and had
+ * drifted until web and mobile shared NO id at all, which meant every web electricity
+ * payment sent a provider product key that could not exist. See `./discos`.
+ *
+ * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ */
+export {
+  DISCOS,
+  DISCO_IDS,
+  DISCO_ID_TUPLE,
+  discoById,
+  isKnownDisco,
+  type Disco,
+} from "./discos";

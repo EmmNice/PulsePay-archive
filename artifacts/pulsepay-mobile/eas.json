@@ -15,7 +15,8 @@
       },
       "ios": {
         "simulator": true
-      }
+      },
+      "channel": "development"
     },
     "ios-simulator": {
       "distribution": "internal",
@@ -25,7 +26,8 @@
       "ios": {
         "simulator": true,
         "buildConfiguration": "Release"
-      }
+      },
+      "channel": "development"
     },
     "preview": {
       "distribution": "internal",
@@ -37,7 +39,8 @@
       },
       "ios": {
         "simulator": false
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "distribution": "store",
@@ -50,7 +53,8 @@
       },
       "ios": {
         "buildConfiguration": "Release"
-      }
+      },
+      "channel": "production"
     }
   },
   "submit": {
