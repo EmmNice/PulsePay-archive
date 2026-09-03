@@ -318,7 +318,15 @@ function getCardTheme(currency: string | undefined, status: Card['status']) {
    * distinguishing at a glance. Only the colourway swapped; the structure, the chip,
    * the contactless mark, the watermark and the type are untouched.
    */
+  /*
+   * USD takes the graphite (dark) face; NGN takes the burgundy.
+   *
+   * `tinted` is the burgundy face, so it is the NGN card. This is the second pass at
+   * the mapping — it was briefly the other way round — and it is now settled: the
+   * dollar card is the dark metal one, the naira card is the oxblood one.
+   */
   const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
+  const tinted = !isUsd;
   const terminated = status === 'terminated';
   const frozen = status === 'frozen';
 

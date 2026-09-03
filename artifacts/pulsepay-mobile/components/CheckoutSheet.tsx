@@ -17,6 +17,7 @@ import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
+import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 import type { BillerKind } from '@/lib/providerBrands';
 
 const PIN_LENGTH = 4;
@@ -80,6 +81,8 @@ export function CheckoutSheet({
   confirmLabel,
   processing = false,
   error,
+  biometricScope,
+  onBiometricAuthorized,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -98,6 +101,18 @@ export function CheckoutSheet({
   processing?: boolean;
   /** A rejected PIN. Clears the boxes and returns the customer to entry. */
   error?: string;
+  /**
+   * Which action a biometric grant would authorise. Set it to offer Face ID /
+   * fingerprint on the PIN step; omit it and the step is keypad-only, exactly as
+   * before.
+   */
+  biometricScope?: TxnBiometricScope;
+  /**
+   * Called with the single-use grant nonce on a successful biometric approval,
+   * INSTEAD of `onAuthorize`. Send it as `biometricAuthorization` on the same request
+   * the PIN would have gone on — the server accepts either.
+   */
+  onBiometricAuthorized?: (nonce: string) => void;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -235,53 +250,25 @@ export function CheckoutSheet({
               </Text>
             </View>
           ) : mode === 'pin' ? (
-            /* ── PIN: boxes and keypad, nothing else ───────────────────────── */
-            <View style={styles.pinWrap}>
-              <View style={styles.pinHeader}>
-                <Pressable
-                  onPress={() => {
-                    setPin('');
-                    setMode('review');
-                  }}
-                  hitSlop={12}
-                  accessibilityRole="button"
-                  accessibilityLabel="Back to summary"
-                  testID="checkout-pin-back"
-                >
-                  <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
-                </Pressable>
-                <Text style={[styles.title, { color: colors.mutedForeground }]}>Enter PIN</Text>
-                <View style={{ width: 20 }} />
-              </View>
-
-              <View style={styles.boxes}>
-                {Array.from({ length: PIN_LENGTH }).map((_, i) => {
-                  const filled = i < pin.length;
-                  return (
-                    <View
-                      key={i}
-                      style={[
-                        styles.box,
-                        {
-                          borderColor: filled ? colors.primary : colors.border,
-                          backgroundColor: filled ? `${colors.primary}14` : colors.card,
-                        },
-                      ]}
-                    >
-                      {filled ? (
-                        <View style={[styles.boxDot, { backgroundColor: colors.primary }]} />
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-
-              {error ? (
-                <Text style={[styles.pinError, { color: colors.destructive }]}>{error}</Text>
-              ) : null}
-
-              <Keypad onKey={handleKey} colors={colors} />
-            </View>
+            /*
+              Its own component so the biometric attempt fires when the PIN STEP
+              appears, not when the sheet opens. `useTxnBiometricStepUp` prompts once
+              on mount; called from `CheckoutSheet` itself it would throw an OS Face ID
+              sheet at the customer while they were still reading the summary.
+            */
+            <PinStep
+              pin={pin}
+              error={error}
+              colors={colors}
+              onKey={handleKey}
+              onBack={() => {
+                setPin('');
+                setMode('review');
+              }}
+              biometricScope={biometricScope}
+              biometricPrompt={confirmLabel ?? `Pay ${formatNaira(amount)}`}
+              onBiometricAuthorized={onBiometricAuthorized}
+            />
           ) : (
             /* ── Review ────────────────────────────────────────────────────── */
             <>
@@ -382,6 +369,121 @@ export function CheckoutSheet({
         </Animated.View>
       </View>
     </Modal>
+  );
+}
+
+/**
+ * The PIN step: four boxes, the keypad, and biometrics offered above them.
+ *
+ * Separate from `CheckoutSheet` so that mounting it IS the trigger for the biometric
+ * attempt — `useTxnBiometricStepUp` prompts once when it mounts, which is exactly the
+ * moment the customer arrives on this step and never while they are still reading the
+ * summary.
+ *
+ * Biometrics are additive: whatever the outcome, the keypad below is always usable. An
+ * account with nothing enrolled sees no biometric chrome at all rather than a control
+ * that can only fail.
+ */
+function PinStep({
+  pin,
+  error,
+  colors,
+  onKey,
+  onBack,
+  biometricScope,
+  biometricPrompt,
+  onBiometricAuthorized,
+}: {
+  pin: string;
+  error?: string;
+  colors: ReturnType<typeof useColors>;
+  onKey: (key: string) => void;
+  onBack: () => void;
+  biometricScope?: TxnBiometricScope;
+  biometricPrompt: string;
+  onBiometricAuthorized?: (nonce: string) => void;
+}) {
+  /*
+   * Called unconditionally — hooks cannot be conditional — but harmless without a
+   * scope: `enabled` is false, so it settles straight to `unavailable` and renders
+   * nothing. 'transfer' is only a placeholder to satisfy the signature in that case.
+   */
+  const biometric = useTxnBiometricStepUp(
+    biometricScope ?? 'transfer',
+    biometricPrompt,
+    onBiometricAuthorized,
+    { enabled: !!biometricScope && !!onBiometricAuthorized },
+  );
+
+  const showBiometric = !!biometricScope && !!onBiometricAuthorized;
+  const busy = biometric.state === 'checking' || biometric.state === 'prompting';
+
+  return (
+    <View style={styles.pinWrap}>
+      <View style={styles.pinHeader}>
+        <Pressable
+          onPress={onBack}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Back to summary"
+          testID="checkout-pin-back"
+        >
+          <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
+        </Pressable>
+        <Text style={[styles.title, { color: colors.mutedForeground }]}>Enter PIN</Text>
+        <View style={{ width: 20 }} />
+      </View>
+
+      <View style={styles.boxes}>
+        {Array.from({ length: PIN_LENGTH }).map((_, i) => {
+          const filled = i < pin.length;
+          return (
+            <View
+              key={i}
+              style={[
+                styles.box,
+                {
+                  borderColor: filled ? colors.primary : colors.border,
+                  backgroundColor: filled ? `${colors.primary}14` : colors.card,
+                },
+              ]}
+            >
+              {filled ? <View style={[styles.boxDot, { backgroundColor: colors.primary }]} /> : null}
+            </View>
+          );
+        })}
+      </View>
+
+      {error ? <Text style={[styles.pinError, { color: colors.destructive }]}>{error}</Text> : null}
+
+      {/*
+        Biometric status, between the boxes and the keypad. While the OS sheet is up
+        this says so; if it failed or was cancelled it becomes a "try again" the
+        customer can press. `unavailable` renders nothing.
+      */}
+      {showBiometric && busy ? (
+        <View style={styles.bioRow} testID="checkout-biometric-busy">
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={[styles.bioText, { color: colors.foreground }]}>
+            Confirm with {biometric.label}…
+          </Text>
+        </View>
+      ) : showBiometric && biometric.state === 'failed' ? (
+        <Pressable
+          onPress={biometric.retry}
+          accessibilityRole="button"
+          style={[styles.bioRetry, { borderColor: colors.border, backgroundColor: colors.card }]}
+          testID="checkout-biometric-retry"
+        >
+          <Feather name="smartphone" size={15} color={colors.primary} />
+          <Text style={[styles.bioRetryText, { color: colors.primary }]}>
+            Use {biometric.label} instead
+          </Text>
+        </Pressable>
+      ) : null}
+
+      <Keypad onKey={onKey} colors={colors} />
+    </View>
   );
 }
 
@@ -498,6 +600,21 @@ const styles = StyleSheet.create({
     marginTop: 6,
     paddingHorizontal: 10,
   },
+  bioRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, marginTop: 12 },
+  bioText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  bioRetry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  bioRetryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
   keypad: { gap: 10, marginTop: 18 },
   keyRow: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
   key: {
