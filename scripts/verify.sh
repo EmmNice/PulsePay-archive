@@ -20,12 +20,26 @@
 #
 # The gates, and what each one catches that the previous cannot:
 #
-#   1. typecheck   — the whole workspace, libraries built first.
-#   2. tests       — behaviour. A typecheck cannot tell you the logic is wrong.
-#   3. builds      — a real Vite production build per target, and a real Metro+Hermes
+#   1. lockfile    — that pnpm-lock.yaml still matches every package.json.
+#   2. typecheck   — the whole workspace, libraries built first.
+#   3. tests       — behaviour. A typecheck cannot tell you the logic is wrong.
+#   4. builds      — a real Vite production build per target, and a real Metro+Hermes
 #                    compile. Neither of the above can see a missing module, a bad
 #                    dynamic require, or syntax Hermes rejects — the failures that
 #                    produce an app which installs and then white-screens.
+#
+# Gate 1 is first because it is the cheapest and because it is the one that has actually
+# taken production down. `expo-contacts` was added to the mobile package.json and the
+# regenerated lockfile was left out of the commit as "unrelated". Every gate below
+# passed — the dependency was installed locally, so types, tests and bundles were all
+# green — and four consecutive Railway deploys then failed on
+# `ERR_PNPM_OUTDATED_LOCKFILE`, because Railway builds with `--frozen-lockfile` and
+# refuses to reconcile drift. The site served a stale build for ninety minutes.
+#
+# It runs here rather than only in CI because GitHub Actions cannot run on this
+# repository at all: the Actions budget is $0, so every workflow ends in
+# `startup_failure` (see the note at the top of .github/workflows/ci.yml). This script
+# is therefore the ONLY gate, and it was missing the check.
 
 set -euo pipefail
 
@@ -65,7 +79,24 @@ fail() {
   exit 1
 }
 
-# ── 1. Types ─────────────────────────────────────────────────────────────────
+# ── 1. Lockfile ──────────────────────────────────────────────────────────────
+# Exactly what Railway runs, so drift fails here instead of on main.
+#
+# `--lockfile-only` resolves and writes nothing else, so this is a second or two. It is
+# deliberately NOT `pnpm install`: installing would happily FIX the drift on this
+# machine and stay silent, which is how the problem stayed invisible locally while the
+# deploy kept failing.
+step "Lockfile matches every package.json"
+if ! pnpm install --frozen-lockfile --lockfile-only >/dev/null 2>&1; then
+  printf '\033[1;31m  pnpm-lock.yaml is out of date with a package.json.\033[0m\n' >&2
+  printf '  Run: pnpm install --lockfile-only   then COMMIT pnpm-lock.yaml.\n' >&2
+  printf '  Railway builds with --frozen-lockfile and will refuse this.\n\n' >&2
+  # Show the specifiers that differ — the message pnpm gives is the useful part.
+  pnpm install --frozen-lockfile --lockfile-only 2>&1 | tail -12 >&2 || true
+  fail "lockfile drift"
+fi
+
+# ── 2. Types ─────────────────────────────────────────────────────────────────
 # `typecheck:libs` first and separately, because it BUILDS the lib/* project
 # references. Without it api-server fails with TS6305 ("output file has not been built
 # from source file"), which is a confusing error with nothing to do with the change
@@ -73,7 +104,7 @@ fail() {
 step "Typecheck (libraries, then every app)"
 pnpm run typecheck || fail "typecheck"
 
-# ── 2. Behaviour ─────────────────────────────────────────────────────────────
+# ── 3. Behaviour ─────────────────────────────────────────────────────────────
 step "Tests (api-server, web, mobile)"
 pnpm -r --if-present run test || fail "tests"
 
