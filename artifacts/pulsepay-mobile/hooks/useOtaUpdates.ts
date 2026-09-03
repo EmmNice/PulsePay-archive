@@ -62,7 +62,40 @@ export function useOtaUpdates(): void {
   useEffect(() => {
     if (!Updates.isEnabled) return;
 
-    const run = async (allowReload: boolean) => {
+    /*
+     * Download, never restart.
+     *
+     * ## Why the launch reload is gone
+     *
+     * The previous version called `Updates.reloadAsync()` on the launch check, with the
+     * comment "the one moment a restart interrupts nothing". That was wrong, and it is the
+     * cause of the reported "the app logs me out whenever an update ships".
+     *
+     * Launch is precisely when something IS in flight. `AuthContext.initAuth` fires
+     * `GET /api/auth/me` as the tree mounts, and `reloadAsync` tears the JS context down
+     * underneath it. What the customer sees on the other side is one of:
+     *
+     *   - the aborted request surfacing as a transport failure → the "Can't reach PulsePay"
+     *     retry screen, whose secondary action is "Sign in instead";
+     *   - `AppLockGate` re-arming on the fresh mount — it fails closed by design — so the
+     *     biometric lock appears unprompted;
+     *   - the login form, if the torn-down request had already been counted as a rejection.
+     *
+     * All three read as "it logged me out". An earlier fix had already removed the reload from
+     * the FOREGROUND path for the same reason (it was flashing the lock screen mid-session);
+     * this removes the last one.
+     *
+     * ## Why downloading is still worth doing
+     *
+     * `expo-updates` is configured with `checkAutomatically: "ON_LOAD"` and
+     * `fallbackToCacheTimeout: 0`, so it already applies a downloaded bundle at the next cold
+     * start without any help from us. Fetching here means the bundle is ALREADY on disk when
+     * that start happens, so the update lands on the very next launch instead of the one after
+     * it. The cost is that an update is never applied mid-session — which for an app holding
+     * somebody's money is the correct trade: a restart the customer did not ask for, in the
+     * middle of a transfer, is worse than seeing a new feature one launch later.
+     */
+    const run = async () => {
       if (checking.current) return;
       const now = Date.now();
       if (now - lastCheck.current < FOREGROUND_CHECK_COOLDOWN_MS) return;
@@ -71,13 +104,8 @@ export function useOtaUpdates(): void {
       try {
         const result = await Updates.checkForUpdateAsync();
         if (result.isAvailable) {
+          // Downloaded and left for `expo-updates` to run at the next launch.
           await Updates.fetchUpdateAsync();
-          /*
-           * Restart ONLY at launch. On the other side of this the next check finds
-           * nothing new, so it cannot loop. On a foreground return we stop here: the
-           * bundle is downloaded and `expo-updates` runs it at the next launch.
-           */
-          if (allowReload) await Updates.reloadAsync();
         }
       } catch {
         // Offline, mid-deploy, or the server briefly unreachable. The built-in
@@ -88,13 +116,11 @@ export function useOtaUpdates(): void {
       }
     };
 
-    // On launch — the one moment a restart interrupts nothing.
-    void run(true);
+    void run();
     isLaunchCheck.current = false;
 
-    // On every foreground return: download only, never restart. See `isLaunchCheck`.
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active') void run(false);
+      if (state === 'active') void run();
     });
     return () => sub.remove();
   }, []);

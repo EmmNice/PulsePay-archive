@@ -15,6 +15,7 @@ import { queryClient } from '@/lib/queryClient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { useSystemChrome } from '@/hooks/useSystemChrome';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { reportBoundaryError } from '@/lib/reportBoundaryError';
 import {
@@ -33,7 +34,7 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
-import { ThemeProvider } from '@/context/ThemeContext';
+import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { AppLockGate } from '@/components/AppLockGate';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
@@ -258,6 +259,15 @@ export default function RootLayout() {
                   choice, not just the parts reached after auth.
                 */}
                 <ThemeProvider>
+                  {/*
+                    Paints the Android window and navigation bar to match the theme.
+
+                    Inside ThemeProvider because it has to follow the customer's CHOSEN
+                    appearance, and a sibling of AuthProvider rather than a wrapper because it
+                    renders nothing — it only issues side effects, so wrapping the tree in it
+                    would add a layout node for no reason.
+                  */}
+                  <SystemChrome />
                   <AuthProvider>
                     {/*
                       Inside AuthProvider because the lock only applies to a
@@ -320,5 +330,28 @@ function LaunchDiagnosticsComplete() {
     recordLaunchStage('first_screen');
     completeLaunchDiagnostics();
   }, []);
+  return null;
+}
+
+
+/**
+ * Applies the theme to the Android system chrome. Renders nothing.
+ *
+ * A component rather than a call in `RootLayout` because the colour depends on
+ * `useThemePreference`, which is only available inside `ThemeProvider` — and `RootLayout` is
+ * what mounts that provider, so it cannot consume it.
+ */
+function SystemChrome() {
+  const { effective } = useThemePreference();
+  const isDark = effective === 'dark';
+  /*
+   * The literal hexes match `expo.backgroundColor` / `expo.android.backgroundColor` in
+   * app.json for dark, and the light palette's canvas for light. They are stated rather than
+   * read from `useColors` deliberately: the static config has to carry the same dark value so
+   * the very first frame is right, and two sources that can silently disagree about the
+   * window colour is what produced a white flash on launch. Keeping the pair adjacent and
+   * commented is the cheapest way to keep them honest.
+   */
+  useSystemChrome(isDark ? '#0F1115' : '#FFF6F5', isDark);
   return null;
 }

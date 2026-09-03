@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -34,6 +35,29 @@ const DEPOSIT_PRESETS = [5000, 10000, 20000, 50000] as const;
 /** The floor the funding route enforces. Kept here so the message and the check agree. */
 const MIN_DEPOSIT = 100;
 
+/** Shared cache key, so a charge and a delete refresh the same list. */
+const FUNDING_CARDS_KEY = ['wallet', 'funding-cards'] as const;
+
+/**
+ * A saved card, exactly as `GET /api/wallet/funding-cards` returns it.
+ *
+ * Note what is absent: there is no token field, and there is no field from which one could be
+ * derived. The gateway authorization lives encrypted on the server and is decrypted only at the
+ * moment of a charge — see `wallet/fundingCards.ts`. Charging is by `id`.
+ */
+interface FundingCard {
+  id: number;
+  last4: string | null;
+  brand: string | null;
+  issuer: string | null;
+  expMonth: string | null;
+  expYear: string | null;
+  isActive: boolean;
+  deactivatedReason: string | null;
+  lastUsedAt: string | null;
+  expired: boolean;
+}
+
 export default function AddMoneyScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -41,7 +65,36 @@ export default function AddMoneyScreen() {
   const [copied, setCopied] = useState(false);
   /** A clipboard write that threw. Previously swallowed, so the button looked dead. */
   const [copyFailed, setCopyFailed] = useState(false);
+  const queryClient = useQueryClient();
   const [cardAmount, setCardAmount] = useState('');
+  /** Which saved card to charge, or null for the hosted-link flow. */
+  const [selectedCardId, setSelectedCardId] = useState<number | null>(null);
+
+  /*
+   * The customer's saved cards.
+   *
+   * Token-free by construction — `GET /api/wallet/funding-cards` returns last4, brand and
+   * expiry and has no token field at all, so this screen cannot leak a credential even by
+   * accident. `retry: false` because a customer with no saved cards is the normal case, not an
+   * error worth retrying.
+   */
+  const cardsQ = useQuery({
+    queryKey: FUNDING_CARDS_KEY,
+    queryFn: () => api.get<{ cards: FundingCard[] }>('/api/wallet/funding-cards'),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const allCards = cardsQ.data?.cards ?? [];
+  /*
+   * Usable vs dead, decided by the SERVER.
+   *
+   * `isActive` is false once a tokenized charge has been refused for a structural reason, and
+   * `expired` is computed from the provider's expiry. Neither is something the client could
+   * work out, and showing a card we cannot charge is worse than not showing it — the customer
+   * taps it, it fails, and they conclude the app is broken.
+   */
+  const usableCards = allCards.filter((c) => c.isActive && !c.expired);
+  const deadCards = allCards.filter((c) => !c.isActive || c.expired);
   const [cardLoading, setCardLoading] = useState(false);
   const [cardError, setCardError] = useState('');
 
@@ -115,6 +168,30 @@ export default function AddMoneyScreen() {
     setCardError('');
     setCardLoading(true);
     try {
+      /*
+       * A saved card charges server-side in one call — no browser, no redirect back.
+       *
+       * Handled before the hosted-link branch because the two have different response
+       * contracts: this one either credits or explains why, and there is nothing to open.
+       */
+      if (selectedCardId !== null) {
+        await api.post('/api/wallet/fund-card/charge-saved', {
+          cardId: selectedCardId,
+          amount: amt,
+        });
+        /*
+         * Refresh the wallet AND the card list: a successful charge moves the card to the
+         * front of the picker, and a refused one may have just been deactivated server-side.
+         */
+        void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+        void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        void queryClient.invalidateQueries({ queryKey: FUNDING_CARDS_KEY });
+        setCardAmount('');
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        router.replace('/(tabs)');
+        return;
+      }
+
       const res = await api.post<{ authorizationUrl?: string; reference: string }>(
         '/api/wallet/fund-card/initialize',
         { amount: amt }
@@ -128,11 +205,31 @@ export default function AddMoneyScreen() {
         } catch {}
       }
     } catch (err: any) {
+      /*
+       * A refused saved card is worth its own message, because the customer's next action
+       * differs: a declined token means "use another card", not "try again". The server has
+       * already retired the token in that case, so refreshing the list removes it from the
+       * picker rather than leaving a card that will decline every time.
+       */
+      if (selectedCardId !== null) {
+        void queryClient.invalidateQueries({ queryKey: FUNDING_CARDS_KEY });
+        setSelectedCardId(null);
+      }
       setCardError(err?.message || 'Failed to initialize card payment');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
       setCardLoading(false);
     }
   };
+
+  /** Forget a saved card. A real delete on the server — the credential is gone, not flagged. */
+  const forgetCard = useMutation({
+    mutationFn: (cardId: number) => api.delete(`/api/wallet/funding-cards/${cardId}`),
+    onSuccess: () => {
+      setSelectedCardId(null);
+      void queryClient.invalidateQueries({ queryKey: FUNDING_CARDS_KEY });
+    },
+  });
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -298,6 +395,113 @@ export default function AddMoneyScreen() {
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
               Fund your wallet instantly using a Nigerian debit card.
             </Text>
+
+            {/*
+              ── Saved cards ──────────────────────────────────────────────────
+              One tap, no browser.
+
+              Only rendered when there is at least one usable card, so a first-time customer
+              sees the ordinary card form with nothing extra to reason about. A card is
+              "usable" when the gateway token is still active and the expiry has not passed —
+              both decided by the server (`FundingCardView.isActive` / `.expired`), because
+              whether a token can still be charged is not something the client can know.
+
+              The token itself never comes down here. This list is `last4`, brand and expiry
+              only; charging happens by id against `/fund-card/charge-saved`.
+            */}
+            {usableCards.length > 0 && (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+                  Pay with a saved card
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.cardStrip}
+                >
+                  {usableCards.map((c) => {
+                    const active = selectedCardId === c.id;
+                    return (
+                      <TouchableOpacity
+                        key={c.id}
+                        style={[
+                          styles.savedCard,
+                          {
+                            backgroundColor: active ? `${colors.primary}14` : colors.card,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                        /* Tapping the selected card deselects it, which is the only way back
+                           to the hosted-link flow without leaving the screen. */
+                        onPress={() => setSelectedCardId(active ? null : c.id)}
+                        activeOpacity={0.85}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`${c.brand ?? 'Card'} ending ${c.last4 ?? '••••'}`}
+                        testID={`saved-card-${c.id}`}
+                      >
+                        <View style={styles.savedCardTop}>
+                          <Feather
+                            name="credit-card"
+                            size={16}
+                            color={active ? colors.primary : colors.mutedForeground}
+                          />
+                          {active ? (
+                            <Feather name="check-circle" size={15} color={colors.primary} />
+                          ) : null}
+                        </View>
+                        <Text
+                          style={[styles.savedCardNum, { color: colors.foreground }]}
+                          numberOfLines={1}
+                        >
+                          •••• {c.last4 ?? '••••'}
+                        </Text>
+                        <Text
+                          style={[styles.savedCardMeta, { color: colors.mutedForeground }]}
+                          numberOfLines={1}
+                        >
+                          {[c.brand, c.expMonth && c.expYear ? `${c.expMonth}/${c.expYear}` : null]
+                            .filter(Boolean)
+                            .join(' · ') || 'Saved card'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {/*
+                  Removing a card is offered next to the card, not buried in settings — it is
+                  a stored credential and the customer should be able to withdraw it from the
+                  same place they use it.
+                */}
+                {selectedCardId !== null && (
+                  <TouchableOpacity
+                    onPress={() => forgetCard.mutate(selectedCardId)}
+                    disabled={forgetCard.isPending}
+                    accessibilityRole="button"
+                    testID="forget-saved-card"
+                  >
+                    <Text style={[styles.forgetLink, { color: colors.destructive }]}>
+                      {forgetCard.isPending ? 'Removing…' : 'Remove this card'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+
+            {/*
+              Cards the customer can see but not use, so one silently disappearing is never a
+              mystery. `deactivatedReason` comes from the server when a charge was refused for
+              a reason that will not improve.
+            */}
+            {deadCards.length > 0 && (
+              <Text style={[styles.hint, { color: colors.mutedForeground }]}>
+                {deadCards.length === 1
+                  ? `Your card ending ${deadCards[0].last4 ?? '••••'} can no longer be used${deadCards[0].expired ? ' — it has expired' : ''}.`
+                  : `${deadCards.length} saved cards can no longer be used.`}
+              </Text>
+            )}
             {/*
               ── The amount ─────────────────────────────────────────────────────
               Grouped as it is typed, so six zeros cannot be mistaken for five.
@@ -381,8 +585,10 @@ export default function AddMoneyScreen() {
             <Button
               title={
                 canonicalAmountLabel(cardAmount)
-                  ? `Pay ${canonicalAmountLabel(cardAmount)}`
-                  : 'Pay with Card'
+                  ? `Pay ${canonicalAmountLabel(cardAmount)}${selectedCardId !== null ? ' now' : ''}`
+                  : selectedCardId !== null
+                    ? 'Pay with saved card'
+                    : 'Pay with Card'
               }
               onPress={handleCardFund}
               loading={cardLoading}
@@ -495,6 +701,26 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   instantText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, flexShrink: 1 },
+
+  /* ── Saved cards ────────────────────────────────────────────────────────── */
+  cardStrip: { gap: 10, paddingRight: 4, paddingVertical: 2 },
+  savedCard: {
+    width: 150,
+    gap: 4,
+    padding: 13,
+    borderRadius: 16,
+    borderWidth: 1.5,
+  },
+  savedCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  /* Tabular figures so the four digits do not shift width between cards. */
+  savedCardNum: {
+    fontFamily: 'Outfit_700Bold',
+    fontSize: 16,
+    letterSpacing: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  savedCardMeta: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  forgetLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
 
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
 });

@@ -11,6 +11,7 @@ import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
+import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -22,7 +23,7 @@ import {
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
-  BarChart3, DollarSign, Activity, TrendingDown, Loader2,
+  BarChart3, DollarSign, Activity, TrendingDown, Loader2, Percent,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
   Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
   Bot, Image as ImageIcon,
@@ -53,7 +54,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3065,6 +3066,9 @@ export default function Admin() {
     { key: "notifications", label: "Notifications", icon: Bell },
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
+    /* Bill margins. Was buried inside "Brand Logos" under System, which is why it
+       was reported as missing — see components/admin/BillerPricingPanel.tsx. */
+    { key: "biller-pricing", label: "Biller Pricing", icon: Percent },
     ...(isSuperAdmin
       ? [{
           key: "security" as const,
@@ -3562,7 +3566,7 @@ export default function Admin() {
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
     { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc"].includes(t.key)) },
-    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "pricing", "referrals", "cards"].includes(t.key)) },
+    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
@@ -4403,6 +4407,7 @@ export default function Admin() {
           server and read by nobody.
         */}
         {tab === "brands" && <BrandsPanel />}
+        {tab === "biller-pricing" && <BillerPricingPanel />}
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (

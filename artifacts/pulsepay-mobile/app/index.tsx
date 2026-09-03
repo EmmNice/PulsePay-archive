@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Redirect, router } from 'expo-router';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
+import { lastPinningResult, runProbes } from '@/lib/diagnostics';
+import { classify, explanationFor, headlineFor, type Verdict } from '@/lib/diagnosticsLogic';
 
 /**
  * The launch decision: which destination a cold start lands on.
@@ -85,6 +87,30 @@ export default function Index() {
 function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
   const colors = useColors();
   const [retrying, setRetrying] = useState(false);
+  /*
+   * Which of the three failures this actually is. Null while the probes run — the copy makes
+   * no claim until there is an answer, rather than asserting "check your connection" and
+   * possibly contradicting itself a second later.
+   */
+  const [verdict, setVerdict] = useState<Verdict | null>(null);
+  const [pinningOn, setPinningOn] = useState(false);
+
+  /** Run the probes, and re-run them on every retry so the diagnosis cannot go stale. */
+  const diagnose = useCallback(async () => {
+    try {
+      const results = await runProbes();
+      setVerdict(classify(results));
+      setPinningOn(!!lastPinningResult()?.enabled);
+    } catch {
+      // The probes are the diagnosis; if they cannot run we simply do not claim one, and the
+      // fallback headline stands.
+      setVerdict(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void diagnose();
+  }, [diagnose]);
 
   const attempt = async () => {
     setRetrying(true);
@@ -95,17 +121,44 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
       // failed we are still here and the button has to become pressable again.
       setRetrying(false);
     }
+    // Re-diagnose after a failed retry: the cause may have changed (signal came back but the
+    // API is still down), and repeating a stale verdict is how a customer stops trusting it.
+    void diagnose();
   };
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
       <View style={[styles.iconWrap, { backgroundColor: `${colors.warning}18` }]}>
-        <Feather name="wifi-off" size={30} color={colors.warning} />
+        <Feather name={verdict === 'offline' ? 'wifi-off' : 'cloud-off'} size={30} color={colors.warning} />
       </View>
-      <Text style={[styles.title, { color: colors.foreground }]}>Can't reach PulsePay</Text>
+      {/*
+        ── Say which of the three things went wrong ────────────────────────────
+        This screen used to state, unconditionally: "You are still signed in. We just could
+        not confirm it — check your connection and try again."
+
+        That sentence is right for one of the three reasons a customer lands here and
+        actively misleading for the other two. It tells somebody whose signal is fine to go
+        and look at their signal, and it takes the blame off us when the fault IS ours — the
+        pinning incident behind the /diagnostics link was exactly that, and it cost three
+        builds of guessing.
+
+        So the probes now run HERE, on mount, and the wording follows the answer. They
+        already existed one tap away behind "Why can't it connect?"; the only thing missing
+        was running them before asking the customer to draw the conclusion. While they are in
+        flight the copy makes no claim at all rather than guessing and correcting itself.
+      */}
+      <Text style={[styles.title, { color: colors.foreground }]}>
+        {verdict ? headlineFor(verdict) : "Can't reach PulsePay"}
+      </Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
-        You are still signed in. We just could not confirm it — check your connection and try
-        again.
+        {verdict
+          ? /*
+             * The diagnosis, plus the one reassurance that is true in every case: nothing has
+             * signed them out. That mattered enough to keep from the old copy — the fear this
+             * screen creates is "have I lost my account", and the answer is no.
+             */
+              `${explanationFor(verdict, !!pinningOn)} You are still signed in.`
+          : 'Checking your connection…'}
       </Text>
       <TouchableOpacity
         onPress={attempt}

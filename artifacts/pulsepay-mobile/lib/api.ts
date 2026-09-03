@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import * as Application from 'expo-application';
+import * as Crypto from 'expo-crypto';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
@@ -57,12 +59,93 @@ const storage = {
  */
 let deviceIdPromise: Promise<string> | null = null;
 
+/**
+ * A device id derived from the DEVICE, not from this installation.
+ *
+ * ## The bug this fixes
+ *
+ * This function used to be:
+ *
+ *     const id = Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+ *
+ * A random string, stored in SecureStore. SecureStore is app-scoped, so uninstalling the app
+ * destroys it — and reinstalling minted a brand-new id. The server compares this value to
+ * decide whether it has seen the device before (`computeDeviceHash` is essentially
+ * `sha256(deviceId + userAgent)`), so a customer reinstalling on the SAME phone was, by
+ * construction, unrecognisable.
+ *
+ * The consequence was not cosmetic. A new device trips `bindingStepUp` in the login handler,
+ * which sets `cbnCeilingApplies`, which writes `reactivation_limit_until = now + 24h` — so
+ * every reinstall forced an email OTP and then **capped the customer at ₦20,000 for 24 hours**,
+ * citing a CBN anti-fraud rule that was never meant to fire for a phone the customer had been
+ * using all along.
+ *
+ * ## What it uses instead
+ *
+ * - **Android: `getAndroidId()`** — the SSAID. Scoped to (device, user, app signing key) and
+ *   survives uninstall/reinstall; it only changes on a factory reset, which genuinely IS a new
+ *   device.
+ * - **iOS: `getIosIdForVendorAsync()`** — the IDFV. Stable across reinstalls unless every app
+ *   from the same vendor is removed, which is the closest iOS allows.
+ *
+ * Both are hashed rather than sent raw, so the value we transmit and store is not a
+ * device-tracking identifier that could be correlated with anything outside PulsePay.
+ *
+ * ## Why an already-stored id still wins
+ *
+ * Existing installations keep the id they already have. If this switched everyone to a
+ * hardware-derived value at once, every current customer would look like a new device on their
+ * next launch and would ALL get the OTP and the ₦20,000 ceiling — causing at a stroke exactly
+ * the incident this is meant to prevent. So the hardware id is only used when there is nothing
+ * stored: fresh installs get it immediately, and existing installs migrate naturally the next
+ * time they reinstall.
+ *
+ * ## Why the random fallback is kept
+ *
+ * `getAndroidId` can return null or empty on some OEM builds and on emulators, and a
+ * `deviceId` of `""` would hash to the same value for every such device — merging unrelated
+ * customers into one "known device". A per-install random value is a worse identifier but a
+ * safe one, so it remains the last resort.
+ */
+async function deriveHardwareDeviceId(): Promise<string | null> {
+  try {
+    if (Platform.OS === 'android') {
+      const ssaid = Application.getAndroidId();
+      if (ssaid && ssaid.trim() && !/^0+$/.test(ssaid.trim())) {
+        return `a:${await sha256Hex(ssaid.trim())}`;
+      }
+      return null;
+    }
+    if (Platform.OS === 'ios') {
+      const idfv = await Application.getIosIdForVendorAsync();
+      if (idfv && idfv.trim()) return `i:${await sha256Hex(idfv.trim())}`;
+      return null;
+    }
+    // Web has no stable hardware handle; the stored random value is correct there.
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** SHA-256 → hex, truncated. Keeps the transmitted id short and non-reversible. */
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, input);
+  return digest.slice(0, 32);
+}
+
 export async function getOrCreateDeviceId(): Promise<string> {
   if (deviceIdPromise) return deviceIdPromise;
   deviceIdPromise = (async () => {
+    // An id this installation already has wins — see the docblock for why migrating
+    // everyone at once would cause the very incident this fixes.
     const stored = await storage.get(DEVICE_ID_KEY);
     if (stored) return stored;
+
+    const hardware = await deriveHardwareDeviceId();
     const id =
+      hardware ??
+      // Last resort only: an OEM that reports no SSAID, an emulator, or web.
       Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
     await storage.set(DEVICE_ID_KEY, id);
     return id;
