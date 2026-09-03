@@ -180,7 +180,6 @@ export default function CableScreen() {
         </View>
         <PinStepUp
           summary={`Renew ${providerLabel} ${planName} (₦${planAmount.toLocaleString('en-NG')}) on smartcard ${smartcardNumber}.`}
-          note="The money leaves your PulsePay wallet as soon as this is authorised."
           onComplete={(pin) => void submitPayment(pin)}
           biometricScope="transfer"
           onBiometricAuthorized={(nonce) => void submitPayment(undefined, nonce)}
