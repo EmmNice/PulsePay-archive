@@ -11675,6 +11675,38 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
+  /**
+   * Admin: the LIVE data-plan catalogue, for the discount picker.
+   *
+   * Data discounts are keyed on the provider's own plan ids, which are not a list this
+   * codebase can enumerate — they come from 9PSB and change without notice. So the
+   * admin editor cannot render a fixed set of inputs; it has to ask for the real
+   * catalogue and let an operator set a discount against a plan that genuinely exists.
+   *
+   * Keyed by phone number for the same reason the customer-facing route is: 9PSB infers
+   * the network from the MSISDN, so the plans returned are the plans that line can
+   * actually buy. An operator supplies any number on the network they are pricing.
+   *
+   * Read-only, and it reuses the same cached `getDataPlanCatalogue` the customer path
+   * uses — so opening this screen cannot cost a fresh provider call per keystroke.
+   */
+  app.get("/api/admin/billers/data-plans", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const phone = String(req.query.phone ?? "").replace(/\D/g, "");
+      if (phone.length < 10) {
+        res.status(400).json({
+          available: false,
+          reason: "Enter a phone number on the network you are pricing.",
+          plans: [],
+        });
+        return;
+      }
+      res.json(await getDataPlanCatalogue(phone));
+    } catch (e: any) {
+      internalError(res, e, "Could not load the data plan catalogue");
+    }
+  });
+
   /** Admin: read the discount rules for the Biller Settings editor. */
   app.get("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
     try {
