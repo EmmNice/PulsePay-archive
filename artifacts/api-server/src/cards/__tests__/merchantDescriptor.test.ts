@@ -210,10 +210,76 @@ describe("descriptorFor", () => {
     expect(descriptorFor({ merchantName: "   " })).toBeNull();
   });
 
-  it("leaves a human sentence from a funding row intact", () => {
-    // Not every card row is a purchase; these must survive to reach the client.
-    expect(descriptorFor({ description: "Fund NGN card from wallet" })).toBe(
-      "Fund NGN card from wallet",
-    );
+  it("refuses to hand our own prose to the parser", () => {
+    /*
+     * Not every card row is a purchase. Null makes the caller fall back to the raw
+     * description, which is what a customer should read for a funding.
+     */
+    expect(descriptorFor({ description: "Fund NGN card from wallet" })).toBeNull();
+  });
+
+  it("still returns a mixed-case descriptor when the PROVIDER supplied it", () => {
+    /*
+     * The case test guards the legacy `description` fallback only. `merchant_name` is
+     * a descriptor by definition, whatever its casing, so it is never withheld.
+     */
+    expect(descriptorFor({ merchantName: "AMZN Mktp US" })).toBe("AMZN Mktp US");
+  });
+});
+
+describe("the production rows that exposed the prose bug", () => {
+  /*
+   * ───────────────────────────────────────────────────────────────────────────
+   * REGRESSION TEST FOR A BUG FOUND BY READING THE LIVE DATABASE
+   * ───────────────────────────────────────────────────────────────────────────
+   * These are the EXACT strings sitting in `card_transactions.description` in
+   * production. Every one is a sentence this codebase wrote — there were no merchant
+   * purchases on the platform yet at all.
+   *
+   * The first version of this module fed them to the parser and mangled five of six.
+   * Two LOSE THE AMOUNT, because the parser strips digit-heavy tokens as
+   * authorisation references — right for `P0ABC123`, catastrophic for `₦2,000`:
+   *
+   *   "Fund from ₦2,000 at rate 1674.75"     →  "Fund From ₦2 At Rate"
+   *   "Withdraw to wallet — ₦3,300 received" →  "Withdraw To Wallet — ₦3 Received"
+   *
+   * The rest silently dropped the word "card", which is on the channel-noise list. A
+   * funding row that does not say how much was funded is not a cosmetic defect.
+   */
+  const PRODUCTION_DESCRIPTIONS = [
+    "Fund from ₦2,000 at rate 1674.75",
+    "Withdraw to wallet — ₦3,300 received",
+    "Monthly card maintenance fee",
+    "Fund NGN card from wallet",
+    "Provider charge: CARD_DECLINE_FEE (from BUSINESS_WALLET)",
+  ];
+
+  for (const description of PRODUCTION_DESCRIPTIONS) {
+    it(`leaves ${JSON.stringify(description)} completely alone`, () => {
+      // Null from descriptorFor is what makes the route fall back to the raw string.
+      expect(descriptorFor({ description })).toBeNull();
+    });
+  }
+
+  it("still cleans a genuine legacy descriptor in the same column", () => {
+    /*
+     * The guard must not be so broad that it gives up on the case it was built for.
+     * An old merchant row is an all-caps descriptor plus our category suffix.
+     */
+    const descriptor = descriptorFor({ description: "NETFLIX.COM (subscription)" });
+    expect(descriptor).toBe("NETFLIX.COM");
+    expect(parseMerchantDescriptor(descriptor).label).toBe("Netflix");
+  });
+
+  it("renders every one of them byte-for-byte as stored", () => {
+    /*
+     * The property rather than the example: what the route actually computes is
+     * `parsed.label ?? description`, so this asserts the whole fallback chain, not
+     * just the guard in isolation.
+     */
+    for (const description of PRODUCTION_DESCRIPTIONS) {
+      const parsed = parseMerchantDescriptor(descriptorFor({ description }));
+      expect(parsed.label ?? description).toBe(description);
+    }
   });
 });
