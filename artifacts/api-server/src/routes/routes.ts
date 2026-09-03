@@ -11676,6 +11676,45 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /**
+   * Whose meter / smartcard is this? Asked BEFORE the money moves.
+   *
+   * A meter or IUC number is a long digit string with no checksum a client can verify,
+   * and paying the wrong one is unrecoverable — the value lands on a stranger's meter and
+   * the only remedy is a dispute against somebody we cannot identify. The provider could
+   * always answer this, but it was only asked on the delivery path, AFTER the debit, so
+   * the one fact that could have prevented the mistake arrived too late to show anyone.
+   *
+   * Read-only and moves no money. `financialLimiter` is applied anyway: this is an
+   * unauthenticated-looking lookup against a provider we are billed by, and without a
+   * limit it is a way to enumerate meter numbers and to spend our provider quota.
+   *
+   * Never 4xx for "could not verify" — every outcome is a 200 with a status the client
+   * renders, because "we cannot check right now" and "this meter does not exist" need
+   * different words and only the second should give a customer pause.
+   */
+  app.post("/api/bills/verify-customer", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+    try {
+      const schema = z.object({
+        kind: z.enum(["electricity", "cable"]),
+        productKey: z.string().trim().min(1).max(120),
+        customerId: z.string().trim().min(4).max(40),
+        itemId: z.string().trim().max(120).optional(),
+      });
+      const input = schema.parse(req.body);
+      const outcome = await bills.verifyBillerCustomer(input);
+      res.json(outcome);
+    } catch (e: any) {
+      if (e?.issues) {
+        // A malformed request IS the caller's fault and should say so.
+        res.status(400).json({ status: "unavailable", reason: "Enter a valid number." });
+        return;
+      }
+      // Anything else degrades to "cannot check", never to "invalid".
+      res.json({ status: "unavailable", reason: "Verification is unavailable right now." });
+    }
+  });
+
+  /**
    * Admin: the LIVE data-plan catalogue, for the discount picker.
    *
    * Data discounts are keyed on the provider's own plan ids, which are not a list this

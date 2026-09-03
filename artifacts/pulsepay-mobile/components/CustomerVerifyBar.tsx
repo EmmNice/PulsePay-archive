@@ -1,0 +1,240 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { useColors } from '@/hooks/useColors';
+import { api } from '@/lib/api';
+
+/**
+ * A meter / smartcard number, with the account holder's name confirmed under it.
+ *
+ * ## Why this matters more than it looks
+ *
+ * A meter number and an IUC number are long digit strings with no checksum. Paying the
+ * wrong one is effectively unrecoverable — the value lands on a stranger's meter, and the
+ * only remedy is a dispute against a customer nobody can identify. Until now the app
+ * asked for eleven-or-so digits and paid whatever was typed.
+ *
+ * The provider can say whose account a number belongs to. This asks BEFORE the money
+ * moves and shows the answer as a name, so the customer confirms something they can
+ * actually recognise instead of re-reading digits they have already mistyped once.
+ *
+ * ## Why "cannot verify" is not "invalid"
+ *
+ * Three outcomes, three different treatments, and conflating them turns this feature
+ * into a false accusation:
+ *
+ *   - **found** → the name, in the success colour. Confirmation.
+ *   - **not found** → a warning, because the number is very probably wrong. This is the
+ *     one worth interrupting for.
+ *   - **unavailable / unsupported** → NOTHING. Not a warning, not an error. The provider
+ *     being unreachable says nothing about the number, and a payment path that fails
+ *     closed on a verification outage would take electricity and cable down with it —
+ *     bills people pay under time pressure.
+ *
+ * ## Why it is debounced and keyed
+ *
+ * Verification is a billable provider call. Firing per keystroke would spend a lookup on
+ * every prefix of the number. The request is debounced, and an in-flight response for a
+ * number the customer has since changed is discarded rather than shown against the new
+ * one — the bug that would otherwise display the previous meter's owner beside the
+ * current meter's digits.
+ */
+
+export type VerifyState =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'found'; name: string; detail?: string }
+  | { kind: 'not_found' }
+  | { kind: 'unavailable' };
+
+/** Long enough to be worth asking about. Below this it is still being typed. */
+const MIN_DIGITS = 8;
+const DEBOUNCE_MS = 650;
+
+export function CustomerVerifyBar({
+  label,
+  placeholder,
+  value,
+  onChangeText,
+  kind,
+  productKey,
+  itemId,
+  onVerified,
+  leftIcon = 'hash',
+}: {
+  label: string;
+  placeholder: string;
+  value: string;
+  onChangeText: (text: string) => void;
+  kind: 'electricity' | 'cable';
+  /** The `${provider}:${type}` key the payment will use. Verification needs the same one. */
+  productKey: string | null;
+  itemId?: string;
+  /**
+   * The confirmed name, or null. Passed up so the screen can carry it onto the checkout
+   * sheet — the name is the thing worth restating at the moment of payment.
+   */
+  onVerified?: (name: string | null) => void;
+  leftIcon?: keyof typeof Feather.glyphMap;
+}) {
+  const colors = useColors();
+  const [state, setState] = useState<VerifyState>({ kind: 'idle' });
+
+  /*
+   * Identifies the request the customer is currently waiting on. A response whose token
+   * no longer matches is dropped — without this, a slow lookup for the previous number
+   * lands after a fast one for the new number and names the wrong account holder.
+   */
+  const token = useRef(0);
+  const digits = value.replace(/\D/g, '');
+
+  useEffect(() => {
+    const current = ++token.current;
+
+    if (digits.length < MIN_DIGITS || !productKey) {
+      setState({ kind: 'idle' });
+      onVerified?.(null);
+      return;
+    }
+
+    setState({ kind: 'checking' });
+    onVerified?.(null);
+
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.post<{
+          status: 'ok' | 'not_found' | 'unsupported' | 'unavailable';
+          customerName?: string;
+          detail?: string;
+        }>('/api/bills/verify-customer', { kind, productKey, customerId: digits, itemId });
+
+        if (token.current !== current) return; // superseded
+
+        if (result.status === 'ok' && result.customerName) {
+          setState({ kind: 'found', name: result.customerName, detail: result.detail });
+          onVerified?.(result.customerName);
+          return;
+        }
+        if (result.status === 'not_found') {
+          setState({ kind: 'not_found' });
+          onVerified?.(null);
+          return;
+        }
+        // unsupported / unavailable — say nothing about validity.
+        setState({ kind: 'unavailable' });
+        onVerified?.(null);
+      } catch {
+        if (token.current !== current) return;
+        setState({ kind: 'unavailable' });
+        onVerified?.(null);
+      }
+    }, DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+    // `onVerified` is deliberately not a dependency: screens pass an inline function, and
+    // depending on it would re-run this effect — and re-spend a provider call — on every
+    // unrelated render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [digits, productKey, itemId, kind]);
+
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={[styles.label, { color: colors.mutedForeground }]}>{label}</Text>
+
+      <View style={[styles.bar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <Feather name={leftIcon} size={17} color={colors.mutedForeground} />
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={colors.mutedForeground}
+          keyboardType="number-pad"
+          style={[styles.input, { color: colors.foreground }]}
+          maxLength={20}
+          accessibilityLabel={label}
+          testID="verify-input"
+        />
+        {state.kind === 'checking' ? (
+          <ActivityIndicator size="small" color={colors.mutedForeground} />
+        ) : state.kind === 'found' ? (
+          <Feather name="check-circle" size={18} color={colors.success} />
+        ) : state.kind === 'not_found' ? (
+          <Feather name="alert-circle" size={18} color={colors.warning} />
+        ) : value.length > 0 ? (
+          <Pressable
+            onPress={() => onChangeText('')}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Clear"
+          >
+            <Feather name="x" size={17} color={colors.mutedForeground} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/*
+        The name, INSIDE the flow rather than in an alert. It is a confirmation, not an
+        interruption — the customer reads it and carries on.
+      */}
+      {state.kind === 'found' ? (
+        <View
+          style={[styles.result, { backgroundColor: `${colors.success}12`, borderColor: `${colors.success}33` }]}
+          testID="verify-found"
+        >
+          <Feather name="user-check" size={15} color={colors.success} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+              {state.name}
+            </Text>
+            {state.detail ? (
+              <Text style={[styles.detail, { color: colors.mutedForeground }]} numberOfLines={1}>
+                {state.detail}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      ) : state.kind === 'not_found' ? (
+        <View
+          style={[styles.result, { backgroundColor: `${colors.warning}12`, borderColor: `${colors.warning}3D` }]}
+          testID="verify-not-found"
+        >
+          <Feather name="alert-triangle" size={15} color={colors.warning} />
+          <Text style={[styles.warn, { color: colors.foreground }]}>
+            We could not find this {kind === 'cable' ? 'smartcard' : 'meter'} number. Check the digits
+            before paying — money sent to the wrong one cannot be recovered.
+          </Text>
+        </View>
+      ) : null}
+      {/*
+        `unavailable` renders nothing, deliberately. See the docblock: an outage on our
+        side must never read as a verdict on the customer's number.
+      */}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  label: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    height: 58,
+  },
+  input: { flex: 1, fontFamily: 'Outfit_600SemiBold', fontSize: 16, letterSpacing: 0.4, padding: 0 },
+  result: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  name: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  detail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
+  warn: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18 },
+});
