@@ -1,4 +1,4 @@
-import { lazyProviderBaseUrl } from "./env";
+import { lazyProviderBaseUrl, looksLikeSandboxUrl } from "./env";
 /**
  * 9PSB VAS (Value Added Services) raw client — bill payments & topup.
  *
@@ -125,17 +125,144 @@ function jwtExpiryMs(token: string): number | null {
   }
 }
 
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ * REQUEST TIMEOUTS — why this module needed them and `psb-waas.ts` already had them
+ * ─────────────────────────────────────────────────────────────────────────────
+ * There were none here. `psb-waas.ts` has wrapped every call in an `AbortController`
+ * with a 30-second deadline since it was written; this file — which carries ALL of
+ * airtime, data, electricity and cable — called `fetch` bare.
+ *
+ * That is the whole "airtime stuck on pending" bug. The sandbox at
+ * `http://102.216.128.75:9090` frequently accepts the TCP connection and then never
+ * answers. With no `signal`, `await fetch(...)` falls back to undici's implicit
+ * limits — and the one that applies to an open-but-silent socket is
+ * `headersTimeout`, which is **300 seconds**. Then:
+ *
+ *     deliverBill = 1 auth + 1 vend + up to 3 status polls
+ *
+ * so a single airtime purchase could occupy an Express handler for the better part
+ * of twenty minutes, the customer's request never got a response, and the row sat
+ * in `processing` because nothing had returned to move it.
+ *
+ * ── Why the sandbox deadline is SHORTER, not longer ──────────────────────────
+ * The instinct with a flaky test server is to be patient. That is wrong here: the
+ * sandbox does not answer slowly, it does not answer at all. Waiting 30s × 5 calls
+ * is 2½ minutes of a customer staring at a spinner to learn nothing. A short
+ * deadline converts a silent hang into a prompt, classified failure that the refund
+ * path and the reconciler can act on.
+ *
+ * Gated on the HOST, never on `NODE_ENV` — this deployment runs `NODE_ENV=production`
+ * against the sandbox IP, so `NODE_ENV` would be exactly the wrong signal. Same rule
+ * `kyc/tier2Sandbox.ts` documents and follows.
+ */
+const VAS_TIMEOUT_PRODUCTION_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
+const VAS_TIMEOUT_SANDBOX_MS = parseInt(process.env.PSB_VAS_SANDBOX_TIMEOUT_MS ?? "12000", 10);
+
+/** The deadline for one VAS call, decided by which host we are actually talking to. */
+export function vasTimeoutMs(): number {
+  return looksLikeSandboxUrl(psbVasBaseUrl()) ? VAS_TIMEOUT_SANDBOX_MS : VAS_TIMEOUT_PRODUCTION_MS;
+}
+
+/** True when a thrown error was this module giving up on a silent provider. */
+export function isVasTimeout(err: unknown): boolean {
+  return !!err && typeof err === "object" && (err as { code?: string }).code === "ETIMEDOUT";
+}
+
+/**
+ * Whether VAS is pointed at a 9PSB test host.
+ *
+ * Exported so the reconciler can choose a policy that is only safe against a
+ * sandbox. Keyed on the HOST — never `NODE_ENV`, which on this deployment reads
+ * "production" while talking to the sandbox IP.
+ */
+export function vasSandboxMode(): boolean {
+  return looksLikeSandboxUrl(psbVasBaseUrl());
+}
+
+/**
+ * `fetch` plus the response body, under ONE deadline.
+ *
+ * The timer deliberately spans the body read as well as the headers. Clearing it as
+ * soon as `fetch` resolves would leave `res.text()` unprotected, and a server that
+ * sends headers and then stalls the body is precisely the failure this exists to
+ * bound — the abort has to still be live for the read.
+ *
+ * Throws with `code = "ETIMEDOUT"` so callers can tell "the provider went quiet"
+ * apart from "the provider declined", which is the distinction the refund decision
+ * turns on.
+ */
+async function vasFetchText(
+  url: string,
+  init: RequestInit,
+  label: string,
+): Promise<{ status: number; text: string }> {
+  const timeoutMs = vasTimeoutMs();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    return { status: res.status, text };
+  } catch (err: any) {
+    if (err?.name === "AbortError" || /aborted/i.test(String(err?.message ?? ""))) {
+      const timeout: any = new Error(
+        `9PSB VAS timeout: ${label} did not respond within ${timeoutMs}ms`,
+      );
+      timeout.code = "ETIMEDOUT";
+      console.error(`[9PSB VAS] TIMEOUT: ${label} after ${timeoutMs}ms`);
+      throw timeout;
+    }
+    /*
+     * A connection-level failure is also terminal and also not a decline. Tagged the
+     * same way so the caller's single `isVasTimeout` check covers "we never got an
+     * answer" however the socket died.
+     */
+    const code = String(err?.cause?.code ?? err?.code ?? "");
+    if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EAI_AGAIN|ENOTFOUND/.test(code)) {
+      const netErr: any = new Error(`9PSB VAS unreachable: ${label} (${code})`);
+      netErr.code = "ETIMEDOUT";
+      console.error(`[9PSB VAS] UNREACHABLE: ${label} (${code})`);
+      throw netErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * In-flight auth de-duplication.
+ *
+ * Without this, a hanging `getToken()` hangs every concurrent VAS caller
+ * independently — ten simultaneous airtime purchases opened ten auth requests to a
+ * server that was already not answering one. Sharing the promise means a stalled
+ * auth costs one timeout for everybody rather than one each.
+ */
+let inFlightAuth: Promise<string> | null = null;
+
 async function getToken(): Promise<string> {
   if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
   if (!psbVasEnabled) throw new Error("9PSB VAS credentials not configured");
+  if (inFlightAuth) return inFlightAuth;
 
-  const res = await fetch(`${psbVasBaseUrl()}/identity/api/v1/authenticate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: PSB_VAS_API_KEY, password: PSB_VAS_SECRET_KEY }),
+  inFlightAuth = authenticate().finally(() => {
+    inFlightAuth = null;
   });
+  return inFlightAuth;
+}
 
-  const text = await res.text();
+async function authenticate(): Promise<string> {
+  const { status, text } = await vasFetchText(
+    `${psbVasBaseUrl()}/identity/api/v1/authenticate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: PSB_VAS_API_KEY, password: PSB_VAS_SECRET_KEY }),
+    },
+    "POST /identity/api/v1/authenticate",
+  );
+  const res = { ok: status >= 200 && status < 300, status };
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error(`9PSB VAS auth non-JSON: ${text.slice(0, 300)}`); }
 
@@ -177,26 +304,35 @@ async function getToken(): Promise<string> {
 
 async function vasRequest<T = any>(method: string, path: string, body?: object, retried = false): Promise<T> {
   const token = await getToken();
-  const res = await fetch(`${psbVasBaseUrl()}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  const { status, text } = await vasFetchText(
+    `${psbVasBaseUrl()}${path}`,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
     },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+    `${method} ${path}`,
+  );
+  const res = { ok: status >= 200 && status < 300, status };
 
   // Self-heal on an expired/rejected token: drop the cache and retry once.
   // A 401 means the request was never authenticated, so nothing happened on
   // 9PSB's side and replaying it cannot double-vend. This makes any future
   // mistake about token lifetime a one-request hiccup rather than an outage that
   // lasts until the next deploy.
+  //
+  // Deliberately still ONLY 401. A timeout is never retried here: a vend that
+  // timed out may well have reached 9PSB, so replaying it could double-charge the
+  // customer. Timeouts are resolved by requery (`pollTopupStatus`, and the
+  // reconciler), which is safe because the reference is deterministic.
   if (res.status === 401 && !retried) {
     cachedToken = null;
     return vasRequest<T>(method, path, body, true);
   }
 
-  const text = await res.text();
   let data: any;
   try { data = JSON.parse(text); } catch { throw new Error(`9PSB VAS non-JSON: ${method} ${path} → ${text.slice(0, 300)}`); }
 

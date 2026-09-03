@@ -23,7 +23,7 @@
     "android": {
       "package": "ng.com.pulsepay.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 18,
+      "versionCode": 19,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
@@ -142,6 +142,14 @@
       "eas": {
         "projectId": "2d2fbbfd-38b4-499d-ab93-2dcae2c89c40"
       }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/2d2fbbfd-38b4-499d-ab93-2dcae2c89c40",
+      "fallbackToCacheTimeout": 0,
+      "checkAutomatically": "ON_LOAD"
+    },
+    "runtimeVersion": {
+      "policy": "fingerprint"
     }
   }
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { DISCO_ID_TUPLE } from '@workspace/nigeria';
 
 export const errorSchemas = {
   validation: z.object({
@@ -98,7 +99,20 @@ export const api = {
       method: 'POST' as const,
       path: '/api/electricity/pay',
       input: z.object({
-        disco: z.string(),
+        /*
+         * An ENUM, not a free string.
+         *
+         * This was `z.string()`, and that is how a real bug shipped. The route builds
+         * its provider product key as `${disco}:${type}` and looks it up in
+         * `bills_product_map_9psb`, whose keys are exactly these eight ids — but the
+         * web app was sending its own labels, `"IKEDC (Ikeja)"` and friends, which
+         * shared no value with this set at all. Nothing rejected them, so the wallet
+         * was DEBITED and only then did delivery discover there was no mapping.
+         *
+         * Validated from the shared list so an unknown DISCO is a 400 before any money
+         * moves, and so adding a DISCO is one edit rather than three.
+         */
+        disco: z.enum(DISCO_ID_TUPLE),
         meterNumber: z.string().min(10),
         type: z.enum(['prepaid', 'postpaid']),
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/),

@@ -30,6 +30,8 @@ import {
   validateBillerInputs,
   initiateBillsPayment,
   getBillsPaymentStatus,
+  isVasTimeout,
+  vasSandboxMode,
 } from "./psb-vas";
 
 const PRODUCT_MAP_KEY = "bills_product_map_9psb";
@@ -138,28 +140,66 @@ function normalizeStatus(raw: string): "SUCCESS" | "FAILED" | "IN_PROGRESS" | "U
   return "UNKNOWN";
 }
 
-async function pollTopupStatus(reference: string, attempts = 3, delayMs = 1500) {
+/**
+ * Requery the provider a few times, and STOP EARLY once it has gone silent.
+ *
+ * The old versions swallowed every error and kept going — the catch block was an
+ * empty "keep polling" — which is how a timeout became a permanent `processing`.
+ * With no deadline on the VAS client either, three attempts against a silent sandbox
+ * meant three lots of ~300s inside one HTTP handler.
+ *
+ * Two changes:
+ *
+ *  1. **A timeout aborts the whole poll.** If the provider did not answer the first
+ *     requery, it will not answer the second one 1.5 seconds later — that is a silent
+ *     host, not a race. Continuing only spends the customer's patience. Returning
+ *     `IN_PROGRESS` immediately parks the row as `processing`, which the reconciler
+ *     owns, and lets the route answer the customer now.
+ *  2. **A total wall-clock budget**, so even non-timeout errors cannot make this
+ *     unbounded.
+ *
+ * A non-timeout error is still tolerated across attempts: a 500 or a malformed body
+ * really can be transient, and that is the case retrying was written for.
+ */
+const POLL_BUDGET_MS = 20_000;
+
+async function pollStatus(
+  fetchStatus: (reference: string) => Promise<{ status: string }>,
+  reference: string,
+  attempts: number,
+  delayMs: number,
+  label: string,
+): Promise<"SUCCESS" | "FAILED" | "IN_PROGRESS"> {
+  const deadline = Date.now() + POLL_BUDGET_MS;
   for (let i = 0; i < attempts; i++) {
+    if (Date.now() >= deadline) {
+      console.warn(`[9PsbBills] ${label} poll budget exhausted for ${reference}; leaving to the reconciler`);
+      break;
+    }
     await new Promise((r) => setTimeout(r, delayMs));
     try {
-      const s = await getTopupStatus(reference);
+      const s = await fetchStatus(reference);
       const n = normalizeStatus(s.status);
       if (n === "SUCCESS" || n === "FAILED") return n;
-    } catch { /* keep polling */ }
+    } catch (err) {
+      if (isVasTimeout(err)) {
+        console.warn(
+          `[9PsbBills] ${label} requery for ${reference} timed out — stopping early, the reconciler will resolve it`,
+        );
+        break;
+      }
+      /* transient provider error: keep polling */
+    }
   }
-  return "IN_PROGRESS" as const;
+  return "IN_PROGRESS";
+}
+
+async function pollTopupStatus(reference: string, attempts = 3, delayMs = 1500) {
+  return pollStatus(getTopupStatus, reference, attempts, delayMs, "topup");
 }
 
 async function pollBillsStatus(reference: string, attempts = 3, delayMs = 1500) {
-  for (let i = 0; i < attempts; i++) {
-    await new Promise((r) => setTimeout(r, delayMs));
-    try {
-      const s = await getBillsPaymentStatus(reference);
-      const n = normalizeStatus(s.status);
-      if (n === "SUCCESS" || n === "FAILED") return n;
-    } catch { /* keep polling */ }
-  }
-  return "IN_PROGRESS" as const;
+  return pollStatus(getBillsPaymentStatus, reference, attempts, delayMs, "bills");
 }
 
 // ── Orchestration: validate → vend → requery → auto-refund ────────────────────
@@ -312,11 +352,41 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
 const BILL_TYPES: BillKind[] = ["airtime", "data", "electricity", "cable"];
 
+/**
+ * How long a `processing` bill may go unconfirmed before it is terminally resolved.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY SANDBOX AND PRODUCTION GET DIFFERENT ANSWERS
+ * ─────────────────────────────────────────────────────────────────────────────
+ * When the provider will not confirm, we genuinely cannot know whether the vend
+ * happened. There are only two options and both cost something:
+ *
+ *   refund  → if it DID vend, the customer keeps the airtime and the money.
+ *   wait    → the customer's money is held indefinitely for a purchase nobody
+ *             can account for.
+ *
+ * On the **sandbox** that dilemma does not exist. Nothing was really vended and no
+ * real money moved, so a row the test server will not confirm is simply stuck, and
+ * refunding it is unambiguously correct. This is what stops "airtime hanging on
+ * pending" during testing — the row now resolves itself instead of being requeried
+ * for ever.
+ *
+ * On **production** it is a real money-policy decision and not mine to make
+ * silently. So production keeps the existing behaviour: a loud escalation log at 24h
+ * and no automatic movement of a customer's money. If an auto-refund rule is wanted
+ * there, it should be an explicit, deliberate policy — the last time I nearly shipped
+ * one, production data showed it would have refunded a legitimate purchase.
+ */
+const SANDBOX_TERMINAL_MS = parseInt(process.env.PSB_VAS_SANDBOX_STUCK_MS ?? "1800000", 10); // 30 min
+const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
+
 export async function reconcilePendingBills(): Promise<void> {
   if (!psbVasEnabled) return;
   const now = Date.now();
   const olderThan = new Date(now - 3 * 60 * 1000);
-  const escalateBefore = new Date(now - 24 * 60 * 60 * 1000);
+  const sandbox = vasSandboxMode();
+  const terminalAfterMs = sandbox ? SANDBOX_TERMINAL_MS : PRODUCTION_ESCALATE_MS;
+  const escalateBefore = new Date(now - terminalAfterMs);
 
   const stale = await db.select().from(transactions).where(and(
     eq(transactions.status, "processing"),
@@ -346,7 +416,40 @@ export async function reconcilePendingBills(): Promise<void> {
           console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
         }
       } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore) {
-        console.error(`[9PsbBillRecon] ESCALATION: bill tx ${tx.id} (${tx.type}) still unresolved after 24h — provider status ${status}. Needs manual reconciliation.`);
+        if (sandbox) {
+          /*
+           * TERMINAL RESOLUTION — sandbox only.
+           *
+           * The test server has had its deadline and will not say what happened.
+           * Nothing was really vended, so the row is released back to the customer
+           * rather than being requeried every ten minutes for ever.
+           *
+           * The same conditional claim as the FAILED branch above
+           * (`WHERE status = 'processing'`), so this cannot race a concurrent pass or
+           * a late webhook into a double refund.
+           */
+          const claimed = await db.update(transactions).set({ status: "refunded" })
+            .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
+            .returning({ id: transactions.id });
+          if (claimed.length && tx.fromWalletId) {
+            const did = await refundOnce(
+              tx.id,
+              tx.fromWalletId,
+              Number(tx.amount),
+              `Auto-refund: ${tx.type} #${tx.id} unconfirmed by 9PSB sandbox`,
+            );
+            console.warn(
+              `[9PsbBillRecon] SANDBOX: bill tx ${tx.id} (${tx.type}) unconfirmed after ` +
+                `${Math.round(terminalAfterMs / 60000)}m — released, refunded=${did}`,
+            );
+          } else if (claimed.length) {
+            console.warn(
+              `[9PsbBillRecon] SANDBOX: bill tx ${tx.id} marked refunded but has no source wallet to credit`,
+            );
+          }
+        } else {
+          console.error(`[9PsbBillRecon] ESCALATION: bill tx ${tx.id} (${tx.type}) still unresolved after 24h — provider status ${status}. Needs manual reconciliation.`);
+        }
       }
     } catch (err: any) {
       console.error(`[9PsbBillRecon] Error reconciling bill tx ${tx.id}: ${err?.message}`);

@@ -15,18 +15,28 @@ import { UnifiedReceipt, type UnifiedReceiptProps } from "@/components/UnifiedRe
 import { useLocation } from "wouter";
 import { Loader2, Zap, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
+import { DISCOS as SHARED_DISCOS } from "@workspace/nigeria";
 
-const DISCOS = [
-  { id: "IKEDC (Ikeja)", label: "IKEDC", subtitle: "Ikeja" },
-  { id: "EKEDC (Eko)", label: "EKEDC", subtitle: "Eko" },
-  { id: "AEDC (Abuja)", label: "AEDC", subtitle: "Abuja" },
-  { id: "KEDCO (Kano)", label: "KEDCO", subtitle: "Kano" },
-  { id: "PHED (Port Harcourt)", label: "PHED", subtitle: "Port Harcourt" },
-  { id: "JED (Jos)", label: "JED", subtitle: "Jos" },
-  { id: "EEDC (Enugu)", label: "EEDC", subtitle: "Enugu" },
-  { id: "IBEDC (Ibadan)", label: "IBEDC", subtitle: "Ibadan" },
-  { id: "KAEDCO (Kaduna)", label: "KAEDCO", subtitle: "Kaduna" },
-];
+/*
+ * The DISCO list comes from `@workspace/nigeria` now. It used to be declared here,
+ * and it was WRONG in a way that cost customers money.
+ *
+ * These ids are sent to the payment provider and used to build the product key
+ * `${disco}:${type}`. This page was sending its own display labels — "IKEDC (Ikeja)",
+ * "EKEDC (Eko)" — which shared NOT ONE VALUE with the eight ids the server's product
+ * map is keyed on. The route's schema accepted any string, so the wallet was debited
+ * and the impossibility surfaced only at delivery.
+ *
+ * It also offered Jos and Kaduna, which PulsePay cannot vend to, and left out Benin,
+ * which it can.
+ */
+const DISCOS = SHARED_DISCOS.map((d) => ({
+  id: d.id,
+  // The short code is what a Nigerian customer scans for, so it stays the headline;
+  // the coverage hint from the shared list becomes the subtitle.
+  label: d.label,
+  subtitle: d.hint,
+}));
 
 const QUICK_AMOUNTS = [1000, 2000, 3000, 5000, 10000, 20000];
 

@@ -7975,6 +7975,28 @@ export async function registerRoutes(
         code: "PROVIDER_UNAVAILABLE",
       });
     } catch (e: any) {
+      /*
+       * A PROVIDER TIMEOUT IS NOT A BAD ACCOUNT NUMBER.
+       *
+       * This catch answered 400 for everything, so "9PSB did not respond within
+       * 30000ms" reached the app in the same shape as "that account does not exist" —
+       * and the app quite reasonably rendered it against the account-number field.
+       * The customer retypes a number that was correct all along.
+       *
+       * 504 with a distinct code, so the client can offer "try again" instead of
+       * "check the number". `waasRequest` already tags these `ETIMEDOUT`; the
+       * information existed and was being discarded here.
+       */
+      if (e?.code === "ETIMEDOUT") {
+        console.error(`[NameEnquiry] provider timeout: ${e?.message}`);
+        res.status(504).json({
+          code: "PROVIDER_TIMEOUT",
+          message:
+            "Our banking partner did not respond in time. Please try again — " +
+            "do not proceed until the account name is confirmed.",
+        });
+        return;
+      }
       res.status(400).json({ message: e.message || "Could not verify account" });
     }
   });
