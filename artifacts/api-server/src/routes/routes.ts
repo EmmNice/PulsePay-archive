@@ -11070,6 +11070,37 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     res.json(vaults);
   });
 
+  /**
+   * One vault.
+   *
+   * THIS ROUTE DID NOT EXIST, and the mobile Vault screen has been calling it all along:
+   * `app/vault-detail.tsx` fetches `/api/vault/:id`. Every request 404'd, so the query
+   * sat in an error state the screen never rendered, and the customer got a header
+   * reading the fallback title "Vault" above a completely empty body. The deposit and
+   * withdraw routes below existed; only the read did not.
+   *
+   * Scoped to the caller's own id in the same query rather than fetched and then checked,
+   * matching the ownership pattern the withdraw routes use — so a vault belonging to
+   * somebody else is indistinguishable from one that does not exist, and no id can be
+   * probed for existence.
+   */
+  app.get("/api/vault/:id", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const id = parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid vault id" }); return; }
+
+      const [vault] = await db
+        .select()
+        .from(vaultSavings)
+        .where(and(eq(vaultSavings.id, id), eq(vaultSavings.userId, userId)))
+        .limit(1);
+
+      if (!vault) { res.status(404).json({ message: "Vault not found" }); return; }
+      res.json(vault);
+    } catch (e: any) { internalError(res, e, "Could not load that vault"); }
+  });
+
   app.post("/api/vault/create", isAuthenticated, checkSuspension, requireService("vault_enabled"), async (req: any, res) => {
     try {
       const userId = getUserId(req);

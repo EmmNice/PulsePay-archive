@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
@@ -12,6 +12,7 @@ import { PinPad } from '@/components/PinPad';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
+import { toUserMessage } from '@/lib/errors';
 import type { Vault } from '@/lib/types';
 
 type Mode = 'detail' | 'deposit' | 'withdraw';
@@ -87,6 +88,42 @@ export default function VaultDetailScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/*
+          Loading and failure are RENDERED now.
+          
+          This screen had one guard — `{vault && mode === 'detail' && …}` — and no branch
+          for pending or error. So while the query was in flight, and for ever after it
+          failed, the ScrollView had zero children and the customer saw a correct header
+          above an empty black screen with nothing to read and nothing to tap. It was
+          failing permanently, because `GET /api/vault/:id` did not exist on the server.
+          
+          The missing route is fixed too, but the screen must not depend on that: a screen
+          that renders nothing on error cannot tell anybody what went wrong.
+        */}
+        {vaultQ.isLoading && !vault ? (
+          <View style={styles.stateWrap}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
+        ) : vaultQ.isError && !vault ? (
+          <View style={styles.stateWrap}>
+            <Feather name="alert-circle" size={26} color={colors.mutedForeground} />
+            <Text style={[styles.stateTitle, { color: colors.foreground }]}>
+              We could not load this vault
+            </Text>
+            <Text style={[styles.stateBody, { color: colors.mutedForeground }]}>
+              {toUserMessage(vaultQ.error)}
+            </Text>
+            <TouchableOpacity
+              onPress={() => void vaultQ.refetch()}
+              style={[styles.retry, { borderColor: colors.primary }]}
+              accessibilityRole="button"
+              testID="button-vault-retry"
+            >
+              <Text style={[styles.retryText, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {vault && mode === 'detail' && (
           <>
             <VaultItem vault={vault} />
@@ -148,6 +185,14 @@ export default function VaultDetailScreen() {
 }
 
 const styles = StyleSheet.create({
+  // Loading / error states. Centred with room to breathe, because this is the whole
+  // screen when it shows — not a strip at the top of populated content.
+  stateWrap: { paddingVertical: 40, alignItems: 'center', gap: 10 },
+  stateTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  stateBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
+  retry: { marginTop: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 18, paddingVertical: 9 },
+  retryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
+
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },

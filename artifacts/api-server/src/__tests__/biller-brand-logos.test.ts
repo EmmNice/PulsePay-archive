@@ -366,7 +366,16 @@ describe("the logo_ok semantic change is migrated, not just redefined", () => {
     const { billerBrandCommands } = await import("../migrate_biller_brands");
     const ddl = billerBrandCommands().join("\n");
 
-    const reset = billerBrandCommands().find((s) => /UPDATE biller_brands/i.test(s));
+    /*
+     * Matched on the statement that SETS logo_ok, not on any `UPDATE biller_brands`
+     * and not merely on one that mentions logo_ok.
+     *
+     * There is now a second one-time UPDATE in that list — correcting Airtel's domain —
+     * which appears first and also references logo_ok, in its WHERE clause. So both
+     * `find(/UPDATE biller_brands/)` and `find(… && /logo_ok/)` return the wrong
+     * statement. `SET logo_ok` is what actually identifies this one.
+     */
+    const reset = billerBrandCommands().find((s) => /SET logo_ok/i.test(s));
     expect(reset).toBeTruthy();
     expect(reset).toMatch(/SET logo_ok = NULL/i);
 

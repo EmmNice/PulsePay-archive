@@ -256,9 +256,8 @@ export default function TransactionDetailScreen() {
           it the platform may flatten this view out of the native hierarchy as an
           optimisation, and captureRef then has nothing to capture.
         */}
+        <View ref={receiptCardRef} collapsable={false} style={styles.receiptCapture}>
         <View
-          ref={receiptCardRef}
-          collapsable={false}
           style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
         >
           <View style={[styles.cardTop, { borderBottomColor: colors.border }]}>
@@ -345,7 +344,16 @@ export default function TransactionDetailScreen() {
           </View>
         </View>
 
-        {/* Detail rows */}
+        {/*
+          Detail rows — INSIDE the captured wrapper above, deliberately.
+
+          These were a sibling of the capture target, so the PNG receipt contained the
+          amount and status but not the reference, the gateway reference, the date or the
+          time. A customer choosing "Image" got an artefact with no date and no reference
+          on it — unusable as proof of payment, which is the only reason to download one.
+          The PDF path was always complete because it renders from `receiptData()` rather
+          than photographing the screen.
+        */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <DetailRow label="Type" value={meta.label} colors={colors} />
           {!!tx.note && <DetailRow label="Note" value={tx.note} colors={colors} />}
@@ -370,6 +378,7 @@ export default function TransactionDetailScreen() {
           <DetailRow label="Time" value={formatTime(tx.createdAt)} colors={colors} />
           <DetailRow label="Status" value={status.label} colors={colors} />
           <DetailRow label="Amount" value={formatNaira(amount)} colors={colors} last />
+        </View>
         </View>
 
         {/* Actions */}
@@ -498,6 +507,14 @@ function DetailRow({
 }
 
 const styles = StyleSheet.create({
+  /*
+   * The area photographed for the PNG receipt: the summary card AND the detail rows.
+   * `gap` keeps the two cards visually separate in the export the same way they are on
+   * screen. No background colour is set here — the screen's own background shows
+   * through, which is what makes the capture look like the screen rather than a crop.
+   */
+  receiptCapture: { gap: 12 },
+
   flex: { flex: 1 },
   loader: { marginTop: 60 },
   content: { paddingHorizontal: 20, paddingTop: 4, gap: 16 },

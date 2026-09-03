@@ -31,6 +31,8 @@ import {
   initiateBillsPayment,
   getBillsPaymentStatus,
   isVasTimeout,
+  isVasDefinitiveFailure,
+  vasResponseCode,
   vasSandboxMode,
 } from "./psb-vas";
 
@@ -132,11 +134,28 @@ async function refundOnce(txId: number, walletId: number, amount: number, note: 
   }
 }
 
-function normalizeStatus(raw: string): "SUCCESS" | "FAILED" | "IN_PROGRESS" | "UNKNOWN" {
+/**
+ * The provider's `data.transactionStatus`, mapped.
+ *
+ * The doc lists exactly three values — `success`, `pending`, `failed`. In practice the
+ * status endpoint also returns the STRING `"404"`, which is their not-found code
+ * leaking into a field documented as a status.
+ *
+ * `"404"` is mapped to its own outcome rather than to FAILED, deliberately. Verified
+ * against the live sandbox: it answers `{"transactionStatus":"404"}` for EVERY
+ * reference, including transactions this platform recorded as completed. So on that
+ * host "no record" carries no information about whether the vend happened, and reading
+ * it as failure would refund purchases that succeeded.
+ *
+ * It is not IN_PROGRESS either — claiming a transaction the provider has never heard
+ * of is still in flight is what left rows in `processing` for fifteen hours.
+ */
+function normalizeStatus(raw: string): "SUCCESS" | "FAILED" | "IN_PROGRESS" | "NOT_FOUND" | "UNKNOWN" {
   const s = String(raw || "").trim().toLowerCase();
   if (s === "success") return "SUCCESS";
   if (s === "failed") return "FAILED";
   if (s === "pending") return "IN_PROGRESS";
+  if (s === "404" || s === "not found" || s === "notfound") return "NOT_FOUND";
   return "UNKNOWN";
 }
 
@@ -275,16 +294,44 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "processing", reference);
       return { status: "pending", providerRef: reference };
     } catch (err: any) {
+      /*
+       * ── A STATED FAILURE IS NOT A MYSTERY ────────────────────────────────
+       *
+       * If the provider answered with a verdict — `responseCode` 300 FAILED, or a 4xx
+       * meaning it never accepted the request — then nothing was vended and there is
+       * nothing to wait for. Refund now and say so.
+       *
+       * This branch used to requery first and, because the status endpoint answers
+       * `"404"` for every reference on the sandbox, fall through to `processing`. The
+       * customer was then shown "sent to the network… usually lands within a minute"
+       * for a top-up the provider had already rejected. Verified live: an airtime vend
+       * with a valid account and a well-formed 18-character reference returns
+       * `{"status":"404","responseCode":"300"}`.
+       *
+       * Only genuine silence — a timeout, a socket failure, a 500 — still requeries,
+       * because there the vend may really have landed and refunding could pay twice.
+       */
+      if (isVasDefinitiveFailure(err)) {
+        console.warn(
+          `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
+            `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
+        );
+        return doRefund(err?.message || "The network could not complete this top-up");
+      }
+
       const final = await pollTopupStatus(reference, 2, 1500);
       if (final === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "IN_PROGRESS") {
-        await markTx(opts.transactionId, "processing", reference);
-        return { status: "pending", providerRef: reference };
-      }
-      return doRefund(err?.message || "Top-up could not be completed");
+      if (final === "FAILED") return doRefund("The network declined this top-up");
+      /*
+       * IN_PROGRESS, NOT_FOUND or UNKNOWN after a request we are not sure about. Park
+       * it: the reconciler owns it from here, and the reference is deterministic so it
+       * can always be requeried.
+       */
+      await markTx(opts.transactionId, "processing", reference);
+      return { status: "pending", providerRef: reference };
     }
   }
 
@@ -327,16 +374,30 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference };
   } catch (err: any) {
+    /*
+     * Same rule as the topup branch: a stated verdict is refunded now, silence is
+     * requeried. See the long note there.
+     *
+     * This branch also covers `validateBillerInputs` failing, which is emphatically a
+     * definitive failure — validation happens BEFORE the payment is initiated, so a
+     * rejection there means nothing was ever charged at the biller.
+     */
+    if (isVasDefinitiveFailure(err)) {
+      console.warn(
+        `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
+          `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
+      );
+      return doRefund(err?.message || "The biller could not complete this payment");
+    }
+
     const final = await pollBillsStatus(reference, 2, 1500);
     if (final === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "IN_PROGRESS") {
-      await markTx(opts.transactionId, "processing", reference);
-      return { status: "pending", providerRef: reference };
-    }
-    return doRefund(err?.message || "Bill payment could not be completed");
+    if (final === "FAILED") return doRefund("The biller declined this payment");
+    await markTx(opts.transactionId, "processing", reference);
+    return { status: "pending", providerRef: reference };
   }
 }
 
