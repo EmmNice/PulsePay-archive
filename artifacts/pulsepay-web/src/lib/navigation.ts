@@ -14,12 +14,8 @@ import {
   Repeat,
   Settings,
   ShieldCheck,
-  Smartphone,
-  Tv,
   UserCircle,
   Wallet,
-  Wifi,
-  Zap,
 } from "lucide-react";
 import { FinTabMark, FinTabMarkActive, PulseAssistMark } from "@/components/brand/AssistMark";
 
@@ -128,16 +124,16 @@ export const PAYMENT_GROUPS: NavGroup[] = [
 /* -------------------------------------------------------------------------- */
 
 export const SERVICE_GROUPS: NavGroup[] = [
-  {
-    id: "bills",
-    title: "Payments and bills",
-    items: [
-      { href: "/airtime", label: "Airtime", description: "All networks", icon: Smartphone },
-      { href: "/data", label: "Data", description: "Buy a data bundle", icon: Wifi },
-      { href: "/electricity", label: "Electricity", description: "Prepaid and postpaid", icon: Zap },
-      { href: "/cable", label: "Cable TV", description: "Renew your subscription", icon: Tv },
-    ],
-  },
+  /*
+   * NO "Payments and bills" group here, matching the mobile app's Services tab.
+   *
+   * Airtime, Data, Electricity and Cable TV are quick actions on the Dashboard
+   * (see Dashboard.tsx's `quickActions`), so listing them again here made Services
+   * read as a second copy of the home screen — the exact redundancy the mobile
+   * Services tab removed (see pulsepay-mobile/lib/homeActions.ts's SERVICE_ROWS
+   * note). Services is what PulsePay offers that is not already a tab or a home
+   * tile; the bill flows are one tap away on Home.
+   */
   {
     id: "saving-scheduled",
     title: "Saving and scheduled",
