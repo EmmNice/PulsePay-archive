@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CARD_TX_TYPES,
   categoryLabel,
+  categoryVisual,
   classifyTransaction,
   FILTERABLE_CATEGORIES,
   filterTransactions,
@@ -329,5 +330,69 @@ describe('transactionTimeline', () => {
       expect(steps).toHaveLength(3);
       expect(steps[0]).toEqual({ label: 'Created', done: true });
     }
+  });
+});
+
+
+/*
+ * ─── Category micro-icons ───────────────────────────────────────────────────
+ *
+ * The value goes straight into `<Feather name={…}>`, which draws NOTHING for a key it does
+ * not recognise. So an absent or misspelled glyph is not a crash — it is a blank gap in the
+ * spending breakdown that looks like a broken image, which is precisely the kind of defect
+ * that ships. Hence: every category, every glyph, checked.
+ */
+describe('categoryVisual', () => {
+  it('gives every category its own icon and tone', () => {
+    // FILTERABLE_CATEGORIES is the full presentation set the UI can render.
+    for (const category of FILTERABLE_CATEGORIES) {
+      const visual = categoryVisual(category);
+      expect(visual, `no visual for ${category}`).toBeTruthy();
+      expect(typeof visual.icon).toBe('string');
+      expect(visual.icon.trim().length, `empty icon for ${category}`).toBeGreaterThan(0);
+      expect(['primary', 'success', 'warning', 'muted']).toContain(visual.tone);
+    }
+  });
+
+  it('uses the noun for the category, not a direction arrow', () => {
+    /*
+     * The reason this does not read out of `TX_META`: that map is keyed by transaction TYPE
+     * and its icons describe an individual movement, so a category heading would inherit
+     * "arrow-up-right" — a direction — instead of the thing being paid for.
+     */
+    expect(categoryVisual('airtime').icon).toBe('smartphone');
+    expect(categoryVisual('data').icon).toBe('wifi');
+    expect(categoryVisual('electricity').icon).toBe('zap');
+    expect(categoryVisual('cable').icon).toBe('tv');
+    expect(categoryVisual('subscription').icon).toBe('repeat');
+  });
+
+  it('does not paint every row the same colour', () => {
+    /*
+     * Twelve identical coral circles would be decoration — visual weight with no added
+     * information, which is worse than no icon. The point of the tone is that a row is
+     * identifiable before its label is read.
+     */
+    const tones = new Set(FILTERABLE_CATEGORIES.map((c) => categoryVisual(c).tone));
+    expect(tones.size).toBeGreaterThan(1);
+  });
+
+  it('marks money coming back differently from money going out', () => {
+    // Neither a refund nor a funding is a cost, even though both sit beside spending.
+    expect(categoryVisual('refund').tone).toBe('success');
+    expect(categoryVisual('funding').tone).toBe('success');
+    // A fee is a cost the customer did not choose, so it is marked rather than blended in.
+    expect(categoryVisual('fees').tone).toBe('warning');
+  });
+
+  it('falls back rather than returning undefined for an unknown category', () => {
+    /*
+     * The backend can add a category before the app is updated. `Record` lookups do not
+     * throw on a miss — they return undefined, and `visual.icon` on undefined would crash
+     * the whole Money screen rather than degrade one row.
+     */
+    const unknown = categoryVisual('some_category_added_next_year');
+    expect(unknown).toEqual(categoryVisual('other'));
+    expect(unknown.icon).toBe('more-horizontal');
   });
 });

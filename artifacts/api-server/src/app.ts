@@ -54,6 +54,7 @@ import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
+import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
@@ -1013,6 +1014,21 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Funding cards migration failed — one-tap card funding unavailable, continuing to serve",
+    );
+  }
+
+  try {
+    /*
+     * The recurring-charge columns. `error`, not `warn`, for the same reason as the card
+     * merchant migration next to it: `handleCardTransaction` WRITES these columns on every
+     * card purchase, so if they are missing that INSERT fails, its retry fails, and card
+     * spend stops being recorded while every health check stays green.
+     */
+    await runRecurringChargesMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Recurring charge migration FAILED — card transactions cannot be recorded until this is fixed",
     );
   }
 

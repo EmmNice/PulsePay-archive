@@ -15,6 +15,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
 import {
+  categoryVisual,
   spendByCategory,
   summariseMoney,
   type RawTransaction,
@@ -150,6 +151,36 @@ export default function MoneyScreen() {
                       },
                     ]}
                   >
+                    {/*
+                      A micro-icon per category, so a row is identifiable before its label
+                      is read. The glyph and the tone come from `categoryVisual` — see
+                      lib/transactionsLogic.ts for why they are not taken from `TX_META`,
+                      whose icons describe the direction of one movement rather than the
+                      kind of spending a category heading names.
+
+                      The tone is a palette ROLE, resolved here, so the pure module stays
+                      free of `useColors` and the colours stay theme-aware.
+                    */}
+                    {(() => {
+                      const visual = categoryVisual(c.category);
+                      const hue =
+                        visual.tone === 'success'
+                          ? colors.success
+                          : visual.tone === 'warning'
+                            ? colors.warning
+                            : visual.tone === 'muted'
+                              ? colors.mutedForeground
+                              : colors.primary;
+                      return (
+                        <View style={[styles.catIcon, { backgroundColor: `${hue}1F` }]}>
+                          <Feather
+                            name={visual.icon as keyof typeof Feather.glyphMap}
+                            size={16}
+                            color={hue}
+                          />
+                        </View>
+                      );
+                    })()}
                     <View style={{ flex: 1, gap: 6 }}>
                       <View style={styles.catHead}>
                         <Text style={[styles.catLabel, { color: colors.foreground }]}>{c.label}</Text>
@@ -275,7 +306,10 @@ const styles = StyleSheet.create({
   section: { gap: 10 },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   catCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
-  catRow: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 13 },
+  catRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
+  /* `alignItems: flex-start` on the row plus a small top nudge, so the icon sits on the
+     LABEL's baseline rather than being centred against a three-line block. */
+  catIcon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
   catHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
   catLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   catTotal: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },

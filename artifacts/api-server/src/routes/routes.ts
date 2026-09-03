@@ -314,6 +314,7 @@ import {
   touchFundingCard,
 } from "../wallet/fundingCards";
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
+import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
 import { FacialVerificationService } from "../biometrics";
 import {
@@ -18353,6 +18354,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       } catch (e: any) { { internalError(res, e); return; } }
     },
   );
+
+  /*
+   * GET /api/subscriptions/card-merchants — recurring charges on the customer's cards.
+   *
+   * ## Why this is a separate endpoint and not folded into /api/subscriptions
+   *
+   * They are different things and conflating them would be a lie about what PulsePay can
+   * do. `/api/subscriptions` returns commitments WE bill — we hold the schedule, we debit
+   * the wallet, and the customer can cancel because we are the one charging. These are
+   * charges a THIRD PARTY makes against a card: Netflix owns the mandate, we were not told
+   * a next-payment date, and we cannot stop it.
+   *
+   * Returning them in one array would give the client a list where some rows can be
+   * cancelled and others cannot, distinguishable only by an inspection of their fields —
+   * and the obvious UI for that list is a cancel button that silently does nothing on half
+   * of them. Two endpoints keep the difference explicit, and it also leaves
+   * `/api/subscriptions`'s existing `Subscription[]` contract intact.
+   */
+  app.get("/api/subscriptions/card-merchants", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const merchants = await listRecurringMerchants(getUserId(req));
+      res.json({ merchants });
+    } catch (e: any) { { internalError(res, e); return; } }
+  });
 
   // ── Saved funding cards ───────────────────────────────────────────────────
   /*
