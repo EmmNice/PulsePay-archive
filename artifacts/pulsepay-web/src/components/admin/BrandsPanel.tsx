@@ -389,7 +389,13 @@ export function BrandsPanel() {
       </div>
 
       {/* ── Instant discounts ─────────────────────────────────────────────── */}
-      <DiscountSettings />
+      {/*
+        The instant-discount editor is NOT rendered here any more. It lives on the
+        "Biller Pricing" tab in the Financial group, next to Revenue and Pricing &
+        Referrals, which is where an operator looking for bill margins actually goes.
+        Two copies of an editor that writes one whole-object `bank_controls` row would
+        also mean two places to leave a stale draft.
+      */}
 
       {/* ── Biller brands ──────────────────────────────────────────────────── */}
       <div>
@@ -571,7 +577,16 @@ const DISCOS = ["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC"
  * zero, negative and unparseable values on the way in, so clearing a field is how a
  * rule is removed.
  */
-function DiscountSettings() {
+/**
+ * Exported so the **Biller Pricing** tab can mount it.
+ *
+ * It used to be rendered only from `BrandsPanel`, which is the "Brand Logos" tab under
+ * System — so the one screen that sets airtime, data, cable and electricity margins lived
+ * behind a menu item about LOGOS, three groups away from Revenue and Pricing. It was
+ * reported as "the admin panel doesn't have the airtime and data for the % bonus", and that
+ * is a fair description of a control nobody can find.
+ */
+export function DiscountSettings() {
   const { toast } = useToast();
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
 

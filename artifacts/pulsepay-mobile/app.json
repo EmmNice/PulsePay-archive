@@ -23,7 +23,7 @@
     "android": {
       "package": "ng.com.pulsepay.app",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 20,
+      "versionCode": 21,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "monochromeImage": "./assets/images/adaptive-icon-monochrome.png",
@@ -62,7 +62,8 @@
         }
       ],
       "softwareKeyboardLayoutMode": "pan",
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "backgroundColor": "#0F1115"
     },
     "web": {
       "favicon": "./assets/images/favicon.png"
@@ -157,6 +158,15 @@
     },
     "runtimeVersion": {
       "policy": "nativeVersion"
+    },
+    "backgroundColor": "#0F1115",
+    "androidNavigationBar": {
+      "barStyle": "light-content",
+      "backgroundColor": "#0F1115"
+    },
+    "androidStatusBar": {
+      "barStyle": "light-content",
+      "translucent": true
     }
   }
 }

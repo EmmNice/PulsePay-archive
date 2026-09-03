@@ -920,20 +920,6 @@ export default function SendExternalScreen() {
             />
 
             {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-
-            {/*
-              The CTA names the amount and the recipient.
-
-              "Continue" said nothing about what continuing did. Once the form holds a
-              confirmed name and a valid figure the button states the transaction —
-              which is also the last chance to notice a mistyped amount before the
-              summary sheet opens.
-            */}
-            <Button
-              title={ctaReady ? `Send ${formatNaira(parseFloat(amount))}` : 'Continue'}
-              onPress={handleNext}
-              size="lg"
-            />
           </View>
         )}
 
@@ -994,6 +980,48 @@ export default function SendExternalScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/*
+        ── The pay bar ────────────────────────────────────────────────────────
+        Pinned above the Android navigation bar, not appended to the scroll list.
+
+        The reported collision: the button was the last child inside the ScrollView, so on a
+        device with on-screen navigation buttons it rendered UNDERNEATH them — the bottom of
+        the CTA was unreachable, and tapping where it looked like it was hit the system Home
+        button instead. Two things were missing. It had no bottom safe-area inset, and it was
+        inside a scroll container, so its position depended on how much content happened to be
+        above it.
+
+        `insets.bottom` is the gesture bar or the button row, whichever this device has, so the
+        button clears both without hardcoding either. `Math.max(..., 12)` covers devices that
+        report a zero inset — an older phone with hardware keys — where a flush-to-edge button
+        still looks wrong.
+      */}
+      {step === 'form' && (
+        <View
+          style={[
+            styles.ctaBar,
+            {
+              backgroundColor: colors.background,
+              borderTopColor: colors.border,
+              paddingBottom: Math.max(insets.bottom, 12) + 8,
+            },
+          ]}
+        >
+          {/*
+            The CTA names the amount and the recipient.
+
+            "Continue" said nothing about what continuing did. Once the form holds a
+            confirmed name and a valid figure the button states the transaction — which is
+            also the last chance to notice a mistyped amount before the summary sheet opens.
+          */}
+          <Button
+            title={ctaReady ? `Send ${formatNaira(parseFloat(amount))}` : 'Continue'}
+            onPress={handleNext}
+            size="lg"
+          />
+        </View>
+      )}
 
       {/*
         ── The bank selector ──────────────────────────────────────────────────
@@ -1155,8 +1183,26 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 16 },
+  /*
+   * Tighter vertical rhythm, and room for the pinned CTA.
+   *
+   * The gaps were 20/16/14 at three nesting levels, which compound: the space between the
+   * recipients strip and the account bar was the sum of two of them. The form ran past the
+   * fold on a 6.1" screen with nothing but whitespace to show for it. 12 between sections and
+   * 14 inside one reads as deliberate grouping rather than drift.
+   *
+   * `paddingBottom: 120` is clearance for the pay bar, which is pinned and therefore covers
+   * the last ~100px of scroll content. Without it the narration field cannot be scrolled clear
+   * of the button.
+   */
+  content: { padding: 20, paddingBottom: 120, gap: 12 },
   section: { gap: 14 },
+  /* The pinned pay bar. A hairline seam so it reads as a shelf over the list. */
+  ctaBar: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
 
   /* ── Recent recipients strip ───────────────────────────────────────────── */

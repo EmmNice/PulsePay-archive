@@ -13,12 +13,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { AutoRenewToggle } from '@/components/AutoRenewToggle';
+import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
@@ -67,6 +69,7 @@ const PACKAGES: Record<string, { planName: string; label: string; amount: number
 
 export default function CableScreen() {
   const colors = useColors();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const [provider, setProvider] = useState('DSTV');
   const [smartcardNumber, setSmartcardNumber] = useState('');
@@ -90,6 +93,12 @@ export default function CableScreen() {
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
+  /*
+   * Standing permission to buy this again on a schedule. Off by default and never remembered
+   * between visits — a recurring debit must be chosen deliberately each time it is set up.
+   */
+  const [autoRenew, setAutoRenew] = useState(false);
+  const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
   /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
@@ -115,6 +124,31 @@ export default function CableScreen() {
    * Authorise and pay in one request — `/api/cable/pay` is behind
    * `requirePinForDebit`, so without a PIN it always refused. See lib/pinOutcome.ts.
    */
+
+  /**
+   * Create the recurring subscription behind the auto-renew toggle.
+   *
+   * Never throws: the purchase it follows has already succeeded, and a failure to set up the
+   * repeat must not be reported as a failure to buy. The customer can always set one up from
+   * Subscriptions, so a silent miss costs little and a false error costs trust in the purchase.
+   */
+  const createAutoRenew = async () => {
+    const payload = buildAutoRenewPayload({
+      billerKind: 'cable',
+      name: `${providerLabel} ${planName}`.trim(),
+      amount: planAmount,
+      frequency: autoRenewFrequency,
+      params: { provider: provider ?? '', planName, smartcardNumber },
+    });
+    if (!payload) return;
+    try {
+      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    } catch {
+      // Deliberately silent — see the docblock.
+    }
+  };
+
   const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
     setPinError('');
     setLoading(true);
@@ -135,6 +169,14 @@ export default function CableScreen() {
       if (shouldCelebrate(purchaseOutcome)) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
+      /*
+       * Set up the repeat, now that this purchase has actually gone through. Creating it
+       * first would leave a monthly commitment for a payment that never happened.
+       */
+      if (autoRenew && shouldCelebrate(purchaseOutcome)) {
+        await createAutoRenew();
+      }
+
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
@@ -255,6 +297,16 @@ export default function CableScreen() {
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
+        <AutoRenewToggle
+          enabled={autoRenew}
+          onToggle={setAutoRenew}
+          frequency={autoRenewFrequency}
+          onFrequencyChange={setAutoRenewFrequency}
+          amount={planAmount}
+          summary={planName && smartcardNumber ? `${providerLabel} ${planName} on ${smartcardNumber}` : null}
+          unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
+        />
+
         <Button title="Pay" onPress={handlePay} loading={loading} size="lg" />
       </ScrollView>
       <CheckoutSheet

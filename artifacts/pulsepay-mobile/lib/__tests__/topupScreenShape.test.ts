@@ -150,7 +150,28 @@ describe('what the reorder must not have broken', () => {
      * this fail when the response started being read for `providerStatus`.
      */
     expect(DATA).toMatch(/api\.post(<[^>]*>)?\('\/api\/data\/topup'/);
-    expect(DATA).not.toMatch(/amount:\s*chosenPlan/);
+
+    /*
+     * Scoped to the TOPUP CALL'S OWN ARGUMENTS, not the whole file.
+     *
+     * This used to be `expect(DATA).not.toMatch(/amount:\s*chosenPlan/)` — a substring ban
+     * standing in for the property. It broke the moment the screen gained an auto-renew
+     * toggle, which builds a SUBSCRIPTION payload that legitimately carries
+     * `amount: chosenPlan.price`: a subscription row stores the figure it will debit, so
+     * omitting it is not an option there.
+     *
+     * The property being protected was only ever about `/api/data/topup` — the server prices
+     * that from the provider's live catalogue for the number, and accepting a client figure
+     * was the original pricing hole. So the assertion now reads the call's argument object and
+     * nothing else, which is both stricter about the endpoint and blind to unrelated code.
+     */
+    const callAt = DATA.search(/api\.post(<[^>]*>)?\('\/api\/data\/topup'/);
+    expect(callAt).toBeGreaterThan(-1);
+    // From the endpoint to the end of the argument object.
+    const args = DATA.slice(callAt, DATA.indexOf('});', callAt) + 3);
+    expect(args, 'the data topup call must not send a client-computed amount').not.toMatch(
+      /\bamount\b\s*:/,
+    );
   });
 
   it('every bill screen reports the provider verdict rather than assuming success', () => {
