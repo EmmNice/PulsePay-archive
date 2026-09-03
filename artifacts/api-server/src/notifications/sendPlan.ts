@@ -45,6 +45,8 @@ export interface PlannedMessage {
   priority: "default" | "high";
   /** Set only when the row carries a banner image — a rich marketing push. */
   richContent?: { image?: string };
+  /** iOS: lets a Notification Service Extension attach the image. See `buildSendPlan`. */
+  mutableContent?: boolean;
 }
 
 export interface MessageOrigin {
@@ -101,8 +103,19 @@ export function buildSendPlan(
          * iOS half of the same intent.
          */
         priority: row.channelId === "general" ? "default" : "high",
-        // A banner turns this into a big-picture notification on Android.
-        ...(image ? { richContent: { image } } : {}),
+        /*
+         * A banner turns this into a big-picture notification on Android, where the OS
+         * renders `richContent.image` itself.
+         *
+         * `mutableContent` is the iOS half. iOS will not download a remote image on its
+         * own — a Notification Service Extension has to intercept the payload and attach
+         * it, and the extension is only ALLOWED to run when the push is flagged mutable.
+         * Setting it here means the day the extension ships in a native build, images
+         * start appearing on iOS with no server change; until then iOS delivers the
+         * title and body, which is the same as before. Sending it is harmless on a build
+         * with no extension: the flag is simply not acted on.
+         */
+        ...(image ? { richContent: { image }, mutableContent: true } : {}),
       });
       origins.push({ outboxId: row.id, attempts: row.attempts, token: device.token });
     }

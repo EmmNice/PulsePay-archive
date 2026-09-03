@@ -352,6 +352,7 @@ export default function AirtimeScreen() {
             ...(myPhone.length === 11 ? [myPhone] : []),
             ...recents.map((r) => r.phone),
           ]}
+          onPickContact={(phone) => handlePhoneChange(phone)}
           detected={!!network && !!detectNetwork(phoneNumber)}
         />
 

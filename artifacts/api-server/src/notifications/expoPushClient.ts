@@ -41,6 +41,13 @@ export interface ExpoMessage {
    * text still delivers there in the meantime.)
    */
   richContent?: { image?: string };
+  /**
+   * iOS only, and a precondition for the image ever appearing there: a Notification
+   * Service Extension may only modify a push that is flagged mutable. Set alongside
+   * `richContent` so images light up on iOS the moment the extension ships, with no
+   * server change. Ignored by builds without one.
+   */
+  mutableContent?: boolean;
 }
 
 /** One ticket, as returned by the send endpoint. */
