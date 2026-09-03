@@ -180,32 +180,56 @@ export default function HomeScreen() {
         >
           <Avatar url={user?.profileImageUrl} size={40} fallback={initials(user ?? {})} radius={12} />
         </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.greeting, { color: colors.mutedForeground }]}>
+        {/*
+          `minWidth: 0` so a long first name truncates instead of shoving the two action
+          buttons off the right edge — `flex: 1` alone does not stop a text child forcing
+          its parent wider than the row.
+        */}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            style={[styles.greeting, { color: colors.mutedForeground }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
             {getGreeting()}
           </Text>
-          <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+          <Text
+            style={[styles.name, { color: colors.foreground }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.2}
+          >
             {user?.firstName || 'Welcome'}
           </Text>
         </View>
         <View style={styles.headerBtns}>
+          {/*
+            Both header actions are now 40×40 surfaced circles rather than bare 36×36
+            glyphs. Two reasons: 36 is under the 44pt minimum touch target, and an
+            unsurfaced icon beside another unsurfaced icon does not read as a button at
+            all — the `hitSlop` extends the tappable area past the visible circle so the
+            target clears the minimum without the chrome growing.
+          */}
           <TouchableOpacity
-            style={styles.notifBtn}
+            style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
             onPress={() => router.push('/support')}
+            hitSlop={6}
+            activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel="PulsePay Support"
           >
-            <Feather name="headphones" size={20} color={colors.mutedForeground} />
+            <Feather name="headphones" size={19} color={colors.foreground} />
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.notifBtn}
+            style={[styles.headerBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
             onPress={() => router.push('/notifications')}
+            hitSlop={6}
+            activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel={
               unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
             }
           >
-            <Feather name="bell" size={20} color={colors.mutedForeground} />
+            <Feather name="bell" size={19} color={colors.foreground} />
             {unread > 0 && (
               <View style={[styles.badge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
                 <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
@@ -242,8 +266,28 @@ export default function HomeScreen() {
             onPress={() => router.push(a.route as any)}
             activeOpacity={0.75}
           >
-            <View style={[styles.actionIcon, { backgroundColor: `${colors.primary}18`, borderRadius: 14 }]}>
-              <Feather name={a.icon as keyof typeof Feather.glyphMap} size={22} color={colors.primary} />
+            {/*
+              A raised NEUTRAL surface with a vibrant icon on it — not a tint of the
+              icon's own colour.
+
+              This was `backgroundColor: ${colors.primary}18` — the coral at 9% alpha —
+              with a `colors.primary` glyph on top. Hue on its own hue: on the dark theme
+              9% coral over #0F1115 resolves to a near-black maroon and the coral icon
+              sits on a ground that is the same colour it is, which is what "muddy" was.
+              There was no separation to see the shape by.
+
+              The ground is now the card surface with a hairline edge, so it reads as a
+              distinct tappable card, and the glyph keeps the brand coral at FULL strength
+              against it. Contrast comes from separating ground and figure rather than from
+              shouting.
+            */}
+            <View
+              style={[
+                styles.actionIcon,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}
+            >
+              <Feather name={a.icon as keyof typeof Feather.glyphMap} size={23} color={colors.primary} />
             </View>
             {/*
               Two lines allowed, with the space for both always reserved.
@@ -376,10 +420,26 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatarFallback: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
-  greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  name: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.3 },
-  headerBtns: { flexDirection: 'row', gap: 4 },
-  notifBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  /*
+   * Explicit line heights on both, so the two-line block has a predictable height and
+   * sits on the same optical centre as the 40px avatar and the 40px action buttons.
+   *
+   * Without them each line used the font's own default leading — Outfit at 22pt reports a
+   * tall ascent — so the greeting and the name were pushed apart at the top and crowded at
+   * the bottom, and the whole block sat a couple of pixels below the avatar's centre. That
+   * is the "cramped" and the misalignment: 17 + 27 = 44, centred against 40, is stable.
+   */
+  greeting: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 17 },
+  name: { fontFamily: 'Outfit_700Bold', fontSize: 22, lineHeight: 27, letterSpacing: -0.3 },
+  headerBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   badge: {
     position: 'absolute',
     top: 4,
@@ -417,7 +477,24 @@ const styles = StyleSheet.create({
    * changes nothing about the appearance of the grid.
    */
   actionItem: { alignItems: 'center', gap: 8, width: '25%' },
-  actionIcon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
+  /*
+   * The icon card. `borderRadius` and the hairline edge live HERE rather than inline at
+   * the call site, so every tile is identical by construction — the radius used to be set
+   * inline next to the alpha-tinted background, which is how the two drifted apart from
+   * the rest of the app's surfaces.
+   *
+   * Width and height stay 56: `lib/__tests__/quickActionLabels.test.ts` measures the label
+   * against a 25%-wide tile with zero inner padding, and the icon must not be what pushes
+   * the tile wider than that.
+   */
+  actionIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   actionLabel: {
     fontFamily: 'PlusJakartaSans_500Medium',
     /*

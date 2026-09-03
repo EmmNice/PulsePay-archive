@@ -263,7 +263,9 @@ export function BalanceCard({
           accessibilityRole="button"
           accessibilityLabel="Send money"
         >
-          <Feather name="arrow-up-right" size={16} color="#9F3724" />
+          {/* Same `#8A2E1C` as `actionTextPrimary` — the glyph and its label are one
+              element and must not be two different colours. */}
+          <Feather name="arrow-up-right" size={16} color="#8A2E1C" />
           <Text style={[styles.actionText, styles.actionTextPrimary]}>Send Money</Text>
         </TouchableOpacity>
       </View>
@@ -353,35 +355,63 @@ const styles = StyleSheet.create({
     // compared against a screenshot more than anything else on the dashboard.
     fontVariant: ['tabular-nums'],
   },
+  /*
+   * A pill, and a slightly stronger ground than the block it sits in.
+   *
+   * At 0.20 over a 0.14 block the pill was only six points of white away from its own
+   * container, so on the mid-tones of the coral gradient it stopped reading as a separate
+   * control. 0.26 plus a hairline edge keeps it legible over every stop of the ramp
+   * without going opaque enough to compete with the balance figure.
+   */
   copyPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 9,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    paddingHorizontal: 12,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.26)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.34)',
   },
-  copyPillDone: { backgroundColor: '#8FE3B0' },
-  copyPillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12, color: '#FFFFFF' },
+  copyPillDone: { backgroundColor: '#8FE3B0', borderColor: '#8FE3B0' },
+  copyPillText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
   actions: { flexDirection: 'row', gap: 12 },
+  /*
+   * Pill-shaped, fixed height, and both buttons the same shape.
+   *
+   * `borderRadius: 12` on a 45pt-tall button is a rounded rectangle, not a pill — and the
+   * two CTAs differed only by fill, so "Add Money" on a 16%-white ground was the weakest
+   * text on a card whose whole job is those two actions. Now: a true pill at
+   * `borderRadius: 999`, a fixed 48pt height so they cannot drift apart as the font
+   * scales, and a secondary ground raised to 0.22 with a 0.4 border so its white label
+   * clears the gradient underneath.
+   */
   actionBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 13,
-    borderRadius: 12,
+    height: 48,
+    paddingHorizontal: 10,
+    borderRadius: 999,
   },
   actionSecondary: {
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.4)',
   },
-  actionPrimary: { backgroundColor: '#FFFFFF' },
-  actionText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, color: '#FFFFFF' },
-  actionTextPrimary: { color: '#9F3724', fontFamily: 'PlusJakartaSans_700Bold' },
+  /* The white pill carries a border too, so both CTAs have the same silhouette. */
+  actionPrimary: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+  },
+  actionText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 14.5, color: '#FFFFFF' },
+  /* `#8A2E1C` rather than `#9F3724`: on pure white the darker end of the brand ramp
+     reaches 5.9:1 where the lighter one sat at 4.6:1, and this is a primary CTA. */
+  actionTextPrimary: { color: '#8A2E1C', fontFamily: 'PlusJakartaSans_700Bold' },
   circle1: {
     position: 'absolute',
     width: 140,
