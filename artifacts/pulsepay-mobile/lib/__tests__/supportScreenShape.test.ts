@@ -86,9 +86,23 @@ describe('My feedback shows the customer their own cases', () => {
     expect(SCREEN_CODE).toContain('openCase(t.reference)');
   });
 
-  it('marks an open case with a dot', () => {
-    // The coral dot in the reference — an open case the customer is waiting on.
-    expect(SCREEN_CODE).toContain('isOpenTicket(t.status)');
+  it('marks a case status with a colour-coded badge, not a dot in a grey line', () => {
+    /*
+     * Was a 9px dot — coral for open, border-grey for closed — with `statusLabel` buried
+     * in the grey meta line, so "Resolved" and "Under review" looked identical at a
+     * glance. It now drives a filled badge from `ticketStatusTone`, which already existed
+     * in lib/supportLogic.ts and was never used by this screen.
+     */
+    expect(SCREEN_CODE).toContain('ticketStatusTone(t.status)');
+    expect(SCREEN_CODE).toContain('support-status-');
+    // The tone maps to palette tokens, not fixed hexes, so it stays legible on both themes.
+    expect(SCREEN_CODE).toMatch(/tone === 'success'/);
+    expect(SCREEN_CODE).toMatch(/tone === 'warning'/);
+  });
+
+  it('shows the reference, which is what a customer quotes to an agent', () => {
+    // Not rendered at all before: two cases about the same thing were indistinguishable.
+    expect(SCREEN_CODE).toContain('{t.reference}');
   });
 
   it('previews a few and reveals the rest, rather than a second full list', () => {

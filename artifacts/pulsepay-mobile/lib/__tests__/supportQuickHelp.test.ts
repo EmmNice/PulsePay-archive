@@ -126,10 +126,27 @@ describe('the support screen renders the admin-managed notice, not a hardcoded c
     expect(source.toLowerCase()).not.toContain('under maintenance');
   });
 
-  it('lays the topic grid out four across, as the reference does', () => {
-    // 23% with space-between fits four tiles and their gaps on a row; the old
-    // two-across (48.5%) layout was the rejected design.
-    expect(source).toMatch(/width:\s*'23%'/);
+  it('lays the topic grid out three across, wide enough for a real category label', () => {
+    /*
+     * Was four across at 23%. That is ~65px of usable width after padding, which cannot
+     * hold a twelve-character word at a legible size — "Verification (KYC)" broke over
+     * three lines and made its tile taller than the rest of the row, which is the
+     * reported wrapping problem. 31.5% gives ~93px.
+     *
+     * Two across (48.5%) remains the rejected design: it turns a scannable grid back into
+     * a list.
+     */
+    expect(source).toMatch(/width:\s*'31\.5%'/);
+    expect(source).not.toMatch(/width:\s*'48\.5%'/);
+  });
+
+  it('gives every topic tile an icon, with a fallback for an unknown category', () => {
+    /*
+     * The tiles were text-only. The taxonomy is server-driven, so the glyph has to be
+     * derived on the client AND has to tolerate a category this build has never seen —
+     * see lib/supportCategoryIcons.ts, whose own tests cover the fallback.
+     */
+    expect(source).toContain('categoryIcon(c.id, c.label)');
     expect(source).not.toMatch(/width:\s*'48\.5%'/);
   });
 
