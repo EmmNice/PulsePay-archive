@@ -292,7 +292,6 @@ export default function AirtimeScreen() {
           summary={`Buy ₦${parseFloat(amount || '0').toLocaleString('en-NG')} ${
             NETWORKS.find((n) => n.id === network)?.label ?? ''
           } airtime for ${phoneNumber}.`}
-          note="The money leaves your PulsePay wallet as soon as this is authorised."
           onComplete={(pin) => void submitPurchase(pin)}
           biometricScope="transfer"
           onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}

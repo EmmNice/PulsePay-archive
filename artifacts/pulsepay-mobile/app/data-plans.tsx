@@ -331,7 +331,6 @@ export default function DataPlansScreen() {
         </View>
         <PinStepUp
           summary={`Buy ${chosenPlan ? `${chosenPlan.size} (${chosenPlan.validity})` : 'a data plan'} for ${phoneNumber}.`}
-          note="The money leaves your PulsePay wallet as soon as this is authorised."
           onComplete={(pin) => void submitPurchase(pin)}
           biometricScope="transfer"
           onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}

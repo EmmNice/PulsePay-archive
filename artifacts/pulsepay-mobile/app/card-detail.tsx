@@ -1156,7 +1156,6 @@ export default function CardDetailScreen() {
                     ? `Fund your card with ₦${fundNgn.toLocaleString('en-NG')} — $${fundPreview.amountUsd.toFixed(2)} at ₦${fxQ.data?.effectiveRate.toFixed(2)}/$1.`
                     : `Fund your card with ₦${fundNgn.toLocaleString('en-NG')}.`
                 }
-                note="The money moves from your PulsePay wallet to this card."
                 onComplete={(pin) => submitFund(pin)}
                 biometricScope="card_fund"
                 onBiometricAuthorized={(nonce) => submitFund(undefined, nonce)}

@@ -169,7 +169,6 @@ export default function ElectricityScreen() {
         </View>
         <PinStepUp
           summary={`Pay ₦${parseFloat(amount || '0').toLocaleString('en-NG')} to ${disco} for meter ${meterNumber}.`}
-          note="The money leaves your PulsePay wallet as soon as this is authorised."
           onComplete={(pin) => void submitPayment(pin)}
           biometricScope="transfer"
           onBiometricAuthorized={(nonce) => void submitPayment(undefined, nonce)}

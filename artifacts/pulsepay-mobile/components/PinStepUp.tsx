@@ -228,9 +228,16 @@ export function PinStepUp({
         )
       ) : null}
 
-      <Text style={[styles.footer, { color: colors.mutedForeground }]}>
-        {footer ?? 'PulsePay will never ask for your PIN by call, SMS or email.'}
-      </Text>
+      {/*
+        No standing anti-phishing footer on the payment confirm — a line of fine
+        print on every purchase is the kind of "inner-workings" copy that makes the
+        flow read as busy rather than premium. It is still shown where it actually
+        matters: when a PIN is first SET (PinSheet) and in Support. Only rendered
+        here if a caller explicitly passes one.
+      */}
+      {footer ? (
+        <Text style={[styles.footer, { color: colors.mutedForeground }]}>{footer}</Text>
+      ) : null}
     </ScrollView>
   );
 }
