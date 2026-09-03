@@ -111,7 +111,20 @@ describe('the amount is on the button', () => {
      * highlighted a few rows above, and then a button reading "Buy Data" — so the one moment the
      * customer commits money was the one place the amount was not written.
      */
-    expect(DATA).toContain('`Pay ₦${chosenPlan.price.toLocaleString()}`');
+    expect(DATA).toContain('`Pay ₦${chosenPlan.price.toLocaleString()}');
+  });
+
+  it('pins the commit action in a sticky bar, not the tail of the scroll list', () => {
+    /*
+     * The reported "selecting a plan does nothing" bug: the button was the final child of
+     * the ScrollView, so with a full bucket of plans above it (MTN monthly is ~30 tiles) it
+     * sat a screen or two below the fold. Choosing a plan revealed a CTA the customer never
+     * scrolled to. It now lives in a bar outside the scroll area, mounted only once a plan
+     * is chosen — guard both facts so it cannot regress back into the list.
+     */
+    expect(DATA).toContain('styles.ctaBar');
+    // The bar sits after the ScrollView closes, not inside it.
+    expect(DATA.indexOf('styles.ctaBar')).toBeGreaterThan(DATA.indexOf('</ScrollView>'));
   });
 
   it('does not also render the old duplicate summary strip', () => {

@@ -205,12 +205,30 @@ export default function ElectricityScreen() {
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Distribution Company</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.discoRow}>
-              {DISCOS.map((d) => (
-                <TouchableOpacity key={d.id} style={[styles.discoBtn, { borderColor: disco === d.id ? colors.primary : colors.border, backgroundColor: disco === d.id ? `${colors.primary}12` : colors.card, borderRadius: 8 }]} onPress={() => setDisco(d.id)}>
-                  <ProviderMark id={d.id} kind="disco" size={26} />
-                  <Text style={[styles.discoText, { color: disco === d.id ? colors.primary : colors.foreground }]}>{d.label}</Text>
-                </TouchableOpacity>
-              ))}
+              {DISCOS.map((d) => {
+                const active = disco === d.id;
+                return (
+                  <TouchableOpacity
+                    key={d.id}
+                    style={[
+                      styles.discoBtn,
+                      {
+                        borderColor: active ? colors.primary : colors.border,
+                        borderWidth: active ? 2 : 1.5,
+                        backgroundColor: active ? `${colors.primary}1F` : colors.card,
+                        borderRadius: colors.radius,
+                      },
+                    ]}
+                    onPress={() => setDisco(d.id)}
+                    activeOpacity={0.85}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <ProviderMark id={d.id} kind="disco" size={30} />
+                    <Text style={[styles.discoText, { color: active ? colors.primary : colors.foreground, fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_500Medium' }]}>{d.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </ScrollView>
         </View>
@@ -276,9 +294,9 @@ const styles = StyleSheet.create({
   typeRow: { flexDirection: 'row', gap: 10 },
   typeBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
   typeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  discoRow: { flexDirection: 'row', gap: 8 },
-  discoBtn: { paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1 },
-  discoText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
+  discoRow: { flexDirection: 'row', gap: 10 },
+  discoBtn: { alignItems: 'center', gap: 8, width: 104, paddingHorizontal: 12, paddingVertical: 14, borderWidth: 1.5 },
+  discoText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },

@@ -60,7 +60,7 @@ export function CustomerVerifyBar({
   productKey,
   itemId,
   onVerified,
-  leftIcon = 'hash',
+  leftIcon,
 }: {
   label: string;
   placeholder: string;
@@ -75,6 +75,12 @@ export function CustomerVerifyBar({
    * sheet — the name is the thing worth restating at the moment of payment.
    */
   onVerified?: (name: string | null) => void;
+  /**
+   * An optional glyph inside the input. There is deliberately no default: it used to be
+   * `'hash'`, which drew a `#` against every meter and smartcard number as if the field
+   * expected one — meter numbers do not carry a hash, so it was decoration that read as a
+   * required prefix. Screens that genuinely want an icon pass one; the bill screens do not.
+   */
   leftIcon?: keyof typeof Feather.glyphMap;
 }) {
   const colors = useColors();
@@ -142,7 +148,7 @@ export function CustomerVerifyBar({
       <Text style={[styles.label, { color: colors.mutedForeground }]}>{label}</Text>
 
       <View style={[styles.bar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Feather name={leftIcon} size={17} color={colors.mutedForeground} />
+        {leftIcon ? <Feather name={leftIcon} size={17} color={colors.mutedForeground} /> : null}
         <TextInput
           value={value}
           onChangeText={onChangeText}
@@ -178,16 +184,22 @@ export function CustomerVerifyBar({
       */}
       {state.kind === 'found' ? (
         <View
-          style={[styles.result, { backgroundColor: `${colors.success}12`, borderColor: `${colors.success}33` }]}
+          style={[styles.result, { backgroundColor: colors.success, borderColor: colors.success }]}
           testID="verify-found"
         >
-          <Feather name="user-check" size={15} color={colors.success} />
+          <Feather name="check-circle" size={16} color={colors.successForeground} />
           <View style={{ flex: 1 }}>
-            <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+            <Text style={[styles.verifiedLabel, { color: colors.successForeground }]} numberOfLines={1}>
+              Verified
+            </Text>
+            <Text style={[styles.name, { color: colors.successForeground }]} numberOfLines={1}>
               {state.name}
             </Text>
             {state.detail ? (
-              <Text style={[styles.detail, { color: colors.mutedForeground }]} numberOfLines={1}>
+              <Text
+                style={[styles.detail, { color: colors.successForeground, opacity: 0.85 }]}
+                numberOfLines={1}
+              >
                 {state.detail}
               </Text>
             ) : null}
@@ -234,7 +246,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  name: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
+  verifiedLabel: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', opacity: 0.9 },
+  name: { fontFamily: 'Outfit_700Bold', fontSize: 15.5 },
   detail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
   warn: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18 },
 });
