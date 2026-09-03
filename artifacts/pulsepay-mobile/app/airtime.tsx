@@ -20,6 +20,7 @@ import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { PhoneBillerBar } from '@/components/PhoneBillerBar';
 import { detectNetwork } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
@@ -331,95 +332,28 @@ export default function AirtimeScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <FormInput
+        {/*
+          One bar: the network on the left, the number in the middle, recents behind the
+          chevron. This replaced a phone field, a wrapped grid of recent-number pills and
+          a four-tile network row — three blocks that between them filled the first
+          viewport before a single price was visible, and which asked for the network
+          twice (detected from the number, then offered again as tiles).
+        */}
+        <PhoneBillerBar
           label="Phone number"
-          placeholder="08012345678"
           value={phoneNumber}
           onChangeText={handlePhoneChange}
-          keyboardType="phone-pad"
-          leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
+          billerId={network ?? undefined}
+          billerLabel={network ? NETWORKS.find((n) => n.id === network)?.label ?? null : null}
+          billerKind="network"
+          billerOptions={NETWORKS.map((n) => ({ id: n.id, label: n.label }))}
+          onSelectBiller={setNetwork}
+          recents={[
+            ...(myPhone.length === 11 ? [myPhone] : []),
+            ...recents.map((r) => r.phone),
+          ]}
+          detected={!!network && !!detectNetwork(phoneNumber)}
         />
-
-        {/*
-          Recent numbers as a horizontal avatar strip.
-          
-          These were a wrapped grid of grey pill boxes, which grew downward and pushed
-          the network and amount choices off screen — and read as four unrelated
-          buttons rather than one list of people. A single scrolling row keeps the form
-          one screen tall however many numbers there are, and the circle carries the
-          network mark so a customer recognises the line before tapping it.
-        */}
-        {(myPhone.length === 11 || recents.length > 0) && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.recentRow}
-            keyboardShouldPersistTaps="handled"
-          >
-            {myPhone.length === 11 && (
-              <TouchableOpacity
-                style={styles.recentItem}
-                onPress={() => handlePhoneChange(myPhone)}
-                accessibilityRole="button"
-                testID="airtime-my-number"
-              >
-                <View style={[styles.recentAvatar, { backgroundColor: `${colors.primary}1F`, borderColor: `${colors.primary}59` }]}>
-                  <Feather name="user" size={18} color={colors.primary} />
-                </View>
-                <Text style={[styles.recentName, { color: colors.foreground }]} numberOfLines={1}>
-                  My number
-                </Text>
-              </TouchableOpacity>
-            )}
-            {recents.map((r) => {
-              const net = detectNetwork(r.phone);
-              return (
-                <TouchableOpacity
-                  key={r.phone}
-                  style={styles.recentItem}
-                  onPress={() => handlePhoneChange(r.phone)}
-                  accessibilityRole="button"
-                  testID={`airtime-recent-${r.phone}`}
-                >
-                  {/* The network badge when we can tell, initials otherwise. */}
-                  {net ? (
-                    <ProviderMark id={net} kind="network" size={44} />
-                  ) : (
-                    <View style={[styles.recentAvatar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                      <Feather name="clock" size={17} color={colors.mutedForeground} />
-                    </View>
-                  )}
-                  <Text style={[styles.recentName, { color: colors.foreground }]} numberOfLines={1}>
-                    {formatNgPhone(r.phone)}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        )}
-        {/* Network selector */}
-        <View style={{ gap: 8 }}>
-          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
-          <View style={styles.networkRow}>
-            {NETWORKS.map((n) => (
-              <TouchableOpacity
-                key={n.id}
-                style={[
-                  styles.networkBtn,
-                  {
-                    borderColor: network === n.id ? n.bg : colors.border,
-                    backgroundColor: network === n.id ? `${n.bg}18` : colors.card,
-                    borderRadius: colors.radius,
-                  },
-                ]}
-                onPress={() => setNetwork(n.id)}
-              >
-                <ProviderMark id={n.id} kind="network" size={26} />
-                <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
 
         {/*
           Say when we could not tell, rather than leaving a silently unselected row.
