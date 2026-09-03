@@ -202,16 +202,21 @@ describe('index.tsx no longer shows a spinner', () => {
     expect(index).toContain('backgroundColor: colors.background');
   });
 
-  it('still owns the three-way destination decision, unchanged', () => {
+  it('owns the two-way destination decision: login or the app', () => {
+    /*
+     * Locking is NOT decided here any more. The biometric branch that sent cold-start
+     * biometric users to a separate /(auth)/unlock screen is gone — AppLockGate handles
+     * every lock, cold start included, with the one avatar screen. So index only chooses
+     * between the login flow and the app.
+     */
     expect(index).toContain('/(auth)/login');
-    expect(index).toContain('/(auth)/unlock');
     expect(index).toContain('/(tabs)');
-    expect(index).toContain('biometricEnabled');
+    expect(index).not.toContain('/(auth)/unlock');
   });
 });
 
 describe('the auth screens receive the hand-off', () => {
-  it.each(['app/(auth)/login.tsx', 'app/(auth)/signup.tsx', 'app/(auth)/unlock.tsx'])(
+  it.each(['app/(auth)/login.tsx', 'app/(auth)/signup.tsx'])(
     '%s settles in as the reveal lifts',
     (file) => {
       expect(code(file)).toContain('LaunchEmergence');
