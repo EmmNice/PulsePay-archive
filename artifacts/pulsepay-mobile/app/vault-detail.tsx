@@ -16,6 +16,16 @@ import { toUserMessage } from '@/lib/errors';
 import type { Vault } from '@/lib/types';
 
 type Mode = 'detail' | 'deposit' | 'withdraw';
+/**
+ * The PIN is a SECOND step, not a field on the amount form.
+ *
+ * The screen used to render the amount input and the PIN pad together, so the pad
+ * sat there asking for a PIN before the customer had entered — let alone confirmed
+ * — an amount. A PIN must be the thing that authorises an action the customer has
+ * already decided on, which means it comes AFTER "Continue", never beside the
+ * amount. `step` is what enforces that ordering.
+ */
+type Step = 'amount' | 'pin';
 
 export default function VaultDetailScreen() {
   const colors = useColors();
@@ -24,6 +34,7 @@ export default function VaultDetailScreen() {
   const params = useLocalSearchParams<{ id: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
+  const [step, setStep] = useState<Step>('amount');
   const [depositAmount, setDepositAmount] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [pinError, setPinError] = useState('');
@@ -37,6 +48,36 @@ export default function VaultDetailScreen() {
 
   const vault = vaultQ.data;
 
+  /** Open a flow at its first step, with nothing carried over from a previous one. */
+  const startFlow = (next: 'deposit' | 'withdraw') => {
+    setPinError('');
+    setStep('amount');
+    setDepositAmount('');
+    setWithdrawAmount('');
+    setMode(next);
+  };
+
+  /** The one back handler for the header, aware of which step we are on. */
+  const goBack = () => {
+    if (mode === 'detail') return router.back();
+    if (step === 'pin') {
+      // Back out of the PIN, not out of the flow — the amount is still what they typed.
+      setPinError('');
+      setStep('amount');
+      return;
+    }
+    setMode('detail');
+  };
+
+  // Parsed amounts, and whether each is a sane value to move on with. Gating the
+  // "Continue" button on these is what stops the ₦0.00 case in the screenshots
+  // from ever reaching a PIN prompt.
+  const depositValue = parseFloat(depositAmount);
+  const depositValid = Number.isFinite(depositValue) && depositValue > 0;
+  const withdrawValue = parseFloat(withdrawAmount);
+  const withdrawValid =
+    Number.isFinite(withdrawValue) && withdrawValue > 0 && (!vault || withdrawValue <= vault.balance);
+
   const handleDeposit = async (pin: string) => {
     const pinCheck = await verifyPin(pin);
     if (!pinCheck.valid) {
@@ -45,13 +86,14 @@ export default function VaultDetailScreen() {
     }
     setLoading(true);
     try {
-      await api.post(`/api/vault/${params.id}/deposit`, { amount: parseFloat(depositAmount), pin });
+      await api.post(`/api/vault/${params.id}/deposit`, { amount: depositValue, pin });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await vaultQ.refetch();
       setMode('detail');
+      setStep('amount');
       setDepositAmount('');
     } catch (err: any) {
-      setPinError(err?.message || 'Deposit failed');
+      setPinError(toUserMessage(err, 'generic'));
     } finally {
       setLoading(false);
     }
@@ -65,13 +107,14 @@ export default function VaultDetailScreen() {
     }
     setLoading(true);
     try {
-      await api.post(`/api/vault/${params.id}/withdraw`, { amount: parseFloat(withdrawAmount), pin });
+      await api.post(`/api/vault/${params.id}/withdraw`, { amount: withdrawValue, pin });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await vaultQ.refetch();
       setMode('detail');
+      setStep('amount');
       setWithdrawAmount('');
     } catch (err: any) {
-      setPinError(err?.message || 'Withdrawal failed');
+      setPinError(toUserMessage(err, 'generic'));
     } finally {
       setLoading(false);
     }
@@ -80,7 +123,7 @@ export default function VaultDetailScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => (mode === 'detail' ? router.back() : setMode('detail'))} style={styles.back}>
+        <TouchableOpacity onPress={goBack} style={styles.back} accessibilityRole="button" accessibilityLabel="Go back">
           <Feather name={mode === 'detail' ? 'x' : 'arrow-left'} size={22} color={colors.foreground} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>{vault?.name ?? 'Vault'}</Text>
@@ -146,13 +189,18 @@ export default function VaultDetailScreen() {
             </View>
 
             <View style={styles.actionRow}>
-              <Button title="Deposit" style={styles.halfBtn} onPress={() => { setPinError(''); setMode('deposit'); }} />
-              <Button title="Withdraw" variant="outline" style={styles.halfBtn} onPress={() => { setPinError(''); setMode('withdraw'); }} />
+              <Button title="Deposit" style={styles.halfBtn} onPress={() => startFlow('deposit')} />
+              <Button title="Withdraw" variant="outline" style={styles.halfBtn} onPress={() => startFlow('withdraw')} />
             </View>
           </>
         )}
 
-        {mode === 'deposit' && (
+        {/*
+          Deposit is two steps. Step one is the amount and a Continue button; the PIN
+          pad only appears at step two, once there is a valid amount to authorise. The
+          PIN is never shown beside an empty or unconfirmed amount.
+        */}
+        {mode === 'deposit' && step === 'amount' && (
           <>
             <FormInput
               label="Amount to deposit (₦)"
@@ -160,13 +208,28 @@ export default function VaultDetailScreen() {
               value={depositAmount}
               onChangeText={(t) => setDepositAmount(t.replace(/[^0-9.]/g, ''))}
               keyboardType="decimal-pad"
+              autoFocus
               leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
             />
+            <Button
+              title="Continue"
+              onPress={() => { setPinError(''); setStep('pin'); }}
+              disabled={!depositValid}
+            />
+          </>
+        )}
+
+        {mode === 'deposit' && step === 'pin' && (
+          <>
+            <View style={[styles.amountSummary, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <Text style={[styles.summaryLabel, { color: colors.mutedForeground }]}>Depositing</Text>
+              <Text style={[styles.summaryValue, { color: colors.foreground }]}>{formatNaira(depositValue)}</Text>
+            </View>
             <PinPad label="Enter PIN to deposit" onComplete={handleDeposit} error={pinError} loading={loading} />
           </>
         )}
 
-        {mode === 'withdraw' && (
+        {mode === 'withdraw' && step === 'amount' && (
           <>
             <FormInput
               label="Amount to withdraw (₦)"
@@ -174,8 +237,30 @@ export default function VaultDetailScreen() {
               value={withdrawAmount}
               onChangeText={(t) => setWithdrawAmount(t.replace(/[^0-9.]/g, ''))}
               keyboardType="decimal-pad"
+              autoFocus
               leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
             />
+            {vault && withdrawAmount.length > 0 && !withdrawValid ? (
+              <Text style={[styles.inlineHint, { color: colors.primary }]}>
+                {withdrawValue > vault.balance
+                  ? `You can withdraw up to ${formatNaira(vault.balance)}.`
+                  : 'Enter an amount greater than zero.'}
+              </Text>
+            ) : null}
+            <Button
+              title="Continue"
+              onPress={() => { setPinError(''); setStep('pin'); }}
+              disabled={!withdrawValid}
+            />
+          </>
+        )}
+
+        {mode === 'withdraw' && step === 'pin' && (
+          <>
+            <View style={[styles.amountSummary, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <Text style={[styles.summaryLabel, { color: colors.mutedForeground }]}>Withdrawing</Text>
+              <Text style={[styles.summaryValue, { color: colors.foreground }]}>{formatNaira(withdrawValue)}</Text>
+            </View>
             <PinPad label="Enter PIN to withdraw" onComplete={handleWithdraw} error={pinError} loading={loading} />
           </>
         )}
@@ -205,4 +290,8 @@ const styles = StyleSheet.create({
   divider: { width: StyleSheet.hairlineWidth, height: '100%' },
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
+  amountSummary: { padding: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', gap: 4 },
+  summaryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  summaryValue: { fontFamily: 'Outfit_700Bold', fontSize: 22 },
+  inlineHint: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, marginTop: -4 },
 });

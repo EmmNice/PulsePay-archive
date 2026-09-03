@@ -61,16 +61,46 @@ export async function getStoredSigningSecret(): Promise<string | null> {
   return secretCache;
 }
 
-/** Store a secret issued by the server. Called once per login/reactivation. */
+/**
+ * Store a secret issued by the server. Called once per login/reactivation.
+ *
+ * ## Why this retries the write
+ *
+ * The Android Keystore is not always ready the instant a login completes — the
+ * first write after process start, or one racing another SecureStore access, can
+ * throw transiently. The old version caught that once and gave up, and because the
+ * SERVER had already enrolled the account (it issues the secret at the same moment
+ * it binds the device), the result was the worst possible split: the account is
+ * "enrolled" but this device holds no secret, so EVERY money-moving request goes
+ * out unsigned and comes back "This request could not be verified." — permanently,
+ * with no way for the customer to recover except signing in again and hoping the
+ * write lands that time. That is the same flaky-Keystore failure the biometric
+ * token store was hardened against; this hardens the twin.
+ *
+ * One retry after a short pause turns the common transient case into a success.
+ * If it still fails, the behaviour is unchanged from before — the request goes out
+ * unsigned, which the server's fail-open middleware accepts for an unenrolled
+ * account and re-login will put right — so this never fails the login that already
+ * succeeded.
+ */
 export async function storeSigningSecret(secret: string): Promise<void> {
   if (isWeb) return;
   try {
     await secureStore.set(SECURE_KEYS.requestSigningSecret, secret);
     secretCache = secret;
+    return;
   } catch {
-    // Best-effort: a write failure here means requests simply go out unsigned,
-    // which is the fail-open direction — not a reason to fail the login that
-    // already succeeded.
+    // Fall through to a single retry — see the docblock.
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  try {
+    await secureStore.set(SECURE_KEYS.requestSigningSecret, secret);
+    secretCache = secret;
+  } catch {
+    // Still no good: leave the cache untouched (undefined stays "not loaded", so a
+    // later getStoredSigningSecret will re-read the Keystore rather than trust a
+    // stale in-memory copy) and let the request go out unsigned.
   }
 }
 
