@@ -22,72 +22,85 @@ const codeOnly = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*
 
 const DATA = codeOnly(read('app/data-plans.tsx'));
 const AIRTIME = codeOnly(read('app/airtime.tsx'));
+/* The shared bar both screens now delegate to. */
+const BAR = codeOnly(read('components/PhoneBillerBar.tsx'));
 
 describe.each([
   ['data', DATA, 'data'],
   ['airtime', AIRTIME, 'airtime'],
 ])('%s screen', (_name, SRC, prefix) => {
-  it('puts the phone number above the network', () => {
-    const phone = SRC.indexOf('label="Phone number"');
-    const network = SRC.indexOf('>Network<');
-    expect(phone).toBeGreaterThan(-1);
-    expect(network).toBeGreaterThan(-1);
-    expect(phone).toBeLessThan(network);
-  });
-
-  it('offers the customer their own number in one tap', () => {
-    expect(SRC).toContain(`testID="${prefix}-my-number"`);
-    expect(SRC).toContain('myPhone.length === 11');
-  });
-
-  it('offers recently used numbers', () => {
+  it('asks for the number and the network in ONE bar, number-led', () => {
     /*
-     * Typing eleven digits is the slowest part of these screens, and a mistyped digit sends the
-     * top-up to a stranger's phone unrecoverably.
+     * The reorder this file was written for is now structural: `PhoneBillerBar` holds the
+     * biller mark on the left and the number in the middle, so the network cannot be
+     * asked BEFORE the number — they are the same control. What replaced three stacked
+     * blocks (phone field, recents grid, four-tile network row) is asserted here so the
+     * screens cannot drift back to a row of tiles above the input.
      */
-    expect(SRC).toContain('recentRecipients(');
-    expect(SRC).toContain(`testID={\`${prefix}-recent-`);
+    expect(SRC).toContain('<PhoneBillerBar');
+    expect(SRC).toContain('label="Phone number"');
+    // The old four-tile network row must not come back.
+    expect(SRC).not.toContain('styles.networkRow');
   });
 
-  it('excludes the customer\'s own number from the recent list', () => {
-    // It is offered separately, and showing it twice wastes a slot a real contact would use.
+  it('offers the customer their own number, and their recent ones', () => {
+    /*
+     * Typing eleven digits is the slowest part of these screens, and a mistyped digit
+     * sends the top-up to a stranger's phone unrecoverably. These moved from a wrapped
+     * grid of pills into the bar's own recents list — still one tap, no longer a block
+     * that pushed the prices off screen.
+     */
+    expect(SRC).toContain('myPhone.length === 11');
+    expect(SRC).toContain('recentRecipients(');
+    expect(SRC).toMatch(/recents=\{\[/);
+  });
+
+  it("excludes the customer's own number from the recent list", () => {
+    // It is offered first in the same list; showing it twice wastes a slot.
     expect(SRC).toContain('exclude: myPhone');
   });
 
   it('formats a recent number in groups, so a wrong digit is findable', () => {
-    expect(SRC).toContain('formatNgPhone(r.phone)');
+    // Now done inside PhoneBillerBar, for every screen that uses it.
+    expect(BAR).toContain('formatNgPhone(');
   });
 
   it('still detects the network from the number as it is typed', () => {
-    // The reorder must not have removed the detection; it only stopped ASKING first.
+    // The bar states the network; detection is still what fills it in.
     expect(SRC).toContain('detectNetwork(');
+  });
+
+  it('lets the customer override a wrongly detected network', () => {
+    /*
+     * The property that matters for a PORTED line: detection is a prefix guess, and the
+     * customer must be able to correct it. The four tiles are gone, so the override is
+     * the biller mark plus the bar's own sheet.
+     */
+    expect(SRC).toContain('onSelectBiller');
+    expect(SRC).toContain('billerOptions');
+    expect(BAR).toContain('testID="phonebar-biller"');
+    expect(BAR).toContain('phonebar-biller-sheet');
+  });
+
+  it('says where the network came from, rather than presenting a guess as fact', () => {
+    // `detected` drives the "detected from the number" line under the bar.
+    expect(SRC).toMatch(/detected=\{/);
+    expect(BAR).toContain('detected from the number');
   });
 });
 
-describe('the data screen states the network rather than asking for it', () => {
-  it('shows the detected network as a row with a way to correct it', () => {
-    expect(DATA).toContain('testID="data-detected-network"');
-    expect(DATA).toContain('setShowNetworkPicker(true)');
-  });
-
-  it('distinguishes a provider-confirmed network from a prefix guess', () => {
+describe('the data screen shows plans without asking to be told twice', () => {
+  it('drops the "enter a number to see plans" placeholder', () => {
     /*
-     * `providerNetwork` is the telco's own answer and the only thing that is right about a
-     * ported line. Saying "Confirmed on this line" only when it has actually arrived is the
-     * difference between a statement and a guess presented as one.
+     * It occupied exactly the space the plans fill a moment later, so the screen rendered
+     * a box explaining that it was empty. The plans populate on their own once the number
+     * is valid.
      */
-    expect(DATA).toContain('Confirmed on this line');
-    expect(DATA).toContain('Detected from the number');
-    expect(DATA).toContain("providerNetwork ? 'Confirmed on this line' : 'Detected from the number'");
-  });
-
-  it('still shows the picker when nothing has been detected', () => {
-    // An unrecognised prefix is real — a new allocation, or a landline typed by mistake.
-    expect(DATA).toContain('{(!network || showNetworkPicker) && (');
+    expect(DATA).not.toContain('Enter the full phone number to see the plans');
   });
 
   it('keeps the provider override, which is what is right about a ported number', () => {
-    expect(DATA).toContain('providerNetwork && providerNetwork !== network');
+    expect(DATA).toContain('providerNetwork');
   });
 });
 

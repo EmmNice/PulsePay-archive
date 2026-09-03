@@ -20,6 +20,7 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { PhoneBillerBar } from '@/components/PhoneBillerBar';
 import { useDiscountRules } from '@/hooks/useDiscountRules';
 import { discountBadge, quoteDiscount } from '@/lib/discountLogic';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
@@ -357,94 +358,21 @@ export default function DataPlansScreen() {
           everything else on the screen follows from it: the network is detected from it and
           the plans are priced for it.
         */}
-        <View style={{ gap: 10 }}>
-          <FormInput
-            label="Phone number"
-            placeholder="08012345678"
-            value={phoneNumber}
-            onChangeText={handlePhoneChange}
-            keyboardType="phone-pad"
-            leftIcon={<Feather name="phone" size={16} color={colors.mutedForeground} />}
-          />
-
-          {/* One tap for the numbers a customer actually buys for. */}
-          {(myPhone.length === 11 || recents.length > 0) && (
-            <View style={styles.quickRow}>
-              {myPhone.length === 11 && (
-                <TouchableOpacity
-                  style={[styles.quickChip, { borderColor: colors.border, backgroundColor: colors.card }]}
-                  onPress={() => handlePhoneChange(myPhone)}
-                  accessibilityRole="button"
-                  testID="data-my-number"
-                >
-                  <Feather name="user" size={13} color={colors.primary} />
-                  <Text style={[styles.quickChipText, { color: colors.foreground }]}>My number</Text>
-                </TouchableOpacity>
-              )}
-              {recents.map((r) => (
-                <TouchableOpacity
-                  key={r.phone}
-                  style={[styles.quickChip, { borderColor: colors.border, backgroundColor: colors.card }]}
-                  onPress={() => handlePhoneChange(r.phone)}
-                  accessibilityRole="button"
-                  testID={`data-recent-${r.phone}`}
-                >
-                  <Feather name="clock" size={13} color={colors.mutedForeground} />
-                  <Text style={[styles.quickChipText, { color: colors.foreground }]}>
-                    {formatNgPhone(r.phone)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
-          {/*
-            The network, stated rather than asked for.
-
-            `providerNetwork` is the telco's own answer and is the only thing that is right about
-            a ported line, so when it arrives it is shown as confirmed. Before that, the prefix
-            guess is shown as a guess. The picker is only offered as a correction.
-          */}
-          {network && !showNetworkPicker && (
-            <TouchableOpacity
-              style={[styles.detectedRow, { borderColor: colors.border, backgroundColor: colors.card }]}
-              onPress={() => setShowNetworkPicker(true)}
-              accessibilityRole="button"
-              testID="data-detected-network"
-            >
-              <ProviderMark id={network} kind="network" size={24} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.detectedLabel, { color: colors.foreground }]}>
-                  {networkLabel(network as any)}
-                </Text>
-                <Text style={[styles.detectedHint, { color: colors.mutedForeground }]}>
-                  {providerNetwork ? 'Confirmed on this line' : 'Detected from the number'}
-                </Text>
-              </View>
-              <Text style={[styles.changeLink, { color: colors.primary }]}>Change</Text>
-            </TouchableOpacity>
-          )}
-
-          {(!network || showNetworkPicker) && (
-            <View style={{ gap: 8 }}>
-              <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Network</Text>
-              <View style={styles.networkRow}>
-                {NETWORKS.map((n) => (
-                  <TouchableOpacity
-                    key={n.id}
-                    style={[styles.networkBtn, { borderColor: network === n.id ? n.bg : colors.border, backgroundColor: network === n.id ? `${n.bg}18` : colors.card, borderRadius: colors.radius }]}
-                    onPress={() => { setNetwork(n.id); setPlanId(''); setShowNetworkPicker(false); }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: network === n.id }}
-                  >
-                    <ProviderMark id={n.id} kind="network" size={26} />
-                    <Text style={[styles.networkLabel, { color: colors.foreground }]}>{n.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
-        </View>
+        <PhoneBillerBar
+          label="Phone number"
+          value={phoneNumber}
+          onChangeText={handlePhoneChange}
+          billerId={network ?? undefined}
+          billerLabel={network ? networkLabel(network as any) : null}
+          billerKind="network"
+          billerOptions={NETWORK_BRANDS.map((n) => ({ id: n.id, label: n.label }))}
+          onSelectBiller={(id) => setNetwork(normaliseNetworkName(id) ?? id)}
+          recents={[
+            ...(myPhone.length === 11 ? [myPhone] : []),
+            ...recents.map((r) => r.phone),
+          ]}
+          detected={!!network && !providerNetwork}
+        />
 
         <View style={{ gap: 8 }}>
           <View style={styles.plansHeader}>
@@ -461,14 +389,12 @@ export default function DataPlansScreen() {
             )}
           </View>
 
-          {!phoneReady && (
-            <View style={[styles.notice, { borderColor: colors.border, backgroundColor: colors.muted }]}>
-              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-                Enter the full phone number to see the plans available on that line.
-              </Text>
-            </View>
-          )}
-
+          {/*
+            No "enter a number to see plans" placeholder. It occupied the space the plans
+            themselves fill a moment later, so the screen showed a box explaining that it
+            was empty. With nothing there the section simply has no rows until the
+            catalogue arrives, which is what every plan list in this market does.
+          */}
           {phoneReady && catalogueQ.isLoading && (
             <View style={styles.loadingRow}>
               <ActivityIndicator color={colors.primary} />
