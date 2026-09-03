@@ -26,6 +26,8 @@ export interface OutboxRowLike {
   data: unknown;
   channelId: string;
   attempts: number;
+  /** Optional big-picture banner for a rich marketing push. */
+  imageUrl?: string | null;
 }
 
 export interface DeviceLike {
@@ -41,6 +43,8 @@ export interface PlannedMessage {
   channelId: string;
   sound: "default";
   priority: "default" | "high";
+  /** Set only when the row carries a banner image — a rich marketing push. */
+  richContent?: { image?: string };
 }
 
 export interface MessageOrigin {
@@ -79,6 +83,7 @@ export function buildSendPlan(
       continue;
     }
 
+    const image = typeof row.imageUrl === "string" && row.imageUrl.trim() ? row.imageUrl.trim() : null;
     for (const device of devices) {
       messages.push({
         to: device.token,
@@ -96,6 +101,8 @@ export function buildSendPlan(
          * iOS half of the same intent.
          */
         priority: row.channelId === "general" ? "default" : "high",
+        // A banner turns this into a big-picture notification on Android.
+        ...(image ? { richContent: { image } } : {}),
       });
       origins.push({ outboxId: row.id, attempts: row.attempts, token: device.token });
     }

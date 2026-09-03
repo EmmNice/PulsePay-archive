@@ -16614,8 +16614,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         title: z.string().min(1).max(120),
         body: z.string().min(1).max(500),
         type: z.enum(["info", "success", "warning", "alert"]).default("info"),
+        /*
+         * Optional banner for a rich (big-picture) push — the OPay-style marketing
+         * notification. https only: an http image is blocked by the OS and renders
+         * blank, and it must be a real URL not a stray string. Empty/omitted = a
+         * plain text push, exactly as before.
+         */
+        imageUrl: z
+          .string()
+          .trim()
+          .url()
+          .refine((u) => u.startsWith("https://"), "Image URL must be https://")
+          .optional(),
+        /** Optional in-app destination for a tap, e.g. "/rewards". Defaults to "/". */
+        linkUrl: z.string().trim().max(200).optional(),
       });
       const data = schema.parse(req.body);
+      const tapData = { url: data.linkUrl && data.linkUrl.startsWith("/") ? data.linkUrl : "/" };
 
       /*
        * A broadcast is now enqueued, not sent inline.
@@ -16640,7 +16655,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           body: data.body,
           type: data.type,
           channelId: "general",
-          data: { url: "/" },
+          data: tapData,
+          imageUrl: data.imageUrl ?? null,
           dedupeKey: `${broadcastId}:${data.userId}`,
         });
         res.json({ ok: true, sent: 1, queued: outcome.queued });
@@ -16651,7 +16667,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           body: data.body,
           type: data.type,
           channelId: "general",
-          data: { url: "/" },
+          data: tapData,
+          imageUrl: data.imageUrl ?? null,
           dedupeKeyPrefix: broadcastId,
         });
         res.json({ ok: true, sent: allUsers.length, queued: outcome.queued });

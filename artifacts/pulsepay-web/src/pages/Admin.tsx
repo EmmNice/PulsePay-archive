@@ -1810,6 +1810,8 @@ export default function Admin() {
   const [notifTitle, setNotifTitle] = useState("");
   const [notifBody, setNotifBody] = useState("");
   const [notifType, setNotifType] = useState<"info" | "success" | "warning" | "alert">("info");
+  const [notifImageUrl, setNotifImageUrl] = useState("");
+  const [notifLinkUrl, setNotifLinkUrl] = useState("");
   const [notifUserSearch, setNotifUserSearch] = useState("");
   const [liveChatFilter, setLiveChatFilter] = useState<ChatTicketFilter>("all");
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
@@ -2320,7 +2322,7 @@ export default function Admin() {
 
 
   const sendNotifMutation = useMutation({
-    mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string }) => {
+    mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string; imageUrl?: string; linkUrl?: string }) => {
       const res = await apiRequest("POST", "/api/admin/notifications/send", data);
       return res.json() as Promise<{ ok: boolean; sent: number }>;
     },
@@ -5069,11 +5071,59 @@ export default function Admin() {
                 <p className="text-micro text-muted-foreground text-right">{notifBody.length}/500</p>
               </div>
 
+              {/* Banner image — turns this into a rich big-picture push (like the big apps). */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Banner image <span className="normal-case text-micro font-normal">(optional · https link to a PNG/JPG)</span>
+                </label>
+                <Input
+                  placeholder="https://…/promo.png — shows a big image on the phone"
+                  value={notifImageUrl}
+                  onChange={e => setNotifImageUrl(e.target.value)}
+                  data-testid="input-notif-image"
+                />
+                {notifImageUrl.trim().startsWith("https://") ? (
+                  <img
+                    src={notifImageUrl.trim()}
+                    alt="Banner preview"
+                    className="mt-2 w-full max-h-44 rounded-xl object-cover border border-border"
+                    onError={(e) => { e.currentTarget.style.display = "none"; }}
+                    onLoad={(e) => { e.currentTarget.style.display = "block"; }}
+                  />
+                ) : null}
+                <p className="text-micro text-muted-foreground">
+                  Renders as a big-picture notification on Android. iOS shows the text (image needs a future native build).
+                </p>
+              </div>
+
+              {/* Where a tap lands. */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Opens on tap <span className="normal-case text-micro font-normal">(optional · defaults to Home)</span>
+                </label>
+                <Input
+                  placeholder="/rewards"
+                  value={notifLinkUrl}
+                  onChange={e => setNotifLinkUrl(e.target.value)}
+                  data-testid="input-notif-link"
+                />
+              </div>
+
               <Button
                 onClick={() => {
                   if (!notifTitle.trim() || !notifBody.trim()) { toast({ title: "Title and message are required.", variant: "destructive" }); return; }
                   if (notifTarget === "user" && !notifUserId) { toast({ title: "Select a user first.", variant: "destructive" }); return; }
-                  sendNotifMutation.mutate({ target: notifTarget, userId: notifTarget === "user" ? notifUserId : undefined, title: notifTitle.trim(), body: notifBody.trim(), type: notifType });
+                  const image = notifImageUrl.trim();
+                  if (image && !image.startsWith("https://")) { toast({ title: "Banner image must be an https link.", variant: "destructive" }); return; }
+                  sendNotifMutation.mutate({
+                    target: notifTarget,
+                    userId: notifTarget === "user" ? notifUserId : undefined,
+                    title: notifTitle.trim(),
+                    body: notifBody.trim(),
+                    type: notifType,
+                    imageUrl: image || undefined,
+                    linkUrl: notifLinkUrl.trim() || undefined,
+                  });
                 }}
                 disabled={sendNotifMutation.isPending}
                 className="w-full bg-primary hover:bg-primary/90 text-white font-semibold py-2.5"

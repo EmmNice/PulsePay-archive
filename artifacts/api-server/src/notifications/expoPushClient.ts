@@ -34,6 +34,13 @@ export interface ExpoMessage {
   sound?: "default" | null;
   priority?: "default" | "normal" | "high";
   badge?: number;
+  /**
+   * A big-picture banner, for marketing broadcasts. Expo renders `richContent.image`
+   * as a large image notification on Android automatically. (iOS needs a native
+   * Notification Service Extension to show it, which a future native build adds; the
+   * text still delivers there in the meantime.)
+   */
+  richContent?: { image?: string };
 }
 
 /** One ticket, as returned by the send endpoint. */
