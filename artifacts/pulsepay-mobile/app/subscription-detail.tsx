@@ -4,6 +4,7 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -15,13 +16,16 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { Button } from '@/components/Button';
+import { ProviderMark } from '@/components/ProviderMark';
 import { api, ApiError, formatDate, formatNaira } from '@/lib/api';
 import {
   attemptOutcomeLabel,
   attemptSucceeded,
   canCancel,
   canResume,
+  describeSubscriptionBiller,
   frequencyLabel,
+  subscriptionBrandMark,
   subscriptionStatusPresentation,
   type BillingAttempt,
   type Subscription,
@@ -114,6 +118,17 @@ export default function SubscriptionDetailScreen() {
   const tone = toneColor(status.tone, colors);
   const attempts = attemptsQ.data ?? [];
 
+  const brandMark = subscriptionBrandMark((sub as any).billerKind, (sub as any).billerParams);
+  const billerSummary = describeSubscriptionBiller((sub as any).billerKind, (sub as any).billerParams);
+  /*
+   * Auto-debit is on when the subscription is still being billed.
+   *
+   * Derived from `isActive` rather than tracked in local state, so the switch always reflects
+   * what the server will actually do — a local boolean would drift the moment a cancel
+   * mutation failed, leaving the switch off and the billing on.
+   */
+  const autoDebitOn = sub.isActive === true && sub.status !== 'CANCELLED';
+
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <ScreenHeader title="Subscription" />
@@ -124,8 +139,20 @@ export default function SubscriptionDetailScreen() {
         {/* Summary */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.summaryTop}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.name, { color: colors.foreground }]}>{sub.name}</Text>
+            {/*
+              The biller's own mark, when this subscription actually buys something.
+
+              `ProviderMark` always renders — a logo when it resolves, the brand's drawn
+              wordmark tile when it does not — so there is never an empty square here.
+              Rendered only for subscriptions with a biller: a standing commitment named
+              "Rent" has no brand, and a generic placeholder would imply we are paying
+              someone specific.
+            */}
+            {brandMark && (
+              <ProviderMark id={brandMark.id} kind={brandMark.kind} size={44} />
+            )}
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={2}>{sub.name}</Text>
               <Text style={[styles.freq, { color: colors.mutedForeground }]}>
                 {frequencyLabel(sub.frequency)}
               </Text>
@@ -135,6 +162,15 @@ export default function SubscriptionDetailScreen() {
             </View>
           </View>
           <Text style={[styles.amount, { color: colors.foreground }]}>{formatNaira(Number(sub.amount))}</Text>
+          {/*
+            What the money actually buys. The name is free text the customer typed; this
+            is derived from the stored biller target, so it says what will really happen.
+          */}
+          {billerSummary && (
+            <Text style={[styles.billerSummary, { color: colors.mutedForeground }]} numberOfLines={2}>
+              {billerSummary}
+            </Text>
+          )}
         </View>
 
         {/* Details */}
@@ -225,7 +261,62 @@ export default function SubscriptionDetailScreen() {
 
         {actionError && <Text style={[styles.error, { color: colors.destructive }]}>{actionError}</Text>}
 
-        {/* Actions */}
+        {/*
+          ── Auto-debit ─────────────────────────────────────────────────────────
+          A switch, not a red block.
+
+          The primary action was a solid `destructive` button reading "Cancel
+          subscription" with a bin icon — the visual language of deleting an account, for
+          what is usually a much smaller intent: "stop taking money for now". Presenting
+          the reversible thing as irreversible makes customers avoid the control entirely
+          and then complain about being charged.
+
+          So the switch expresses the state (auto-debit on or off), and ending the
+          subscription outright stays available as a quiet secondary link. Turning the
+          switch off IS the cancel call — there is no separate "pause" on the server, and
+          inventing one in the UI would mean a toggle that claims a state the backend does
+          not have.
+        */}
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <View style={styles.toggleRow}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.toggleTitle, { color: colors.foreground }]}>Auto-debit</Text>
+              <Text style={[styles.toggleHint, { color: colors.mutedForeground }]}>
+                {autoDebitOn
+                  ? `We'll debit your wallet ${frequencyLabel(sub.frequency).toLowerCase()} and pay this automatically.`
+                  : 'Stopped. Nothing further will be debited for this subscription.'}
+              </Text>
+            </View>
+            <Switch
+              value={autoDebitOn}
+              /*
+                Off → cancel. On → resume, but only when the server considers it
+                resumable; `canResume` is false for an ACTIVE row, so the switch is
+                disabled rather than firing a call that would 409.
+              */
+              onValueChange={(next) => {
+                if (!next) { setShowCancel(true); return; }
+                if (canResume(sub)) resume.mutate();
+              }}
+              disabled={cancel.isPending || resume.isPending || (!autoDebitOn && !canResume(sub))}
+              trackColor={{ false: colors.muted, true: colors.primary }}
+              thumbColor={colors.background}
+              ios_backgroundColor={colors.muted}
+              accessibilityLabel="Auto-debit"
+            />
+          </View>
+
+          {/*
+            Why the switch cannot be turned back on. Without this the control is simply
+            dead and the customer has no idea whether it is broken or refusing.
+          */}
+          {!autoDebitOn && !canResume(sub) && (
+            <Text style={[styles.toggleHint, { color: colors.mutedForeground }]}>
+              This subscription has ended. Create a new one to start it again.
+            </Text>
+          )}
+        </View>
+
         {canResume(sub) && (
           <Button
             title="Resume subscription"
@@ -234,12 +325,17 @@ export default function SubscriptionDetailScreen() {
             icon={<Feather name="play" size={16} color={colors.primaryForeground} />}
           />
         )}
+
+        {/*
+          Ending it for good, as a secondary outline action rather than the loudest thing
+          on the screen. Still confirmed by the modal — this one genuinely is not
+          reversible.
+        */}
         {canCancel(sub) && (
           <Button
-            title="Cancel subscription"
-            variant="destructive"
+            title="End subscription"
+            variant="outline"
             onPress={() => setShowCancel(true)}
-            icon={<Feather name="trash-2" size={16} color={colors.destructiveForeground} />}
           />
         )}
       </ScrollView>
@@ -305,6 +401,10 @@ const styles = StyleSheet.create({
   summaryTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   name: { fontFamily: 'Outfit_700Bold', fontSize: 20, textTransform: 'capitalize' },
   freq: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
+  billerSummary: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, marginTop: 6 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
+  toggleTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
+  toggleHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },
   badge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14 },
   badgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
   amount: { fontFamily: 'Outfit_700Bold', fontSize: 30, letterSpacing: -0.5, marginTop: 14 },
