@@ -88,14 +88,14 @@ describe('the panel tabs', () => {
   });
 });
 
-describe('every destination is a screen that exists', () => {
+describe('every route hint points to a real screen', () => {
   /*
-   * The reason this list is curated rather than fetched. A server-driven list could
-   * name a route this build does not contain, producing a tap that does nothing —
-   * and on a help screen, a control that silently fails is worse than no control.
+   * The assistant is the destination now, but each item keeps a `route` as a hint of
+   * where the answer ultimately leads. Kept honest here so the hint cannot rot into
+   * naming a screen this build does not contain.
    */
   it.each(QUICK_HELP.filter((i) => i.kind === 'route'))(
-    '$id routes to a real screen',
+    '$id names a real screen in its route hint',
     (item) => {
       const route = item.route!;
       // expo-router maps /foo to app/foo.tsx, and /foo to app/foo/index.tsx.
@@ -110,17 +110,20 @@ describe('every destination is a screen that exists', () => {
 });
 
 describe('routing a tap', () => {
-  it('sends a task straight to the screen that completes it', () => {
+  it('opens the assistant with the question prefilled, not a task screen', () => {
     /*
-     * The distinction from the topic grid: those are problems and go to a report
-     * form, these are tasks and go to the screen that resolves them. Routing "how do
-     * I increase my limit" into report-an-issue would be absurd.
+     * Reported: tapping a question and being dumped on /kyc (or /profile) is not
+     * help — the customer wanted the answer, not the screen. Every quick-help item
+     * now opens PulsePay Support with the question already typed in.
      */
     const limit = QUICK_HELP.find((i) => i.id === 'increase-limit')!;
-    expect(quickHelpDestination(limit)).toEqual({ pathname: '/kyc' });
+    expect(quickHelpDestination(limit)).toEqual({
+      pathname: '/support/chat',
+      params: { prefill: limit.question },
+    });
   });
 
-  it('hands a chat item to the assistant with the question pre-filled', () => {
+  it('carries the question through as the opening message', () => {
     // The point of tapping a stated question is not having to type it again.
     const dest = quickHelpDestination({
       id: 'x',
@@ -133,16 +136,13 @@ describe('routing a tap', () => {
     expect(dest.params?.prefill).toBe('Why was I charged twice?');
   });
 
-  it('falls back to chat when a route item somehow has no route', () => {
-    // Fails to something useful rather than to a tap that does nothing.
-    const dest = quickHelpDestination({
-      id: 'x',
-      question: 'Something',
-      kind: 'route',
-      icon: 'help-circle',
-      groups: ['account'],
-    });
-    expect(dest.pathname).toBe('/support/chat');
+  it('resolves every item to the assistant', () => {
+    for (const item of QUICK_HELP) {
+      expect(quickHelpDestination(item)).toEqual({
+        pathname: '/support/chat',
+        params: { prefill: item.question },
+      });
+    }
   });
 });
 

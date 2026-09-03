@@ -68,6 +68,15 @@ export default function CreateTicketScreen() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /*
+   * When the customer arrived having already tapped a category on the support
+   * centre's topic grid, DON'T make them pick it again — that re-showing of the
+   * whole grid with their choice highlighted was reported as a pointless
+   * duplicate step. Start with the picker collapsed and jump straight to the
+   * issues, with a "Change" affordance for the rare re-pick. With no preset (e.g.
+   * the "More" tile) the picker opens as before.
+   */
+  const [pickingCategory, setPickingCategory] = useState(!presetCategory);
 
   const category = categories.find((c) => c.id === categoryId);
   const issues = category?.issues ?? [];
@@ -142,44 +151,63 @@ export default function CreateTicketScreen() {
           )}
 
           {/* Category */}
-          <Text style={[styles.fieldLabel, { color: colors.foreground }]}>What is this about?</Text>
           {taxonomyQ.isLoading ? (
             <ActivityIndicator style={{ marginVertical: 12 }} color={colors.primary} />
-          ) : (
-            <View style={styles.categoryGrid}>
-              {categories.map((c) => {
-                const active = categoryId === c.id;
-                return (
-                  <TouchableOpacity
-                    key={c.id}
-                    onPress={() => {
-                      setCategoryId(c.id);
-                      setIssueId('');
-                    }}
-                    style={[
-                      styles.categoryChip,
-                      {
-                        borderColor: active ? colors.primary : colors.border,
-                        backgroundColor: active ? `${colors.primary}14` : colors.card,
-                      },
-                    ]}
-                  >
-                    <Text
+          ) : pickingCategory || !category ? (
+            <>
+              <Text style={[styles.fieldLabel, { color: colors.foreground }]}>What is this about?</Text>
+              <View style={styles.categoryGrid}>
+                {categories.map((c) => {
+                  const active = categoryId === c.id;
+                  return (
+                    <TouchableOpacity
+                      key={c.id}
+                      onPress={() => {
+                        setCategoryId(c.id);
+                        setIssueId('');
+                        // Chosen — collapse straight to the issues, no confirm step.
+                        setPickingCategory(false);
+                      }}
                       style={[
-                        styles.categoryText,
+                        styles.categoryChip,
                         {
-                          color: active ? colors.foreground : colors.mutedForeground,
-                          fontFamily: active
-                            ? 'PlusJakartaSans_600SemiBold'
-                            : 'PlusJakartaSans_500Medium',
+                          borderColor: active ? colors.primary : colors.border,
+                          backgroundColor: active ? `${colors.primary}14` : colors.card,
                         },
                       ]}
                     >
-                      {c.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+                      <Text
+                        style={[
+                          styles.categoryText,
+                          {
+                            color: active ? colors.foreground : colors.mutedForeground,
+                            fontFamily: active
+                              ? 'PlusJakartaSans_600SemiBold'
+                              : 'PlusJakartaSans_500Medium',
+                          },
+                        ]}
+                      >
+                        {c.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </>
+          ) : (
+            /* Collapsed: the category is already chosen, so just name it with a way back. */
+            <View style={[styles.selectedCategory, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.selectedCategoryLabel, { color: colors.mutedForeground }]}>About</Text>
+                <Text style={[styles.selectedCategoryValue, { color: colors.foreground }]}>{category.label}</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setPickingCategory(true)}
+                accessibilityRole="button"
+                testID="support-change-category"
+              >
+                <Text style={[styles.changeLink, { color: colors.primary }]}>Change</Text>
+              </TouchableOpacity>
             </View>
           )}
           {category?.hint && (
@@ -320,6 +348,18 @@ const styles = StyleSheet.create({
     flexGrow: 1,
   },
   categoryText: { fontSize: 13.5 },
+  selectedCategory: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  selectedCategoryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  selectedCategoryValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 1 },
+  changeLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   issueList: { gap: 8 },
   issueRow: {

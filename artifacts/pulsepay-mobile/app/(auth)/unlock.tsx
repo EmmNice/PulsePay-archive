@@ -137,12 +137,13 @@ export default function UnlockScreen() {
   }, [logout]);
 
   const canUseBiometric = availability?.available === true;
-  const biometricLabel =
+  const biometricWord =
     availability?.available && availability.kind === 'face'
-      ? 'Unlock with Face ID'
+      ? 'Face ID'
       : availability?.available && availability.kind === 'fingerprint'
-        ? 'Unlock with fingerprint'
-        : 'Unlock with biometrics';
+        ? 'fingerprint'
+        : 'biometrics';
+  const biometricLabel = `Unlock with ${biometricWord}`;
 
   return (
     <KeyboardAvoidingView
@@ -196,7 +197,16 @@ export default function UnlockScreen() {
             </Text>
           ) : null}
 
-          {canUseBiometric ? (
+          {/*
+            Biometric first, and ALONE.
+
+            The big biometric target is the whole screen until — and only until — a
+            biometric attempt fails or is cancelled. The password field is not shown
+            beside it: asking for a password next to a fingerprint prompt reads as "do
+            both", which is not what happens (a biometric success unlocks on its own).
+            So while biometrics are still the active method, this is all there is.
+          */}
+          {canUseBiometric && !showPasswordField ? (
             <TouchableOpacity
               style={[styles.biometricBtn, { backgroundColor: `${colors.primary}18` }]}
               onPress={tryBiometric}
@@ -218,6 +228,13 @@ export default function UnlockScreen() {
           ) : null}
 
           {showPasswordField ? (
+            /*
+              Only reached once biometrics have failed, been cancelled, or are
+              unavailable. Now the password IS the next action — the big biometric
+              button is gone, and biometrics are demoted to a small "try again" link
+              below, so a spurious sensor failure is still recoverable without being
+              the thing competing for the tap.
+            */
             <View style={styles.passwordBlock}>
               <TextInput
                 style={[
@@ -242,12 +259,25 @@ export default function UnlockScreen() {
                 onPress={submitPassword}
                 disabled={!password || busy}
               />
+              {canUseBiometric ? (
+                <TouchableOpacity
+                  onPress={tryBiometric}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  style={styles.bioAgain}
+                >
+                  <Feather name="unlock" size={14} color={colors.mutedForeground} />
+                  <Text style={[styles.bioAgainText, { color: colors.mutedForeground }]}>
+                    Try {biometricWord} again
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
-          ) : (
+          ) : canUseBiometric ? (
             <TouchableOpacity onPress={() => setShowPasswordField(true)} accessibilityRole="button">
-              <Text style={[styles.link, { color: colors.primary }]}>Use password instead</Text>
+              <Text style={[styles.link, { color: colors.mutedForeground }]}>Use password instead</Text>
             </TouchableOpacity>
-          )}
+          ) : null}
         </View>
 
         <Button title="Sign out" variant="ghost" onPress={signOut} />
@@ -290,4 +320,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   link: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, paddingVertical: 12 },
+  bioAgain: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12 },
+  bioAgainText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
 });
