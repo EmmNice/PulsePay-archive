@@ -198,16 +198,30 @@ export default function CableScreen() {
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Provider</Text>
           <View style={styles.providerRow}>
-            {PROVIDERS.map((p) => (
-              <TouchableOpacity
-                key={p.id}
-                style={[styles.providerBtn, { borderColor: provider === p.id ? p.bg : colors.border, backgroundColor: provider === p.id ? `${p.bg}18` : colors.card, borderRadius: colors.radius }]}
-                onPress={() => { setProvider(p.id); setPlanName(''); setPlanAmount(0); }}
-              >
-                <ProviderMark id={p.id} kind="cable" size={26} />
-                <Text style={[styles.providerText, { color: provider === p.id ? p.bg : colors.foreground }]}>{p.label}</Text>
-              </TouchableOpacity>
-            ))}
+            {PROVIDERS.map((p) => {
+              const active = provider === p.id;
+              return (
+                <TouchableOpacity
+                  key={p.id}
+                  style={[
+                    styles.providerBtn,
+                    {
+                      borderColor: active ? p.bg : colors.border,
+                      borderWidth: active ? 2 : 1.5,
+                      backgroundColor: active ? `${p.bg}1F` : colors.card,
+                      borderRadius: colors.radius,
+                    },
+                  ]}
+                  onPress={() => { setProvider(p.id); setPlanName(''); setPlanAmount(0); }}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
+                  <ProviderMark id={p.id} kind="cable" size={30} />
+                  <Text style={[styles.providerText, { color: active ? p.bg : colors.foreground, fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_600SemiBold' }]}>{p.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </View>
 
@@ -277,7 +291,7 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 20 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   providerRow: { flexDirection: 'row', gap: 10 },
-  providerBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
+  providerBtn: { flex: 1, paddingVertical: 16, gap: 8, borderWidth: 1.5, alignItems: 'center' },
   providerText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   packageRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14, borderWidth: 1 },
   packageLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },

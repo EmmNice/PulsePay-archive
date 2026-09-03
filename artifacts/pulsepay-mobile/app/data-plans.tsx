@@ -351,7 +351,11 @@ export default function DataPlansScreen() {
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, chosenPlan ? { paddingBottom: 130 } : null]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         {/*
           ── Who is this for? ───────────────────────────────────────────────
           The number first, because it is the only thing the customer actually knows and
@@ -467,66 +471,99 @@ export default function DataPlansScreen() {
                 })}
               </View>
 
-              <View style={{ gap: 10 }}>
+              {/*
+                Two columns, not one full-width row per plan.
+
+                Rows meant one bundle per screen-width. MTN's monthly bucket has thirty of
+                them, so the list ran for several screens and pushed everything after it —
+                including the button that pays — far below the fold. A tile shows the two
+                figures a bundle is actually chosen on (how much data, how much money) and
+                fits twice as many per screenful, which is also the comparison the customer
+                is making: this size against that price, side by side.
+              */}
+              <View style={styles.planGrid}>
                 {visiblePlans.map((p) => {
                   const selected = planId === p.planId;
+                  /*
+                    The admin-set discount for THIS plan, priced from the same rules the
+                    server charges from. Computed here rather than inline in the JSX so the
+                    tile can also dim when there is nothing to show.
+                  */
+                  const badge = discountBadge(
+                    quoteDiscount({
+                      kind: 'data',
+                      faceValue: p.price,
+                      biller: network ?? undefined,
+                      planId: p.planId,
+                      rules: discountRules,
+                    }),
+                  );
                   return (
                     <TouchableOpacity
                       key={p.planId}
                       style={[
-                        styles.planRow,
+                        styles.planTile,
                         {
                           borderColor: selected ? colors.primary : colors.border,
-                          backgroundColor: selected ? `${colors.primary}10` : colors.card,
+                          backgroundColor: selected ? `${colors.primary}12` : colors.card,
                           borderRadius: colors.radius,
                         },
                       ]}
-                      onPress={() => setPlanId(p.planId)}
+                      onPress={() => {
+                        setPlanId(p.planId);
+                        setError('');
+                        void Haptics.selectionAsync();
+                      }}
+                      activeOpacity={0.85}
                       accessibilityRole="button"
                       accessibilityState={{ selected }}
+                      testID={`data-plan-${p.planId}`}
                     >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <Text style={[styles.planLabel, { color: selected ? colors.primary : colors.foreground }]}>
+                      <View style={styles.planTileTop}>
+                        <Text
+                          style={[styles.planLabel, { color: selected ? colors.primary : colors.foreground }]}
+                          numberOfLines={1}
+                        >
                           {p.headline}
                         </Text>
-                        {/*
-                          The provider's extra wording, capped at two lines. Kept
-                          because for some bundles it is the whole product ("+ 1GB
-                          YouTube Night"), truncated because for others it is a list of
-                          nine apps.
-                        */}
-                        {p.detail ? (
-                          <Text style={[styles.planDesc, { color: colors.mutedForeground }]} numberOfLines={2}>
-                            {p.detail}
-                          </Text>
-                        ) : null}
-                        <Text style={[styles.planValidity, { color: colors.mutedForeground }]}>{p.validity}</Text>
+                        {selected ? <Feather name="check-circle" size={16} color={colors.primary} /> : null}
                       </View>
-                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                        <Text style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}>
+
+                      <Text style={[styles.planValidity, { color: colors.mutedForeground }]} numberOfLines={1}>
+                        {p.validity}
+                      </Text>
+
+                      {/*
+                        The provider's extra wording, one line inside a tile. Kept because
+                        for some bundles it is the whole product ("+ 1GB YouTube Night");
+                        clipped because for others it is a list of nine apps.
+                      */}
+                      {p.detail ? (
+                        <Text style={[styles.planDesc, { color: colors.mutedForeground }]} numberOfLines={1}>
+                          {p.detail}
+                        </Text>
+                      ) : null}
+
+                      <View style={styles.planTileFoot}>
+                        <Text
+                          style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}
+                          numberOfLines={1}
+                        >
                           ₦{p.price.toLocaleString()}
                         </Text>
                         {/*
-                          The admin-set discount for THIS plan, priced from the same rules
-                          the server charges from. Rendered only when there is one, so a
-                          plan with no rule carries no empty badge frame.
+                          Solid fill, not a 10%-alpha tint. At that opacity the saving was
+                          the faintest thing on the tile, which is backwards: it is the one
+                          detail that earns a second look, and the only one a customer
+                          cannot work out for themselves from the size and the price.
                         */}
-                        {(() => {
-                          const badge = discountBadge(
-                            quoteDiscount({
-                              kind: 'data',
-                              faceValue: p.price,
-                              biller: network ?? undefined,
-                              planId: p.planId,
-                              rules: discountRules,
-                            }),
-                          );
-                          return badge ? (
-                            <View style={[styles.planBadge, { backgroundColor: `${colors.success}1A` }]}>
-                              <Text style={[styles.planBadgeText, { color: colors.success }]}>{badge}</Text>
-                            </View>
-                          ) : null;
-                        })()}
+                        {badge ? (
+                          <View style={[styles.planBadge, { backgroundColor: colors.success }]}>
+                            <Text style={[styles.planBadgeText, { color: colors.successForeground }]}>
+                              {badge}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                     </TouchableOpacity>
                   );
@@ -537,28 +574,45 @@ export default function DataPlansScreen() {
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-
-        {/*
-          The amount is on the button.
-
-          There used to be a summary strip above it repeating the size, validity and price of the
-          plan already highlighted a few rows up, and then a button that said "Buy Data" — so the
-          one moment the customer commits money was the one place the amount was not written.
-          Naming it here removes the duplicate and puts the figure where the decision is made.
-        */}
-        <Button
-          title={chosenPlan ? `Pay ₦${chosenPlan.price.toLocaleString()}` : 'Buy Data'}
-          onPress={handleBuy}
-          loading={loading}
-          size="lg"
-          disabled={!chosenPlan}
-        />
-        {chosenPlan && (
-          <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
-            {chosenPlan.size} · {chosenPlan.validity} · {formatNgPhone(phoneNumber)}
-          </Text>
-        )}
       </ScrollView>
+
+      {/*
+        A sticky action bar, pinned to the bottom of the screen — NOT the last child of
+        the scroll list.
+
+        This is the fix for the reported "selecting a plan does nothing" bug. The button
+        was the final row inside the ScrollView, so with a full bucket of plans above it
+        (MTN's monthly bucket alone is ~30 tiles) it sat a screen or two below the fold:
+        tapping a tile highlighted it and revealed a CTA the customer never saw. Lifting
+        it out of the scroll area means the price appears the instant a plan is chosen,
+        in the same place every time, over the top of the list.
+
+        It only mounts once a plan is chosen, so an empty screen carries no dead button —
+        the earlier version was always visible but disabled, which reads as "broken"
+        rather than "not yet".
+      */}
+      {chosenPlan ? (
+        <View
+          style={[
+            styles.ctaBar,
+            {
+              backgroundColor: colors.background,
+              borderTopColor: colors.border,
+              paddingBottom: insets.bottom + 14,
+            },
+          ]}
+        >
+          <Button
+            title={`Pay ₦${chosenPlan.price.toLocaleString()} · ${chosenPlan.size}`}
+            onPress={handleBuy}
+            loading={loading}
+            size="lg"
+          />
+          <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
+            {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
+          </Text>
+        </View>
+      ) : null}
       <CheckoutSheet
         visible={reviewOpen}
         onClose={() => { setReviewOpen(false); setPinError(''); }}
@@ -611,25 +665,42 @@ const styles = StyleSheet.create({
   durationChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
   durationChipCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
   /*
-   * A full-width row per plan, not a third-width tile.
+   * A two-column grid of plan tiles.
    *
-   * The tiles were 30% wide with the provider's whole bundle description as the title,
-   * which is what produced the eight-line cards. A row gives the name somewhere to go
-   * and puts the price where a customer compares it — on the right, aligned down the list.
+   * `flexBasis: '48%'` with `flexWrap` and a gap gives two-per-row that reflow to one on a
+   * very narrow screen, without measuring the viewport. The tile carries only the size,
+   * validity, one line of provider wording and the price — the four things a bundle is
+   * chosen on — so it stays short instead of the eight-line cards the raw provider
+   * description used to produce.
    */
-  planRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+  planGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  planTile: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    gap: 4,
     padding: 14,
     borderWidth: 1.5,
+    minHeight: 96,
   },
-  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
-  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 16 },
+  planTileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  planTileFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 'auto' },
+  planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17, flexShrink: 1 },
+  planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 15 },
   planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
   planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
   planBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  planBadgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5 },
+  planBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5 },
+  /*
+   * The pinned pay bar. A hairline top border and the screen's own background so it reads
+   * as a shelf over the list rather than a floating card — the "broken white floating
+   * container" in the report was a bare padded View with no seam to the content under it.
+   */
+  ctaBar: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    gap: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   notice: { padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, borderRadius: 14 },
   noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
@@ -656,7 +727,7 @@ const styles = StyleSheet.create({
   detectedLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   detectedHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 1 },
   changeLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  ctaCaption: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center', marginTop: -8 },
+  ctaCaption: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center' },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
