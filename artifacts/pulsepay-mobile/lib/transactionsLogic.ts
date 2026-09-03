@@ -65,6 +65,69 @@ export function categoryLabel(category: TxCategory): string {
   return CATEGORY_LABELS[category];
 }
 
+/**
+ * The glyph and colour tone for a spending category.
+ *
+ * ## Why this is separate from `TX_META`
+ *
+ * `TX_META` is keyed by the backend's transaction TYPE — there are more types than
+ * categories, several map onto one category, and its icons are chosen to describe the
+ * individual movement ("arrow-up-right" for an outbound transfer). A category row in the
+ * spending breakdown is a different thing: it names a KIND of spending, so it wants the
+ * noun's icon, not the direction's. Reading a category's icon out of `TX_META` would mean
+ * picking whichever type happened to be first and inheriting a directional arrow for a
+ * category heading.
+ *
+ * ## Why a tone rather than one accent for all
+ *
+ * Twelve identical coral circles in a list are decoration — they add visual weight without
+ * adding information, which is worse than no icon at all. A stable tone per category means
+ * the row is identifiable before the label is read, and because the tone is a token name
+ * rather than a hex it stays legible on both themes.
+ *
+ * `tone` deliberately names a role in the palette, not a colour. The screen resolves it,
+ * so this module has no dependency on `useColors` and stays pure and testable.
+ */
+export type CategoryTone = 'primary' | 'success' | 'warning' | 'muted';
+
+export interface CategoryVisual {
+  /** Feather glyph name, resolved against `Feather.glyphMap` at the call site. */
+  icon: string;
+  tone: CategoryTone;
+}
+
+const CATEGORY_VISUALS: Record<TxCategory, CategoryVisual> = {
+  // The nouns. Same glyphs the bill screens and the home quick actions use, so a
+  // customer meets one icon per service across the whole app.
+  airtime: { icon: 'smartphone', tone: 'primary' },
+  data: { icon: 'wifi', tone: 'primary' },
+  electricity: { icon: 'zap', tone: 'warning' },
+  cable: { icon: 'tv', tone: 'primary' },
+  subscription: { icon: 'repeat', tone: 'primary' },
+  cards: { icon: 'credit-card', tone: 'primary' },
+  transfer: { icon: 'send', tone: 'primary' },
+  savings: { icon: 'target', tone: 'success' },
+  // Money coming back or in — success, because neither is a cost to the customer even
+  // though both appear in a spending view's sibling sections.
+  funding: { icon: 'plus-circle', tone: 'success' },
+  refund: { icon: 'rotate-ccw', tone: 'success' },
+  // Fees are a cost the customer did not choose, so they are marked, not blended in.
+  fees: { icon: 'file-text', tone: 'warning' },
+  other: { icon: 'more-horizontal', tone: 'muted' },
+};
+
+/**
+ * Icon and tone for a category.
+ *
+ * Total: an unrecognised category — one the backend adds before the app is updated — falls
+ * back to the `other` visual rather than returning undefined. The return value goes
+ * straight into `<Feather name={…}>`, which silently draws nothing for a bad key, so an
+ * absent entry would show as a blank gap that looks like a broken image.
+ */
+export function categoryVisual(category: TxCategory | string): CategoryVisual {
+  return CATEGORY_VISUALS[category as TxCategory] ?? CATEGORY_VISUALS.other;
+}
+
 /** Every category a customer can filter by, in presentation order. */
 export const FILTERABLE_CATEGORIES: TxCategory[] = [
   'transfer',

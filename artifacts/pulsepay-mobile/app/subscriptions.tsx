@@ -12,6 +12,7 @@ import {
 import { router } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -43,6 +44,26 @@ export default function SubscriptionsScreen() {
   const { bottomPad } = useScreenLayout();
   const [showCreate, setShowCreate] = useState(false);
 
+  /*
+   * A recurring charge a merchant makes against one of the customer's virtual cards.
+   *
+   * Shaped by `GET /api/subscriptions/card-merchants`. `lastAmount` is a STRING because the
+   * server keeps the stored numeric precision rather than passing it through a float —
+   * card amounts are numeric(10,4) and a USD charge of 9.9900 must not become 9.99 on the
+   * way here and then round differently on the way back.
+   */
+  type CardMerchantSubscription = {
+    merchantKey: string;
+    label: string;
+    logoUrl: string | null;
+    cardId: string | null;
+    currency: string;
+    lastAmount: string;
+    lastChargedAt: string | null;
+    chargeCount: number;
+    reason: string | null;
+  };
+
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
     queryKey: SUBS_KEY,
     queryFn: () => api.get<Subscription[]>('/api/subscriptions'),
@@ -50,6 +71,31 @@ export default function SubscriptionsScreen() {
   });
 
   const subs = useMemo(() => data ?? [], [data]);
+
+  /*
+   * Recurring charges on the customer's virtual cards — Netflix, Spotify and the like.
+   *
+   * A SEPARATE query and a separate section, deliberately, because these are not the same
+   * kind of thing as the list above. Those are commitments PulsePay bills: we hold the
+   * schedule, we debit the wallet, and the customer can cancel them because we are the one
+   * charging. These are charges a third party makes against a card — Netflix owns the
+   * mandate, we were never told a next-payment date, and we cannot stop it.
+   *
+   * Merging them into one list would produce a screen where some rows can be cancelled and
+   * others cannot, distinguishable only by inspecting their fields, and the obvious UI for
+   * that is a cancel button that silently does nothing on half of them.
+   *
+   * Failure is silent: a customer with no virtual card gets an empty list, and the section
+   * simply does not render. It must never take the wallet subscriptions down with it.
+   */
+  const cardSubsQ = useQuery({
+    queryKey: ['subscriptions', 'card-merchants'],
+    queryFn: () =>
+      api.get<{ merchants: CardMerchantSubscription[] }>('/api/subscriptions/card-merchants'),
+    retry: 1,
+    staleTime: 5 * 60 * 1000,
+  });
+  const cardSubs = useMemo(() => cardSubsQ.data?.merchants ?? [], [cardSubsQ.data]);
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -115,6 +161,70 @@ export default function SubscriptionsScreen() {
             </TouchableOpacity>
           );
         }}
+        /*
+          Card subscriptions go in the FOOTER, under the wallet ones.
+          
+          Below rather than above because the list above is the one the customer can act on
+          — these are informational. Rendered as a footer of the same FlatList rather than in
+          a second scroll view so there is one scroll position and one pull-to-refresh.
+        */
+        ListFooterComponent={
+          cardSubs.length > 0 ? (
+            <View style={styles.cardSubsSection}>
+              <View style={styles.cardSubsHead}>
+                <Text style={[styles.sectionTitle, { color: colors.foreground }]}>On your cards</Text>
+                <View style={[styles.trackedPill, { backgroundColor: colors.muted }]}>
+                  <Feather name="eye" size={11} color={colors.mutedForeground} />
+                  <Text style={[styles.trackedPillText, { color: colors.mutedForeground }]}>Tracked</Text>
+                </View>
+              </View>
+              {/*
+                Says plainly what PulsePay can and cannot do about these. Without this line
+                the section reads as a list of things the app will manage, and the first
+                thing a customer will look for is a cancel button that cannot exist.
+              */}
+              <Text style={[styles.cardSubsHint, { color: colors.mutedForeground }]}>
+                Charges these merchants make against your card. To stop one, cancel it with the
+                merchant — or freeze the card from Cards.
+              </Text>
+
+              {cardSubs.map((m) => (
+                <View
+                  key={m.merchantKey}
+                  style={[styles.cardSubRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+                >
+                  {/*
+                    The merchant's own logo when the resolver has found one, and its initial
+                    when it has not — never an empty square, which reads as a broken image.
+                  */}
+                  {m.logoUrl ? (
+                    <Image source={{ uri: m.logoUrl }} style={styles.cardSubLogo} contentFit="contain" />
+                  ) : (
+                    <View style={[styles.cardSubLogo, styles.cardSubLogoFallback, { backgroundColor: colors.muted }]}>
+                      <Text style={[styles.cardSubInitial, { color: colors.mutedForeground }]}>
+                        {(m.label || '?').trim().charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
+                      {m.label}
+                    </Text>
+                    <Text style={[styles.freq, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {m.chargeCount > 1 ? `${m.chargeCount} charges` : 'Seen once'}
+                      {m.lastChargedAt ? ` · last ${formatDate(m.lastChargedAt)}` : ''}
+                    </Text>
+                  </View>
+                  <Text style={[styles.amount, { color: colors.foreground }]}>
+                    {m.currency === 'NGN'
+                      ? formatNaira(Number(m.lastAmount))
+                      : `${m.currency} ${Number(m.lastAmount).toFixed(2)}`}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null
+        }
         ListEmptyComponent={
           isLoading ? (
             <ActivityIndicator style={styles.loader} color={colors.primary} />
@@ -276,6 +386,33 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   addBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   list: { paddingHorizontal: 20, paddingTop: 4 },
+  /* ── Card subscriptions (informational) ──────────────────────────────────── */
+  cardSubsSection: { marginTop: 28, gap: 10 },
+  cardSubsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  /* "Tracked", not "Managed" — the word has to match what the app can actually do. */
+  trackedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  trackedPillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5 },
+  cardSubsHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
+  cardSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  cardSubLogo: { width: 38, height: 38, borderRadius: 11 },
+  cardSubLogoFallback: { alignItems: 'center', justifyContent: 'center' },
+  cardSubInitial: { fontFamily: 'Outfit_700Bold', fontSize: 16 },
+
   card: {
     flexDirection: 'row',
     alignItems: 'center',

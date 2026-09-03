@@ -188,6 +188,12 @@ beforeAll(async () => {
       merchant_mid text,
       merchant_city text,
       merchant_country text,
+      -- Recurrence, added with migrate_recurring_charges.ts. Same reason as the
+      -- merchant columns above: drizzle selects every column the schema declares, so a
+      -- table without these fails reads as well as writes.
+      provider_category text,
+      is_recurring boolean NOT NULL DEFAULT FALSE,
+      recurring_reason text,
       source_amount_ngn numeric(14,2),
       fx_rate numeric(14,4),
       fx_base_rate numeric(14,4),

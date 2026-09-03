@@ -1151,6 +1151,24 @@ export const cardTransactions = pgTable("card_transactions", {
   merchantCountry: text("merchant_country"),
 
   /*
+   * RECURRENCE — is this charge part of a subscription?
+   *
+   * `providerCategory` is Swerv's `data.category`, verbatim. It carries values like
+   * "subscription" and was previously glued onto `description` to produce
+   * "NETFLIX.COM (subscription)" and stored nowhere else — so the only signal the provider
+   * gives about recurrence lived inside a display string, reachable only by a LIKE.
+   *
+   * `isRecurring` is the derived verdict and `recurringReason` records WHICH signal
+   * produced it (see cards/recurringCharge.ts). The reason is stored rather than
+   * re-derived because a boolean on its own is unauditable: when a customer disputes a
+   * charge being listed as a subscription, support needs to know why, and re-running
+   * today's rules over a historic row answers a different question.
+   */
+  providerCategory: text("provider_category"),
+  isRecurring: boolean("is_recurring").default(false).notNull(),
+  recurringReason: text("recurring_reason"),
+
+  /*
    * FX SNAPSHOT — the rate this conversion actually happened at.
    *
    * Stored on the row rather than derived at read time. Without it, every past

@@ -76,6 +76,7 @@ import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
 import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
 import { recordMerchantSighting } from "../cards/merchantService.js";
+import { classifyRecurring } from "../cards/recurringCharge.js";
 import * as cardWithdrawal from "../cards/withdrawal.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
@@ -759,6 +760,25 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     Boolean,
   );
 
+  /*
+   * Is this a subscription?
+   *
+   * `data.category` is the provider's own signal and it was ONLY ever written into
+   * `description` above — glued to the merchant name as "(subscription)". That made the one
+   * piece of recurrence information we receive unqueryable, so "what am I paying monthly?"
+   * would have meant a LIKE over free text. It is now stored verbatim alongside a derived
+   * verdict and the reason for it. See cards/recurringCharge.ts.
+   *
+   * `classifyRecurring` cannot throw — every input is optional — because a classification
+   * that fails must never stop a record of the customer's money moving from being written.
+   */
+  const providerCategory = data.category?.trim() || null;
+  const recurring = classifyRecurring({
+    providerCategory,
+    mcc: data.merchant_mcc,
+    merchantKey: parsedMerchant.key,
+  });
+
   await db.insert(cardTransactions).values({
     cardId: providerCardId,
     userId: card.userId,
@@ -774,6 +794,9 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     merchantMid: data.merchant_mid?.trim() || null,
     merchantCity: data.merchant_city?.trim() || null,
     merchantCountry: data.merchant_country?.trim() || null,
+    providerCategory,
+    isRecurring: recurring.isRecurring,
+    recurringReason: recurring.reason,
   });
 
   /*
