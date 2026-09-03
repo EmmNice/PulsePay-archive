@@ -65,6 +65,17 @@ export function useTxnBiometricStepUp(
   scope: TxnBiometricScope,
   promptMessage: string,
   onAuthorized?: (nonce: string) => void,
+  /**
+   * `enabled: false` makes this a no-op that settles straight to `unavailable`.
+   *
+   * For callers that must invoke the hook unconditionally — hooks cannot be
+   * conditional — but only sometimes want a biometric attempt. `CheckoutSheet`'s PIN
+   * step does this: it renders for every payment, and only offers biometrics when the
+   * screen supplied a scope and a handler. Without this flag it would throw an OS
+   * prompt on flows that never asked for one. Defaults true, so every existing call
+   * site is unchanged.
+   */
+  options: { enabled?: boolean } = {},
 ): {
   state: TxnBiometricStepUpState;
   /** "Face ID" / "Touch ID" / "fingerprint" — the platform's own term. */
@@ -110,11 +121,18 @@ export function useTxnBiometricStepUp(
     }
   }, [scope, promptMessage]);
 
+  const enabled = options.enabled ?? true;
+
   useEffect(() => {
+    if (!enabled) {
+      // Nothing to try, and nothing to advertise — same end state as no hardware.
+      setState('unavailable');
+      return;
+    }
     if (attempted.current) return;
     attempted.current = true;
     void attempt();
-  }, [attempt]);
+  }, [attempt, enabled]);
 
   const retry = useCallback(() => {
     void attempt();

@@ -480,6 +480,8 @@ export default function AirtimeScreen() {
          * customer never leaves the summary they just confirmed.
          */
         onAuthorize={(pin) => void submitPurchase(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
         processing={loading}
         error={pinError}
         amount={parseFloat(amount || '0')}

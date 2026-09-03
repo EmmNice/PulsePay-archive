@@ -19,7 +19,7 @@ import { api } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinStepUp } from '@/components/PinStepUp';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
@@ -149,6 +149,18 @@ export default function DataPlansScreen() {
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
+  /** The order-review sheet, shown between the form and the PIN. */
+  const [reviewOpen, setReviewOpen] = useState(false);
+  /*
+   * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
+   * the dashboard uses, so it is served from cache on a warm app.
+   */
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<{ balance: string }>('/api/wallet'),
+    retry: false,
+    staleTime: 30_000,
+  });
 
   // Only ask once the number is plausibly complete — see web's identical
   // `phoneReady` gate. Querying on every keystroke would hammer the provider
@@ -236,7 +248,7 @@ export default function DataPlansScreen() {
     setError('');
     setPinError('');
     setAttemptsLeft(null);
-    setStep('pin');
+    setReviewOpen(true);
   };
 
   /**
@@ -314,33 +326,12 @@ export default function DataPlansScreen() {
     return <UnconfirmedDebit what={`Data bundle for ${phoneNumber}`} />;
   }
 
-  if (step === 'pin') {
-    return (
-      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
-        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
-          {/*
-            Back returns to the form with everything still filled in. Nothing has
-            been sent at this point, so abandoning the PIN step cannot leave a
-            half-finished payment behind.
-          */}
-          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
-            <Feather name="arrow-left" size={22} color={colors.foreground} />
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm purchase</Text>
-          <View style={{ width: 32 }} />
-        </View>
-        <PinStepUp
-          summary={`Buy ${chosenPlan ? `${chosenPlan.size} (${chosenPlan.validity})` : 'a data plan'} for ${phoneNumber}.`}
-          onComplete={(pin) => void submitPurchase(pin)}
-          biometricScope="transfer"
-          onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
-          error={pinError}
-          loading={loading}
-          attemptsLeft={attemptsLeft}
-        />
-      </View>
-    );
-  }
+  /*
+   * No full-screen PIN step. Authorising happens inside the checkout sheet
+   * (components/CheckoutSheet.tsx): "Confirm & Pay" switches it into PIN mode, Face ID
+   * is offered there, and the fourth digit fires the payment — so the customer never
+   * leaves the summary they just confirmed.
+   */
 
   return (
     <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -611,6 +602,24 @@ export default function DataPlansScreen() {
           </Text>
         )}
       </ScrollView>
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => { setReviewOpen(false); setPinError(''); }}
+        onAuthorize={(pin) => void submitPurchase(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
+        processing={loading}
+        error={pinError}
+        amount={chosenPlan ? chosenPlan.price : 0}
+        productName={chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data plan'}
+        brandId={network ?? undefined}
+        brandKind="network"
+        rows={[
+          { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
+          { label: 'Fee', value: 'Free', muted: true },
+        ]}
+        sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
+      />
     </KeyboardAvoidingView>
   );
 }

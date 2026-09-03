@@ -90,17 +90,12 @@ describe('a processing screen is shown, for every PIN flow', () => {
 
   it('every PIN-authorised flow passes loading, so every one gets the overlay', () => {
     /*
-     * Airtime is NOT in this list any more: it authorises inside `CheckoutSheet`, which
-     * renders its own in-sheet processing state from the same `processing` flag rather
-     * than mounting `PinStepUp`. It is covered by the assertion below instead.
+     * The four BILL flows are no longer here: airtime, data, cable and electricity all
+     * authorise inside `CheckoutSheet`, which renders its own in-sheet processing state
+     * from the same flag rather than mounting `PinStepUp`. They are covered by the
+     * assertion below. The transfer flows still use the full-screen step.
      */
-    const flows = [
-      'app/data-plans.tsx',
-      'app/electricity.tsx',
-      'app/cable.tsx',
-      'app/send-external.tsx',
-      'app/send-internal.tsx',
-    ];
+    const flows = ['app/send-external.tsx', 'app/send-internal.tsx'];
     for (const flow of flows) {
       const src = read(flow);
       const at = src.indexOf('<PinStepUp');
@@ -111,18 +106,45 @@ describe('a processing screen is shown, for every PIN flow', () => {
     }
   });
 
-  it('the in-sheet checkout flow reports its own in-flight state', () => {
+  it('every in-sheet bill flow reports its own in-flight state', () => {
     // Same guarantee as the overlay above: while the request is in flight the customer
     // is told so, and the sheet cannot be dismissed out from under it.
-    const airtime = code('app/airtime.tsx');
-    const at = airtime.indexOf('<CheckoutSheet');
-    expect(at, 'airtime does not render CheckoutSheet').toBeGreaterThan(-1);
-    expect(airtime.slice(at, airtime.indexOf('/>', at) + 2)).toMatch(/processing=\{loading\}/);
+    for (const flow of [
+      'app/airtime.tsx',
+      'app/data-plans.tsx',
+      'app/cable.tsx',
+      'app/electricity.tsx',
+    ]) {
+      const src = code(flow);
+      const at = src.indexOf('<CheckoutSheet');
+      expect(at, `${flow} does not render CheckoutSheet`).toBeGreaterThan(-1);
+      const element = src.slice(at, src.indexOf('/>', at) + 2);
+      expect(element, `${flow} does not pass processing`).toMatch(/processing=\{loading\}/);
+    }
 
     const sheet = code('components/CheckoutSheet.tsx');
     // The processing branch, and the dismissal guard that depends on it.
     expect(sheet).toMatch(/processing \?/);
     expect(sheet).toContain('const dismissable = !processing');
+  });
+
+  it('every in-sheet bill flow offers biometrics as well as the PIN', () => {
+    /*
+     * Both halves matter: a scope so the sheet knows what the grant authorises, and a
+     * handler so the nonce is actually sent. With only one the sheet silently falls
+     * back to keypad-only, which is the failure mode nobody would notice.
+     */
+    for (const flow of [
+      'app/airtime.tsx',
+      'app/data-plans.tsx',
+      'app/cable.tsx',
+      'app/electricity.tsx',
+    ]) {
+      const src = code(flow);
+      const element = src.slice(src.indexOf('<CheckoutSheet'), src.indexOf('/>', src.indexOf('<CheckoutSheet')) + 2);
+      expect(element, `${flow} has no biometricScope`).toMatch(/biometricScope=/);
+      expect(element, `${flow} never consumes the grant`).toMatch(/onBiometricAuthorized=/);
+    }
   });
 });
 

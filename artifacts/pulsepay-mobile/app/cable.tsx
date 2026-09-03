@@ -13,11 +13,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinStepUp } from '@/components/PinStepUp';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -84,6 +85,18 @@ export default function CableScreen() {
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
+  /** The order-review sheet, shown between the form and the PIN. */
+  const [reviewOpen, setReviewOpen] = useState(false);
+  /*
+   * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
+   * the dashboard uses, so it is served from cache on a warm app.
+   */
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<{ balance: string }>('/api/wallet'),
+    retry: false,
+    staleTime: 30_000,
+  });
 
   /** Validate, then hand over to the PIN step. Nothing is sent from here. */
   const handlePay = () => {
@@ -92,7 +105,7 @@ export default function CableScreen() {
     setError('');
     setPinError('');
     setAttemptsLeft(null);
-    setStep('pin');
+    setReviewOpen(true);
   };
 
   /**
@@ -163,33 +176,12 @@ export default function CableScreen() {
     return <UnconfirmedDebit what={`${providerLabel} for ${smartcardNumber}`} />;
   }
 
-  if (step === 'pin') {
-    return (
-      <View style={[styles.flex, { backgroundColor: colors.background, paddingTop: insets.top + 16 }]}>
-        <View style={[styles.header, { paddingTop: 0, borderBottomColor: colors.border }]}>
-          {/*
-            Back returns to the form with everything still filled in. Nothing has
-            been sent at this point, so abandoning the PIN step cannot leave a
-            half-finished payment behind.
-          */}
-          <TouchableOpacity onPress={() => { setStep('form'); setPinError(''); }} style={styles.back}>
-            <Feather name="arrow-left" size={22} color={colors.foreground} />
-          </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Confirm payment</Text>
-          <View style={{ width: 32 }} />
-        </View>
-        <PinStepUp
-          summary={`Renew ${providerLabel} ${planName} (₦${planAmount.toLocaleString('en-NG')}) on smartcard ${smartcardNumber}.`}
-          onComplete={(pin) => void submitPayment(pin)}
-          biometricScope="transfer"
-          onBiometricAuthorized={(nonce) => void submitPayment(undefined, nonce)}
-          error={pinError}
-          loading={loading}
-          attemptsLeft={attemptsLeft}
-        />
-      </View>
-    );
-  }
+  /*
+   * No full-screen PIN step. Authorising happens inside the checkout sheet
+   * (components/CheckoutSheet.tsx): "Confirm & Pay" switches it into PIN mode, Face ID
+   * is offered there, and the fourth digit fires the payment — so the customer never
+   * leaves the summary they just confirmed.
+   */
 
   return (
     <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -242,6 +234,24 @@ export default function CableScreen() {
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
         <Button title="Pay" onPress={handlePay} loading={loading} size="lg" />
       </ScrollView>
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => { setReviewOpen(false); setPinError(''); }}
+        onAuthorize={(pin) => void submitPayment(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void submitPayment(undefined, nonce)}
+        processing={loading}
+        error={pinError}
+        amount={planAmount}
+        productName={`${providerLabel} · ${planName}`}
+        brandId={provider ?? undefined}
+        brandKind="cable"
+        rows={[
+          { label: 'Smartcard / IUC', value: smartcardNumber },
+          { label: 'Fee', value: 'Free', muted: true },
+        ]}
+        sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
+      />
     </KeyboardAvoidingView>
   );
 }

@@ -172,13 +172,12 @@ describe('what the reorder must not have broken', () => {
      * Asserted per screen against whichever gate it uses, so neither can lose its PIN
      * step without failing here.
      */
-    expect(DATA).toContain('PinStepUp');
-    expect(DATA).toContain("setStep('pin')");
-
-    expect(AIRTIME).toContain('CheckoutSheet');
-    expect(AIRTIME).toContain('onAuthorize');
-    // The purchase is only ever called with a PIN (or a biometric grant) in hand.
-    expect(AIRTIME).toMatch(/onAuthorize=\{\(pin\) => void submitPurchase\(pin\)\}/);
+    for (const SRC of [DATA, AIRTIME]) {
+      expect(SRC).toContain('CheckoutSheet');
+      // The purchase is only ever called with a PIN or a biometric grant in hand.
+      expect(SRC).toMatch(/onAuthorize=\{\(pin\) => void submitPurchase\(pin\)\}/);
+      expect(SRC).toMatch(/onBiometricAuthorized=/);
+    }
   });
 
   it('both screens still handle a debit with no answer', () => {
