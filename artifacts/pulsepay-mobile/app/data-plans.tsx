@@ -20,6 +20,8 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { useDiscountRules } from '@/hooks/useDiscountRules';
+import { discountBadge, quoteDiscount } from '@/lib/discountLogic';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
@@ -151,6 +153,11 @@ export default function DataPlansScreen() {
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
+  /*
+   * The admin-managed discount rules, for the per-plan badges. Display only — the
+   * server prices the debit from the same rules. Shared cache with the checkout sheet.
+   */
+  const discountRules = useDiscountRules();
   /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
@@ -568,9 +575,32 @@ export default function DataPlansScreen() {
                         ) : null}
                         <Text style={[styles.planValidity, { color: colors.mutedForeground }]}>{p.validity}</Text>
                       </View>
-                      <Text style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}>
-                        ₦{p.price.toLocaleString()}
-                      </Text>
+                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                        <Text style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}>
+                          ₦{p.price.toLocaleString()}
+                        </Text>
+                        {/*
+                          The admin-set discount for THIS plan, priced from the same rules
+                          the server charges from. Rendered only when there is one, so a
+                          plan with no rule carries no empty badge frame.
+                        */}
+                        {(() => {
+                          const badge = discountBadge(
+                            quoteDiscount({
+                              kind: 'data',
+                              faceValue: p.price,
+                              biller: network ?? undefined,
+                              planId: p.planId,
+                              rules: discountRules,
+                            }),
+                          );
+                          return badge ? (
+                            <View style={[styles.planBadge, { backgroundColor: `${colors.success}1A` }]}>
+                              <Text style={[styles.planBadgeText, { color: colors.success }]}>{badge}</Text>
+                            </View>
+                          ) : null;
+                        })()}
+                      </View>
                     </TouchableOpacity>
                   );
                 })}
@@ -671,6 +701,8 @@ const styles = StyleSheet.create({
   planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 16 },
   planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
   planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  planBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
+  planBadgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5 },
   notice: { padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 4, borderRadius: 14 },
   noticeTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },

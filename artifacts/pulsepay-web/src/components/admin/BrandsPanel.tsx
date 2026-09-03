@@ -631,9 +631,20 @@ function DiscountSettings() {
     add("airtime", AIRTIME_NETWORKS);
     add("cable", CABLE_BILLERS);
     add("electricity", DISCOS);
-    // Data is keyed on the provider's own plan ids, which are not a fixed list — those
-    // are preserved as-is rather than rebuilt from a form that cannot enumerate them.
-    if (rules.data && Object.keys(rules.data).length) next.data = rules.data;
+    /*
+     * Data keys are the provider's plan ids, so the set is whatever is already stored
+     * PLUS whatever the picker has touched this session. Rebuilding from only the plans
+     * currently on screen would delete every rule for the other networks, since the
+     * picker shows one network at a time.
+     */
+    add("data", [
+      ...new Set([
+        ...Object.keys(rules.data ?? {}),
+        ...Object.keys(draft ?? {})
+          .filter((id) => id.startsWith("data."))
+          .map((id) => id.slice("data.".length)),
+      ]),
+    ]);
     save.mutate(next);
   };
 
@@ -713,30 +724,153 @@ function DiscountSettings() {
             <Group kind="electricity" keys={DISCOS} unit="₦" />
           </section>
 
-          {/*
-            Data plan ids come live from the provider and are not a list this form can
-            enumerate, so they are shown read-only rather than as inputs that could
-            silently drop the ones not on screen.
-          */}
           <section>
             <h3 className="mb-2 text-body-strong text-foreground">Data — flat naira per plan</h3>
-            {rules.data && Object.keys(rules.data).length ? (
-              <div className="space-y-1">
-                {Object.entries(rules.data).map(([planId, amount]) => (
-                  <div key={planId} className="flex items-center justify-between text-sm">
-                    <span className="font-mono text-muted-foreground">{planId}</span>
-                    <span className="font-medium text-foreground">₦{amount} off</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No per-plan data discounts set. Plan ids come from the provider's live catalogue, so
-                these are set per plan id rather than from a fixed list.
-              </p>
-            )}
+            <DataPlanDiscountPicker
+              rules={rules.data ?? {}}
+              onChange={(planId, value) => setValue('data', planId, value)}
+              draftValue={(planId) => valueFor('data', planId)}
+            />
           </section>
         </Card>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Setting a flat discount against a REAL data plan.
+ *
+ * ## Why this needs a live lookup rather than a form
+ *
+ * Data discounts are keyed on the provider's own plan ids (`mtn-1.5gb-30` and the
+ * like). Those come from 9PSB, differ per network, and change without notice — so there
+ * is no fixed list to render inputs from, and inventing one would let an operator price
+ * a plan that does not exist while the plan customers actually buy stays undiscounted.
+ *
+ * So the operator supplies a number on the network they are pricing, this fetches the
+ * same catalogue the customer app sees, and every discount is set against a plan the
+ * provider has just confirmed it sells.
+ *
+ * Existing rules are listed separately below, because a rule set against a plan that
+ * has since left the catalogue would otherwise become invisible and unremovable.
+ */
+function DataPlanDiscountPicker({
+  rules,
+  onChange,
+  draftValue,
+}: {
+  rules: Record<string, number>;
+  onChange: (planId: string, value: string) => void;
+  draftValue: (planId: string) => string;
+}) {
+  const [phone, setPhone] = useState("");
+  const digits = phone.replace(/\D/g, "");
+  const ready = digits.length >= 10;
+
+  const plansQ = useQuery<{
+    available: boolean;
+    reason?: string;
+    network?: string | null;
+    plans: { planId: string; size: string; validity: string; price: number }[];
+  }>({
+    queryKey: ["/api/admin/billers/data-plans", digits],
+    enabled: ready,
+    queryFn: async () => {
+      const r = await apiRequest("GET", `/api/admin/billers/data-plans?phone=${digits}`);
+      return r.json();
+    },
+  });
+
+  const plans = plansQ.data?.available ? plansQ.data.plans : [];
+  const listed = new Set(plans.map((p) => p.planId));
+  // Rules whose plan is not in the catalogue currently on screen — shown so they can
+  // still be edited or cleared.
+  const orphans = Object.keys(rules).filter((id) => !listed.has(id));
+
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1">
+        <Input
+          inputMode="numeric"
+          placeholder="Phone number on the network you're pricing, e.g. 0803…"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          data-testid="input-discount-plan-phone"
+        />
+        <p className="text-micro text-muted-foreground">
+          The provider derives the network from the number, so this returns exactly the plans that
+          line can buy. Nothing is charged.
+        </p>
+      </div>
+
+      {!ready ? null : plansQ.isLoading ? (
+        <Skeleton className="h-24 w-full" />
+      ) : plansQ.isError ? (
+        <p className="text-sm text-destructive">Could not reach the plan catalogue.</p>
+      ) : !plansQ.data?.available ? (
+        <p className="text-sm text-muted-foreground">
+          {plansQ.data?.reason ?? "No plans returned for that number."}
+        </p>
+      ) : (
+        <div className="rounded-lg border border-border">
+          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <span className="text-caption font-semibold text-foreground">
+              {plansQ.data.network ?? "Network"} · {plans.length} plan{plans.length === 1 ? "" : "s"}
+            </span>
+            <span className="text-micro text-muted-foreground">₦ off</span>
+          </div>
+          <div className="max-h-72 divide-y divide-border overflow-y-auto">
+            {plans.map((p) => (
+              <div key={p.planId} className="flex items-center gap-3 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {p.size} · {p.validity}
+                  </p>
+                  <p className="truncate font-mono text-micro text-muted-foreground">
+                    {p.planId} · ₦{p.price.toLocaleString()}
+                  </p>
+                </div>
+                <Input
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={draftValue(p.planId)}
+                  onChange={(e) => onChange(p.planId, e.target.value)}
+                  className="w-24"
+                  data-testid={`input-discount-data-${p.planId}`}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {orphans.length > 0 && (
+        <div className="rounded-lg border border-border p-3">
+          <p className="mb-2 text-caption font-semibold text-foreground">
+            Set on other plans
+          </p>
+          <div className="space-y-2">
+            {orphans.map((planId) => (
+              <div key={planId} className="flex items-center gap-3">
+                <span className="min-w-0 flex-1 truncate font-mono text-micro text-muted-foreground">
+                  {planId}
+                </span>
+                <Input
+                  inputMode="decimal"
+                  value={draftValue(planId)}
+                  onChange={(e) => onChange(planId, e.target.value)}
+                  className="w-24"
+                  data-testid={`input-discount-data-${planId}`}
+                />
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-micro text-muted-foreground">
+            These belong to another network, or to a plan the provider no longer lists. Clear a field
+            to remove its rule.
+          </p>
+        </div>
       )}
     </div>
   );
