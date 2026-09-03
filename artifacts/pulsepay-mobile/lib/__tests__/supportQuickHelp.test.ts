@@ -16,14 +16,19 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { QUICK_HELP, quickHelpDestination } from '../supportQuickHelp';
+import {
+  QUICK_HELP,
+  QUICK_HELP_TABS,
+  quickHelpDestination,
+  quickHelpFor,
+} from '../supportQuickHelp';
 
 const MOBILE = path.join(__dirname, '..', '..');
 
 describe('the quick-help list', () => {
   it('is short enough to actually be read', () => {
-    // A directory of twenty "popular questions" is a list nobody scans. Search sits
-    // directly above this on the screen for everything else.
+    // A directory of twenty "popular questions" is a list nobody scans; split across
+    // three tabs, a handful each stays scannable. The topic grid above covers the rest.
     expect(QUICK_HELP.length).toBeGreaterThanOrEqual(3);
     expect(QUICK_HELP.length).toBeLessThanOrEqual(8);
   });
@@ -51,6 +56,35 @@ describe('the quick-help list', () => {
   it('has unique ids, since they are testIDs and React keys', () => {
     const ids = QUICK_HELP.map((i) => i.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('files every entry under at least one tab', () => {
+    // An item with no group would be reachable from nowhere on the panel.
+    for (const item of QUICK_HELP) {
+      expect(item.groups.length, item.id).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('the panel tabs', () => {
+  it('every tab has at least one question under it', () => {
+    // An empty tab is a dead tap — the customer switches to it and sees nothing.
+    for (const tab of QUICK_HELP_TABS) {
+      expect(quickHelpFor(tab.id).length, tab.id).toBeGreaterThan(0);
+    }
+  });
+
+  it('a group only returns items that declare it', () => {
+    for (const tab of QUICK_HELP_TABS) {
+      for (const item of quickHelpFor(tab.id)) {
+        expect(item.groups).toContain(tab.id);
+      }
+    }
+  });
+
+  it('leads with Hot issues', () => {
+    // The first tab a customer lands on should be the common ones.
+    expect(QUICK_HELP_TABS[0]?.id).toBe('hot');
   });
 });
 
@@ -93,6 +127,7 @@ describe('routing a tap', () => {
       question: 'Why was I charged twice?',
       kind: 'chat',
       icon: 'help-circle',
+      groups: ['transaction'],
     });
     expect(dest.pathname).toBe('/support/chat');
     expect(dest.params?.prefill).toBe('Why was I charged twice?');
@@ -105,6 +140,7 @@ describe('routing a tap', () => {
       question: 'Something',
       kind: 'route',
       icon: 'help-circle',
+      groups: ['account'],
     });
     expect(dest.pathname).toBe('/support/chat');
   });
@@ -135,11 +171,11 @@ describe('the support screen renders the admin-managed notice, not a hardcoded c
     expect(source.toLowerCase()).not.toContain('under maintenance');
   });
 
-  it('lays the topic grid out two across', () => {
-    // 48.5% rather than 50% leaves room for the gap without the second tile
-    // wrapping to its own row.
-    expect(source).toMatch(/width:\s*'48\.5%'/);
-    expect(source).not.toMatch(/width:\s*'31\.5%'/);
+  it('lays the topic grid out four across, as the reference does', () => {
+    // 23% with space-between fits four tiles and their gaps on a row; the old
+    // two-across (48.5%) layout was the rejected design.
+    expect(source).toMatch(/width:\s*'23%'/);
+    expect(source).not.toMatch(/width:\s*'48\.5%'/);
   });
 
   it('still credits the assistant', () => {
