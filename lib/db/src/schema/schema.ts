@@ -2782,6 +2782,23 @@ export const billerBrands = pgTable("biller_brands", {
 
   /** The brand's own domain, e.g. "mtn.ng". The input to logo resolution. */
   domain: text("domain"),
+  /**
+   * An operator-hosted logo that ALWAYS wins over the composed Brandfetch URL.
+   *
+   * Brandfetch has no usable record for a handful of Nigerian billers — Glo, T2
+   * (9mobile), and several DISCOs (IKEDC and the like). For those we host our own
+   * high-res asset and put its https URL here. The read path returns this in
+   * preference to `logo_url`, and the refresh job never composes or overwrites a
+   * row that has it — so a hosted mark is authoritative and permanent, not a
+   * "vouched-for guess" that a re-resolve could clobber. Null means "no custom
+   * asset, use the composed Brandfetch URL below".
+   *
+   * `_dark` is the dark-theme variant; when null the light custom logo is used on
+   * both themes (a single flat mark usually reads on either), falling back to the
+   * composed dark URL only if there is no custom logo at all.
+   */
+  customLogoUrl: text("custom_logo_url"),
+  customLogoUrlDark: text("custom_logo_url_dark"),
   /** Fully-composed logo URL. Built server-side so no client holds provider config. */
   logoUrl: text("logo_url"),
   /**

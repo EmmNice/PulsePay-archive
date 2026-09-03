@@ -7,8 +7,9 @@ import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira } from '@/lib/api';
+import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { PinPad } from '@/components/PinPad';
+import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
@@ -39,6 +40,18 @@ export default function VaultDetailScreen() {
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [pinError, setPinError] = useState('');
   const [loading, setLoading] = useState(false);
+  /*
+   * One idempotency key per deposit/withdraw INTENT.
+   *
+   * Vault was the only money flow on this client that sent none, so it fell back to
+   * the server's fingerprint dedupe — hashed from {amount, vaultId} with a 120-second
+   * window. That made a second ₦1,000 deposit into the same vault look identical to a
+   * retry of the first, so the server replayed the earlier response and moved no money:
+   * "it goes but nothing is debited". A fresh key per intent makes each save a distinct
+   * operation, while a network retry of the SAME intent still reuses the key and cannot
+   * double-debit. Minted when the customer commits (Continue), matching send-internal.
+   */
+  const [idemKey, setIdemKey] = useState<string | null>(null);
 
   const vaultQ = useQuery({
     queryKey: ['vault', params.id],
@@ -54,7 +67,15 @@ export default function VaultDetailScreen() {
     setStep('amount');
     setDepositAmount('');
     setWithdrawAmount('');
+    setIdemKey(null);
     setMode(next);
+  };
+
+  /** Commit an amount and move to the PIN step, minting the key for this intent. */
+  const confirmAmount = () => {
+    setPinError('');
+    setIdemKey(newIdempotencyKey());
+    setStep('pin');
   };
 
   /** The one back handler for the header, aware of which step we are on. */
@@ -86,12 +107,17 @@ export default function VaultDetailScreen() {
     }
     setLoading(true);
     try {
-      await api.post(`/api/vault/${params.id}/deposit`, { amount: depositValue, pin });
+      await api.post(
+        `/api/vault/${params.id}/deposit`,
+        { amount: depositValue, pin },
+        { idempotencyKey: idemKey ?? newIdempotencyKey() },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await vaultQ.refetch();
       setMode('detail');
       setStep('amount');
       setDepositAmount('');
+      setIdemKey(null);
     } catch (err: any) {
       setPinError(toUserMessage(err, 'generic'));
     } finally {
@@ -107,12 +133,17 @@ export default function VaultDetailScreen() {
     }
     setLoading(true);
     try {
-      await api.post(`/api/vault/${params.id}/withdraw`, { amount: withdrawValue, pin });
+      await api.post(
+        `/api/vault/${params.id}/withdraw`,
+        { amount: withdrawValue, pin },
+        { idempotencyKey: idemKey ?? newIdempotencyKey() },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await vaultQ.refetch();
       setMode('detail');
       setStep('amount');
       setWithdrawAmount('');
+      setIdemKey(null);
     } catch (err: any) {
       setPinError(toUserMessage(err, 'generic'));
     } finally {
@@ -213,7 +244,7 @@ export default function VaultDetailScreen() {
             />
             <Button
               title="Continue"
-              onPress={() => { setPinError(''); setStep('pin'); }}
+              onPress={confirmAmount}
               disabled={!depositValid}
             />
           </>
@@ -226,6 +257,8 @@ export default function VaultDetailScreen() {
               <Text style={[styles.summaryValue, { color: colors.foreground }]}>{formatNaira(depositValue)}</Text>
             </View>
             <PinPad label="Enter PIN to deposit" onComplete={handleDeposit} error={pinError} loading={loading} />
+            {/* Feedback while the debit is in flight, so the screen never looks frozen. */}
+            <ProcessingOverlay visible={loading} summary={`Saving ${formatNaira(depositValue)} to ${vault?.name ?? 'your vault'}`} />
           </>
         )}
 
@@ -249,7 +282,7 @@ export default function VaultDetailScreen() {
             ) : null}
             <Button
               title="Continue"
-              onPress={() => { setPinError(''); setStep('pin'); }}
+              onPress={confirmAmount}
               disabled={!withdrawValid}
             />
           </>
@@ -262,6 +295,7 @@ export default function VaultDetailScreen() {
               <Text style={[styles.summaryValue, { color: colors.foreground }]}>{formatNaira(withdrawValue)}</Text>
             </View>
             <PinPad label="Enter PIN to withdraw" onComplete={handleWithdraw} error={pinError} loading={loading} />
+            <ProcessingOverlay visible={loading} summary={`Withdrawing ${formatNaira(withdrawValue)} from ${vault?.name ?? 'your vault'}`} />
           </>
         )}
       </ScrollView>

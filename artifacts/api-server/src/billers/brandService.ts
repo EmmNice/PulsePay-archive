@@ -57,13 +57,22 @@ export interface PublicBillerBrand {
  * design exists to avoid.
  */
 export function toPublicBrand(row: BillerBrand): PublicBillerBrand {
+  /*
+   * Hybrid resolution, in one place: an operator-hosted `custom_logo_url` wins
+   * over the composed Brandfetch URL. This is what gives 100% coverage — the
+   * billers Brandfetch cannot serve (Glo, T2, several DISCOs) carry a custom
+   * asset, everything else falls through to Brandfetch. Dark theme prefers a
+   * custom dark asset, then the single custom asset, then the composed dark URL.
+   */
+  const light = row.customLogoUrl ?? row.logoUrl ?? null;
+  const dark = row.customLogoUrlDark ?? row.customLogoUrl ?? row.logoUrlDark ?? null;
   return {
     id: row.billerId,
     kind: row.kind,
     label: row.label,
     hint: row.hint ?? null,
-    logoUrl: row.logoUrl ?? null,
-    logoUrlDark: row.logoUrlDark ?? null,
+    logoUrl: light,
+    logoUrlDark: dark,
     mark: row.mark ?? null,
     bg: row.bgColor ?? null,
     fg: row.fgColor ?? null,
@@ -130,6 +139,16 @@ export async function refreshBrandLogos(opts: { force?: boolean } = {}): Promise
   }
 
   for (const row of rows) {
+    /*
+     * A custom (operator-hosted) logo is authoritative — never compose or
+     * overwrite for a row that has one, even under `force`. The whole reason it
+     * exists is that Brandfetch has nothing usable for this brand, so re-resolving
+     * would only waste a CDN call to produce a URL the read path ignores anyway.
+     */
+    if (isRenderableLogoUrl(row.customLogoUrl)) {
+      outcome.skipped += 1;
+      continue;
+    }
     if (!opts.force && !shouldResolveLogo(row)) {
       outcome.skipped += 1;
       continue;
@@ -186,13 +205,43 @@ export async function refreshBrandLogos(opts: { force?: boolean } = {}): Promise
  */
 export async function updateBrand(
   billerId: string,
-  patch: { domain?: string | null; logoUrl?: string | null; isActive?: boolean; label?: string },
+  patch: {
+    domain?: string | null;
+    logoUrl?: string | null;
+    customLogoUrl?: string | null;
+    customLogoUrlDark?: string | null;
+    isActive?: boolean;
+    label?: string;
+  },
   adminId: string,
 ): Promise<BillerBrand | undefined> {
   const set: Record<string, unknown> = { updatedBy: adminId, updatedAt: new Date() };
 
   if (patch.label !== undefined) set.label = patch.label;
   if (patch.isActive !== undefined) set.isActive = patch.isActive;
+
+  /*
+   * The operator-hosted logo. Same https-only rule as `logoUrl` — an http:// URL
+   * is blocked by App Transport Security on iOS and cleartext policy on Android,
+   * so it would look correct in the admin panel and render blank on every device.
+   * Setting it takes over from Brandfetch for this brand; clearing it (empty →
+   * null) hands the brand back to the composed URL on the next refresh.
+   */
+  for (const [key, col] of [
+    ["customLogoUrl", "customLogoUrl"],
+    ["customLogoUrlDark", "customLogoUrlDark"],
+  ] as const) {
+    const value = patch[key];
+    if (value !== undefined) {
+      const url = String(value ?? "").trim();
+      if (url && !isRenderableLogoUrl(url)) {
+        throw Object.assign(new Error("A logo URL must be an absolute https:// address."), {
+          code: "LOGO_URL_NOT_HTTPS",
+        });
+      }
+      set[col] = url || null;
+    }
+  }
 
   if (patch.domain !== undefined) {
     const domain = normaliseDomain(patch.domain);

@@ -11632,15 +11632,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const billerId = String(req.params.billerId ?? "").trim();
       if (!billerId) { res.status(400).json({ message: "Unknown biller." }); return; }
 
-      const { domain, logoUrl, label, isActive } = req.body ?? {};
+      const { domain, logoUrl, customLogoUrl, customLogoUrlDark, label, isActive } = req.body ?? {};
       const updated = await billerBrandService.updateBrand(
         billerId,
-        { domain, logoUrl, label, isActive },
+        { domain, logoUrl, customLogoUrl, customLogoUrlDark, label, isActive },
         getUserId(req),
       );
       if (!updated) { res.status(404).json({ message: "Biller not found." }); return; }
 
-      await auditLog(req, "BILLER_BRAND_UPDATE", "biller_brand", billerId, { domain, logoUrl, label, isActive });
+      await auditLog(req, "BILLER_BRAND_UPDATE", "biller_brand", billerId, { domain, logoUrl, customLogoUrl, customLogoUrlDark, label, isActive });
       res.json(updated);
     } catch (e: any) {
       internalError(res, e, "Could not update that biller");
