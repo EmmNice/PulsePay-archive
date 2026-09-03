@@ -14,7 +14,7 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
-import { TalkToHumanSheet } from '@/components/TalkToHumanSheet';
+import { HandoffForm, type HandoffResult } from '@/components/HandoffForm';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { wantsHuman } from '@/lib/humanHandoffIntent';
@@ -24,6 +24,28 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   ticketReference?: string | null;
+  /**
+   * What this row IS.
+   *
+   * Added because the handoff form now lives in the stream rather than in a modal over
+   * it. Optional and defaulting to `'text'` so every existing append site is unchanged
+   * — a discriminant that had to be set everywhere would be a discriminant somebody
+   * forgets.
+   */
+  kind?: 'text' | 'handoff';
+  /** `kind: 'handoff'` only — the transcript frozen at the moment the form appeared. */
+  transcript?: string;
+  /** `kind: 'handoff'` only — prefills the note. */
+  initialReason?: string;
+  /**
+   * `kind: 'handoff'` only — set once submitted.
+   *
+   * Held on the MESSAGE, not in the form's own state, because `FlatList` unmounts rows
+   * that scroll out of view. A reference living only in the component would disappear
+   * from a long conversation, which is the exact failure moving off the modal was meant
+   * to fix.
+   */
+  handoffResult?: HandoffResult | null;
 }
 
 interface ChatResponse {
@@ -54,8 +76,6 @@ export default function SupportChatScreen() {
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [handoffVisible, setHandoffVisible] = useState(false);
-  const [handoffReason, setHandoffReason] = useState('');
 
   /**
    * The conversation, formatted for an agent to read.
@@ -68,17 +88,61 @@ export default function SupportChatScreen() {
     (extra?: string) =>
       [
         ...messages
-          .filter((m) => m.id !== 'welcome')
+          // `welcome` is our own greeting, and a handoff row is a FORM — neither is
+          // something anybody said. Without the second filter the agent's transcript
+          // would carry a blank "PulsePay Support:" line where the form sits.
+          .filter((m) => m.id !== 'welcome' && m.kind !== 'handoff')
           .map((m) => `${m.role === 'user' ? 'Customer' : 'PulsePay Support'}: ${m.text}`),
         ...(extra ? [`Customer: ${extra}`] : []),
       ].join('\n'),
     [messages],
   );
 
-  /** Opens the handoff form, recording what prompted it. */
-  const openHandoff = useCallback((reason?: string) => {
-    setHandoffReason(reason?.trim() ?? '');
-    setHandoffVisible(true);
+  /**
+   * Put the handoff form into the conversation.
+   *
+   * Was `openHandoff`, which set `handoffVisible` and raised a bottom sheet over the
+   * chat. The form is now a turn in the stream: it appears where the customer is
+   * looking, does not cover the message that asked them to confirm their details, and
+   * leaves its reference behind in the transcript once submitted.
+   *
+   * The transcript is frozen HERE, at the moment the form appears, rather than being
+   * read when the customer presses send. Otherwise anything typed into the chat while
+   * the form sat open would be spliced into the history an agent receives, out of
+   * order.
+   *
+   * Only ever one form at a time — tapping "Talk to a human" twice should not stack two.
+   */
+  const appendHandoffForm = useCallback(
+    (reason?: string) => {
+      const transcript = buildTranscript(reason);
+      setMessages((prev) => {
+        if (prev.some((m) => m.kind === 'handoff' && !m.handoffResult)) return prev;
+        return [
+          ...prev,
+          {
+            id: `h-${Date.now()}`,
+            role: 'assistant',
+            text: '',
+            kind: 'handoff',
+            transcript,
+            initialReason: reason?.trim() ?? '',
+            handoffResult: null,
+          },
+        ];
+      });
+    },
+    [buildTranscript],
+  );
+
+  /** Records the reference on the message, so it survives the row being recycled. */
+  const completeHandoff = useCallback((id: string, result: HandoffResult) => {
+    setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, handoffResult: result } : m)));
+  }, []);
+
+  /** "Keep chatting instead" — drop the form back out of the conversation. */
+  const dismissHandoff = useCallback((id: string) => {
+    setMessages((prev) => prev.filter((m) => m.id !== id));
   }, []);
 
   // Check AI availability before allowing chat
@@ -124,7 +188,9 @@ export default function SupportChatScreen() {
           text: "Of course. I just need to confirm a couple of details and I'll pass you to a member of our team.",
         },
       ]);
-      openHandoff(text);
+      // The form arrives as the next turn, directly under that message — which is why
+      // the message can say "a couple of details" and have them be visible.
+      appendHandoffForm(text);
       return;
     }
 
@@ -151,7 +217,9 @@ export default function SupportChatScreen() {
 
     try {
       const history = messages
-        .filter((m) => m.id !== 'welcome')
+        // Same two exclusions as `buildTranscript`: a handoff row has no text, and
+        // sending an empty assistant turn to the model is noise it may try to explain.
+        .filter((m) => m.id !== 'welcome' && m.kind !== 'handoff')
         .map((m) => ({ role: m.role, text: m.text }));
 
       const data = await api.post<ChatResponse>('/api/support/chat', {
@@ -182,10 +250,30 @@ export default function SupportChatScreen() {
     } finally {
       setSending(false);
     }
-  }, [input, sending, messages, openHandoff, aiAvailable]);
+  }, [input, sending, messages, appendHandoffForm, aiAvailable]);
 
   const renderMessage = useCallback(
     ({ item }: { item: ChatMessage }) => {
+      /*
+       * A handoff row is the form, not a bubble.
+       *
+       * Branching before the bubble styles rather than trying to fit three inputs into a
+       * 78%-width speech bubble. `key` is not needed — FlatList supplies it — but the
+       * form's own state resets by remounting, which is what `dismissHandoff` then
+       * re-adding relies on.
+       */
+      if (item.kind === 'handoff') {
+        return (
+          <HandoffForm
+            transcript={item.transcript}
+            initialReason={item.initialReason}
+            result={item.handoffResult ?? null}
+            onSubmitted={(result) => completeHandoff(item.id, result)}
+            onCollapse={() => dismissHandoff(item.id)}
+          />
+        );
+      }
+
       const isUser = item.role === 'user';
       return (
         <View
@@ -234,7 +322,9 @@ export default function SupportChatScreen() {
         </View>
       );
     },
-    [colors],
+    // completeHandoff/dismissHandoff are stable, but listed so a future change to
+    // either cannot silently leave a stale closure behind in a memoised row.
+    [colors, completeHandoff, dismissHandoff],
   );
 
   return (
@@ -272,7 +362,7 @@ export default function SupportChatScreen() {
             The assistant is offline. You can still reach a member of our team.
           </Text>
           <TouchableOpacity
-            onPress={() => openHandoff()}
+            onPress={() => appendHandoffForm()}
             accessibilityRole="button"
             testID="button-handoff-from-unavailable"
           >
@@ -314,7 +404,7 @@ export default function SupportChatScreen() {
           keyword path in `send` covers people who type the request; this covers everyone else.
         */}
         <TouchableOpacity
-          onPress={() => openHandoff()}
+          onPress={() => appendHandoffForm()}
           style={[
             styles.handoffBar,
             { backgroundColor: colors.card, borderColor: colors.border },
@@ -373,12 +463,6 @@ export default function SupportChatScreen() {
         </View>
       </KeyboardAvoidingView>
 
-      <TalkToHumanSheet
-        visible={handoffVisible}
-        onDismiss={() => setHandoffVisible(false)}
-        transcript={buildTranscript()}
-        initialReason={handoffReason}
-      />
     </View>
   );
 }

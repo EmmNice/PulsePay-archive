@@ -28,9 +28,12 @@
  * returned full phone numbers would make that control decorative.
  */
 import type { Express } from "express";
-import { pool } from "../db.js";
+import { eq } from "drizzle-orm";
+import { users } from "@workspace/db";
+import { db, pool } from "../db.js";
 import { maskAdminUser } from "../piiMask.js";
 import { scoreEntry, type KbEntry } from "./knowledgeBase.js";
+import { TicketService } from "./TicketService.js";
 
 interface Deps {
   isAuthenticated: any;
@@ -129,6 +132,14 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         [userId],
       );
       if (existing.rows[0]) {
+        /*
+         * Deliberately does NOT create a ticket.
+         *
+         * This branch skips the INSERT, so there is already a handoff row and — since the
+         * row that created it also created a ticket — already a ticket. Creating another
+         * here would put two cases in the agent queue for one customer who simply tapped
+         * twice, which is the exact duplication this dedupe exists to prevent.
+         */
         res.status(200).json({
           reference: existing.rows[0].reference,
           alreadyWaiting: true,
@@ -144,6 +155,84 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
          VALUES ($1, $2, $3, $4, $5, $6, 'WAITING')`,
         [reference, userId, accountNumber, email, reason || null, transcript || null],
       );
+
+      /*
+       * ── Raise a case for the agent, and link it ────────────────────────────────
+       *
+       * `support_handoffs.ticket_id` has existed since the table was created and nothing
+       * ever wrote to it. So a customer who asked for a human produced a queue entry that
+       * lived entirely outside the case system: no status transitions, no SLA clock, no
+       * audit trail, and nothing in the admin Cases list.
+       *
+       * The handoff row stays the customer-facing artefact and keeps its own `HO-`
+       * reference — `lib/humanHandoffIntent.ts` argues, correctly, that one action should
+       * produce one reference, so the `PP-` case number is internal and is NOT returned
+       * here. The link is one-directional by design: the migration's own comment says
+       * there is no foreign key because the handoff is evidence of a customer asking for
+       * help and must outlive anything it points at.
+       *
+       * AFTER the insert and inside its own try: the handoff is the record that matters,
+       * and a failure to raise the case must not lose it or fail the customer's request.
+       * A handoff with a null `ticket_id` is visibly unlinked in the admin queue, which is
+       * recoverable; a lost handoff is not.
+       */
+      let ticketId: number | null = null;
+      try {
+        const [user] = await db
+          .select({ id: users.id, firstName: users.firstName, lastName: users.lastName, email: users.email })
+          .from(users)
+          .where(eq(users.id, userId));
+
+        const description = [
+          `Customer asked to speak to a person (handoff ${reference}).`,
+          `Account number given: ${accountNumber}`,
+          `Email given: ${email}`,
+          reason ? `\nWhat they need help with:\n${reason}` : null,
+          transcript ? `\nConversation so far:\n${transcript}` : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const ticket = await TicketService.create(
+          {
+            userId,
+            source: "app",
+            category: "general",
+            issueType: "question",
+            subject: `Customer requested a human (${reference})`,
+            description,
+            /*
+             * The account number and email the CUSTOMER TYPED, not the ones on the
+             * session. That is deliberate and is documented on the form: a mismatch
+             * between what they typed and what the account actually holds is itself the
+             * diagnostic an agent needs.
+             */
+            contact: { name: [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || undefined, email },
+          },
+          {
+            type: "customer",
+            id: userId,
+            name: [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || user?.email || "Customer",
+          },
+        );
+
+        if (ticket) {
+          // Straight to ESCALATED: the customer has already said the assistant cannot
+          // help them, so this must not sit in the triage queue waiting to be read.
+          await TicketService.escalate(
+            ticket.id,
+            { type: "system", name: "PulsePay" },
+            `Customer requested a human via the support assistant (handoff ${reference})`,
+          );
+          ticketId = ticket.id;
+          await pool.query(`UPDATE support_handoffs SET ticket_id = $1, updated_at = now() WHERE reference = $2`, [
+            ticketId,
+            reference,
+          ]);
+        }
+      } catch (ticketErr) {
+        console.error(`[SupportAI] handoff ${reference} recorded but the case could not be raised:`, ticketErr);
+      }
 
       res.status(201).json({
         reference,
