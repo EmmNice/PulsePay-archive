@@ -137,6 +137,27 @@ export const subscriptions = pgTable("subscriptions", {
    */
   currentCycleKey: text("current_cycle_key"),
   updatedAt: timestamp("updated_at").defaultNow(),
+
+  /*
+   * WHAT THIS SUBSCRIPTION BUYS — the delivery target.
+   *
+   * Null means "debit only, deliver nothing", which is what every subscription did before
+   * these columns existed: the engine took the money, wrote a ledger row and advanced the
+   * date, and never called a vendor. A row named "Rent" or "School fees" is a standing
+   * commitment the customer tracks and there is nothing for us to buy, so null stays a
+   * legitimate, supported state rather than a migration gap to be filled in.
+   *
+   * It is deliberately NOT inferred from `name`. Guessing "MTN" from free text would start
+   * sending money to a telco on the strength of a string the customer typed.
+   *
+   * `billerParams` is jsonb because the parameters differ per biller — a phone number and a
+   * plan id for data, a meter number and a meter type for electricity — and a column per
+   * field across four billers would be mostly nulls. It is read back untrusted and narrowed
+   * by `resolveBillerTarget` (subscriptions/billerTarget.ts), which refuses to build a
+   * delivery from an incomplete target instead of vending against a half-set of parameters.
+   */
+  billerKind: text("biller_kind"),
+  billerParams: jsonb("biller_params"),
 });
 
 /**
@@ -169,6 +190,32 @@ export const subscriptionBillingAttempts = pgTable(
     transactionId: integer("transaction_id"),
     /** Operator-facing detail. Never customer copy. */
     detail: text("detail"),
+
+    /*
+     * DELIVERY — did the thing the money bought actually arrive?
+     *
+     * Separate from `outcome` because they answer different questions and can disagree in
+     * the one direction that matters most: CHARGED + delivery failed is money taken for
+     * nothing. Folding delivery into `outcome` would either lose the charge (making the
+     * cycle look unbilled, and re-billable) or lose the delivery failure.
+     *
+     *   null        — nothing to deliver. The subscription has no biller target, which is
+     *                 the normal state for a standing commitment like rent.
+     *   pending     — charged, delivery not yet attempted or still in flight. A row stuck
+     *                 here is the one an operator must look at: the customer has paid and we
+     *                 do not know what they got.
+     *   delivered   — the provider confirmed the vend.
+     *   processing  — the provider accepted but has not confirmed. NEVER refunded; the
+     *                 existing bill reconciler owns it, exactly as for a manual purchase.
+     *   refunded    — the provider confirmed failure and the wallet has been given back.
+     *   unresolved  — we could not build a valid delivery from the stored target, so nothing
+     *                 was attempted and the charge was reversed.
+     */
+    deliveryStatus: text("delivery_status"),
+    /** The provider's own reference for the vend, for support and reconciliation. */
+    deliveryRef: text("delivery_ref"),
+    /** Why delivery ended the way it did. Customer-readable — it is shown to them. */
+    deliveryDetail: text("delivery_detail"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [

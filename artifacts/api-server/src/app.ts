@@ -55,6 +55,7 @@ import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
+import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
@@ -755,6 +756,13 @@ app.use("/api/", generalApiLimiter);
     // this creates. Booting without it means a recurring debit whose only
     // protection against charging twice is control flow.
     await runSubscriptionDunningMigration();
+    /*
+     * Delivery targets, in the same block as the dunning columns because the biller writes
+     * both on every renewal. If `delivery_status` is missing the attempt INSERT fails, and
+     * that insert shares a transaction with the debit — so the charge rolls back. Nobody is
+     * wrongly charged, but the biller is silently dead, which an operator must be told.
+     */
+    await runSubscriptionDeliveryMigration();
   } catch (e) {
     logger.error({ err: e }, "Subscription dunning migration FAILED — refusing to serve a recurring biller without its idempotency index");
     throw e;

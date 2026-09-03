@@ -315,6 +315,7 @@ import {
 } from "../wallet/fundingCards";
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
+import { resolveBillerTarget } from "../subscriptions/billerTarget";
 import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
 import { FacialVerificationService } from "../biometrics";
 import {
@@ -1857,6 +1858,26 @@ export async function registerRoutes(
             message: `Choose one of: ${SUPPORTED_FREQUENCIES.join(", ")}`,
           });
           return;
+        }
+      }
+
+      /*
+       * Validate the delivery target here, with the SAME function the biller uses.
+       *
+       * Rejecting at creation matters because the alternative is a subscription that looks
+       * fine, takes the customer's first payment at the till, and then suspends itself on its
+       * first automated cycle with an error they never asked for. And it has to be the same
+       * `resolveBillerTarget` the engine calls, not a parallel set of rules here — two
+       * validators with two definitions of "valid" is how a target passes creation and then
+       * fails for ever at billing time.
+       *
+       * Omitting the target entirely stays legal: that is a standing commitment the customer
+       * wants tracked, not a bill for us to pay.
+       */
+      if (input.billerKind) {
+        const target = resolveBillerTarget(input.billerKind, input.billerParams);
+        if (!target.ok) {
+          { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
         }
       }
 

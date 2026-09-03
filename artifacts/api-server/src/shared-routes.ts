@@ -176,6 +176,22 @@ export const api = {
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
         frequency: z.enum(['weekly', 'monthly', 'yearly']),
         nextPaymentDate: z.any(),
+        /*
+         * What this subscription BUYS, when it buys anything.
+         *
+         * Optional, and absent means "debit only, deliver nothing" — the behaviour every
+         * subscription had before delivery existed, and still the right one for a standing
+         * commitment like rent that the customer only wants tracked.
+         *
+         * `billerParams` is a loose record here because its required fields differ per
+         * biller; the authority on whether a target is usable is `resolveBillerTarget`
+         * (subscriptions/billerTarget.ts), which the create handler calls and which the
+         * biller calls again on every cycle. Validating the shape in two places with two
+         * different rules is how a target that passes creation fails silently at billing
+         * time for ever.
+         */
+        billerKind: z.enum(['airtime', 'data', 'cable', 'electricity']).optional(),
+        billerParams: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },

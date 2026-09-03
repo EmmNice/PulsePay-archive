@@ -96,6 +96,11 @@ beforeAll(async () => {
       last_charged_at timestamp,
       last_failure_reason text,
       current_cycle_key text,
+      -- Delivery target, added with migrate_subscription_delivery.ts. Present here
+      -- because drizzle selects every column the schema declares, so a table without
+      -- them fails the claiming SELECT before any charge is even attempted.
+      biller_kind text,
+      biller_params jsonb,
       updated_at timestamp DEFAULT now()
     );
     CREATE TABLE subscription_billing_attempts (
@@ -109,6 +114,10 @@ beforeAll(async () => {
       balance_at_attempt numeric(12,2),
       transaction_id integer,
       detail text,
+      -- Delivery outcome, added with migrate_subscription_delivery.ts. Same reason.
+      delivery_status text,
+      delivery_ref text,
+      delivery_detail text,
       created_at timestamp NOT NULL DEFAULT now()
     );
     -- The real guarantee, created exactly as migrate_subscription_dunning does.
