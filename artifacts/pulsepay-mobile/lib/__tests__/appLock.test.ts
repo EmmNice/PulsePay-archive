@@ -265,22 +265,22 @@ describe("call sites cannot truthy-test the outcome object", () => {
     return readFileSync(join(__dirname, "..", "..", relative), "utf8");
   };
 
-  it("the unlock screen checks .unlocked, not the object", () => {
+  it("the lock gate checks .unlocked, not the object", () => {
     /*
      * The regression this catches: `const ok = await biometricUnlock(); if (ok)`
-     * type-checks and is always true. It briefly existed during this change.
+     * type-checks and is always true. AppLockGate is now the single lock screen —
+     * the separate /(auth)/unlock screen was removed so cold start and background
+     * re-lock show the same avatar screen.
      */
-    const unlock = read("app/(auth)/unlock.tsx");
-    expect(unlock).toContain("if (outcome.unlocked)");
-    expect(unlock).not.toMatch(/const\s+ok\s*=\s*await\s+biometricUnlock\(\)/);
+    const gate = read("components/AppLockGate.tsx");
+    expect(gate).toContain("if (outcome.unlocked)");
+    expect(gate).not.toMatch(/const\s+ok\s*=\s*await\s+biometricUnlock\(\)/);
   });
 
-  it("the unlock screen has a real server-verified password fallback", () => {
-    const unlock = read("app/(auth)/unlock.tsx");
-    expect(unlock).toContain("unlockWithPassword");
-    // The old "Use password instead" just logged the customer out, which destroys
-    // the session the lock exists to protect.
-    expect(unlock).toContain("if (result.unlocked)");
+  it("the lock gate has a real server-verified password fallback", () => {
+    const gate = read("components/AppLockGate.tsx");
+    expect(gate).toContain("unlockWithPassword");
+    expect(gate).toContain("if (result.unlocked)");
   });
 
   it("every screen that verifies a PIN client-side checks .valid on the result", () => {

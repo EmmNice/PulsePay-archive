@@ -27,7 +27,7 @@ import { useColors } from '@/hooks/useColors';
  * a slow network degrades to stillness rather than to a spinner.
  */
 export default function Index() {
-  const { user, isLoading, sessionCheckFailed, retrySessionCheck, biometricEnabled } = useAuth();
+  const { user, isLoading, sessionCheckFailed, retrySessionCheck } = useAuth();
   const colors = useColors();
 
   if (isLoading) {
@@ -55,7 +55,21 @@ export default function Index() {
   }
 
   if (!user) return <Redirect href="/(auth)/login" />;
-  if (biometricEnabled) return <Redirect href="/(auth)/unlock" />;
+  /*
+   * A signed-in launch goes straight to the app. Locking is NOT decided here.
+   *
+   * There used to be a second branch — `if (biometricEnabled) redirect to
+   * /(auth)/unlock` — which sent biometric users to a SEPARATE lock screen (the
+   * PulsePay-logo + padlock one) on cold start, while every OTHER lock (returning
+   * from background, idle timeout) was handled by `AppLockGate` and showed the
+   * customer's PROFILE AVATAR instead. Two different lock screens at two different
+   * moments, which read as inconsistent and was reported as such.
+   *
+   * `AppLockGate` (mounted over the whole navigator in `_layout.tsx`) already
+   * fails closed on a cold start — no stored activity timestamp means it locks —
+   * so it covers this case too, with the same avatar screen and the same biometric
+   * prompt as every other lock. So there is one lock screen now, not two.
+   */
   return <Redirect href="/(tabs)" />;
 }
 
