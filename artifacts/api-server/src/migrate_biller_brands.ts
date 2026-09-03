@@ -116,6 +116,22 @@ export function billerBrandCommands(): string[] {
     `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS logo_url_dark text;`,
 
     /*
+     * ── Operator-hosted logos, the hybrid-strategy escape hatch ────────────────
+     *
+     * Brandfetch has no usable mark for a handful of Nigerian billers — Glo, T2
+     * (9mobile), and several DISCOs. For those an operator hosts a high-res asset
+     * and stores its https URL here; the read path (`toPublicBrand`) returns it in
+     * preference to the composed `logo_url`, and the refresh job never overwrites a
+     * row that has one. `_dark` is optional and only needed when a single flat mark
+     * does not read on a dark background. Added as separate columns because the
+     * table already exists in production, so editing the CREATE above is a no-op
+     * there. Populated via the admin panel (`updateBrand`), not seeded — the assets
+     * are hosted out of band, so there is no correct URL to compile in here.
+     */
+    `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS custom_logo_url text;`,
+    `ALTER TABLE biller_brands ADD COLUMN IF NOT EXISTS custom_logo_url_dark text;`,
+
+    /*
      * ── ONE-TIME CORRECTION: Airtel's domain had no logo ──────────────────────
      *
      * Seeded as `airtel.com.ng`, which is a real Airtel Nigeria address but which the
