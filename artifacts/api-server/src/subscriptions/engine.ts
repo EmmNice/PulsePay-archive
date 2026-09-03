@@ -65,6 +65,12 @@ import {
 
 import { db } from "../db.js";
 import { runningBalance } from "../money.js";
+import * as bills from "../bills.js";
+import {
+  describeTarget,
+  resolveBillerTarget,
+  type ResolvedBillerTarget,
+} from "./billerTarget.js";
 import {
   BILLING_OUTCOME,
   MAX_ATTEMPTS_PER_CYCLE,
@@ -138,9 +144,22 @@ async function recordAttempt(
     balanceAtAttempt?: string | null;
     transactionId?: number | null;
     detail?: string | null;
+    /**
+     * The fate of what the money bought. Null when there is nothing to deliver, which is
+     * the normal state for a standing commitment with no biller target.
+     */
+    deliveryStatus?: string | null;
+    deliveryDetail?: string | null;
   },
-): Promise<void> {
-  await tx.insert(subscriptionBillingAttempts).values({
+  /**
+   * Returns the attempt id so the caller can settle `deliveryStatus` after the transaction
+   * commits. Delivery cannot happen inside this transaction: it is an external HTTP call,
+   * and holding the wallet lock across a network round-trip would serialise every other
+   * charge behind a provider's latency — and `deliverBill`'s own refund path writes to the
+   * same rows, so it would deadlock against us.
+   */
+): Promise<number> {
+  const [inserted] = await tx.insert(subscriptionBillingAttempts).values({
     subscriptionId: row.subscriptionId,
     walletId: row.walletId,
     cycleKey: row.cycleKey,
@@ -150,7 +169,10 @@ async function recordAttempt(
     balanceAtAttempt: row.balanceAtAttempt ?? null,
     transactionId: row.transactionId ?? null,
     detail: row.detail ?? null,
-  });
+    deliveryStatus: row.deliveryStatus ?? null,
+    deliveryDetail: row.deliveryDetail ?? null,
+  }).returning({ id: subscriptionBillingAttempts.id });
+  return inserted.id;
 }
 
 /**
@@ -170,7 +192,16 @@ export async function billSubscription(
   const database = opts.database ?? db;
   const now = opts.now ?? new Date();
 
-  return await database.transaction(async (tx) => {
+  /*
+   * Set by the CHARGED path inside the transaction, acted on after it commits.
+   *
+   * A captured variable rather than a changed return type, so every other outcome path keeps
+   * returning a plain `BillingResult` and this change cannot alter what a caller sees for a
+   * subscription that does not deliver anything.
+   */
+  let pendingDelivery: PendingDelivery | null = null;
+
+  const result = await database.transaction(async (tx) => {
     // Claim: lock this subscription and re-assert that it is still due from inside
     // the lock. SKIP LOCKED means a row another worker is billing is left alone
     // rather than queued behind it.
@@ -192,6 +223,64 @@ export async function billSubscription(
     const sameCycle = sub.currentCycleKey === cycleKey;
     const attemptNumber = (sameCycle ? sub.retryCount : 0) + 1;
     const amount = Number.parseFloat(sub.amount);
+
+    /*
+     * Resolve the delivery target BEFORE any money moves.
+     *
+     * A subscription with no `billerKind` delivers nothing — the historic behaviour, and
+     * still correct for a standing commitment like rent. One WITH a target must be able to
+     * produce a valid delivery from it, and the only safe moment to discover that it cannot
+     * is before the debit. Validating afterwards would mean taking the money and then
+     * finding there is nowhere to send it, which is the failure this whole change exists to
+     * remove.
+     */
+    const target = sub.billerKind
+      ? resolveBillerTarget(sub.billerKind, sub.billerParams)
+      : null;
+
+    if (target && !target.ok) {
+      /*
+       * Terminal, and NOT charged. Same treatment as an unchargeable amount just below: a
+       * malformed target will not repair itself, so retrying every fifteen minutes for ever
+       * would be noise, and charging on the hope that delivery works anyway would be theft.
+       *
+       * SUSPENDED rather than CANCELLED because it is recoverable — the customer fixes the
+       * details and resumes. `deliveryStatus: "unresolved"` records that nothing was even
+       * attempted, which is what distinguishes this from a delivery that failed at the
+       * provider.
+       */
+      await recordAttempt(tx, {
+        subscriptionId: sub.id,
+        walletId: sub.walletId,
+        cycleKey,
+        attemptNumber,
+        outcome: BILLING_OUTCOME.ERROR,
+        amount: "0.00",
+        detail: `Unusable biller target: ${target.reason}`,
+        deliveryStatus: "unresolved",
+        deliveryDetail: target.reason,
+      });
+      await tx
+        .update(subscriptions)
+        .set({
+          isActive: false,
+          status: SUBSCRIPTION_STATUS.SUSPENDED,
+          lastAttemptAt: now,
+          lastFailureReason: BILLING_OUTCOME.ERROR,
+          currentCycleKey: cycleKey,
+          nextRetryAt: null,
+          updatedAt: now,
+        })
+        .where(eq(subscriptions.id, sub.id));
+      return {
+        subscriptionId: sub.id,
+        outcome: BILLING_OUTCOME.ERROR,
+        amount: 0,
+        cycleKey,
+        attemptNumber,
+        detail: target.reason,
+      };
+    }
 
     /*
      * Refuse an amount that is not a positive number rather than charging it. The
@@ -350,7 +439,7 @@ export async function billSubscription(
     // If another worker already charged this cycle, the partial unique index
     // rejects this insert and the whole transaction — including the debit above —
     // rolls back. That is the point: the guarantee does not depend on the claim.
-    await recordAttempt(tx, {
+    const attemptId = await recordAttempt(tx, {
       subscriptionId: sub.id,
       walletId: sub.walletId,
       cycleKey,
@@ -359,7 +448,36 @@ export async function billSubscription(
       amount: amount.toFixed(2),
       balanceAtAttempt: wallet.balance,
       transactionId: ledger.id,
+      /*
+       * `pending` the moment the charge commits, for subscriptions that deliver something.
+       *
+       * Written INSIDE this transaction on purpose. Between the commit and the provider
+       * answering there is a window where the customer has paid and we do not yet know what
+       * they received, and if the process dies in that window this row is the only evidence
+       * that a delivery was owed. Setting it after the fact would leave nothing to
+       * reconcile from — a charge with no trace of an unfulfilled obligation.
+       */
+      deliveryStatus: target?.ok ? "pending" : null,
     });
+
+    /*
+     * Hand the delivery to the code after the transaction.
+     *
+     * It cannot happen here: `deliverBill` makes an external HTTP call, and holding the
+     * wallet's row lock across a provider round-trip would queue every other charge behind
+     * that latency. Worse, its refund path writes to this same wallet and this same ledger
+     * row, so it would deadlock against the transaction that is still open around it.
+     */
+    if (target?.ok) {
+      pendingDelivery = {
+        attemptId,
+        target: target.target,
+        ledgerId: ledger.id,
+        walletId: sub.walletId,
+        amount,
+        subscriptionName: sub.name,
+      };
+    }
 
     const nextDue = advanceDueDate(new Date(sub.nextPaymentDate), sub.frequency);
     await tx
@@ -385,6 +503,94 @@ export async function billSubscription(
       attemptNumber,
     };
   });
+
+  /*
+   * The charge is committed. Now buy the thing.
+   *
+   * Deliberately after the commit and deliberately not able to undo it: `deliverBill` owns
+   * the compensation. On a confirmed provider failure it refunds the wallet and marks the
+   * ledger row `refunded`, idempotently, guarded by the same `uniq_bill_refund_ref` index the
+   * interactive bill routes rely on. On an UNCERTAIN outcome it refunds nothing and marks the
+   * row `processing`, which the existing bill reconciler owns — a subscription renewal must
+   * not invent a second, different answer to "we do not know whether the customer got it".
+   */
+  if (result && pendingDelivery) {
+    await settleDelivery(pendingDelivery, database);
+  }
+
+  return result;
+}
+
+/** What the post-commit delivery step needs. Assembled inside the charge transaction. */
+interface PendingDelivery {
+  attemptId: number;
+  target: ResolvedBillerTarget;
+  ledgerId: number;
+  walletId: number;
+  amount: number;
+  subscriptionName: string;
+}
+
+/**
+ * Deliver a renewal and record what happened, after the charge has committed.
+ *
+ * Never throws. A subscription whose delivery step blew up must not take down the batch of
+ * unrelated subscriptions being billed alongside it, and the charge is already committed —
+ * there is nothing useful for an exception to unwind. A failure here leaves
+ * `deliveryStatus = "pending"`, which is exactly the state the operator index
+ * (`subscription_attempts_delivery_open_idx`) exists to surface.
+ */
+async function settleDelivery(pending: PendingDelivery, database: Database): Promise<void> {
+  const { target } = pending;
+  let status = "pending";
+  let ref: string | null = null;
+  let detail: string | null = null;
+
+  try {
+    const delivery = await bills.deliverBill({
+      kind: target.kind,
+      transactionId: pending.ledgerId,
+      productKey: target.productKey,
+      customerId: target.customerId,
+      amount: pending.amount,
+      walletId: pending.walletId,
+      // The full amount goes back. A renewal carries no discount margin to keep.
+      refundAmount: pending.amount,
+      refundNote: `Refund: ${pending.subscriptionName} auto-renew (${describeTarget(target)}) failed`,
+      needsValidation: target.needsValidation,
+      ...(target.itemId ? { itemId: target.itemId } : {}),
+      ...(target.phoneNumber ? { phoneNumber: target.phoneNumber } : {}),
+    });
+
+    status = delivery.status === "unconfigured" ? "refunded" : delivery.status;
+    ref = delivery.providerRef ?? null;
+    detail = delivery.message ?? null;
+  } catch (err) {
+    /*
+     * The provider call itself failed in a way `deliverBill` did not classify. The money is
+     * gone and we do not know what the customer received, so this must NOT be refunded here
+     * — a blind refund on an unknown outcome is how a customer gets both the airtime and
+     * their money back. It stays `pending` for the reconciler.
+     */
+    detail = err instanceof Error ? err.message : "Delivery failed for an unknown reason";
+    console.error(
+      `[Subscriptions] delivery unresolved for attempt ${pending.attemptId} ` +
+        `(tx ${pending.ledgerId}): ${detail}`,
+    );
+  }
+
+  try {
+    await database
+      .update(subscriptionBillingAttempts)
+      .set({ deliveryStatus: status, deliveryRef: ref, deliveryDetail: detail })
+      .where(eq(subscriptionBillingAttempts.id, pending.attemptId));
+  } catch (err) {
+    // The delivery already happened; losing the note about it must not raise.
+    console.error(
+      `[Subscriptions] could not record delivery outcome for attempt ${pending.attemptId}:`,
+      err instanceof Error ? err.message : "unknown error",
+    );
+  }
 }
 
 /** Ids of subscriptions that currently look due. Ordering makes passes deterministic. */
