@@ -29,8 +29,12 @@ const SIGNED_EXACT_PREFIXES = ["/api/transfers/internal", "/api/transfers/extern
 
 export function pathIsSigned(path: string): boolean {
   if (SIGNED_EXACT_PREFIXES.some((p) => path === p || path.startsWith(`${p}?`))) return true;
-  // /api/vault/:id/deposit and /api/vault/:id/withdraw
-  if (/^\/api\/vault\/[^/]+\/(deposit|withdraw)(\?|$)/.test(path)) return true;
+  // Vault deposit/withdraw are deliberately NOT signed: they move money only
+  // between the customer's own wallet and their own savings vault, so the
+  // device-signature layer (which defends money LEAVING to a third party) buys
+  // nothing there — and enforcing it locked customers out of their own savings
+  // when a device failed to persist the secret. Mirrors the server, which no
+  // longer wires the middleware onto those two routes.
   // /api/cards/:cardId/fund and /api/cards/:cardId/withdraw — NOT /reveal and
   // NOT the DELETE for termination, matching exactly the routes the server
   // wired the middleware onto. An unmatched entry here is harmless (the

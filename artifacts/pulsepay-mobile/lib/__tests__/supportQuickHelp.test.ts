@@ -16,12 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  QUICK_HELP,
-  QUICK_HELP_TABS,
-  quickHelpDestination,
-  quickHelpFor,
-} from '../supportQuickHelp';
+import { QUICK_HELP, QUICK_HELP_TABS, quickHelpFor } from '../supportQuickHelp';
 
 const MOBILE = path.join(__dirname, '..', '..');
 
@@ -88,61 +83,21 @@ describe('the panel tabs', () => {
   });
 });
 
-describe('every route hint points to a real screen', () => {
-  /*
-   * The assistant is the destination now, but each item keeps a `route` as a hint of
-   * where the answer ultimately leads. Kept honest here so the hint cannot rot into
-   * naming a screen this build does not contain.
-   */
-  it.each(QUICK_HELP.filter((i) => i.kind === 'route'))(
-    '$id names a real screen in its route hint',
-    (item) => {
-      const route = item.route!;
-      // expo-router maps /foo to app/foo.tsx, and /foo to app/foo/index.tsx.
-      const asFile = path.join(MOBILE, 'app', `${route.replace(/^\//, '')}.tsx`);
-      const asDir = path.join(MOBILE, 'app', route.replace(/^\//, ''), 'index.tsx');
-      expect(
-        fs.existsSync(asFile) || fs.existsSync(asDir),
-        `${route} resolves to neither ${asFile} nor ${asDir}`,
-      ).toBe(true);
-    },
-  );
-});
-
-describe('routing a tap', () => {
-  it('opens the assistant with the question prefilled, not a task screen', () => {
+describe('it is a FAQ — every question has an answer', () => {
+  it('gives each question a non-trivial answer', () => {
     /*
-     * Reported: tapping a question and being dumped on /kyc (or /profile) is not
-     * help — the customer wanted the answer, not the screen. Every quick-help item
-     * now opens PulsePay Support with the question already typed in.
+     * Reported: "Help you may need" should be a FAQ. The whole point is that the answer
+     * is shown in place, so an item without one is a question that leads nowhere.
      */
-    const limit = QUICK_HELP.find((i) => i.id === 'increase-limit')!;
-    expect(quickHelpDestination(limit)).toEqual({
-      pathname: '/support/chat',
-      params: { prefill: limit.question },
-    });
-  });
-
-  it('carries the question through as the opening message', () => {
-    // The point of tapping a stated question is not having to type it again.
-    const dest = quickHelpDestination({
-      id: 'x',
-      question: 'Why was I charged twice?',
-      kind: 'chat',
-      icon: 'help-circle',
-      groups: ['transaction'],
-    });
-    expect(dest.pathname).toBe('/support/chat');
-    expect(dest.params?.prefill).toBe('Why was I charged twice?');
-  });
-
-  it('resolves every item to the assistant', () => {
     for (const item of QUICK_HELP) {
-      expect(quickHelpDestination(item)).toEqual({
-        pathname: '/support/chat',
-        params: { prefill: item.question },
-      });
+      expect(item.answer.trim().length, item.id).toBeGreaterThan(20);
     }
+  });
+
+  it('does not navigate away — answers are read in place, escalation is via live chat', () => {
+    // Answers point at live chat when a person is needed, never at a dead route.
+    const text = JSON.stringify(QUICK_HELP).toLowerCase();
+    expect(text).not.toContain('http');
   });
 });
 

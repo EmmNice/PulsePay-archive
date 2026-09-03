@@ -97,15 +97,21 @@ describe('My feedback shows the customer their own cases', () => {
   });
 });
 
-describe('the Help you may need panel is tasks under tabs', () => {
+describe('the Help you may need panel is an FAQ under tabs', () => {
   it('renders the tabs and filters the list by the active one', () => {
     expect(SCREEN_CODE).toContain('support-help-tab-');
     expect(SCREEN_CODE).toContain('quickHelpFor(helpTab)');
   });
 
-  it('renders each task as a numbered, tappable row', () => {
+  it('expands an answer in place rather than navigating away', () => {
+    /*
+     * Reported: this should be a FAQ — tapping a question shows its answer here, not
+     * jump the customer to another screen or the assistant.
+     */
     expect(SCREEN_CODE).toContain('support-quick-');
-    expect(SCREEN_CODE).toContain('quickHelpDestination(item)');
+    expect(SCREEN_CODE).toContain('setExpandedHelp');
+    expect(SCREEN_CODE).toContain('item.answer');
+    expect(SCREEN_CODE).not.toContain('quickHelpDestination');
   });
 });
 

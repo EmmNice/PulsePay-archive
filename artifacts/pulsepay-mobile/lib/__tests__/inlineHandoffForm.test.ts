@@ -74,11 +74,13 @@ describe('both entry points put the form in the stream', () => {
     expect(body).toMatch(/appendHandoffForm\(text\)/);
   });
 
-  it('the always-visible pill and the offline banner both append it', () => {
-    // Two call sites with no argument: the pill above the composer, and the banner
-    // shown when the assistant is offline.
+  it('the offline banner appends it (the standing pill was removed)', () => {
+    // The always-visible "Talk to a human" pill was removed as clutter on an
+    // assistant-first screen, leaving exactly one no-argument call site: the banner
+    // shown when the assistant is offline. The typed-request path uses the argument
+    // form `appendHandoffForm(text)` and so is not counted here.
     const calls = chatCode.match(/appendHandoffForm\(\)/g) ?? [];
-    expect(calls.length).toBe(2);
+    expect(calls.length).toBe(1);
   });
 
   it('still keeps the escalation reachable when the assistant is offline', () => {

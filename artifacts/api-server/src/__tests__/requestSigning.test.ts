@@ -476,13 +476,19 @@ describe("issuance and revocation are wired into every device-binding site", () 
 describe("every money-moving route is wired to the middleware, before checkSuspension", () => {
   const routes = stripComments(read("routes/routes.ts"));
 
+  /*
+   * Transfers and cards are signed: they can move money to a third party or onto a
+   * spendable card. Vault deposit/withdraw are NOT — they move money only between the
+   * customer's own wallet and their own savings vault, so the device-signature layer
+   * (which defends against a stolen session moving money OUT) protects nothing there,
+   * and enforcing it locked customers out of their own savings when a device failed to
+   * persist its secret. See the asserted absence below.
+   */
   const MONEY_ROUTES = [
     'app.post("/api/transfers/internal"',
     'app.post("/api/transfers/external"',
     'app.post("/api/cards/:cardId/fund"',
     'app.post("/api/cards/:cardId/withdraw"',
-    'app.post("/api/vault/:id/deposit"',
-    'app.post("/api/vault/:id/withdraw"',
   ];
 
   for (const anchor of MONEY_ROUTES) {
@@ -491,6 +497,20 @@ describe("every money-moving route is wired to the middleware, before checkSuspe
       expect(at, anchor).toBeGreaterThan(-1);
       const line = routes.slice(at, routes.indexOf("\n", at));
       expect(line, anchor).toContain("requireSignedRequestIfEnrolled(getUserId)");
+    });
+  }
+
+  const UNSIGNED_INTERNAL_ROUTES = [
+    'app.post("/api/vault/:id/deposit"',
+    'app.post("/api/vault/:id/withdraw"',
+  ];
+
+  for (const anchor of UNSIGNED_INTERNAL_ROUTES) {
+    it(`${anchor} is deliberately NOT signed (internal wallet↔vault move)`, () => {
+      const at = routes.indexOf(anchor);
+      expect(at, anchor).toBeGreaterThan(-1);
+      const line = routes.slice(at, routes.indexOf("\n", at));
+      expect(line, anchor).not.toContain("requireSignedRequestIfEnrolled");
     });
   }
 });

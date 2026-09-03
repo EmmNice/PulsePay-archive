@@ -11139,7 +11139,15 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * refusing a customer their own money back while they are locked out would be a
    * restriction working against the person it protects.
    */
-  app.post("/api/vault/:id/deposit", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), async (req: any, res) => {
+  // NOTE: no requireSignedRequestIfEnrolled here, unlike transfers and cards.
+  // A vault deposit moves money from the customer's own wallet into their own
+  // savings vault — it never leaves their control (transactionsLogic even
+  // classifies it as an internal move). So the HMAC device-signature layer, which
+  // exists to stop a stolen session from moving money to a THIRD PARTY, protects
+  // nothing here, while its failure mode (a device whose Keystore never persisted
+  // the secret is refused with "could not verify this device") was blocking
+  // customers from their own savings. The PIN gate is the real control.
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -11258,7 +11266,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.post("/api/vault/:id/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
+  // No requireSignedRequestIfEnrolled — see the vault deposit route above for why
+  // an internal wallet↔vault move does not carry the device-signature layer.
+  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
