@@ -38,6 +38,7 @@ import { AppLockGate } from '@/components/AppLockGate';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
+import { useOtaUpdates } from '@/hooks/useOtaUpdates';
 import { configureNotifications } from '@/lib/notifications';
 import {
   beginLaunchDiagnostics,
@@ -142,6 +143,14 @@ export default function RootLayout() {
     PlusJakartaSans_600SemiBold,
     PlusJakartaSans_700Bold,
   });
+
+  /*
+   * Pull and apply an over-the-air update on launch and on foreground, so a published
+   * bundle lands without the customer having to cold-start the app twice. A no-op in
+   * development builds and offline; see hooks/useOtaUpdates.ts. Declared above the
+   * `!fontsLoaded` early return so it runs even on a launch still resolving fonts.
+   */
+  useOtaUpdates();
 
   /*
    * The splash is NOT hidden here any more.

@@ -132,6 +132,18 @@ const CODE_MESSAGES: Record<string, string> = {
     'Money-out transactions are paused after too many incorrect PIN attempts. You can still sign in and view your balance.',
   STEP_UP_REQUIRED:
     'Confirm your PIN to continue — you have been away for a few minutes.',
+  /*
+   * Request signing rejected the money-moving request. For a customer this is not
+   * "try again" — the retry sends the same missing/mismatched signature and fails
+   * identically. The one action that fixes it is a fresh sign-in, which re-issues
+   * this device's signing secret. Both the "no signature" and "wrong signature"
+   * codes get the same instruction because the customer's correct response to
+   * either is the same.
+   */
+  SIGNATURE_REQUIRED:
+    'We could not verify this device. Please sign out and sign in again to re-secure it, then try once more.',
+  SIGNATURE_INVALID:
+    'We could not verify this device. Please sign out and sign in again to re-secure it, then try once more.',
 };
 
 /**
