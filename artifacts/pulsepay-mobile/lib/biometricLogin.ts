@@ -121,24 +121,47 @@ export async function biometricLoginAvailability(): Promise<BiometricLoginAvaila
  */
 export async function storeBiometricToken(token: string, email: string): Promise<boolean> {
   if (!isNative) return false;
-  try {
-    const SecureStore = await secureStoreModule();
-    await SecureStore.setItemAsync(TOKEN_KEY, token, {
-      requireAuthentication: true,
-      authenticationPrompt: "Confirm it's you to enable quick sign-in",
-      // Must not travel to another device in a backup: the token is bound to THIS
-      // device's id and would be refused there anyway, but a credential should not
-      // be leaving the handset at all.
-      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    });
-    await (await asyncStorage()).setItem(HINT_KEY, email);
-    return true;
-  } catch (err) {
-    // Never leave a half-enrolled state: a hint with no token would offer a
-    // biometric button that cannot work.
-    await clearBiometricToken().catch(() => {});
-    return false;
+  const SecureStore = await secureStoreModule();
+
+  /*
+   * TWO ATTEMPTS, and the retry is the fix for "quick sign-in disappears after I use it".
+   *
+   * This key is written behind the OS authentication gate (`requireAuthentication`). On
+   * Android the write is a keystore ENCRYPT that uses the same auth-gated key as the read,
+   * and a write issued in the same tick as the read that just authenticated the user can
+   * come back with a transient `KeyStoreException` ("keystore busy" / the auth window not
+   * yet settled). That single spurious failure was landing in the catch below, calling
+   * `clearBiometricToken()`, and un-enrolling quick sign-in on the very login that used it —
+   * exactly the reported "I sign in with biometrics and then it's gone".
+   *
+   * A short pause and one retry clears the transient case without weakening anything: the
+   * token is unchanged, still auth-gated, still device-bound. Only a genuine, repeated
+   * failure now un-enrolls.
+   */
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await SecureStore.setItemAsync(TOKEN_KEY, token, {
+        requireAuthentication: true,
+        authenticationPrompt: "Confirm it's you to enable quick sign-in",
+        // Must not travel to another device in a backup: the token is bound to THIS
+        // device's id and would be refused there anyway, but a credential should not
+        // be leaving the handset at all.
+        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
+      await (await asyncStorage()).setItem(HINT_KEY, email);
+      return true;
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        continue;
+      }
+      // Both attempts failed — this is not transient. Never leave a half-enrolled
+      // state: a hint with no token would offer a biometric button that cannot work.
+      await clearBiometricToken().catch(() => {});
+      return false;
+    }
   }
+  return false;
 }
 
 /**

@@ -44,21 +44,22 @@ export const HOME_RECENT_TX_COUNT = 2;
 /**
  * The order is load-bearing now that only the first four are visible by default.
  *
- * Visible: Transfer, Airtime, Data, Cards — moving and spending money, and the four
- * most-used actions in the app.
- * Behind "View more": Electricity, Cable TV, Subscriptions, Vault — bills and money set
- * aside, which are periodic rather than daily.
+ * Visible (the "quick section"): Airtime, Data, Electricity, Cable TV — the four bill
+ * services, as requested. They are what a customer opens the app to pay, and they read
+ * as a set: top-ups and utilities together.
  *
- * Transfer leads because it is the single most-used action. Vault is last because
- * creating one is a considered decision, not a shortcut somebody reaches for.
+ * Behind "View more": Transfer, Cards, Subscriptions, Vault. Transfer is not buried —
+ * the home screen already carries a full-width "Send Money" button above this grid, so
+ * moving money has a more prominent entry point than a tile ever was, and the grid can
+ * lead with the services instead.
  */
 export const QUICK_ACTIONS: QuickAction[] = [
-  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
   { icon: 'wifi', label: 'Data', route: '/data-plans' },
-  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'zap', label: 'Electricity', route: '/electricity' },
   { icon: 'tv', label: 'Cable TV', route: '/cable' },
+  { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
+  { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
   { icon: 'target', label: 'Vault', route: '/vault-create' },
 ];
