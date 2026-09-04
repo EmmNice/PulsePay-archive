@@ -7,8 +7,8 @@ inclusion: always
 Written by the previous agent at the end of a long session. **Read this before touching mobile or
 the card fee engine.** Delete this file once the queue below is cleared.
 
-Production is healthy: `main` = `26dd0e2`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
-returns 200. Working tree clean. PRs #293–#310 all merged and deployed.
+Production is healthy: `main` = `afb90d6`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
+returns 200. Working tree clean. PRs #293–#312 all merged and deployed.
 
 Test baselines — if these numbers drop, you broke something:
 
@@ -16,7 +16,7 @@ Test baselines — if these numbers drop, you broke something:
 |---|---|
 | `artifacts/api-server` | **5262** pass / 32 skip |
 | `artifacts/pulsepay-web` | **859** pass |
-| `artifacts/pulsepay-mobile` | **1693** pass |
+| `artifacts/pulsepay-mobile` | **1701** pass |
 | `lib/nigeria` | **56** pass |
 
 Gate: `pnpm verify --fast` from the repo root. It is the ONLY CI — GitHub Actions can never run
@@ -37,7 +37,39 @@ quotes the bracketed arbitrary-value syntax counts as a violation of itself.
 
 ## 1. ⛔ THE MOBILE APP — READ THIS FIRST
 
-**DO NOT PUBLISH AN EAS UPDATE. You will brick the owner's phone. It has happened twice today.**
+**DO NOT PUBLISH AN EAS UPDATE to validate a hypothesis.** It costs the owner an outage per
+attempt. Publishing to RESTORE the UI is a different matter and is now the outstanding action — see
+`artifacts/pulsepay-mobile/docs/restore-the-ui-over-the-air.md`.
+
+> ✅ **CORRECTED BY THE OWNER, AND HE IS RIGHT.** Two claims in this section were false:
+>
+> **"OTA updates crash the app" is too broad.** The owner watched #279–#289 arrive over the air on
+> the v20 APK on the evening of 3 Sep and they worked. OTA delivery is fine. The crash window
+> begins with #290.
+>
+> **"You need a new APK for the UI" is false.** Every screen is JavaScript and ships over the air —
+> which the owner proved by receiving them. A new binary is only needed for the three native
+> modules #290 added, none of which draw anything.
+>
+> **What actually removed the UI was `eas update:roll-back-to-embedded`**, which discards EVERY
+> update rather than the last one, pinning the phone to the bundle inside the 3 Sep 19:32 binary.
+> That is why the design "went back". It is a channel state, not a lost build, and it is still the
+> current state.
+>
+> Two checkable mistakes caused the rest, both now covered by
+> `lib/__tests__/nativeBinaryContract.test.ts`:
+>
+> 1. **#290 bumped `versionCode` 20 → 21 with no build.** `runtimeVersion.policy` is
+>    `nativeVersion`, so updates went to runtime `1.0.0(21)` — a runtime no device has. The phone
+>    silently received nothing. Reverted in #291.
+> 2. **#290 added three native modules absent from the v20 binary.** #291's lazy-`require` guards
+>    are genuinely correct — verified — and the app crashed anyway, because a guard still puts the
+>    module in the bundle. **#312 removed the references entirely**, so the OTA path is provably
+>    free of them. Nothing that worked was lost: on v20 both code paths already took their
+>    fallbacks on every device.
+>
+> Deferred work is recorded in `lib/nativeBinaryContract.ts`, including that a customer who
+> reinstalls is still capped at ₦20,000 for 24 hours — an OPEN bug.
 
 ### What is known
 
