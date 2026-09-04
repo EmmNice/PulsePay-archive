@@ -5,7 +5,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
-import { useTabBarScroll } from '@/context/TabBarVisibilityContext';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { VaultItem } from '@/components/VaultItem';
@@ -25,7 +24,6 @@ export default function MoreScreen() {
   const colors = useColors();
   const { user, logout } = useAuth();
   const { topPad, tabBarClearance } = useScreenLayout();
-  const tabBarScroll = useTabBarScroll();
 
   const vaultQ = useQuery({
     queryKey: ['vaults'],
@@ -82,7 +80,6 @@ export default function MoreScreen() {
       style={[styles.flex, { backgroundColor: colors.background }]}
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20 }]}
       showsVerticalScrollIndicator={false}
-      {...tabBarScroll}
     >
       {/*
         Profile chip — opens the account hub (My account), the same
