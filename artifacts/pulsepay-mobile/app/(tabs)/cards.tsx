@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useTabBarScroll } from '@/context/TabBarVisibilityContext';
 import { api } from '@/lib/api';
 import { CardItem } from '@/components/CardItem';
 import { Banner } from '@/components/StateViews';
@@ -44,6 +45,7 @@ interface QuickAction {
 export default function CardsScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
+  const tabBarScroll = useTabBarScroll();
 
   const { data, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['cards'],
@@ -257,6 +259,7 @@ export default function CardsScreen() {
           <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />
         }
         showsVerticalScrollIndicator={false}
+        {...tabBarScroll}
       />
     </View>
   );

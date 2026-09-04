@@ -325,6 +325,15 @@ export default function MoneyAIScreen() {
           would put it inside the scrolling content and it would scroll away with the thread.
         */}
         <View style={styles.listWrap}>
+        {/*
+          Fin is deliberately EXEMPT from the dock's scroll auto-hide.
+
+          It is a conversation, not a document: the list scrolls on every message, and it already
+          owns `onScroll` for the scroll-to-bottom pill. Hiding the navigation on a screen the
+          customer scrolls constantly would make the dock flicker in and out for the whole session,
+          and the composer already sits where the dock would be — so there is nothing gained by
+          moving it out of the way. The other four tabs are wired via `useTabBarScroll`.
+        */}
         <FlatList
           ref={listRef}
           data={messages}

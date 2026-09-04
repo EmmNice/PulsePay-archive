@@ -137,38 +137,21 @@ describe('the balance card CTAs are pills with legible labels', () => {
   });
 });
 
-describe('the bottom tab bar', () => {
-  const LAYOUT = code('app/(tabs)/_layout.tsx');
-
-  it('fills the content row with the touch target', () => {
-    // Without this the pressable is only as tall as the icon+label stack and the rest of
-    // the bar is dead pixels — a near-miss reads as an unresponsive app.
-    expect(LAYOUT).toMatch(/tabBarItemStyle:\s*\{[^}]*flex:\s*1/);
-  });
-
-  it('keeps a computed height rather than a hardcoded one', () => {
-    // A fixed 83 was 34pt too tall on an iPhone SE; the row and the inset are separate
-    // terms in lib/layout.ts for that reason.
-    expect(LAYOUT).toContain('height: tabBarHeight');
-    expect(LAYOUT).not.toMatch(/height:\s*\d{2,}/);
-  });
-
-  it('signals the active tab with weight as well as tint', () => {
-    /*
-     * Tint alone is a single channel, and coral against mutedForeground at 11pt is weak —
-     * weaker still for anyone who cannot separate those hues.
-     */
-    expect(LAYOUT).toMatch(/focused \?\s*'PlusJakartaSans_700Bold'/);
-    // And every visible tab actually uses it — a helper nothing calls is not a feature.
-    for (const tab of ['Home', 'Money', 'Fin', 'Cards', 'Services']) {
-      expect(LAYOUT, `${tab} does not use tabLabel`).toContain(`tabLabel('${tab}')`);
-    }
-  });
-
-  it('has no floating element over the tabs', () => {
-    // The bar itself is the only absolutely-positioned thing; a FAB would sit on top of
-    // two of the five targets.
-    const absolutes = LAYOUT.match(/position:\s*'absolute'/g) ?? [];
-    expect(absolutes.length).toBe(1);
-  });
-});
+/*
+ * ── The bottom tab bar's four guards have MOVED, not been dropped ────────────
+ *
+ * They used to live here as `describe('the bottom tab bar')`, asserting against
+ * `app/(tabs)/_layout.tsx`: the full-row touch target, a computed rather than hardcoded height,
+ * weight as well as tint on the active tab, and exactly one absolutely-positioned element so no
+ * floating button could sit on two of the five targets. Every one recorded a real regression and
+ * every one still matters.
+ *
+ * The bar is now `components/FloatingTabBar.tsx` — a floating dock with a sliding highlight, which
+ * `tabBarStyle` could not express — so those four assertions no longer had a subject in this file.
+ * Left here they would have passed for ever against a layout that had stopped containing a bar,
+ * which is the failure mode a source-scanning test has: matching nothing and reporting success.
+ *
+ * They are restated, against the component that now owns them, in `floatingDock.test.ts` under
+ * four `describe('inherited: …')` blocks. That file also covers what the move introduced: hidden
+ * routes, worklet safety, and the auto-hide state machine's ways back.
+ */

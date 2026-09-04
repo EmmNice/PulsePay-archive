@@ -13,6 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useTabBarScroll } from '@/context/TabBarVisibilityContext';
 import { api, formatNaira } from '@/lib/api';
 import {
   categoryVisual,
@@ -43,6 +44,7 @@ import { FinMark } from '@/components/brand/FinMark';
 export default function MoneyScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
+  const tabBarScroll = useTabBarScroll();
 
   const walletQ = useQuery({
     queryKey: ['wallet'],
@@ -79,6 +81,7 @@ export default function MoneyScreen() {
         />
       }
       showsVerticalScrollIndicator={false}
+      {...tabBarScroll}
     >
       <View>
         <Text style={[styles.heading, { color: colors.foreground }]}>Money</Text>
