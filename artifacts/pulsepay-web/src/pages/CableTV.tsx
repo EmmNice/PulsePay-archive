@@ -2,6 +2,7 @@ import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
@@ -74,6 +75,9 @@ export default function CableTV() {
   // Form state
   const [selectedProvider, setSelectedProvider] = useState("");
   const [smartcardNumber, setSmartcardNumber] = useState("");
+  /* The decoder's registered holder, resolved before the debit. See Electricity for why. */
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
+  const [verifyState, setVerifyState] = useState<VerifyStateKind>("idle");
   const [selectedPlanName, setSelectedPlanName] = useState("");
 
   // Result
@@ -289,17 +293,22 @@ export default function CableTV() {
               <p className="text-sm text-muted-foreground mt-0.5">Enter smartcard number and choose a plan</p>
             </div>
 
-            {/* Smartcard number */}
-            <div>
-              <label className="text-sm font-semibold text-foreground mb-1.5 block">Smartcard / IUC Number</label>
-              <Input
-                value={smartcardNumber}
-                onChange={(e) => setSmartcardNumber(e.target.value.replace(/\D/g, ""))}
-                inputMode="numeric"
-                placeholder="Enter smartcard number"
-                className="h-13 text-base rounded-xl border-border/60"
-              />
-            </div>
+            {/* Smartcard number, with the decoder's registered holder resolved before payment. */}
+            <CustomerVerifyField
+              label="Smartcard / IUC Number"
+              placeholder="Enter smartcard number"
+              value={smartcardNumber}
+              onChange={setSmartcardNumber}
+              kind="cable"
+              productKey={selectedProvider || null}
+              /*
+                The chosen package. Some cable billers resolve a name only against the specific
+                bouquet, so this is passed when we have it and omitted when we do not.
+              */
+              itemId={selectedPlanName || undefined}
+              onVerified={setVerifiedName}
+              onStateChange={setVerifyState}
+            />
 
             {/* Plans */}
             <div>
@@ -339,7 +348,12 @@ export default function CableTV() {
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              disabled={insufficient || !selectedPlanName || smartcardNumber.length < 10}
+              /*
+                Also blocked while the name check is in flight, or when the smartcard was not
+                found. NOT blocked when verification is simply unavailable — see
+                verifyBlocksPayment for why a biller outage must not stop all cable payments.
+              */
+              disabled={insufficient || !selectedPlanName || smartcardNumber.length < 10 || verifyBlocksPayment(verifyState)}
               onClick={() => {
                 if (smartcardNumber.length < 10) {
                   setValidationError("Smartcard number must be at least 10 digits");

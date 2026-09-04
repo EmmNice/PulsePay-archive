@@ -2,6 +2,7 @@ import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
@@ -70,6 +71,13 @@ export default function Electricity() {
   const [selectedDisco, setSelectedDisco] = useState("");
   const [meterNumber, setMeterNumber] = useState("");
   const [meterType, setMeterType] = useState<"prepaid" | "postpaid">("prepaid");
+  /*
+   * Who the meter belongs to, checked BEFORE the debit. Web had no such check, so a mistyped
+   * digit sent money to a stranger's meter with nothing to recover it — utility payments are not
+   * reversible. See components/CustomerVerifyField.tsx.
+   */
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
+  const [verifyState, setVerifyState] = useState<VerifyStateKind>("idle");
   const [rawAmount, setRawAmount] = useState("");
 
   // Result
@@ -311,21 +319,27 @@ export default function Electricity() {
               </div>
             </div>
 
-            {/* Meter number */}
-            <div>
-              <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Number</label>
-              <Input
-                value={meterNumber}
-                onChange={(e) => setMeterNumber(e.target.value.replace(/\D/g, ""))}
-                inputMode="numeric"
-                placeholder="e.g. 4502234512"
-                className="h-13 text-base rounded-xl border-border/60"
-              />
-            </div>
+            {/* Meter number, with the holder's name resolved before any money moves. */}
+            <CustomerVerifyField
+              label="Meter Number"
+              placeholder="e.g. 4502234512"
+              value={meterNumber}
+              onChange={setMeterNumber}
+              kind="electricity"
+              productKey={selectedDisco || null}
+              itemId={meterType}
+              onVerified={setVerifiedName}
+              onStateChange={setVerifyState}
+            />
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              disabled={meterNumber.length < 10}
+              /*
+                Blocked while a check is in flight or the meter was not found. Deliberately NOT
+                blocked when verification is merely unavailable — a biller outage must not stop
+                every electricity payment on the platform. See verifyBlocksPayment.
+              */
+              disabled={meterNumber.length < 10 || verifyBlocksPayment(verifyState)}
               onClick={() => {
                 if (meterNumber.length < 10) {
                   setValidationError("Meter number must be at least 10 digits");
