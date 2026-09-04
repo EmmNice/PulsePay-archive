@@ -320,7 +320,7 @@ export function variantFor(input: { reduceMotion: boolean }): LaunchVariant {
  */
 export const LAUNCH_SURFACE = {
   light: '#FFF6F5',
-  dark: '#0F1115',
+  dark: '#000000',
 } as const;
 
 /** Brand coral, identical in both schemes — see `constants/colors.ts`. */

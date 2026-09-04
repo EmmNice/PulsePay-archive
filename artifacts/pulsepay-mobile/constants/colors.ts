@@ -61,25 +61,25 @@ const colors = {
   dark: {
     text: '#F4F5F6',
     tint: '#D86552',
-    background: '#0F1115',
+    background: '#000000',   /* true black, per the Tier-1 brief */
     foreground: '#F4F5F6',
-    card: '#191C21',
+    card: '#1E1E2E',        /* per the brief */
     cardForeground: '#F4F5F6',
     /* The SAME coral as light mode. Pulse Coral is a brand constant, so dark mode
        is recognisably the same product rather than an unrelated theme. */
     primary: '#D86552',
     primaryFill: '#D34E36',
     primaryForeground: '#FFFFFF',
-    secondary: '#252A31',
+    secondary: '#31314A',
     secondaryForeground: '#F4F5F6',
-    muted: '#20242A',
+    muted: '#26263A',
     mutedForeground: '#A5ACB5',
     accent: '#3B211D',
     accentForeground: '#F0A091',
     destructive: '#E5484D',
     destructiveForeground: '#FFFFFF',
-    border: '#2A2F36',
-    input: '#343A42',
+    border: '#2A2A3C',      /* per the brief */
+    input: '#3A3A55',
     success: '#3DD68C',
     successForeground: '#0F1115',
     warning: '#F5B54A',

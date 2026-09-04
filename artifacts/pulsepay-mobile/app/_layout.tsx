@@ -352,6 +352,6 @@ function SystemChrome() {
    * window colour is what produced a white flash on launch. Keeping the pair adjacent and
    * commented is the cheapest way to keep them honest.
    */
-  useSystemChrome(isDark ? '#0F1115' : '#FFF6F5', isDark);
+  useSystemChrome(isDark ? '#000000' : '#FFF6F5', isDark);
   return null;
 }

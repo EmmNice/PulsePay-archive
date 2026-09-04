@@ -268,19 +268,19 @@
    aqua glow (.hero-balance below), so it reads as the hero of the app.
    ========================================================================== */
 .dark {
-  --background: 220 17% 7%;         /* #0F1115 */
+  --background: 0 0% 0%;            /* #000000 — true black, per the Tier-1 brief */
   --foreground: 210 6% 96%;         /* #F4F5F6 — never pure white */
 
-  --card: 220 16% 11%;              /* #171A20 */
+  --card: 240 21% 15%;              /* #1E1E2E — per the brief */
   --card-foreground: 210 6% 96%;
-  --card-border: 220 14% 20%;
+  --card-border: 240 18% 20%;       /* #2A2A3C — per the brief */
 
-  --raised: 220 16% 15%;            /* #20242C */
+  --raised: 240 20% 19%;            /* one step above card */
   --raised-foreground: 210 6% 96%;
 
-  --popover: 220 16% 15%;
+  --popover: 240 20% 19%;
   --popover-foreground: 210 6% 96%;
-  --popover-border: 220 14% 22%;
+  --popover-border: 240 18% 24%;
 
   /* The SAME #D86552 as light mode — Pulse Coral is a brand constant, so dark
      mode is recognisably the same product rather than an unrelated theme.
@@ -302,17 +302,17 @@
   --primary-mark-light: 9 68% 70%;
   --primary-mark-deep: 9 60% 48%;
 
-  --secondary: 220 16% 18%;
+  --secondary: 240 18% 22%;
   --secondary-foreground: 210 6% 96%;
-  --secondary-border: hsl(220 14% 25%);
+  --secondary-border: hsl(240 16% 28%);
 
   --accent: 9 30% 18%;
   --accent-foreground: 9 80% 76%;
   --accent-border: hsl(9 38% 28%);
 
-  --muted: 220 14% 17%;
+  --muted: 240 17% 18%;
   --muted-foreground: 214 10% 68%;  /* #A5ACB5 */
-  --muted-border: hsl(220 14% 24%);
+  --muted-border: hsl(240 16% 26%);
 
   --money-in: 152 64% 52%;
   --money-in-surface: 152 42% 14%;
@@ -356,9 +356,9 @@
   --disabled-foreground: 213 10% 58%;
   --disabled-surface: 218 26% 16%;
 
-  --border: 220 14% 20%;
+  --border: 240 18% 20%;            /* #2A2A3C */
   --border-strong: 220 12% 28%;
-  --input: 220 14% 25%;
+  --input: 240 16% 25%;
   --ring: 9 63% 58%;
   --button-outline: hsl(220 12% 27%);
   --badge-outline: hsl(220 14% 25%);

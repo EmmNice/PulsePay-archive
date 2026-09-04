@@ -340,8 +340,18 @@ describe('the launch surface matches the native splash exactly', () => {
      * precisely the flash this feature exists to remove. `launch-surface.test.ts` on the
      * web side and the app.json assertion below keep all three honest.
      */
+    /*
+     * Deliberately hardcoded, even though the next test derives the same thing from `app.json`.
+     * This one is the ANCHOR: changing the launch surface should require editing a test, so it
+     * cannot happen as a side effect of a palette tweak. The agreement check below is what stops
+     * the two drifting once a change is intended.
+     *
+     * `dark` moved from `#0F1115` to `#000000` when the dark palette adopted a true-black
+     * background per the Tier-1 brief. Both `app.json` and `--background` moved with it — this
+     * test failing is exactly how that coupling was caught.
+     */
     expect(LAUNCH_SURFACE.light).toBe('#FFF6F5');
-    expect(LAUNCH_SURFACE.dark).toBe('#0F1115');
+    expect(LAUNCH_SURFACE.dark).toBe('#000000');
   });
 
   it('agrees with the splash screen configured in app.json', () => {
