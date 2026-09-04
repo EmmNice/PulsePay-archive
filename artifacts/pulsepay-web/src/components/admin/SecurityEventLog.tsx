@@ -49,6 +49,15 @@ export interface SecurityEventRow {
 export interface SecurityEventPage {
   events: SecurityEventRow[];
   total: number;
+  /**
+   * True when `total` is a floor rather than the exact count.
+   *
+   * The server counts a bounded subquery, because an exact `count(*)` over append-only telemetry
+   * is a full scan whose cost rises forever — and it rose far enough to time the request out,
+   * which is what made this panel fail to load at all. Rendered as "10,000+" so the figure is
+   * never presented as exact.
+   */
+  totalIsCapped?: boolean;
   limit: number;
   offset: number;
   hasMore: boolean;
@@ -138,6 +147,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
 
   const events = data?.events ?? [];
   const total = data?.total ?? 0;
+  const totalIsCapped = data?.totalIsCapped ?? false;
 
   const acknowledge = useMutation({
     mutationFn: async (payload: { ids: number[]; note?: string }) =>
@@ -404,7 +414,8 @@ export function SecurityEventLog({ active }: { active: boolean }) {
       {total > 0 && (
         <div className="flex items-center justify-between gap-3 pt-1">
           <p className="text-micro text-muted-foreground" data-testid="security-events-range">
-            {offset + 1}–{offset + events.length} of {total}
+            {offset + 1}–{offset + events.length} of {total.toLocaleString()}
+            {totalIsCapped ? "+" : ""}
           </p>
           <div className="flex gap-2">
             <Button
