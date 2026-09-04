@@ -114,13 +114,21 @@ export function quoteDiscount(input: {
 }
 
 /**
- * The badge for a plan tile — "₦20 off", "2% off" — or null when there is no rule.
+ * The badge for a plan tile — "Save ₦20", "Save 2%" — or null when there is no rule.
  *
- * Null rather than an empty string so a caller cannot accidentally render an empty
- * badge frame, which looks like a loading state that never resolves.
+ * ## Why "Save ₦20" and not "₦20 off"
+ *
+ * Both are accurate; the wording was specified. "Save" leads with the benefit and reads as a
+ * complete thought on a 47%-wide tile, where "₦20 off" leans on the price beside it to make
+ * sense. It is also what the amount is called everywhere else in the flow: the checkout sheet
+ * says "You save ₦20", and a pill that said "off" next to a sheet that says "save" was two
+ * words for one number.
+ *
+ * Null rather than an empty string so a caller cannot accidentally render an empty badge
+ * frame, which looks like a loading state that never resolves.
  */
 export function discountBadge(quote: DiscountQuote): string | null {
   if (quote.discount <= 0) return null;
-  if (quote.percent) return `${quote.percent}% off`;
-  return `₦${quote.discount.toLocaleString('en-NG')} off`;
+  if (quote.percent) return `Save ${quote.percent}%`;
+  return `Save ₦${quote.discount.toLocaleString('en-NG')}`;
 }

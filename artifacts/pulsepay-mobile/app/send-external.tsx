@@ -493,6 +493,69 @@ export default function SendExternalScreen() {
         <View style={{ width: 32 }} />
       </View>
 
+      {/*
+        ── The beneficiary header ─────────────────────────────────────────────
+        Who is being paid, pinned above the scroll area.
+
+        This is NOT a duplicate of the confirmation card inside the account bar below,
+        and the difference is the whole reason it exists: that card scrolls away. By the
+        time the customer is typing an amount and choosing a preset, the only thing still
+        on screen telling them who the money is going to was the account number they had
+        already stopped reading. The last screen before a debit should never make "who am
+        I paying" a thing you scroll back up to check.
+
+        The card below stays as the VERIFICATION moment — it is what appears the instant
+        the provider confirms a name, positioned against the input that produced it. This
+        is the standing answer to a different question.
+
+        Only rendered once a name is actually confirmed. A header that appears empty and
+        then fills in shifts the entire form down mid-typing.
+      */}
+      {step === 'form' && accountName ? (
+        <View
+          style={[styles.beneHeader, { backgroundColor: colors.card, borderBottomColor: colors.border }]}
+          testID="transfer-beneficiary-header"
+        >
+          <View
+            style={[
+              styles.beneHeaderAvatar,
+              { backgroundColor: `${colors.primary}1F`, borderColor: colors.primary },
+            ]}
+          >
+            <Text style={[styles.beneHeaderInitials, { color: colors.primary }]}>
+              {recipientInitials(accountName)}
+            </Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.beneHeaderName, { color: colors.foreground }]} numberOfLines={1}>
+              {accountName}
+            </Text>
+            <Text
+              style={[styles.beneHeaderMeta, { color: colors.mutedForeground }]}
+              numberOfLines={1}
+            >
+              {maskAccountForDisplay(accountNumber)}
+            </Text>
+          </View>
+          {/*
+            The bank's own tile rather than its name in text. The name is long, this row is
+            narrow, and the tile is the thing the customer recognises at a glance — the same
+            component and colours as the recents strip, so the bank looks identical wherever
+            it appears in this flow.
+          */}
+          {(() => {
+            const badge = bankBadge({ code: bankCode, name: bankName }, 6);
+            return badge.short ? (
+              <View style={[styles.beneHeaderBank, { backgroundColor: badge.bg }]}>
+                <Text style={[styles.beneHeaderBankText, { color: badge.fg }]} numberOfLines={1}>
+                  {badge.short}
+                </Text>
+              </View>
+            ) : null;
+          })()}
+        </View>
+      ) : null}
+
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {step === 'form' && (
           <View style={styles.section}>
@@ -1212,6 +1275,39 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+
+  /*
+   * The beneficiary header. 14 vertical, inside the 12–16 rhythm the rest of the screen uses,
+   * so adding it does not push the amount field toward the fold — which is the whole reason
+   * the paddings were tightened in the first place.
+   */
+  beneHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  beneHeaderAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+  },
+  beneHeaderInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },
+  beneHeaderName: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  beneHeaderMeta: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1 },
+  beneHeaderBank: {
+    paddingHorizontal: 8,
+    height: 22,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  beneHeaderBankText: { fontFamily: 'Outfit_700Bold', fontSize: 10, letterSpacing: 0.2 },
   /*
    * Tighter vertical rhythm, and room for the pinned CTA.
    *
