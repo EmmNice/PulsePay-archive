@@ -116,11 +116,19 @@ export function FloatingTabBar({ state, descriptors, navigation }: FloatingTabBa
 
   /*
    * Only the routes that are actually meant to be in the bar. See the note above on `href: null`.
+   *
+   * `descriptors[route.key]` is accessed DEFENSIVELY. It is normally complete, but the navigator
+   * builds `state.routes` and `descriptors` separately, and a route present in one but not yet the
+   * other is reachable during a transition or a re-mount. `descriptors[key].options` on a missing
+   * descriptor throws "Cannot read property 'options' of undefined" — inside the tab bar, on the
+   * launch path, which means the app does not open at all. A missing descriptor is not worth a
+   * crash: the tab is simply not drawn this frame.
    */
   const visible = state.routes
-    .map((route, index) => ({ route, index, options: descriptors[route.key].options }))
-    .filter(({ options }) => {
-      const item = StyleSheet.flatten(options.tabBarItemStyle) as { display?: string } | undefined;
+    .map((route, index) => ({ route, index, options: descriptors[route.key]?.options }))
+    .filter((entry): entry is { route: TabBarRoute; index: number; options: TabBarDescriptorOptions } => {
+      if (!entry.options) return false;
+      const item = StyleSheet.flatten(entry.options.tabBarItemStyle) as { display?: string } | undefined;
       return item?.display !== 'none';
     });
 

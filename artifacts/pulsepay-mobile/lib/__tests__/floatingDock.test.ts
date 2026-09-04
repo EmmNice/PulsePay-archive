@@ -39,7 +39,14 @@ const LAYOUT_LIB = code('lib/layout.ts');
 
 describe('the dock is actually mounted', () => {
   it('the tab group supplies it as the navigator\'s tabBar', () => {
-    expect(LAYOUT).toMatch(/tabBar=\{\(props\) => <FloatingTabBar/);
+    /*
+     * Now wrapped in `TabBarBoundary`, so this no longer matches a bare `tabBar={(props) =>
+     * <FloatingTabBar`. The property being protected is unchanged — the dock is what the navigator
+     * renders as its bar — and the boundary around it is asserted separately in
+     * `tabBarBoundary.test.ts`. Loosened to the two facts that matter rather than the exact JSX.
+     */
+    expect(LAYOUT).toMatch(/tabBar=\{\(props\) => \(/);
+    expect(LAYOUT).toMatch(/<FloatingTabBar \{\.\.\.props\} \/>/);
   });
 
   it('and wraps the group in the visibility provider', () => {
