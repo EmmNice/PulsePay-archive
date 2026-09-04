@@ -54,7 +54,7 @@
  * Latest APK for reference:
  * `https://expo.dev/artifacts/eas/eYKSeTrusoHxU_67LHfCKgcoDqNvXtLjXrv-WcE7zY0.apk`
  */
-export const SHIPPED_VERSION_CODE = 20;
+export const SHIPPED_VERSION_CODE = 21;
 
 /**
  * Every native-capable package compiled into that binary.
