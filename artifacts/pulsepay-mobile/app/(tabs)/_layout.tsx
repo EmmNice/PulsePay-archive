@@ -6,6 +6,7 @@ import { Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { FloatingTabBar } from '@/components/FloatingTabBar';
 import { TabBarVisibilityProvider } from '@/context/TabBarVisibilityContext';
+import { TabBarBoundary } from '@/components/TabBarBoundary';
 import { FinMark } from '@/components/brand/FinMark';
 
 /*
@@ -32,7 +33,35 @@ export default function TabLayout() {
        * it needs one element spanning the whole track, and the default bar composes independent
        * per-item buttons with nothing across them. See components/FloatingTabBar.tsx.
        */
-      tabBar={(props) => <FloatingTabBar {...props} />}
+      /*
+       * Wrapped in an error boundary, and that is not belt-and-braces.
+       *
+       * The tab bar is on the LAUNCH path — it renders before any screen — so anything that throws
+       * inside it takes the whole app down and the customer sees a process that dies on the splash
+       * with no message and nothing to tap. That is a wildly disproportionate consequence for a
+       * bug in a sliding highlight, and it has already cost one launch outage. The boundary
+       * contains the class of failure, not one instance of it: the fallback is a plain working bar
+       * built from `react-native` primitives alone, so it cannot share whatever dependency failed.
+       */
+      tabBar={(props) => (
+        <TabBarBoundary
+          routes={props.state.routes
+            .filter((r) => {
+              const opts = props.descriptors[r.key]?.options as any;
+              // Same `href: null` filter the dock uses, so the fallback shows the same five tabs.
+              return opts && (opts.tabBarItemStyle?.display ?? undefined) !== 'none';
+            })
+            .map((r) => ({
+              key: r.key,
+              name: r.name,
+              label: (props.descriptors[r.key]?.options as any)?.title ?? r.name,
+            }))}
+          activeName={props.state.routes[props.state.index]?.name}
+          onSelect={(name) => props.navigation.navigate(name as never)}
+        >
+          <FloatingTabBar {...props} />
+        </TabBarBoundary>
+      )}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
