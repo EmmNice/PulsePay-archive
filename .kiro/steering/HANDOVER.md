@@ -91,9 +91,68 @@ dock is NOT the cause, an OTA of everything-except-the-dock still crashed" rests
 3. **Read `update:list` before theorising.** One command would have shown the identical-bundle pair,
    the runtime-21 orphan, and which groups actually ran.
 
+### ⛔ UPDATE — main DOES crash. The identical-bundle finding stands; my conclusion from it did not.
+
+I published current `main` as `dd562c80`. **It crashed on launch.** Rolled back to `b8b9ba77`
+(a republish of `be529990`).
+
+So the record is now:
+
+| group | content | verdict |
+|---|---|---|
+| `be529990` | #294 | ✅ ran |
+| `91ed7a5a` | #299 — byte-identical to #294 | ❓ reported crash, cannot be the bundle |
+| `dd562c80` | current main | ❌ **crashes, confirmed by the owner** |
+
+The identical-bundle fact is still a fact — #294 and #299 differ in no non-test file, so *that*
+report cannot have been caused by bundle content. But I over-read it into "the bundle is never the
+variable" and then published main on that basis. **main genuinely crashes.** Two separate things
+were happening and I collapsed them into one.
+
+Eliminated as the cause, by reading rather than by publishing:
+
+- **#300** (dark ramp) — `constants/colors.ts` only swaps hex VALUES. Same keys, none removed, so
+  nothing can read an undefined token.
+- **#301** (`app/(tabs)/transfer.tsx`) — adds a menu row with `route: '/send-internal'`. Pure data.
+- **`@workspace/nigeria` in `lib/transferLogic.ts`** (#310) — not new to the bundle:
+  `lib/providerBrands.ts` already imported it at #294.
+- **The three native modules** — `efd97365` shipped them for seven hours without incident.
+
+**That leaves my own changes from this session as the remaining delta**, and the launch path is
+where they land:
+
+1. `lib/launchDiagnostics.ts` (+179) — `beginLaunchDiagnostics` runs from `_layout`'s effect
+2. `lib/clientErrorReport.ts` (+81) — `deliverClientError` / `buildReportBody` refactor
+3. `hooks/useSystemChrome.ts` — the nav-bar block removed (#312)
+4. `lib/api.ts` (−85) — `deriveHardwareDeviceId` removed (#312)
+5. `app/send-external.tsx` (+153) — beneficiary header (#314) + bank tiles (#310)
+
+Typecheck, 1736 tests and a release Hermes bundle all pass on it, which is exactly the point the
+mobile steering makes: those gates cannot catch a runtime launch failure. **Do not treat "verify is
+green" as evidence a bundle launches.**
+
+### The evidence is already on the device — do not waste it
+
+`dd562c80` contains #309, so every crashed launch **queued a `launch_failed` breadcrumb to
+AsyncStorage**, and the queue is only cleared once the server accepts it. It is sitting on the
+owner's phone now with the exact stage the launch died at.
+
+`be529990` does NOT contain #309, so the rollback will not flush it. To read it, publish a bundle
+that is **#294's app plus only #309's diagnostics files** — low risk (pure JS + AsyncStorage over a
+known-good tree) and it drains the queue to `security_events` where `kind='launch_failed'` and
+`route='launch:<stage>'`. That single stage name replaces all further guessing.
+
+### Bisect order, if the queue cannot be read
+
+One publish, maximum information, and it delivers value either way: **publish #301 (`71c433f`)**. That
+is #294 + the dark ramp + the PulsePay transfer entry, and contains none of my launch-path changes.
+Green ⇒ the fault is in #309/#312/#314. Red ⇒ it is in #300/#301 after all.
+
 ### Current state
 
-Channel `preview` serves `eaf9d9f5` — a republish of `be529990`, the last known-good bundle. It
+#### Channel
+
+Channel `preview` serves **`b8b9ba77`** — a republish of `be529990`, the last known-good bundle. It
 carries every screen the owner praised: bill screens, transfer redesign, Add Money, support centre,
 dashboard, drawn PIN keypad, cable package cards.
 
