@@ -31,6 +31,29 @@ async function throwIfResNotOk(res: Response) {
           }),
         );
       }
+      /*
+       * ── An admin session that expires mid-session ─────────────────────────────
+       *
+       * `AdminProtectedRoute` asks `/api/admin/session` ONCE, on mount. Nothing re-checks
+       * afterwards, so when the session lapses while the console is open the page keeps
+       * rendering and every panel fails on its own, independently, with whatever wording that
+       * panel happens to have.
+       *
+       * That is not a hypothetical. An operator spent the better part of an hour trying filter
+       * combinations on the security queue, because the panel reported a failure and there was
+       * nothing anywhere on the console saying "your admin session has ended". The server was
+       * answering clearly the whole time — `ADMIN_2FA_REQUIRED`, "Sign in through the admin
+       * console to continue" — and no single panel is the right place to act on that.
+       *
+       * Broadcast once, centrally, exactly as `ACCOUNT_LOCKED` already is. `AdminApp` listens
+       * and sends the operator back to the login rather than leaving them on a console where
+       * nothing works.
+       */
+      if (json.code === "ADMIN_2FA_REQUIRED" || json.code === "ADMIN_SESSION_EXPIRED") {
+        window.dispatchEvent(
+          new CustomEvent("adminSessionExpired", { detail: { code: json.code } }),
+        );
+      }
       throw new ApiError(json.message || text, json.code, res.status, json.waitSeconds, json);
     } catch (e) {
       if (e instanceof SyntaxError) {

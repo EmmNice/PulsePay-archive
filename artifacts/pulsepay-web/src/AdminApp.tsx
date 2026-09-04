@@ -119,6 +119,27 @@ function AdminRouteFallback() {
  * cookie can be dropped on a cross-origin request, and the in-memory store is lost
  * on a container restart, so `/api/admin/session` is the only answer worth having.
  */
+/**
+ * Clear every admin credential and return to the login.
+ *
+ * Extracted so the two ways a session can end — denied on mount, and expiring while the console
+ * is open — cannot drift. Duplicating it is how one path ends up forgetting to drop the bearer
+ * token, which would leave a usable credential in storage after access was refused.
+ */
+function endAdminSession(): void {
+  try {
+    sessionStorage.removeItem("adminUserId");
+    sessionStorage.removeItem("adminToken");
+    sessionStorage.removeItem("adminChallenge");
+    // Pre-hardening copies, for anyone upgrading from an older build.
+    localStorage.removeItem("adminUserId");
+    localStorage.removeItem("adminToken");
+  } catch {
+    /* storage unavailable — nothing to clear */
+  }
+  window.location.replace("/admin-login");
+}
+
 function AdminProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const [adminState, setAdminState] = useState<"checking" | "ok" | "denied">("checking");
 
@@ -150,20 +171,27 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
 
   useEffect(() => {
     if (adminState !== "denied") return;
-    // Drop the bearer token as well. Leaving a valid one in storage after access was
-    // denied keeps it usable until it expires on its own.
-    try {
-      sessionStorage.removeItem("adminUserId");
-      sessionStorage.removeItem("adminToken");
-      sessionStorage.removeItem("adminChallenge");
-      // Pre-hardening copies, for anyone upgrading from an older build.
-      localStorage.removeItem("adminUserId");
-      localStorage.removeItem("adminToken");
-    } catch {
-      /* storage unavailable — nothing to clear */
-    }
-    window.location.replace("/admin-login");
+    endAdminSession();
   }, [adminState]);
+
+  /*
+   * ── The session can also end while the console is already open ────────────────
+   *
+   * The check above runs once, on mount. Without this listener a session that lapses afterwards
+   * left the console fully rendered and completely non-functional: each panel failed on its own
+   * with its own wording, and nothing said the session had ended. An operator lost most of an
+   * hour to that on the security queue, trying filters against a server that was replying
+   * "Sign in through the admin console to continue" to every request.
+   *
+   * `queryClient.ts` broadcasts `adminSessionExpired` the moment any admin call comes back with
+   * `ADMIN_2FA_REQUIRED`, so the FIRST failing request ends the session properly instead of the
+   * operator inferring it from a dozen broken panels.
+   */
+  useEffect(() => {
+    const onExpired = () => endAdminSession();
+    window.addEventListener("adminSessionExpired", onExpired);
+    return () => window.removeEventListener("adminSessionExpired", onExpired);
+  }, []);
 
   if (adminState === "checking" || adminState === "denied") {
     return <AdminRouteFallback />;
