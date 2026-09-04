@@ -1,92 +1,123 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
+import { useThemePreference } from '@/context/ThemeContext';
 import { Feather } from '@expo/vector-icons';
+import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { FloatingTabBar } from '@/components/FloatingTabBar';
-import { TabBarVisibilityProvider } from '@/context/TabBarVisibilityContext';
-import { TabBarBoundary } from '@/components/TabBarBoundary';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { FinMark } from '@/components/brand/FinMark';
 
-/*
- * The `tabLabel` render-function helper is GONE, and its behaviour is not.
+/**
+ * A tab label that bolds when its tab is focused.
  *
- * It existed because `screenOptions` is resolved without knowing which tab is focused, so bolding
- * the active label could not be expressed as a conditional `tabBarLabelStyle` and had to be a
- * per-screen render callback. `FloatingTabBar` draws the labels itself and does know, so the
- * weight switch lives there — one place instead of five call sites that had to agree.
+ * Declared once, at module scope, and passed to each `Tabs.Screen` as `tabBarLabel`. It
+ * cannot be expressed as a conditional `tabBarLabelStyle` in `screenOptions`, because
+ * those options are resolved without knowing which tab is focused — the focused flag is
+ * only available to a render function like this one.
  *
- * `title` is now what the bar reads for the label text, which is why every screen below keeps
- * one. Deleting a `title` would leave a tab labelled with its file name.
+ * `color` comes from the navigator, so the active/inactive TINT still lives in
+ * `screenOptions` and is not duplicated here; this adds weight on top of it.
+ *
+ * `maxFontSizeMultiplier` matches the value the old static label inherited: the bar has a
+ * computed fixed height, so a label that scales without bound pushes the icon out of it.
  */
+const tabLabel =
+  (label: string) =>
+  ({ focused, color }: { focused: boolean; color: string }) => (
+    <Text
+      numberOfLines={1}
+      maxFontSizeMultiplier={1.2}
+      style={{
+        color,
+        fontFamily: focused ? 'PlusJakartaSans_700Bold' : 'PlusJakartaSans_500Medium',
+        fontSize: 11,
+        marginBottom: 2,
+        textAlign: 'center',
+      }}
+    >
+      {label}
+    </Text>
+  );
 
 export default function TabLayout() {
   const colors = useColors();
+  // The blur tint must follow the customer's CHOSEN appearance, not the raw OS
+  // scheme — otherwise picking "Light" while the phone itself is in dark mode
+  // would still blur the tab bar dark, the one visual element that ignored the
+  // preference everything else in the app now respects.
+  const { effective } = useThemePreference();
+  const isDark = effective === 'dark';
   const isIOS = Platform.OS === 'ios';
+  const isWeb = Platform.OS === 'web';
+  const { tabBarHeight, bottomPad } = useScreenLayout();
 
   return (
-    <TabBarVisibilityProvider>
     <Tabs
-      /*
-       * A custom bar, because the sliding highlight cannot be expressed through `tabBarStyle`:
-       * it needs one element spanning the whole track, and the default bar composes independent
-       * per-item buttons with nothing across them. See components/FloatingTabBar.tsx.
-       */
-      /*
-       * Wrapped in an error boundary, and that is not belt-and-braces.
-       *
-       * The tab bar is on the LAUNCH path — it renders before any screen — so anything that throws
-       * inside it takes the whole app down and the customer sees a process that dies on the splash
-       * with no message and nothing to tap. That is a wildly disproportionate consequence for a
-       * bug in a sliding highlight, and it has already cost one launch outage. The boundary
-       * contains the class of failure, not one instance of it: the fallback is a plain working bar
-       * built from `react-native` primitives alone, so it cannot share whatever dependency failed.
-       */
-      tabBar={(props) => (
-        <TabBarBoundary
-          routes={props.state.routes
-            .filter((r) => {
-              const opts = props.descriptors[r.key]?.options as any;
-              // Same `href: null` filter the dock uses, so the fallback shows the same five tabs.
-              return opts && (opts.tabBarItemStyle?.display ?? undefined) !== 'none';
-            })
-            .map((r) => ({
-              key: r.key,
-              name: r.name,
-              label: (props.descriptors[r.key]?.options as any)?.title ?? r.name,
-            }))}
-          activeName={props.state.routes[props.state.index]?.name}
-          onSelect={(name) => props.navigation.navigate(name as never)}
-        >
-          <FloatingTabBar {...props} />
-        </TabBarBoundary>
-      )}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.mutedForeground,
+        tabBarStyle: {
+          position: 'absolute',
+          backgroundColor: isIOS ? 'transparent' : colors.background,
+          borderTopWidth: isWeb ? StyleSheet.hairlineWidth : 0,
+          borderTopColor: colors.border,
+          elevation: 0,
+          // `height` is the whole bar and `paddingBottom` is reserved inside it,
+          // so the icons sit in `tabBarHeight - bottomPad` — the content row —
+          // and the inset stays clear for the home indicator or nav bar.
+          paddingBottom: isWeb ? 4 : bottomPad,
+          height: tabBarHeight,
+        },
+        tabBarLabelStyle: {
+          fontFamily: 'PlusJakartaSans_500Medium',
+          fontSize: 11,
+          marginBottom: 2,
+        },
         /*
-         * Zeroes the height the navigator REPORTS, not the bar it renders.
+         * The whole content row is the touch target.
          *
-         * `BottomTabView` renders the `tabBar` prop unconditionally for a bottom bar, so this does
-         * not hide the dock. What it does is make `getTabBarHeight` — which seeds the value behind
-         * `useBottomTabBarHeight()` — return nothing. That value is only ever updated by the
-         * DEFAULT bar calling back through `BottomTabBarHeightCallbackContext`, which a custom bar
-         * does not, so without this it would sit for ever at whatever a notional flat bar would
-         * have measured.
-         *
-         * Nothing in this app reads `useBottomTabBarHeight()` today — screens clear the dock with
-         * `tabBarClearance`, derived from its real geometry in lib/layout.ts. This is here so that
-         * if anything ever does, it gets 0 rather than a plausible-looking wrong number.
+         * Without this the pressable is only as tall as the icon-and-label stack, leaving
+         * dead pixels between the top of the bar and the icon — a near-miss on a tab reads
+         * as an unresponsive app rather than as a missed tap. `flex: 1` fills the row that
+         * `height - paddingBottom` reserves, so every tab is the full height of the bar
+         * above the safe-area inset and the five targets are exactly equal in width.
          */
-        tabBarStyle: { display: 'none' },
+        tabBarItemStyle: {
+          flex: 1,
+          paddingTop: 6,
+        },
+        /*
+         * Bold the active label as well as tinting it — see `tabLabel` below.
+         *
+         * Tint alone carried the entire selected state, and coral against
+         * `mutedForeground` at 11pt is a weak signal — weaker still for anyone who cannot
+         * separate those two hues. Weight is a second, non-colour channel saying the same
+         * thing, which is what makes the state legible rather than merely present.
+         *
+         * It has to be a `tabBarLabel` render function rather than a conditional
+         * `tabBarLabelStyle`, because `screenOptions` is resolved once and does not know
+         * which tab is focused.
+         */
+        tabBarBackground: () =>
+          isIOS ? (
+            <BlurView
+              intensity={100}
+              tint={isDark ? 'dark' : 'light'}
+              style={StyleSheet.absoluteFill}
+            />
+          ) : (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }]} />
+          ),
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
           title: 'Home',
+          tabBarLabel: tabLabel('Home'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="house" tintColor={color} size={size ?? 24} />
@@ -103,6 +134,7 @@ export default function TabLayout() {
         name="money"
         options={{
           title: 'Money',
+          tabBarLabel: tabLabel('Money'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="banknote" tintColor={color} size={size ?? 24} />
@@ -131,6 +163,7 @@ export default function TabLayout() {
         name="fin"
         options={{
           title: 'Fin',
+          tabBarLabel: tabLabel('Fin'),
           tabBarIcon: ({ color, focused }) => (
             <FinMark
               size={22}
@@ -139,16 +172,7 @@ export default function TabLayout() {
               // In the solid state the F is cut out of the coral block, so it has to be
               // filled with whatever the bar is actually painted — which on iOS is a
               // blur over the page, hence the theme background rather than white.
-              /*
-               * `colors.card`, not `colors.background`.
-               *
-               * In the focused state the F is cut OUT of a coral block, so the cut-out has to be
-               * filled with whatever is actually painted behind it — and that is now the dock's own
-               * surface, not the page. It was `colors.background` because the old bar was painted
-               * with the page background; against a floating card that would put a stripe of page
-               * colour through the middle of the letter.
-               */
-              knockout={colors.card}
+              knockout={colors.background}
             />
           ),
         }}
@@ -174,6 +198,7 @@ export default function TabLayout() {
         name="cards"
         options={{
           title: 'Cards',
+          tabBarLabel: tabLabel('Cards'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="creditcard" tintColor={color} size={size ?? 22} />
@@ -191,6 +216,7 @@ export default function TabLayout() {
         name="more"
         options={{
           title: 'Services',
+          tabBarLabel: tabLabel('Services'),
           tabBarIcon: ({ color, size }) =>
             isIOS ? (
               <SymbolView name="square.grid.2x2" tintColor={color} size={size ?? 22} />
@@ -200,6 +226,5 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
-    </TabBarVisibilityProvider>
   );
 }
