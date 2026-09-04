@@ -379,12 +379,62 @@ async function checkSecurityEventsTablePopulated(): Promise<AuditFinding> {
   return runCheck("Security telemetry: events table exists and is writable", "medium", "telemetry", async () => {
     const result = await db.execute(sql`SELECT to_regclass('public.security_events') as exists`);
     const exists = !!(result.rows[0] as any)?.exists;
-    return {
-      passed: exists,
-      details: exists
-        ? "security_events table exists and is reachable."
-        : "security_events table does not exist — telemetry is not being recorded.",
-    };
+    if (!exists) {
+      return {
+        passed: false,
+        details: "security_events table does not exist — telemetry is not being recorded.",
+      };
+    }
+
+    /*
+     * ── The check now does what its NAME has always claimed ───────────────────
+     *
+     * It ran `to_regclass` and nothing else, so it proved the table existed and reported that as
+     * "exists and is writable". Those are different facts, and the gap matters because
+     * `logSecurityEvent` swallows its own insert failure:
+     *
+     *     try { await db.insert(securityEvents).values({...}); }
+     *     catch (err) { console.error("[SecurityTelemetry] Failed to log event:", err); }
+     *
+     * That is correct — telemetry must never crash the app — but it means a revoked INSERT grant,
+     * a full disk, or a column added in code and never migrated would discard every security
+     * event in production while this check reported green and the console showed an empty queue.
+     * The operator would conclude nothing was happening.
+     *
+     * The write is done inside a transaction that is deliberately rolled back, so INSERT
+     * permission and column compatibility are both exercised and no row is left behind. Writing a
+     * real row would mean an audit that pollutes the log it is auditing.
+     */
+    const ROLLBACK = "audit-probe-rollback";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.insert(securityEvents).values({
+          type: "audit_write_probe",
+          severity: "low",
+          details: "Write probe from the security audit suite. Rolled back; never committed.",
+          endpoint: "audit:write-probe",
+        });
+        // Forces the rollback. The insert above having succeeded is the whole result.
+        throw new Error(ROLLBACK);
+      });
+      // Unreachable: the callback always throws.
+      return { passed: true, details: "security_events accepted a write." };
+    } catch (err: any) {
+      if (err?.message === ROLLBACK) {
+        return {
+          passed: true,
+          details:
+            "security_events exists and accepted an INSERT (probe rolled back, no row written).",
+        };
+      }
+      return {
+        passed: false,
+        details:
+          `security_events exists but REFUSED a write: ${err?.message ?? err}. ` +
+          `Every security event is being silently discarded — logSecurityEvent swallows this error, ` +
+          `so the event log will look empty rather than broken.`,
+      };
+    }
   });
 }
 
