@@ -10,13 +10,26 @@ import { recordPinningResult } from '@/lib/diagnostics';
  * Blocks the app entirely on a rooted or jailbroken device, and turns on
  * certificate pinning before anything else renders.
  *
- * ## Why this has to be the OUTERMOST gate
+ * ## Why this gate comes before every network call and every storage read
  *
+ * NOTE: this is **not** the outermost component, and it used to say it was.
+ * `SafeAreaProvider` and `ErrorBoundary` are both above it — see the provider-order
+ * comment in `app/_layout.tsx`, which explains why the boundary was deliberately
+ * moved above this gate. `RootLayout` also returns `null` until `useFonts`
+ * resolves, so the first committed tree contains no gate at all.
+ *
+ * The stale claim was not harmless. An Android launch-crash investigation quoted
+ * "`DeviceIntegrityGate`, the outermost component" from this comment as grounds for
+ * concluding the crash must precede React rendering, and looked in the wrong place
+ * as a result. A comment describing a structure the code no longer has is evidence
+ * to whoever reads it next.
+ *
+ * What is still true is the ORDERING guarantee, which is the part that matters:
  * `AppLockGate` sits inside `AuthProvider` because its lock only makes sense
  * for a signed-in session. This gate is checked before ANY of that — before
- * fonts finish loading, before the query client fires its first request —
- * because a compromised device invalidates assumptions the rest of the app
- * makes unconditionally. `secureStorage.ts` promises hardware-backed storage;
+ * the query client fires its first request, before a session cookie or a
+ * biometric token is read — because a compromised device invalidates assumptions
+ * the rest of the app makes unconditionally. `secureStorage.ts` promises hardware-backed storage;
  * that promise is the operating system's, and a rooted device is one where the
  * OS itself can no longer be trusted to keep it. Letting the app proceed far
  * enough to read a session cookie or a biometric token before this check runs

@@ -36,28 +36,18 @@ const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
 export function useOtaUpdates(): void {
   const checking = useRef(false);
   const lastCheck = useRef(0);
-  /**
-   * Whether this is still the launch check.
+  /*
+   * There is deliberately no `isLaunchCheck` ref any more.
    *
-   * ── THE BUG THIS FIXES ───────────────────────────────────────────────────────
+   * It existed to allow `reloadAsync()` on the launch check only, after an earlier fix had
+   * removed the reload from the foreground path (it was flashing the biometric lock screen
+   * mid-session). The launch reload was then removed too, for the reason set out below — so
+   * the ref was assigned on every run and read by nothing.
    *
-   * This hook used to `reloadAsync()` from the FOREGROUND handler as well. Reloading
-   * restarts the JS bundle, which remounts the whole tree — including `AppLockGate`,
-   * which fails closed and therefore locks. So any time a customer switched away and
-   * came back while an update happened to be published, the app restarted under them
-   * and threw up the biometric lock screen for no reason they could see.
-   *
-   * That is the reported "sometimes my app just flashes back to the biometric login
-   * screen", and "sometimes" was exactly right: it only happened when a new bundle was
-   * waiting. It was self-inflicted by this hook.
-   *
-   * A reload is only ever acceptable when nothing is in progress, and the only moment
-   * that is guaranteed is the launch check — before the customer has done anything. On
-   * a foreground return the update is still FETCHED, so it is already on disk and
-   * applies on the next natural launch; it just never yanks the app out from under
-   * somebody who is mid-transfer.
+   * Removed rather than left: a live-looking flag that controls nothing invites the next
+   * reader to restore behaviour around it, and the behaviour it used to gate is the one thing
+   * this hook must not do.
    */
-  const isLaunchCheck = useRef(true);
 
   useEffect(() => {
     if (!Updates.isEnabled) return;
@@ -117,7 +107,6 @@ export function useOtaUpdates(): void {
     };
 
     void run();
-    isLaunchCheck.current = false;
 
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
       if (state === 'active') void run();

@@ -87,6 +87,54 @@ export interface MobileErrorReport {
 }
 
 /**
+ * Send one crash report and resolve with whether the server actually took it.
+ *
+ * ## Why a delivery result is needed at all
+ *
+ * `reportClientError` below is fire-and-forget, which is right for a render crash: the
+ * fallback screen is already up, the customer is waiting, and a lost report costs one row.
+ *
+ * It is wrong for a LAUNCH failure. The run that reports a launch failure is the run after
+ * it, and if the app is failing on every launch then that run dies too — before an
+ * unawaited `fetch` resolves. So the report never leaves the device, and because the
+ * breadcrumb has already been overwritten by then, the evidence is gone as well. An app
+ * that crashes on every launch therefore produces **zero** reports by construction, and
+ * zero reports is indistinguishable from "the crash was too early to record".
+ *
+ * That ambiguity has already cost a diagnosis. `launchDiagnostics.ts` now keeps failures in
+ * a durable queue and removes an entry only once this promise resolves `true`, so they
+ * accumulate across crashing launches and are delivered by the first launch that survives —
+ * typically the rollback to the embedded bundle.
+ *
+ * Never throws and never rejects. `false` means "not delivered, keep it"; it does not
+ * distinguish offline from rejected, because the caller's response to both is the same.
+ *
+ * Deliberately NOT subject to `MAX_REPORTS_PER_SESSION`. That ceiling exists to stop a
+ * repeating render crash spending a customer's data, and it is applied by
+ * `reportClientError`. This function's callers bound themselves — the launch-failure queue
+ * has its own hard limit — and letting the render ceiling swallow a launch report would
+ * reintroduce exactly the silence described above.
+ */
+export async function deliverClientError(report: MobileErrorReport): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/client-error`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildReportBody(report)),
+    });
+    /*
+     * A 4xx is treated as delivered. The report reached the server and the server declined
+     * it — retrying an unacceptable body forever would mean a permanently stuck queue, and
+     * the queue's whole purpose is to drain once a launch survives. Only a transport failure
+     * or a 5xx is worth keeping.
+     */
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Send one crash report. Never throws, never rejects, never blocks a render.
  *
  * Not `async` from the caller's point of view, because `componentDidCatch` runs during
@@ -97,8 +145,25 @@ export function reportClientError(report: MobileErrorReport): void {
   if (reportsSent >= MAX_REPORTS_PER_SESSION) return;
   reportsSent += 1;
 
+  try {
+    void fetch(`${API_BASE}/api/client-error`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildReportBody(report)),
+      /*
+       * No credentials. The server attaches a session itself when one exists, and this is an
+       * endpoint that should not be able to act on the customer's behalf even in principle.
+       */
+    }).catch(() => {});
+  } catch {
+    /* fetch unavailable or synchronously threw — nothing to do, and nothing to break. */
+  }
+}
+
+/** The wire body, shared so the two senders cannot drift into different shapes. */
+function buildReportBody(report: MobileErrorReport) {
   const error = report.error;
-  const body = {
+  return {
     ref: report.ref ?? null,
     kind: report.kind ?? 'render',
     message:
@@ -114,18 +179,4 @@ export function reportClientError(report: MobileErrorReport): void {
     build: 'unknown',
     userAgent: `PulsePayMobile`,
   };
-
-  try {
-    void fetch(`${API_BASE}/api/client-error`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      /*
-       * No credentials. The server attaches a session itself when one exists, and this is an
-       * endpoint that should not be able to act on the customer's behalf even in principle.
-       */
-    }).catch(() => {});
-  } catch {
-    /* fetch unavailable or synchronously threw — nothing to do, and nothing to break. */
-  }
 }
