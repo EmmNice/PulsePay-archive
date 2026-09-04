@@ -109,10 +109,20 @@ describe("the card-spend notification is isolated from the money path", () => {
 
 describe("every notification trigger is fire-and-forget", () => {
   it("uses void at each money-adjacent call site", () => {
-    // Card status, card spend, wallet funded. The admin broadcast is awaited on
-    // purpose: it is an admin request that should report what it queued.
+    /*
+     * Card status, card spend, wallet funded, and the card maintenance NSF escalation. The admin
+     * broadcast is awaited on purpose: it is an admin request that should report what it queued.
+     *
+     * The NSF one is a single `void notifyUser` inside a `notifyNsf` helper that all four
+     * escalation stages call, so it counts once here. Its placement per stage and its dedupe key
+     * are covered in __tests__/cardMaintenanceNsfNotifications.test.ts.
+     *
+     * This is a census, so the number moves when a trigger is added — deliberately. Raising it
+     * without checking the new call site is `void`-ed would defeat the point: an awaited
+     * `notifyUser` next to a debit lets a push-queue failure surface as a failed money operation.
+     */
     const voided = LINES.filter((l) => l.includes("void notifyUser({")).length;
-    expect(voided).toBe(3);
+    expect(voided).toBe(4);
   });
 
   it("no longer fans out Web Push inline", () => {

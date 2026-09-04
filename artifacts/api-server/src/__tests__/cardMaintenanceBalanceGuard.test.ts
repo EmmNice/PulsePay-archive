@@ -134,21 +134,67 @@ describe("a refusal is reported, not swallowed", () => {
   });
 });
 
-describe("the underlying cause is recorded for whoever builds the waterfall", () => {
-  it("the fee is still collected from the NGN wallet only — that is the real defect", () => {
+/*
+ * This block used to pin the DEFECT — that the fee was collected from the NGN wallet only — with
+ * a note saying "if the waterfall has landed, update this test rather than deleting it".
+ *
+ * It has landed. So the assertion is inverted rather than removed: the same property is still
+ * under test, now from the other side. The wallet must NOT be the only source considered, and the
+ * card's own balance must be reached first. Deleting it would have left the root cause unpinned
+ * again, which is how it went unnoticed the first time.
+ *
+ * The waterfall's own arithmetic is covered exhaustively in cards/__tests__/feeWaterfall.test.ts,
+ * and the wiring — read inside the transaction, guard in the WHERE clause, ledger per source — in
+ * cardMaintenanceWaterfallWiring.test.ts. These two only assert the defect cannot come back.
+ */
+describe("the root cause is fixed: the fee is no longer wallet-only", () => {
+  /** The body of `chargeMaintenance`, which is where the source is chosen. */
+  const CHARGE = (() => {
+    const at = ROUTES.indexOf("async function chargeMaintenance");
+    expect(at, "chargeMaintenance could not be located").toBeGreaterThan(-1);
+    return ROUTES.slice(at, ROUTES.indexOf("async function runCardMaintenance"));
+  })();
+
+  it("asks the waterfall where to collect from", () => {
+    expect(CHARGE).toMatch(/planFeeCollection\(/);
+  });
+
+  it("still reaches the wallet, which remains a valid last resort", () => {
+    // The fix is not "stop using the wallet" — it is "stop using ONLY the wallet".
+    expect(CHARGE).toMatch(/update\(wallets\)/);
+  });
+
+  it("considers the card's own balance BEFORE the wallet debit", () => {
     /*
-     * Pinned so the next person sees it. The guard stops the bleeding; it does not fix the cause.
-     * A USD fee on a USD card holding USD should come off the card, and the waterfall
-     * (card USD -> card NGN -> wallet NGN) is what makes that true.
+     * The ordering is the fix. A USD fee on a USD card holding USD comes off the card; the wallet
+     * is only reached when the card cannot cover it. If the wallet debit were reached first this
+     * would pass every other assertion here and still be the original bug.
      */
-    const charge = ROUTES.slice(
-      ROUTES.indexOf("async function chargeMaintenance"),
-      ROUTES.indexOf("async function chargeMaintenance") + 3000,
+    const planAt = CHARGE.indexOf("planFeeCollection(");
+    const walletDebitAt = CHARGE.indexOf("update(wallets)");
+    expect(planAt).toBeGreaterThan(-1);
+    expect(walletDebitAt).toBeGreaterThan(planAt);
+  });
+
+  it("debits the card balance under a guard of its own", () => {
+    /*
+     * The plan compared a balance it read; a concurrent spend can land between the read and the
+     * debit. So the card debit carries the same `>= amount` guard in its WHERE clause that the
+     * wallet debit always had, or the new source can overdraw where the old one could not.
+     */
+    expect(CHARGE).toMatch(
+      /virtualCards\.balance\} >= \$\{amountUsd\.toFixed\(2\)\}::numeric/,
     );
-    expect(charge).toMatch(/update\(wallets\)/);
-    expect(
-      charge.includes("virtualCards") && /balance/.test(charge.split("update(wallets)")[0]),
-      "if the waterfall has landed, update this test rather than deleting it",
-    ).toBe(false);
+    expect(CHARGE).toMatch(
+      /virtualCards\.balance\} >= \$\{amountNgn\.toFixed\(2\)\}::numeric/,
+    );
+  });
+
+  it("escalates to NSF only when the waterfall found no source at all", () => {
+    /*
+     * The NSF throw must be gated on `!decided.source` — the waterfall's own verdict — and not on
+     * the wallet balance. Gating it on the wallet is the defect restated.
+     */
+    expect(CHARGE).toMatch(/if \(!decided\.source\) throw new Error\("CARD_FEE_NSF"\)/);
   });
 });
