@@ -331,22 +331,47 @@ async function checkLoginBlockedUsersHaveNoActiveSessions(): Promise<AuditFindin
   });
 }
 
-async function checkForceLogoutOnPasswordReset(): Promise<AuditFinding> {
-  return runCheck("Force logout implemented for password reset", "high", "auth", async () => {
-    // Check that the reset-password handler deletes sessions
-    const { readFileSync } = await import("fs");
-    const src = readFileSync(new URL("./localAuth.ts", import.meta.url).pathname, "utf-8");
-    const hasDeleteSessions = src.includes("DELETE FROM sessions") || src.includes("delete(activeSessions)");
-    const hasResetHandler = src.includes("reset-password");
-    const passed = hasResetHandler && hasDeleteSessions;
-    return {
-      passed,
-      details: passed
-        ? "password-reset handler invalidates active sessions."
-        : "password-reset handler does NOT appear to delete sessions — all devices remain logged in after reset.",
-    };
-  });
-}
+/*
+ * ── REMOVED: "Force logout implemented for password reset" ────────────────────
+ * ── REMOVED: "Admin routes: spot-check isAdmin/isSuperAdmin middleware present"─
+ *
+ * Both now live in `src/__tests__/adminRouteGuards.test.ts`. They were removed from this runtime
+ * suite because they could not work here, and were actively misleading.
+ *
+ * ## Why they could never pass
+ *
+ * Both read TypeScript source at runtime:
+ *
+ *     readFileSync(new URL("./localAuth.ts", import.meta.url).pathname, "utf-8")
+ *
+ * This server is bundled to `dist/` by esbuild before deployment, so `import.meta.url` resolves
+ * inside `dist/` and no `.ts` file sits beside it. In production both failed on every run with
+ * `ENOENT: … open '/app/artifacts/api-server/dist/localAuth.ts'` and were reported at HIGH
+ * severity — two of twenty-four checks permanently red, which teaches whoever reads that page to
+ * discount red.
+ *
+ * ## Why fixing the path would not have been enough
+ *
+ * The reset check looked for `DELETE FROM sessions` in `localAuth.ts`. That revocation was
+ * refactored into `applyTransferHold` in `transferHold.ts`, so even with a readable file the check
+ * would have reported "password-reset handler does NOT appear to delete sessions" on a system
+ * where every session IS destroyed. A false alarm about a hole that is not there is worse than an
+ * ENOENT: it sends somebody chasing a bug that does not exist.
+ *
+ * The admin-route check was unsound too. It compared two whole-file counts — total references to
+ * any admin middleware against the number of `/api/admin/` routes — which are unrelated totals. A
+ * route listing three guards offsets a route with none, so an unguarded admin endpoint could pass.
+ *
+ * ## Why a test is the right home
+ *
+ * Source text is a build-time fact and belongs in a build-time gate, where the source genuinely
+ * exists. The test now checks each route individually, pins the nine pre-auth login endpoints as an
+ * explicit allowlist so a tenth cannot be added silently, and verifies the reset path across both
+ * files including that no `currentSid` is exempted. `pnpm verify` is the only CI here, so that is
+ * where it runs.
+ *
+ * Do not reintroduce a source read in this file. `adminRouteGuards.test.ts` asserts its absence.
+ */
 
 // ── LAYER 4: Telemetry & Monitoring ──────────────────────────────────────────
 
@@ -452,22 +477,6 @@ async function checkRateLimiterConfiguration(): Promise<AuditFinding> {
   });
 }
 
-async function checkAdminRouteAuthInventory(): Promise<AuditFinding> {
-  return runCheck("Admin routes: spot-check isAdmin/isSuperAdmin middleware present", "high", "auth", async () => {
-    const { readFileSync } = await import("fs");
-    const src = readFileSync(new URL("./routes.ts", import.meta.url).pathname, "utf-8");
-    const adminRouteCount = (src.match(/app\.(get|post|patch|delete)\("\/api\/admin\//g) ?? []).length;
-    const guardedCount = (src.match(/isAdminMiddleware|isSuperAdminMiddleware|isFinanceAdminMiddleware/g) ?? []).length;
-    const passed = guardedCount >= adminRouteCount;
-    return {
-      passed,
-      details: `Found ${adminRouteCount} admin route(s). Middleware references: ${guardedCount}. ${
-        passed ? "All admin routes appear to be guarded." : "Some admin routes may be missing auth middleware."
-      }`,
-    };
-  });
-}
-
 // ── Main Runner ────────────────────────────────────────────────────────────────
 
 export async function runAuditSuite(): Promise<AuditReport> {
@@ -493,8 +502,6 @@ export async function runAuditSuite(): Promise<AuditReport> {
     checkRbacFlagConsistency(),
     checkFinanceAdminCannotBeSuperAdmin(),
     checkLoginLockoutExists(),
-    checkForceLogoutOnPasswordReset(),
-    checkAdminRouteAuthInventory(),
 
     // Session
     checkSessionIntegrity(),
