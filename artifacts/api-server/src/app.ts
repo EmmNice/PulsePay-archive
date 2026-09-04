@@ -58,6 +58,7 @@ import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
+import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -1079,6 +1080,22 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Vault payout migration FAILED — vault withdrawals will be refused until this is fixed (no money is at risk; the claim rolls back)",
+    );
+  }
+
+  try {
+    /*
+     * Correct vaults withdrawn BEFORE the zeroing fix, which still report their old balance.
+     *
+     * Runs after the payout table exists, because it consults `vault_payouts` to leave a vault
+     * with a hold in flight alone. Idempotent and non-fatal: on a healthy database it matches
+     * nothing, and a repeat appearance in the logs means the write path has regressed.
+     */
+    await runVaultStaleBalanceMigration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Vault stale-balance backfill failed — a withdrawn vault may still display a balance it does not hold",
     );
   }
 

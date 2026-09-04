@@ -273,3 +273,72 @@ describe("the reporting endpoint cannot become an alerting problem", () => {
     expect(registered).toBeLessThan(catchAll);
   });
 });
+
+describe("the sanitiser cannot be used to stall the server", () => {
+  /*
+   * ## The vulnerability this pins
+   *
+   * `scrubClientText` runs six regexes, three with adjacent variable-length character runs. It used
+   * to run them over the WHOLE payload and truncate afterwards, so a long string of
+   * scrub-resistant characters backtracked catastrophically:
+   *
+   *     1,000 chars →     1 ms
+   *    10,000 chars →    77 ms
+   *    50,000 chars → 1,967 ms
+   *   200,000 chars → 31,064 ms
+   *
+   * `POST /api/client-error` is unauthenticated by necessity — the error boundary calling it has
+   * just failed and may have no session — and Node is single-threaded. So 31 seconds inside a regex
+   * is 31 seconds in which no transfer completes and nobody signs in. The endpoint whose whole job
+   * is to make failures visible was itself a denial-of-service vector for anyone with the URL.
+   *
+   * Fixed by bounding the input BEFORE scrubbing. Nothing diagnostic was lost: the output was
+   * always capped, so every character now left unscrubbed was destined to be discarded anyway.
+   */
+  it("costs the same for 2MB as for 200KB", () => {
+    const time = (n: number) => {
+      const t = process.hrtime.bigint();
+      sanitiseClientError({ stack: "x".repeat(n) });
+      return Number(process.hrtime.bigint() - t) / 1e6;
+    };
+    // Warm, so JIT does not distort the comparison.
+    time(1_000);
+    const small = time(200_000);
+    const huge = time(2_000_000);
+    /*
+     * A RATIO, not an absolute duration. Absolute timings are what made the old test flaky on a
+     * loaded machine; the property that actually matters is that cost stops tracking input size.
+     * Ten× input must not cost meaningfully more.
+     */
+    expect(huge).toBeLessThan(Math.max(small * 4, 250));
+  });
+
+  it("handles a hostile payload well inside any request timeout", () => {
+    const t = process.hrtime.bigint();
+    sanitiseClientError({ stack: "x".repeat(2_000_000), message: "y".repeat(500_000) });
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    // Was 31s for a quarter of this input. Generous enough not to flake under parallel test load.
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  it("still redacts a secret that survives the input cut", () => {
+    /*
+     * The correctness risk of cutting first: a secret straddling the cut could keep its head while
+     * its tail was removed, so the pattern would not match. The raw ceiling is a multiple of the
+     * output ceiling for exactly this reason — everything reaching the output has been fully
+     * scrubbed. A token placed early must still be redacted no matter how much junk follows.
+     */
+    const report = sanitiseClientError({
+      stack: "at handler (https://pulsepay.com.ng/x?token=abc123secret)\n" + "z".repeat(500_000),
+    });
+    expect(report.details).toContain("[redacted]");
+    expect(report.details).not.toContain("abc123secret");
+  });
+
+  it("marks a payload as truncated even when it scrubs down under the cap", () => {
+    // A cut stack that reads as complete would send an operator looking for a frame that was never
+    // sent. Redaction can shrink text below the cap, so length alone cannot decide this.
+    const report = sanitiseClientError({ stack: "1".repeat(2_000_000) });
+    expect(report.details).toContain("[truncated]");
+  });
+});
