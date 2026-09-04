@@ -29,6 +29,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { PinSetupModal } from "@/components/PinSetupModal";
 import { PinVerifyModal } from "@/components/PinVerifyModal";
 import { toUserMessage } from "@/lib/errors";
+import { BankLogo } from "@/components/brand/BankLogo";
 
 interface Bank { name: string; code: string; }
 interface Beneficiary {
@@ -1084,7 +1085,6 @@ export default function Transfer() {
                       {externalBeneficiaries.slice(0, 8).map((b) => {
                         const colors = getAvatarColor(b.recipientAccountName);
                         const firstName = b.recipientAccountName.split(" ")[0] || b.recipientAccountName;
-                        const bankShort = b.recipientBankName.replace(" Bank", "").replace(" MFB", "").replace(" Limited", "");
                         return (
                           <button
                             key={b.recipientAccountNumber}
@@ -1092,14 +1092,31 @@ export default function Transfer() {
                             onClick={() => selectBeneficiary(b)}
                             className="flex flex-col items-center gap-1.5 shrink-0 w-14 group"
                           >
-                            <div
-                              className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
-                              style={{ backgroundColor: colors.bg, color: colors.text }}
-                            >
-                              {(firstName[0] ?? "?").toUpperCase()}
-                            </div>
+                            {/*
+                              The bank tile badges the avatar rather than sitting under it as text.
+                              Two names stacked under a 48px circle — the person's and the bank's —
+                              is what made this strip hard to scan, and the bank is the part a
+                              customer checks at a glance.
+                            */}
+                            <span className="relative">
+                              <span
+                                className="w-12 h-12 rounded-full flex items-center justify-center text-base font-bold shadow-md ring-2 ring-transparent group-hover:ring-primary/30 transition-all"
+                                style={{ backgroundColor: colors.bg, color: colors.text }}
+                              >
+                                {(firstName[0] ?? "?").toUpperCase()}
+                              </span>
+                              {/*
+                                Named, not decorative: nothing else in this tile says which bank,
+                                so without the label the only cue is a colour.
+                              */}
+                              <BankLogo
+                                code={b.recipientBankCode}
+                                name={b.recipientBankName}
+                                size="sm"
+                                className="absolute -bottom-1 -right-1 ring-2 ring-card"
+                              />
+                            </span>
                             <p className="text-micro font-medium text-center leading-tight w-full truncate text-foreground">{firstName}</p>
-                            <p className="text-micro text-muted-foreground w-full truncate text-center">{bankShort}</p>
                           </button>
                         );
                       })}
@@ -1141,7 +1158,15 @@ export default function Transfer() {
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="text-sm font-semibold truncate">{b.recipientAccountName}</p>
-                                  <p className="text-xs text-muted-foreground">{b.recipientBankName} - {b.recipientAccountNumber}</p>
+                                  <p className="text-xs text-muted-foreground flex items-center gap-1.5 min-w-0">
+                                    <BankLogo
+                                      code={b.recipientBankCode}
+                                      name={b.recipientBankName}
+                                      size="sm"
+                                      decorative
+                                    />
+                                    <span className="truncate">{b.recipientBankName} - {b.recipientAccountNumber}</span>
+                                  </p>
                                 </div>
                                 <ArrowRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                               </button>
@@ -1343,9 +1368,15 @@ export default function Transfer() {
                               setShowBankDropdown(false);
                               setVerifiedAccount(null);
                             }}
-                            className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center justify-between ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
+                            className={`w-full text-left px-4 py-2.5 text-sm hover:bg-muted/60 transition-colors flex items-center gap-3 ${selectedBank === b.code ? "bg-primary/5 font-semibold text-primary" : ""}`}
                           >
-                            <span>{b.name}</span>
+                            {/*
+                              Decorative: the bank's name is right beside it, and announcing the
+                              tile too would make a screen reader read every row of a long list
+                              twice.
+                            */}
+                            <BankLogo code={b.code} name={b.name} size="sm" decorative />
+                            <span className="min-w-0 flex-1 truncate">{b.name}</span>
                             {selectedBank === b.code && <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />}
                           </button>
                         ))}
@@ -1530,7 +1561,15 @@ export default function Transfer() {
                   <>
                     <div className="flex items-start justify-between gap-4">
                       <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Bank</span>
-                      <span className="text-sm font-semibold text-right text-foreground">{selectedBankName}</span>
+                      {/*
+                        The confirmation step is the last chance to notice the wrong bank, so the
+                        tile is worth the room here. `selectedBank` holds the code and was already
+                        in state, unused by this row.
+                      */}
+                      <span className="flex items-center gap-2 min-w-0">
+                        <BankLogo code={selectedBank} name={selectedBankName} size="sm" decorative />
+                        <span className="text-sm font-semibold text-right text-foreground">{selectedBankName}</span>
+                      </span>
                     </div>
                     <div className="flex items-start justify-between gap-4">
                       <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Account No.</span>

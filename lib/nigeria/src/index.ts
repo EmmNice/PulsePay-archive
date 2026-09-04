@@ -131,3 +131,33 @@ export {
   isKnownDisco,
   type Disco,
 } from "./discos";
+
+
+
+/*
+ * Bank display identity — the short tag and brand colour behind a bank tile.
+ *
+ * Shared for the same reason as the DISCO list, caught one step earlier. The tag was being
+ * derived TWICE and differently: `pulsepay-mobile/lib/transferLogic.ts` had a tested regex
+ * table producing "GTB", while `pulsepay-web/src/pages/Transfer.tsx` did an inline
+ * `.replace(" Bank","").replace(" MFB","").replace(" Limited","")` producing "Guaranty Trust".
+ * The same bank, labelled two different ways in the two apps, in the same transfer flow.
+ *
+ * Unlike `./discos`, the authoritative key here is the NAME rather than the provider code —
+ * `./banks` explains why at length, and the short version is that the bank list is 9PSB's, not
+ * ours, so a hardcoded NIP table would be unverifiable constants.
+ *
+ * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ */
+export {
+  BANK_BRANDS,
+  PULSEPAY_BANK_BRAND,
+  UNKNOWN_BANK_COLOURS,
+  bankBrandByCode,
+  bankBrandByName,
+  bankShortLabel,
+  bankTile,
+  normaliseBankName,
+  type BankBrand,
+  type BankTile,
+} from "./banks";
