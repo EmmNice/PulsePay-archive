@@ -1364,20 +1364,61 @@ export class DatabaseStorage implements IStorage {
     // Whole operation is ONE transaction: claim the vault, credit the wallet, and
     // record the penalty atomically. If the credit fails, the vault stays intact.
     return await db.transaction(async (tx) => {
-      // Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
+      /*
+       * Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
+       *
+       * `savedAmount` is zeroed HERE, in the same statement as the claim.
+       *
+       * It was not, and that was a real bug: the row kept its pre-withdrawal figure for ever,
+       * so a customer who emptied a ₦1,000 vault still saw "₦1,000.00 of ₦5,000.00 — 20%"
+       * while the money sat in their wallet. `saved_amount` is a STORED column — nothing
+       * derives it from a ledger — so every reader believed it. The web app happened to hide
+       * the symptom by filtering `isBroken` rows out of its totals, which is why this only
+       * showed on mobile; it was never corrected, only concealed.
+       *
+       * It also mattered beyond display: `fin/goals.ts` and the Fin health summary sum
+       * `saved_amount` for vaults `WHERE is_completed = false` WITHOUT excluding broken ones,
+       * so every withdrawn vault permanently inflated the advice the customer was given about
+       * their own savings.
+       *
+       * `RETURNING *` now returns the zeroed row, so the response the client renders is already
+       * correct and no refetch is required to make it so. The pre-withdrawal principal is
+       * captured from `principalBefore` below for the payout quote.
+       */
+      const [beforeClaim] = await tx
+        .select({ savedAmount: vaultSavings.savedAmount, isLocked: vaultSavings.isLocked, lockUntil: vaultSavings.lockUntil })
+        .from(vaultSavings)
+        .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false)))
+        .for("update")
+        .limit(1);
+      if (!beforeClaim) throw new Error("Vault not found or already withdrawn");
+
       const [updated] = await tx
         .update(vaultSavings)
-        .set({ isBroken: true, isCompleted: false })
+        .set({
+          isBroken: true,
+          isCompleted: false,
+          // The vault no longer holds anything. See the note above.
+          savedAmount: "0.00",
+        })
         .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId), eq(vaultSavings.isBroken, false)))
         .returning();
       if (!updated) throw new Error("Vault not found or already withdrawn");
 
       // Same pure function the /withdraw-preview endpoint uses, so the figure the
       // customer confirmed cannot differ from the figure charged.
+      /*
+       * Quoted from the figure the vault held BEFORE the claim, read under `FOR UPDATE` above.
+       *
+       * `updated.savedAmount` is now "0.00" — reading the quote from it would pay out nothing
+       * and charge no penalty, silently swallowing the customer's principal. This is the one
+       * place the zeroing above could have gone catastrophically wrong, so the pre-claim read
+       * and the quote are deliberately adjacent.
+       */
       const quote = quoteVaultBreak({
-        savedAmount: updated.savedAmount,
-        isLocked: updated.isLocked,
-        lockUntil: updated.lockUntil,
+        savedAmount: beforeClaim.savedAmount,
+        isLocked: beforeClaim.isLocked,
+        lockUntil: beforeClaim.lockUntil,
       });
       const { saved, penalty, payout } = quote;
 

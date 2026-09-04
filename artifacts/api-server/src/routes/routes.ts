@@ -316,6 +316,7 @@ import {
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { resolveBillerTarget } from "../subscriptions/billerTarget";
+import { requireFundingAccount } from "../requireFundingAccount";
 import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
 import { FacialVerificationService } from "../biometrics";
 import {
@@ -1445,7 +1446,7 @@ export async function registerRoutes(
     internalError(res, err, fallbackMessage);
   };
 
-  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
+  app.post(api.transactions.airtime.path, isAuthenticated, idempotent("bill.airtime", fingerprintOf({ body: ["network", "phoneNumber", "amount"] })), checkSuspension, requireFundingAccount(getUserId), requireService("airtime_enabled"), checkPermission("canBuyAirtime"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.airtime"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.airtime.input.parse(req.body);
@@ -1562,7 +1563,7 @@ export async function registerRoutes(
     res.json(catalogue);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
@@ -1677,7 +1678,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.electricity"), async (req: any, res) => {
+  app.post(api.transactions.electricity.path, isAuthenticated, idempotent("bill.electricity", fingerprintOf({ body: ["disco", "meterNumber", "type", "amount"] })), checkSuspension, requireFundingAccount(getUserId), requireService("electricity_enabled"), checkPermission("canPayElectricity"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.electricity"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.electricity.input.parse(req.body);
@@ -2778,7 +2779,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.cable"), async (req: any, res) => {
+  app.post(api.transactions.cable.path, isAuthenticated, idempotent("bill.cable", fingerprintOf({ body: ["provider", "smartcardNumber", "planName", "amount"] })), checkSuspension, requireFundingAccount(getUserId), requireService("cable_enabled"), checkPermission("canPayCableTV"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.cable"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
@@ -8962,7 +8963,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/create", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/cards/create", isAuthenticated, checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -11355,9 +11356,25 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  // No requireSignedRequestIfEnrolled — see the vault deposit route above for why
-  // an internal wallet↔vault move does not carry the device-signature layer.
-  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, async (req: any, res) => {
+  /*
+   * No requireSignedRequestIfEnrolled — see the vault deposit route above for why
+   * an internal wallet↔vault move does not carry the device-signature layer.
+   *
+   * `requirePinForDebit` IS here now, and its absence was a genuine hole. The mobile screen
+   * verified the PIN client-side and then sent it in a body **this route never read** — so the
+   * PIN was theatre. Anyone holding a session token could `POST /api/vault/:id/withdraw` with
+   * no body at all and empty every vault the account owns. A stolen unlocked phone, or a
+   * session lifted from a shared device, was enough.
+   *
+   * `financialLimiter` for the same reason the deposit route documents: without it this sat on
+   * the blanket 120-requests-per-minute-per-IP ceiling, which is not a money-movement limit.
+   *
+   * Deliberately still NOT here: `requireKycVerified` and `requireNoLockout`. Taking your own
+   * savings back out is the one action that must survive a lockout or a lapsed KYC tier —
+   * trapping a customer's principal behind a verification problem is worse than the risk, and
+   * the PIN now proves who is asking. See the note above the deposit route.
+   */
+  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "transfer"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
