@@ -27,66 +27,88 @@ describe('the device id survives a reinstall', () => {
      * phone looked like a new device — which trips `bindingStepUp` on the server, which applies
      * the CBN ₦20,000 / 24-hour ceiling. The customer had been using that phone all along.
      */
-    expect(api).toMatch(/deriveHardwareDeviceId/);
-    expect(api).toMatch(/Application\.getAndroidId\?\.\(\)/);
-    expect(api).toMatch(/Application\.getIosIdForVendorAsync\?\.\(\)/);
+    /*
+     * ── INVERTED. The derivation was REMOVED, and this now pins that. ──────────
+     *
+     * `expo-application` and `expo-crypto` are not in the v20 binary, so on every installed
+     * device the derivation returned null and the stored random id was already what got used.
+     * It was dead on arrival. It was also guarded by a lazy `require` in a try/catch — a correct
+     * guard — and the app still crashed on launch on every OTA, so the reference itself was
+     * removed: a guard still puts the module in the bundle, and the bundle was what failed.
+     *
+     * The assertions are kept and inverted rather than deleted, so the ₦20,000 / reinstall bug
+     * stays pinned from the other side. It is an OPEN bug, recorded in
+     * `lib/nativeBinaryContract.ts` under DEFERRED_UNTIL_NATIVE_BUILD, to be restored in the
+     * same change that ships a new APK.
+     */
+    expect(api).not.toMatch(/require\('expo-application'\)/);
+    expect(api).not.toMatch(/require\('expo-crypto'\)/);
+    expect(api).not.toMatch(/Application\.getAndroidId/);
+    // The deferral is recorded where somebody shipping a build will see it, not just in a comment.
+    const contract = code('lib/nativeBinaryContract.ts');
+    expect(contract).toMatch(/deriveHardwareDeviceId/);
+    expect(contract).toMatch(/expo-application/);
   });
 
-  it('loads the native modules lazily, so an OTA cannot crash an older build', () => {
+  it('still falls back to a per-install random id, and still prefers a stored one', () => {
     /*
-     * `expo-application` and `expo-crypto` are compiled into the binary, not shipped in the JS
-     * bundle. An over-the-air update carrying this code CAN land on a build that does not
-     * contain them, and a top-level `import` would throw during module evaluation and take the
-     * app down on launch — worse than the bug being fixed.
-     *
-     * So they are `require`d inside the try, and their absence is a normal outcome that falls
-     * back to the stored random id. This assertion is the difference between "works on my
-     * build" and "cannot break anyone else's".
+     * The safety properties that survive the removal. A per-install random value is a worse
+     * identifier than a hardware one but a SAFE one: an empty or constant id would hash the same
+     * for every device and merge unrelated customers into one "known device".
      */
-    expect(api).not.toMatch(/^import \* as Application from/m);
-    expect(api).not.toMatch(/^import \* as Crypto from/m);
-    expect(api).toMatch(/require\('expo-application'\)/);
-    expect(api).toMatch(/require\('expo-crypto'\)/);
-    // And it bails rather than calling into a half-present module.
-    expect(api).toMatch(/if \(!Application \|\| !Crypto\?\.digestStringAsync\) return null;/);
+    expect(api).toMatch(/Math\.random\(\)\.toString\(36\)/);
+    expect(api).toMatch(/storage\.get\(DEVICE_ID_KEY\)/);
   });
 
   it('prefers an already-stored id, so existing installs are not all reset at once', () => {
     /*
-     * The migration hazard. Switching every current customer to a hardware-derived id in one
-     * release would make them all look like new devices on their next launch — causing exactly
-     * the mass OTP + ₦20,000 incident this change exists to prevent. The stored value must be
-     * read and returned BEFORE the hardware id is derived.
+     * The migration hazard, and it OUTLIVES the removal of the hardware derivation. Whatever the
+     * id is derived from, switching every current customer to a new one in a single release
+     * would make them all look like new devices on their next launch — causing at a stroke the
+     * mass OTP + ₦20,000 incident this whole area exists to prevent. The stored value must be
+     * read and returned before anything else is minted.
      */
     const fn = api.slice(
       api.indexOf('export async function getOrCreateDeviceId'),
       api.indexOf('export', api.indexOf('export async function getOrCreateDeviceId') + 10),
     );
     const storedAt = fn.indexOf('storage.get(DEVICE_ID_KEY)');
-    const hardwareAt = fn.indexOf('deriveHardwareDeviceId()');
+    const mintedAt = fn.indexOf('Math.random()');
     expect(storedAt).toBeGreaterThan(-1);
-    expect(hardwareAt).toBeGreaterThan(storedAt);
+    expect(mintedAt).toBeGreaterThan(storedAt);
     // And it returns early on a hit rather than falling through.
     expect(fn).toMatch(/if \(stored\) return stored;/);
   });
 
-  it('hashes the hardware id rather than transmitting it raw', () => {
-    // An SSAID or IDFV sent in clear is a cross-app tracking identifier. We only need
-    // stability, not the value.
-    expect(api).toMatch(/sha256Hex/);
-    expect(api).toMatch(/CryptoDigestAlgorithm\.SHA256/);
+  it('the reinstall bug is recorded as OPEN, not quietly dropped', () => {
+    /*
+     * ── INVERTED, and this is the one that matters most. ───────────────────────
+     *
+     * These assertions used to check the hardware derivation hashed the SSAID and rejected an
+     * all-zero value. The derivation is gone — it could never run on the v20 binary — so
+     * checking its internals would be checking absent code.
+     *
+     * But the BUG it fixed is still real: a customer who reinstalls on the same phone is
+     * unrecognisable, trips bindingStepUp, and gets capped at ₦20,000 for 24 hours. Deleting
+     * these tests would delete the only record that this is outstanding. So they now assert the
+     * deferral is written down where somebody shipping a native build will find it.
+     */
+    const contract = code('lib/nativeBinaryContract.ts');
+    expect(contract).toMatch(/₦20,000/);
+    expect(contract).toMatch(/reinstall/i);
+    expect(contract).toMatch(/DEFERRED_UNTIL_NATIVE_BUILD/);
+    expect(contract).toMatch(/lib\/api\.ts/);
   });
 
-  it('never lets an empty hardware id become the id', () => {
+  it('never lets an empty or constant id merge unrelated customers', () => {
     /*
-     * `getAndroidId` returns null or a run of zeros on some OEM builds and emulators. An empty
-     * deviceId would hash identically for every such device, merging unrelated customers into
-     * one "known device" — a worse failure than the one being fixed.
+     * The safety property that survives, and must. An empty or constant device id hashes
+     * identically for every device, merging unrelated customers into one "known device" — a
+     * worse failure than the reinstall bug. A per-install random value is a poor identifier but
+     * a unique one.
      */
-    expect(api).toMatch(/\/\^0\+\$\//);
-    expect(api).toMatch(/ssaid\.trim\(\)/);
-    // A per-install random value remains the last resort.
-    expect(api).toMatch(/Math\.random\(\)/);
+    expect(api).toMatch(/Math\.random\(\)\.toString\(36\)/);
+    expect(api).toMatch(/Date\.now\(\)\.toString\(36\)/);
   });
 });
 
@@ -147,8 +169,14 @@ describe('the Android window is never white', () => {
      * lazily required, so the button style simply waits for the next native build.
      */
     expect(chrome).toMatch(/SystemUI\.setBackgroundColorAsync/);
+    /*
+     * INVERTED, same reasoning as the device id above: the `expo-navigation-bar` reference was
+     * removed from the OTA path, not guarded. Nothing visible is lost — the white band was the
+     * window background and `expo-system-ui` fixes it, and that module IS in the binary. Only
+     * the nav-bar BUTTON tint waits for the next build.
+     */
     expect(chrome).not.toMatch(/^import \* as NavigationBar from/m);
-    expect(chrome).toMatch(/require\('expo-navigation-bar'\)/);
+    expect(chrome).not.toMatch(/require\('expo-navigation-bar'\)/);
     // And it is mounted.
     expect(code('app/_layout.tsx')).toMatch(/<SystemChrome \/>/);
   });
