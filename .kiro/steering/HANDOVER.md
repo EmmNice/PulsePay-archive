@@ -7,14 +7,14 @@ inclusion: always
 Written by the previous agent at the end of a long session. **Read this before touching mobile or
 the card fee engine.** Delete this file once the queue below is cleared.
 
-Production is healthy: `main` = `69ef50a`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
-returns 200. Working tree clean. PRs #293–#304 all merged and deployed.
+Production is healthy: `main` = `815e024`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
+returns 200. Working tree clean. PRs #293–#307 all merged and deployed.
 
 Test baselines — if these numbers drop, you broke something:
 
 | Package | Tests |
 |---|---|
-| `artifacts/api-server` | **5196** pass / 32 skip |
+| `artifacts/api-server` | **5262** pass / 32 skip |
 | `artifacts/pulsepay-web` | **842** pass |
 | `artifacts/pulsepay-mobile` | **1673** pass |
 
@@ -117,11 +117,17 @@ Three distinct faults:
 
 1. **The fee debits the NGN wallet only.** `chargeMaintenance` guards on
    `wallets.balance >= feeNgn`. A fully funded USD card whose owner holds ₦0.30 is
-   indistinguishable from someone who will not pay. **This is the root cause.**
+   indistinguishable from someone who will not pay. **This was the root cause.** Fixed in #306.
 2. **The customer was never told.** All four NSF stages call `emailUser`, whose own comment says it
    *"sends email and nothing else — no in-app row, no push."* The account has **zero** in-app
-   notifications across all four cards. The grace period ran correctly and silently.
+   notifications across all four cards. The grace period ran correctly and silently. Fixed in #306.
 3. **Nothing stopped termination of a funded card.** Fixed in #303.
+
+All three are now closed in code. **Neither of the two cards in the incident has been remediated** —
+card #3 is still frozen holding $2.18 and card #4 is still terminated holding ₦5,000. #306 stops it
+happening again; it does not go back and fix them. Card #3 should collect and unfreeze on the next
+cron run now that its own balance is a valid source — **check that it did.** Card #4 is terminated
+and needs the residual refund below, or an operator.
 
 > ⚠️ **Card #4 is `MOCK-NGN-1782511652574-06gaa`, `provider=null`, currency NGN — ₦5,000, not
 > $5,000.** The previous agent misreported this as dollars and alarmed the owner about a breach that
@@ -137,6 +143,32 @@ Three distinct faults:
 - **#304** — `src/cards/feeWaterfall.ts`: pure decision core. `planFeeCollection()` returns which
   source to debit. Order: **target card's own balance → another NGN card → main NGN wallet.**
   Tests: `src/cards/__tests__/feeWaterfall.test.ts` (22).
+- **#306** — the core is **wired in**, and faults 1 and 2 above are both closed. `chargeMaintenance`
+  reads the target card (from the row the claim `UPDATE` returned, so fresh and locked), any other
+  eligible NGN card, and the wallet, all inside the charge transaction; calls `planFeeCollection()`;
+  debits the chosen source with a `>=` guard in its own `WHERE`. `notifyUser` now runs alongside
+  `emailUser` at all four NSF stages. Tests: `cardMaintenanceWaterfallWiring.test.ts` (36),
+  `cardMaintenanceNsfNotifications.test.ts` (26). 17 negative controls, all caught.
+
+  Decisions in the wiring worth not undoing:
+
+  - **One ledger row per movement.** A card-paid fee writes `sourceAmountNgn: null` — the column
+    means "what the customer paid in naira" and no naira moved, so the equivalent would assert a
+    wallet debit that never happened. A fee paid by a *different* NGN card is recorded against
+    **that** card, not the target, because a per-card statement reconciles against that card's own
+    balance.
+  - **`card.status` is passed to the plan, not `claimed.status`.** The claim may have just set
+    `active` to lift an NSF freeze, so the post-claim value would never show the decision a frozen
+    card — and frozen-but-debitable is the case that matters.
+  - **`CARD_FEE_AMBIGUOUS_SOURCE`** is thrown, and deliberately NOT caught as NSF. A `ngn_card`
+    source can only be the other card while the cron bills USD cards only; if NGN cards ever
+    become billable, this fails loudly instead of debiting the wrong card.
+  - **The plan is captured outside the `try`** so the NSF rollback does not discard it. Both log
+    lines name the source now.
+  - **NSF dedupe key is `card_nsf:<cardId>:<cycle>:<stage>`** — card so two overdue cards do not
+    silence each other, cycle so next month is a new event, stage so the day-0 notice does not
+    suppress the termination notice. The stage is read from the loop variable, never hardcoded per
+    branch; hardcoding it is what clustered all three warnings into one stage last time.
 
 Two decisions in the waterfall worth preserving:
 
@@ -147,34 +179,39 @@ Two decisions in the waterfall worth preserving:
   naive version would "successfully" debit ₦0, clear the arrears and write the fee off in silence.
   A USD card can still pay at a broken rate (no conversion needed).
 
-### NEXT TASK — wire the waterfall into `chargeMaintenance`
+### NEXT TASK — the deposit-triggered instant sweeper
 
-`artifacts/api-server/src/routes/routes.ts`, `async function chargeMaintenance` (~line 12555).
-Currently: claims the card row, then `update(wallets) ... WHERE balance >= feeNgn`, throws
-`CARD_FEE_NSF` on failure.
+When a deposit lands in the wallet **or on a card** while a fee is pending or overdue, attempt the
+waterfall immediately rather than waiting for 02:00. Without it, a customer who tops up at 09:00 on
+the day of the freeze still gets frozen and stays frozen for up to 24 hours — and now that the card's
+own balance is a valid source, a card *funding* is also a moment a stuck fee becomes collectable,
+which it was not before #306.
 
-Needs to become: read target card + any other NGN card + wallet inside the transaction → call
-`planFeeCollection()` → debit the chosen source with the balance guard still in its own `WHERE`
-clause → write the matching ledger row (`card_transactions` for a card debit, `transactions` for a
-wallet debit) → snapshot `fxBaseRate` on the row.
+The collection logic is already factored for this: `planFeeCollection()` is pure and
+`chargeMaintenance`'s claim is idempotent per cycle, so a sweeper can call the same path and a race
+with the cron resolves to `"already"` rather than a double charge.
 
-**This is a live money transaction. Do it as its own focused change with its own tests.**
+**This is a live money path. Its own focused change, its own tests.**
 
 ### Then, in order
 
-1. **NSF notifications via `notifyUser`.** The previous agent attempted this and **reverted it** —
-   the insertions landed in the wrong branches (all three warnings clustered into the "fee due"
-   stage) and `NotifyUserInput` requires a **`dedupeKey`**, which exists precisely so a repeating
-   cron does not spam. Add `notifyUser` alongside `emailUser` (keep email; three channels), one
-   call per stage, `channelId: "transactions"`, and a `dedupeKey` including the stage and the
-   billing cycle.
-2. **Deposit-triggered instant sweeper.** When a deposit lands in the wallet or a card while a fee
-   is pending/overdue, immediately attempt the waterfall.
-3. **Residual refund before termination.** Refund a terminated card's remaining balance to the
+1. **Residual refund before termination.** Refund a terminated card's remaining balance to the
    wallet, then close. This is what would let #303's guard terminate instead of refusing.
-4. **Full timeline** per the owner's spec: T-2 upcoming notice, Day 0 charge, Day 3 overdue, Day 7
+2. **Full timeline** per the owner's spec: T-2 upcoming notice, Day 0 charge, Day 3 overdue, Day 7
    freeze, Day 14 terminate. Note the current constants are `NSF_FINAL_WARNING_DAY = 7` and
-   `NSF_TERMINATION_DAY = 10` in `src/cards/fees.ts` — the spec asks for 14.
+   `NSF_TERMINATION_DAY = 10` in `src/cards/fees.ts` — the spec asks for 14. Changing
+   `NSF_TERMINATION_DAY` moves a date the customer has already been told in writing (the emails
+   interpolate it), so it needs the notice wording checked in the same change.
+3. **Tell the customer when termination is REFUSED.** #303's guard leaves a funded card frozen and
+   raises `card_termination_blocked_balance` for an operator, but says nothing to the owner of the
+   card. After #306 this should be rarer — the balance that blocks termination is now usually the
+   balance that pays the fee — so measure how often it actually fires before building for it.
+
+> ⚠️ The first real exercise of #306 is the 02:00 cron. The wiring tests are **source assertions** —
+> `chargeMaintenance` is a closure inside `registerRoutes` and cannot be invoked without booting the
+> server against a live issuer. They prove the structure, not that the money moved. Read the first
+> `[CardMaint]` log lines after a run: they now name the source (`collect $2.00 from usd_card`) or,
+> on failure, what every source held.
 
 ---
 
@@ -339,3 +376,13 @@ Practical rules that follow:
 - Injected negative controls are used throughout this repo and they work — they caught 30+ real
   regressions this session. **Keep doing them**, and remember `/tmp` does not survive between
   calls.
+- **Check that a negative control actually injected the fault before believing its result.** Three
+  of #306's first controls came back green, which looks like a vacuous assertion but was two bad
+  injections: `perl`'s `s///` is non-global, and `status: card.status,` occurs three times in
+  `routes.ts`, so the patch landed on line 9273 instead of the intended site. A control that did not
+  apply proves nothing, and reads identically to a test that does not work. Grep for the injected
+  text first, then run. (The third was a genuinely weak assertion, and fixing it was the point.)
+- **A test that pins current-but-wrong behaviour must be inverted, not deleted, when the behaviour
+  is fixed.** `cardMaintenanceBalanceGuard.test.ts` pinned the wallet-only defect and said so in a
+  message. #306 turned it into the opposite assertion, so the root cause stays pinned from the other
+  side.
