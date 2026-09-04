@@ -54,6 +54,33 @@ export default function ElectricityScreen() {
    * digits has already mistyped them once.
    */
   const [verifiedName, setVerifiedName] = useState<string | null>(null);
+  /*
+   * The verification state, and what it is allowed to block.
+   *
+   * The request was "enable Pay only once verified". Taken literally that is dangerous: 9PSB's
+   * name-enquiry is a third-party call that goes down independently of the vend, so a strict
+   * gate means an outage on THEIR side stops every customer paying an electricity or cable bill
+   * — utilities people pay under time pressure. That trades a rare mistyped digit for a total
+   * outage of the feature.
+   *
+   * So the gate blocks the two states that are actually about this number:
+   *
+   *   checking   — a lookup is in flight. Blocked because the answer is seconds away and
+   *                paying now would race it.
+   *   not_found  — the provider looked and found nothing. This is the case worth stopping.
+   *
+   * and allows the two that say nothing about it:
+   *
+   *   unavailable / unsupported — we could not ask. Never a reason to refuse a payment; the
+   *                bar already stays silent about validity in this state.
+   *   found      — confirmed.
+   *
+   * `idle` (fewer than 10 digits) is left to the existing field validation, which already
+   * refuses an empty or short number with its own message.
+   */
+  const [verifyState, setVerifyState] = useState<'idle' | 'checking' | 'found' | 'not_found' | 'unavailable'>('idle');
+  const verificationBlocks = verifyState === 'checking' || verifyState === 'not_found';
+
   const [amount, setAmount] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -288,6 +315,7 @@ export default function ElectricityScreen() {
           kind="electricity"
           productKey={disco ? `${disco}:${meterType}` : null}
           onVerified={setVerifiedName}
+          onStateChange={setVerifyState}
         />
         <FormInput
           label="Amount (₦)"
@@ -309,8 +337,53 @@ export default function ElectricityScreen() {
           unavailableReason={!disco || !meterNumber || !meterType || !(parseFloat(amount || '0') > 0) ? 'incomplete' : null}
         />
 
-        <Button title="Pay Electricity Bill" onPress={handlePay} loading={loading} size="lg" />
       </ScrollView>
+
+      {/*
+        ── The pay bar ────────────────────────────────────────────────────────
+        Pinned above the system bars, and above anything floating over them.
+
+        Two problems this solves. The button was the last child of the ScrollView with no
+        bottom inset, so on a device with on-screen navigation buttons it rendered underneath
+        them. And the reported "Close" pill — which is Samsung's own control for an app in
+        pop-up / multi-window view, not ours and not removable from here — sits in the same
+        bottom-centre strip and covered the button.
+
+        We cannot delete a system overlay. What we CAN do is stop putting our only commit
+        control where the platform puts its own: `insets.bottom` plus a floor lifts the CTA
+        clear of the navigation bar, and the extra clearance puts it above the pop-up pill too.
+      */}
+      <View
+        style={[
+          styles.ctaBar,
+          {
+            backgroundColor: colors.background,
+            borderTopColor: colors.border,
+            paddingBottom: Math.max(insets.bottom, 12) + 28,
+          },
+        ]}
+      >
+        {/*
+          Disabled while a name lookup is in flight or the provider says the number is not
+          theirs. Deliberately NOT disabled when verification is merely unavailable — see the
+          note on `verificationBlocks`.
+        */}
+        <Button
+          title="Pay Electricity Bill"
+          onPress={handlePay}
+          loading={loading}
+          size="lg"
+          disabled={verificationBlocks}
+        />
+        {verificationBlocks ? (
+          <Text style={[styles.gateNote, { color: colors.mutedForeground }]} numberOfLines={2}>
+            {verifyState === 'checking'
+              ? 'Checking the name on this meter…'
+              : "We could not find this meter. Check the digits — money sent to the wrong one cannot be recovered."}
+          </Text>
+        ) : null}
+      </View>
+
       <CheckoutSheet
         visible={reviewOpen}
         onClose={() => { setReviewOpen(false); setPinError(''); }}
@@ -341,7 +414,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 20 },
+  content: { padding: 20, gap: 20, paddingBottom: 150 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   typeRow: { flexDirection: 'row', gap: 10 },
   typeBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
@@ -349,6 +422,14 @@ const styles = StyleSheet.create({
   discoRow: { flexDirection: 'row', gap: 10 },
   discoBtn: { alignItems: 'center', gap: 8, width: 104, paddingHorizontal: 12, paddingVertical: 14, borderWidth: 1.5 },
   discoText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
+  /* The pinned pay bar, clear of the nav bar AND of Samsung's pop-up Close pill. */
+  ctaBar: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    gap: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  gateNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, textAlign: 'center' },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },

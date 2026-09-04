@@ -229,13 +229,41 @@ describe('the transaction PIN is confirmed in a sheet, not inline', () => {
     expect(sheet).toContain('accessibilityViewIsModal');
   });
 
-  it('reuses PinPad rather than reimplementing the keypad', () => {
+  it('reuses the shared DRAWN keypad rather than reimplementing one', () => {
     /*
-     * PinPad owns the parts that were previously got wrong — not clearing the dots
-     * the instant the fourth digit is handed over, and disabling input while a
-     * request is in flight. A second keypad would be a second chance to lose those.
+     * This asserted `import { PinPad }`. The intent was right — do not write a second keypad and
+     * lose the details it owns (not clearing the dots the instant the fourth digit is handed
+     * over, going inert while a request is in flight) — but the component named was wrong for a
+     * sheet.
+     *
+     * `PinPad` raises the OS KEYBOARD. This sheet is anchored to the bottom of the window and the
+     * keyboard opens over the bottom of the window, so the keyboard covered the dots, the title
+     * and the reason for the request: a customer enabling face unlock was typing a PIN they could
+     * not see into a prompt they could no longer read. `KeyboardAvoidingView` cannot rescue it
+     * either — the sheet is shorter than an Android keyboard, so translating it up pushes the
+     * grabber and the cancel link off the top of the container.
+     *
+     * So the rule is now stated properly: IN A SHEET, use the shared drawn `PinKeypad`;
+     * FULL-SCREEN, use `PinPad`, where the keyboard has room and a real focused input is better
+     * for accessibility. Both are shared, so neither path reimplements anything.
      */
-    expect(sheet).toMatch(/import \{ PinPad \}/);
+    expect(sheet).toMatch(/import \{ PinKeypad \}/);
+    expect(sheet, 'PinPad raises the OS keyboard over the sheet').not.toMatch(/<PinPad\b/);
+
+    // And the shared keypad genuinely has no text input, so no keyboard can appear.
+    const keypad = code('components/PinKeypad.tsx');
+    expect(keypad).toMatch(/export function PinKeypad/);
+    expect(keypad).not.toMatch(/TextInput/);
+  });
+
+  it('the full-screen PIN step still uses the native keyboard', () => {
+    /*
+     * The counterpart, so the fix above is not over-applied. `PinStepUp` fills the screen, the
+     * keyboard has room, and a real focused `TextInput` is the accessible choice there — that was
+     * a deliberate earlier decision and this keeps it from being "tidied" into a drawn keypad.
+     */
+    const stepUp = code('components/PinStepUp.tsx');
+    expect(stepUp).toMatch(/PinPad/);
   });
 
   it('can be dismissed the two ways people try', () => {

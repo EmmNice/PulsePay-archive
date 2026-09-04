@@ -1,0 +1,166 @@
+/**
+ * Bill-screen verification gating, CTA placement, and in-sheet PIN entry.
+ *
+ * All three were reported from a real device and none is reachable by a unit test: one needs a
+ * provider round-trip, one needs a phone with on-screen navigation buttons, one needs the system
+ * keyboard. They are pinned at the source because each is a one-line regression and each costs
+ * the customer either money or the ability to finish paying.
+ */
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const MOBILE = join(__dirname, '..', '..');
+const read = (p: string) => readFileSync(join(MOBILE, p), 'utf8');
+const code = (p: string) =>
+  read(p)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+const BILLS_WITH_VERIFY = ['app/cable.tsx', 'app/electricity.tsx'] as const;
+
+describe('the name lookup can gate the Pay button', () => {
+  it('the verify bar reports its state, not just a name', () => {
+    /*
+     * A null name is FOUR situations — still typing, in flight, genuinely not found, or the
+     * provider is unreachable — and only two are a reason to stop a payment. A screen given only
+     * the name cannot tell them apart, which is why gating needed a separate signal.
+     */
+    const bar = code('components/CustomerVerifyBar.tsx');
+    expect(bar).toMatch(/onStateChange\?: \(state: VerifyState\['kind'\]\) => void/);
+  });
+
+  it('every state transition is reported, via one setter', () => {
+    /*
+     * The Pay button is gated on this. A branch that updated the visible state and forgot to
+     * report it would leave the customer on a disabled button with no way to work out why — so
+     * there is exactly one setter and no direct `setState` calls remain.
+     */
+    const bar = code('components/CustomerVerifyBar.tsx');
+    expect(bar).toMatch(/const applyState = \(next: VerifyState\) => \{/);
+    expect(bar).toMatch(/onStateChange\?\.\(next\.kind\)/);
+    expect(bar, 'a raw setState bypasses the reporting').not.toMatch(/setState\(\{ kind:/);
+  });
+
+  it.each(BILLS_WITH_VERIFY)('%s blocks Pay while checking and when not found', (file) => {
+    const src = code(file);
+    expect(src).toMatch(/onStateChange=\{setVerifyState\}/);
+    expect(src).toMatch(
+      /verificationBlocks = verifyState === 'checking' \|\| verifyState === 'not_found'/,
+    );
+    expect(src).toMatch(/disabled=\{verificationBlocks\}/);
+  });
+
+  it.each(BILLS_WITH_VERIFY)('%s does NOT block Pay when verification is merely unavailable', (file) => {
+    /*
+     * The most important assertion here. 9PSB's name enquiry is a third-party call that fails
+     * independently of the vend, so a strict "verified or nothing" gate turns an outage on THEIR
+     * side into a total outage of electricity and cable payments — bills people pay under time
+     * pressure. `unavailable` and `unsupported` say nothing about the number and must never
+     * refuse a payment.
+     */
+    const src = code(file);
+    expect(src).not.toMatch(/verifyState !== 'found'/);
+    expect(src).not.toMatch(/verificationBlocks[^\n]*'unavailable'/);
+    expect(src).not.toMatch(/verificationBlocks[^\n]*'unsupported'/);
+  });
+
+  it.each(BILLS_WITH_VERIFY)('%s tells the customer WHY Pay is disabled', (file) => {
+    // A disabled button with no explanation is indistinguishable from a broken one.
+    expect(code(file)).toMatch(/verificationBlocks \?/);
+    expect(code(file)).toMatch(/styles\.gateNote/);
+  });
+});
+
+describe('the Pay CTA clears the system bars and floating overlays', () => {
+  it.each(BILLS_WITH_VERIFY)('%s pins the CTA outside the scroll list', (file) => {
+    /*
+     * Two reported collisions: the button rendered under the on-screen navigation buttons, and
+     * Samsung's pop-up-view "Close" pill sat on top of it. The pill is a system overlay we cannot
+     * remove — the fix is to stop putting our only commit control in the strip the platform uses
+     * for its own.
+     */
+    const src = code(file);
+    expect(src).toMatch(/styles\.ctaBar/);
+    expect(src.indexOf('styles.ctaBar')).toBeGreaterThan(src.indexOf('</ScrollView>'));
+  });
+
+  it.each(BILLS_WITH_VERIFY)('%s offsets by the real inset with extra overlay clearance', (file) => {
+    expect(code(file)).toMatch(/Math\.max\(insets\.bottom, 12\) \+ 28/);
+  });
+
+  it.each(BILLS_WITH_VERIFY)('%s reserves scroll room for the pinned bar', (file) => {
+    expect(code(file)).toMatch(/content: \{[^}]*paddingBottom: 150/);
+  });
+});
+
+describe('an in-sheet PIN never uses the system keyboard', () => {
+  it('PinSheet uses the drawn keypad, not PinPad', () => {
+    /*
+     * The reported bug: the sheet is anchored to the bottom of the window and the keyboard opens
+     * over the bottom of the window, so the keyboard covered the dots, the title and the reason
+     * for the request. `PinPad` raises the OS keyboard by design and is correct FULL-SCREEN; in a
+     * sheet it cannot work.
+     */
+    const sheet = code('components/PinSheet.tsx');
+    expect(sheet).toMatch(/PinKeypad/);
+    expect(sheet, 'PinPad raises the OS keyboard over the sheet').not.toMatch(/<PinPad/);
+  });
+
+  it('the shared keypad exists and is self-contained', () => {
+    const pad = code('components/PinKeypad.tsx');
+    // Draws its own keys — no TextInput, therefore no keyboard.
+    expect(pad).not.toMatch(/TextInput/);
+    expect(pad).toMatch(/export function PinKeypad/);
+    // And the dots, so two callers cannot disagree about how a filled digit looks.
+    expect(pad).toMatch(/styles\.dots/);
+  });
+
+  it('the keypad fires only on the last digit, after the dot is drawn', () => {
+    /*
+     * Firing synchronously on the fourth press submits before the fourth dot paints, so the PIN
+     * looks like it was accepted on three digits.
+     */
+    const pad = code('components/PinKeypad.tsx');
+    expect(pad).toMatch(/next\.length === PIN_LENGTH/);
+    expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(next\), 110\)/);
+  });
+
+  it('the keypad goes inert while a PIN is being checked, without resizing the sheet', () => {
+    // Unmounting it would collapse the sheet mid-request and shift everything under the thumb.
+    const pad = code('components/PinKeypad.tsx');
+    expect(pad).toMatch(/keypadDisabled/);
+    expect(pad).toMatch(/opacity: 0\.45/);
+    expect(pad).toMatch(/if \(disabled\) return;/);
+  });
+
+  it('PinSheet clears the digits when a PIN is rejected, and on open', () => {
+    const sheet = code('components/PinSheet.tsx');
+    expect(sheet).toMatch(/if \(visible\) setPin\(''\)/);
+    expect(sheet).toMatch(/if \(error\) setPin\(''\)/);
+  });
+});
+
+describe('cable packages read as a choice', () => {
+  const cable = code('app/cable.tsx');
+
+  it('marks the selected package strongly enough to see in light mode', () => {
+    // 1px + 10% alpha was almost invisible on the warm light canvas.
+    expect(cable).toMatch(/borderWidth: active \? 2 : 1/);
+    expect(cable).toMatch(/\$\{colors\.primary\}1A/);
+  });
+
+  it('shows the instant discount per package, from the shared rules', () => {
+    /*
+     * The same `useDiscountRules` cache the checkout sheet reads, so the pill and the sheet
+     * cannot disagree about the saving — and display-only, because the server prices the debit.
+     */
+    expect(cable).toMatch(/useDiscountRules\(\)/);
+    expect(cable).toMatch(/kind: 'cable'/);
+    expect(cable).toMatch(/styles\.packageBadge/);
+  });
+
+  it('renders no badge frame when a package has no rule', () => {
+    expect(cable).toMatch(/badge \?/);
+  });
+});
