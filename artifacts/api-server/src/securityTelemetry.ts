@@ -64,6 +64,15 @@ export type SecurityEventType =
    */
   | "card_funding_indeterminate"
   /*
+   * The NSF cron refused to terminate a card because it still held a balance.
+   *
+   * High severity and not a warning: it means a customer is in arrears on a card that has their
+   * money on it, and the card cannot be closed until the residual is refunded or the arrears are
+   * taken from the balance. Somebody has to act. It exists because the cron previously terminated
+   * a funded card and destroyed a $5,000 balance to recover a two-dollar fee.
+   */
+  | "card_termination_blocked_balance"
+  /*
    * An administrator read a customer's full contact details through the console.
    *
    * Its own event type rather than a generic admin action, because "who has looked at
@@ -533,6 +542,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_requested: "low",
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
+  card_termination_blocked_balance: "high",
   /*
    * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
    * paging somebody every time an agent looks up a phone number would train them to

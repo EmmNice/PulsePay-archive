@@ -12802,6 +12802,50 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               console.log(`[CardMaint] NSF final warning + freeze (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "terminate") {
               if (card.status === "terminated") continue;
+              /*
+               * ── BALANCE PROTECTION: never destroy a card that still holds money ──
+               *
+               * This guard did not exist, and it has already cost a customer. A live card was
+               * terminated by this branch carrying a $5,000 balance, and another is currently
+               * frozen at day 7 with $2.18 on it, heading for the same end — because the fee is
+               * collected from the NGN WALLET only, so a fully funded USD card whose owner has
+               * ₦0.30 in their wallet is treated as a customer who will not pay.
+               *
+               * Terminating a funded card is irreversible at the issuer and destroys the
+               * customer's own money to recover a two-dollar fee. That trade is never correct.
+               *
+               * The full fix is the waterfall — take the fee from the card's own balance first —
+               * plus an automatic residual refund before termination. Both are larger changes to
+               * a money path. THIS is the conservative guard that stops further loss meanwhile:
+               * a card with any balance is left FROZEN, not terminated, and reported for an
+               * operator. Frozen is already the state it is in, so this removes a destructive
+               * action and adds nothing risky. The fee stays owed and recoverable; the money
+               * stays the customer's.
+               */
+              const heldBalance = Number.parseFloat(String(card.balance ?? "0"));
+              if (!Number.isFinite(heldBalance) || heldBalance > 0) {
+                /*
+                 * `!isFinite` is deliberately treated as "has a balance". An unparseable balance
+                 * means we do not know what is on the card, and not knowing is not a licence to
+                 * destroy it.
+                 */
+                console.error(
+                  `[CardMaint] REFUSING to terminate card ${card.cardId}: holds ${String(card.balance)} ` +
+                    `and the fee is ${daysOverdue} days overdue. Left frozen for an operator — ` +
+                    `terminating would destroy the customer's balance to collect a maintenance fee.`,
+                );
+                await logSecurityEvent("card_termination_blocked_balance", {
+                  userId: card.userId,
+                  severity: "high",
+                  endpoint: `card:${card.cardId}`,
+                  details:
+                    `Automatic NSF termination refused: card holds ${String(card.balance)} with the ` +
+                    `maintenance fee ${daysOverdue} days overdue. Needs a residual refund before it ` +
+                    `can be closed, or the arrears collected from the card balance.`,
+                }).catch(() => {});
+                continue;
+              }
+
               // Same inversion as the freeze branch: termination is irreversible at
               // Allawee, so PulsePay must not record it until the issuer confirms.
               await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
