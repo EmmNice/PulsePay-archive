@@ -108,9 +108,37 @@ export async function sweepOneVault(
      * has served its purpose and leaving it set would misreport a paid-out vault
      * as still locked.
      */
+    /*
+     * `saved_amount` is zeroed as part of the claim, for the same reason as in
+     * `withdrawFromVault`: it is a STORED column and a paid-out vault that still reports a
+     * balance is believed by every reader — the customer's screen, `fin/goals.ts`, and the Fin
+     * health summary, which sums `saved_amount` for vaults `WHERE is_completed = false` without
+     * excluding paid-out ones.
+     *
+     * The order below is load-bearing. `UPDATE … RETURNING` in Postgres returns the NEW row, so
+     * `claimed.savedAmount` would be "0.00" and the payout computed from it would be nothing —
+     * the vault would be marked complete and the customer would receive zero. The principal is
+     * therefore read first, under `FOR UPDATE`, and the payout is computed from THAT.
+     */
+    const [beforeClaim] = await tx
+      .select({ savedAmount: vaultSavings.savedAmount })
+      .from(vaultSavings)
+      .where(
+        and(
+          eq(vaultSavings.id, vaultId),
+          eq(vaultSavings.isCompleted, false),
+          eq(vaultSavings.isBroken, false),
+          isNotNull(vaultSavings.lockUntil),
+          sql`${vaultSavings.lockUntil} <= ${now.toISOString()}`,
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!beforeClaim) return null;
+
     const [claimed] = await tx
       .update(vaultSavings)
-      .set({ isCompleted: true, isLocked: false })
+      .set({ isCompleted: true, isLocked: false, savedAmount: "0.00" })
       .where(
         and(
           eq(vaultSavings.id, vaultId),
@@ -126,7 +154,8 @@ export async function sweepOneVault(
     // pass has no work and no money has moved.
     if (!claimed) return null;
 
-    const payout = Number.parseFloat(claimed.savedAmount);
+    // From the PRE-CLAIM read — `claimed.savedAmount` is now "0.00". See the note above.
+    const payout = Number.parseFloat(beforeClaim.savedAmount);
     if (!Number.isFinite(payout) || payout <= 0) {
       /*
        * An empty vault is legitimately complete — there is nothing to pay out and
