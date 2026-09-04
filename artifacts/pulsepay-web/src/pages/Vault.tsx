@@ -10,11 +10,14 @@ import { apiRequest, newIdempotencyKey } from "@/lib/queryClient";
 import { useWallet } from "@/hooks/use-wallet";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
-  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet
+  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet, Clock, ShieldCheck, Undo2
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { formatDate } from "@/lib/formatDate";
 import { toUserMessage } from "@/lib/errors";
+import { ApiError } from "@/lib/queryClient";
+import { PinVerifyModal } from "@/components/PinVerifyModal";
+import { PinSetupModal } from "@/components/PinSetupModal";
 
 interface VaultSaving {
   id: number;
@@ -29,13 +32,50 @@ interface VaultSaving {
   createdAt: string;
 }
 
+/**
+ * A vault withdrawal in flight, as `GET /api/vault/payouts` sends it.
+ *
+ * A withdrawal is no longer instant: the money leaves the vault, waits thirty minutes, and is
+ * then credited — and until it settles the customer can cancel and get the principal back. That
+ * window is the whole anti-fraud point of the delay, so this list is not decoration. Without it
+ * a withdrawn vault reads ₦0.00 with nothing in the wallet accounting for the difference, which
+ * is indistinguishable from money having gone missing.
+ *
+ * `cancellable` and `minutesRemaining` are computed SERVER-SIDE, on purpose. Deriving them here
+ * from `availableAt` against the browser clock would show a Cancel button the server refuses
+ * (clock behind) or hide one that would have worked (clock ahead) — and the second costs the
+ * customer their savings in the exact case this exists for.
+ */
+interface VaultPayout {
+  id: number;
+  vaultId: number;
+  vaultName: string | null;
+  gross: number;
+  penalty: number;
+  net: number;
+  status: "pending" | "credited" | "cancelled" | "failed";
+  requestedAt: string;
+  availableAt: string;
+  holdMinutes: number;
+  minutesRemaining: number;
+  cancellable: boolean;
+}
+
 type ViewState =
   | { screen: "home" }
   | { screen: "card"; vault: VaultSaving }
   | { screen: "withdraw"; vault: VaultSaving }
   | { screen: "deposit"; vault: VaultSaving };
 
-function statusLabel(v: VaultSaving): { label: string; color: string } {
+/**
+ * `withdrawing` is passed in rather than derived, because it CANNOT be derived from the row.
+ *
+ * A vault mid-withdrawal has `is_broken = true` and `saved_amount = 0` — byte-for-byte identical
+ * to one paid out weeks ago. One is finished; the other is minutes from finishing and can still
+ * be stopped. Only the payout list knows which.
+ */
+function statusLabel(v: VaultSaving, withdrawing = false): { label: string; color: string } {
+  if (withdrawing) return { label: "Withdrawing", color: "bg-warning-surface text-warning" };
   if (v.isCompleted) return { label: "Matured", color: "bg-success-surface text-success" };
   if (v.isBroken) return { label: "Closed", color: "bg-muted text-muted-foreground" };
   const locked = v.isLocked && v.lockUntil && new Date() < new Date(v.lockUntil);
@@ -74,6 +114,26 @@ export default function Vault() {
   const [customDate, setCustomDate] = useState("");
   const [showLockDropdown, setShowLockDropdown] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  /*
+   * ── The PIN step, which was MISSING ─────────────────────────────────────────
+   *
+   * `POST /api/vault/:id/withdraw` sits behind `requirePinForDebit`, which reads
+   * `req.body.pin`. This page sent `undefined` as the body, so every withdrawal from the web app
+   * was refused with `PIN_REQUIRED` — surfaced as a generic "Withdrawal failed" toast, which
+   * reads as a server problem rather than as a missing security step the customer could satisfy.
+   *
+   * The gate itself is right and recent: the withdraw route used to accept a session token alone,
+   * so anyone holding one could empty every vault on the account. Hardening the server without
+   * giving the client a way to pass is the same asymmetry `bills-pin-step-up.test.ts` was written
+   * about — four bill screens were hardened server-side and left unable to pay.
+   *
+   * Passkey step-up is offered on the same `transfer` scope the bill flows use, so a customer with
+   * a registered passkey never types a PIN to retrieve their own savings.
+   */
+  const [withdrawPinOpen, setWithdrawPinOpen] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
+  const [showPinSetup, setShowPinSetup] = useState(false);
 
   const LOCK_OPTIONS = [
     { id: "flexible" as const, label: "Flexible (No Lock)" },
@@ -97,6 +157,7 @@ export default function Vault() {
   const safeVaults = Array.isArray(vaults) ? vaults : [];
   const activeVaults = safeVaults.filter((v) => !v.isBroken);
   const totalLocked = activeVaults.reduce((s, v) => s + parseFloat(v.savedAmount), 0);
+
 
   const createMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/vault/create", data).then((r) => r.json()),
@@ -142,6 +203,7 @@ export default function Vault() {
   const { data: quote, isLoading: quoteLoading, isError: quoteError } = useQuery<{
     saved: number; penalty: number; payout: number; isEarlyBreak: boolean;
     penaltyRate: number; penaltyRateLabel: string; lockUntil: string | null; message: string;
+    holdMinutes?: number; settlementNote?: string;
   }>({
     queryKey: ["/api/vault", withdrawVaultId, "withdraw-preview"],
     queryFn: () => apiRequest("GET", `/api/vault/${withdrawVaultId}/withdraw-preview`).then((r) => r.json()),
@@ -149,23 +211,174 @@ export default function Vault() {
     staleTime: 0,
   });
 
-  const withdrawMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("POST", `/api/vault/${id}/withdraw`, undefined, {
-      idempotencyKey: newIdempotencyKey(),
-    }).then((r) => r.json()),
+  /**
+   * Withdrawals in flight.
+   *
+   * Polled every 30s so the countdown moves and the panel clears itself when the money lands,
+   * without the customer reloading to find out whether their savings still exist.
+   */
+  const { data: payouts = [] } = useQuery<VaultPayout[]>({
+    queryKey: ["/api/vault/payouts"],
+    refetchInterval: 30_000,
+  });
+  const safePayouts = Array.isArray(payouts) ? payouts : [];
+  const inFlight = safePayouts.filter((p) => p.status === "pending");
+  const pendingFor = (vaultId: number) => inFlight.find((p) => p.vaultId === vaultId);
+
+  /**
+   * Call back a withdrawal before it settles.
+   *
+   * No PIN and no confirmation dialog, deliberately. Cancelling moves no money outward — it puts
+   * the customer's own principal back in their own vault — so the worst outcome of an accidental
+   * tap is a withdrawal that did not happen, and they can simply withdraw again. An extra
+   * confirmation step here would slow down the one person who most needs this button: somebody
+   * who has just been emailed about a withdrawal they did not make.
+   */
+  const cancelMutation = useMutation({
+    mutationFn: (payoutId: number) =>
+      apiRequest("POST", `/api/vault/payouts/${payoutId}/cancel`).then((r) => r.json()),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/vault/payouts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      toast({
+        title: "Withdrawal cancelled",
+        description: data?.message ?? "The money is back in your vault. No penalty was charged.",
+      });
+    },
+    onError: (e: any) => {
+      /*
+       * A closed window is a state, not a retryable error. The customer needs telling that the
+       * money is arriving whether they wanted it to or not — and the list is refetched so the
+       * button disappears rather than inviting another attempt.
+       */
+      queryClient.invalidateQueries({ queryKey: ["/api/vault/payouts"] });
+      toast({
+        title: "Could not cancel",
+        description: toUserMessage(e, "transfer"),
+        variant: "destructive",
+      });
+    },
+  });
+
+  /** The in-flight panel. Rendered on the home list and on a vault's own card. */
+  const PayoutPanel = ({ payout }: { payout: VaultPayout }) => (
+    <div
+      className="rounded-2xl border border-warning/30 bg-warning-surface p-4 space-y-3"
+      data-testid={`vault-payout-${payout.id}`}
+    >
+      <div className="flex items-center gap-2 text-warning">
+        <Clock className="w-4 h-4 shrink-0" />
+        <span className="text-xs font-semibold">
+          {payout.minutesRemaining <= 0
+            ? "Arriving now"
+            : `Arriving in about ${payout.minutesRemaining} minute${payout.minutesRemaining === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <div>
+        <p className="text-2xl font-bold text-foreground leading-tight">
+          ₦{payout.net.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+        </p>
+        <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+          {payout.penalty > 0
+            ? `₦${payout.gross.toLocaleString("en-NG")} left ${payout.vaultName ?? "your vault"}, less a ₦${payout.penalty.toLocaleString("en-NG")} early-break penalty. We've emailed you the details.`
+            : `₦${payout.gross.toLocaleString("en-NG")} left ${payout.vaultName ?? "your vault"} and is on its way to your wallet. We've emailed you the details.`}
+        </p>
+      </div>
+      {payout.cancellable ? (
+        <>
+          <Button
+            variant="outline"
+            className="w-full h-10"
+            onClick={() => cancelMutation.mutate(payout.id)}
+            disabled={cancelMutation.isPending}
+            data-testid={`button-cancel-payout-${payout.id}`}
+          >
+            {cancelMutation.isPending ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Undo2 className="w-4 h-4 mr-2" />
+            )}
+            Cancel withdrawal
+          </Button>
+          <p className="text-micro text-muted-foreground leading-relaxed">
+            Cancelling puts the full ₦{payout.gross.toLocaleString("en-NG")} straight back into
+            this vault. No penalty is charged.
+          </p>
+        </>
+      ) : (
+        <p className="text-micro text-muted-foreground leading-relaxed">
+          This withdrawal can no longer be cancelled — it is being paid into your wallet now.
+        </p>
+      )}
+    </div>
+  );
+
+  const withdrawMutation = useMutation({
+    mutationFn: ({ id, auth }: { id: number; auth: { pin?: string; webauthnAuthorization?: string } }) =>
+      apiRequest(
+        "POST",
+        `/api/vault/${id}/withdraw`,
+        {
+          // Sent WITH the withdrawal, never verified separately, so one attempt is spent per real
+          // attempt. See the note on `withdrawPinOpen` for why this was absent.
+          ...(auth.pin ? { pin: auth.pin } : {}),
+          ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
+        },
+        { idempotencyKey: newIdempotencyKey() },
+      ).then((r) => r.json()),
+    onSuccess: (data: any) => {
+      setWithdrawPinOpen(false);
+      setPinError(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/vault/payouts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
+      /*
+       * "On its way", not "credited". Nothing has been credited — the money is held for thirty
+       * minutes and this toast used to promise a wallet balance that will not change for another
+       * half hour. The server's own `settlement.message` is preferred so the number of minutes in
+       * this toast, in the email and in the job that settles cannot be three different numbers.
+       */
       const payout = Number(data.payout || 0);
-      const penalty = Number(data.penalty || 0);
-      const description = penalty > 0
-        ? `₦${payout.toLocaleString("en-NG")} credited to your wallet (₦${penalty.toLocaleString("en-NG")} early break penalty deducted).`
-        : `₦${payout.toLocaleString("en-NG")} credited to your wallet.`;
-      toast({ title: "Vault withdrawn", description });
+      const holdMinutes = Number(data?.settlement?.holdMinutes ?? 30);
+      toast({
+        title: "Withdrawal on its way",
+        description:
+          data?.settlement?.message ??
+          `₦${payout.toLocaleString("en-NG")} will reach your wallet in about ${holdMinutes} minutes. You can cancel before then.`,
+      });
       setView({ screen: "home" });
     },
     onError: (e: any) => {
+      /*
+       * A PIN problem is not a failed withdrawal — nothing was claimed, nothing moved — so the
+       * customer stays on the keypad with the reason on it rather than being told the withdrawal
+       * failed. Reporting a mistyped PIN as a failure is both wrong and alarming when the subject
+       * is somebody's savings.
+       */
+      const code = e instanceof ApiError ? e.code : undefined;
+      if (code === "WRONG_PIN" || code === "PIN_REQUIRED") {
+        setPinError(toUserMessage(e, "transfer"));
+        const left = (e as any)?.body?.attemptsLeft ?? (e as any)?.data?.attemptsLeft;
+        setPinAttemptsLeft(typeof left === "number" ? left : null);
+        setWithdrawPinOpen(true);
+        return;
+      }
+      if (code === "PIN_SETUP_REQUIRED") {
+        setWithdrawPinOpen(false);
+        setShowPinSetup(true);
+        return;
+      }
+      if (code === "ACCOUNT_LOCKED") {
+        // The keypad is worse than useless while locked — every entry is refused before it is
+        // compared.
+        setWithdrawPinOpen(false);
+        toast({ title: "Account locked", description: toUserMessage(e, "transfer"), variant: "destructive" });
+        return;
+      }
+      setWithdrawPinOpen(false);
       const msg = e?.message || "";
       const friendly = msg.toLowerCase().includes("fetch") || msg.toLowerCase().includes("network")
         ? "Connection error — please check your internet and try again."
@@ -225,6 +438,22 @@ export default function Vault() {
             </div>
           )}
 
+          {/*
+            The hold, stated BEFORE they confirm. Confirming a withdrawal is agreeing to both the
+            amount and when it arrives, and the second used to be "immediately" without anybody
+            having to say so.
+          */}
+          <div className="flex gap-2.5 p-3.5 rounded-xl bg-warning-surface border border-warning/30 mb-5">
+            <ShieldCheck className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+            <div className="text-xs text-muted-foreground leading-relaxed">
+              <strong className="text-warning">
+                Arrives in about {quote?.holdMinutes ?? 30} minutes.
+              </strong>{" "}
+              {quote?.settlementNote ??
+                `For your security, vault withdrawals arrive about ${quote?.holdMinutes ?? 30} minutes after you confirm. We'll email you straight away, and you can cancel any time before it lands.`}
+            </div>
+          </div>
+
           {quoteError && (
             <div className="flex gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/30 mb-5">
               <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
@@ -243,7 +472,7 @@ export default function Vault() {
           <Button
             variant="destructive"
             className="w-full h-11 font-semibold"
-            onClick={() => withdrawMutation.mutate(v.id)}
+            onClick={() => { setPinError(null); setWithdrawPinOpen(true); }}
             disabled={withdrawMutation.isPending || quoteLoading || !quote}
             data-testid={`button-confirm-withdraw-${v.id}`}
           >
@@ -252,8 +481,31 @@ export default function Vault() {
               ? "Working out your payout…"
               : !quote
                 ? "Payout unavailable"
-                : `Confirm — Receive ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                : `Withdraw ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
+
+          {/*
+            The step-up. Closing it returns to the confirmation with the quote intact — nothing has
+            been sent, so nothing is half-done and the vault is untouched.
+          */}
+          {withdrawPinOpen && (
+            <PinVerifyModal
+              open={true}
+              onClose={() => { setWithdrawPinOpen(false); setPinError(null); }}
+              pinError={pinError}
+              attemptsLeft={pinAttemptsLeft}
+              title="Confirm withdrawal"
+              description={`Enter your transaction PIN to withdraw ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })} from ${v.name}.`}
+              onVerified={(pin) => withdrawMutation.mutate({ id: v.id, auth: { pin } })}
+              webauthnScope="transfer"
+              onWebauthnAuthorized={(nonce) =>
+                withdrawMutation.mutate({ id: v.id, auth: { webauthnAuthorization: nonce } })
+              }
+              loading={withdrawMutation.isPending}
+            />
+          )}
+
+          <PinSetupModal open={showPinSetup} onClose={() => setShowPinSetup(false)} />
         </div>
       </Layout>
     );
@@ -343,7 +595,8 @@ export default function Vault() {
     const v = view.vault;
     const locked = isLockActive(v);
     const progress = Math.min(100, (parseFloat(v.savedAmount) / parseFloat(v.targetAmount)) * 100);
-    const { label, color } = statusLabel(v);
+    const pending = pendingFor(v.id);
+    const { label, color } = statusLabel(v, !!pending);
 
     return (
       <Layout title="Vault" onBack={() => setView({ screen: "home" })}>
@@ -404,7 +657,7 @@ export default function Vault() {
               )}
             </div>
 
-            {v.isCompleted && (
+            {v.isCompleted && !pending && (
               <div className="px-5 pb-4">
                 <div className="flex items-center gap-2 text-sm text-success font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
@@ -414,8 +667,21 @@ export default function Vault() {
             )}
           </div>
 
-          {/* Action buttons */}
-          {!v.isBroken && (
+          {/*
+            WHERE THE MONEY IS.
+
+            While a withdrawal is in flight this vault legitimately reads ₦0.00 and the wallet has
+            not moved. Without this panel that is indistinguishable from savings having vanished —
+            which is the complaint the hold was built to answer, arrived at from the other side.
+          */}
+          {pending && <div className="mb-5"><PayoutPanel payout={pending} /></div>}
+
+          {/*
+            Actions are suppressed while a payout is in flight. Offering "Withdraw" on a vault
+            that is already being withdrawn produces nothing but a "already withdrawn" error, and
+            "Add Funds" would be refused too — the deposit path requires an unbroken vault.
+          */}
+          {!v.isBroken && !pending && (
             <div className="space-y-2">
               {!v.isCompleted && (
                 <Button
@@ -441,7 +707,7 @@ export default function Vault() {
               </Button>
             </div>
           )}
-          {v.isBroken && (
+          {v.isBroken && !pending && (
             <p className="text-center text-sm text-muted-foreground">This vault has been closed.</p>
           )}
         </div>
@@ -469,6 +735,21 @@ export default function Vault() {
             </span>
           </div>
         </div>
+
+        {/*
+          Withdrawals in flight, above everything else.
+
+          Deliberately at the top and not buried in the list: this is money that has left a vault
+          and not yet arrived, and for those minutes it is the only thing on this page a customer
+          might need to act on.
+        */}
+        {inFlight.length > 0 && (
+          <div className="space-y-2">
+            {inFlight.map((p) => (
+              <PayoutPanel key={p.id} payout={p} />
+            ))}
+          </div>
+        )}
 
         {/* Create vault */}
         {!showCreate ? (
@@ -575,14 +856,22 @@ export default function Vault() {
         ) : (
           <div className="space-y-2">
             {safeVaults.map((v) => {
-              const { label, color } = statusLabel(v);
+              const pending = pendingFor(v.id);
+              const { label, color } = statusLabel(v, !!pending);
               const locked = isLockActive(v);
               const progress = Math.min(100, (parseFloat(v.savedAmount) / parseFloat(v.targetAmount)) * 100);
               return (
                 <button
                   key={v.id}
-                  onClick={() => !v.isBroken && setView({ screen: "card", vault: v })}
-                  className={`w-full rounded-2xl border border-border/60 bg-card px-4 py-4 text-left shadow-sm hover:shadow-md transition-shadow ${v.isBroken ? "opacity-50 cursor-default" : "cursor-pointer"}`}
+                  /*
+                    A vault with a payout in flight STAYS tappable, even though `is_broken` is
+                    true. That flag is what dims and disables a closed vault, and a withdrawal in
+                    progress sets it — so without this exception the one row a customer urgently
+                    needs to open, to cancel a withdrawal they did not make, was greyed out and
+                    inert.
+                  */
+                  onClick={() => (!v.isBroken || pending) && setView({ screen: "card", vault: v })}
+                  className={`w-full rounded-2xl border border-border/60 bg-card px-4 py-4 text-left shadow-sm hover:shadow-md transition-shadow ${v.isBroken && !pending ? "opacity-50 cursor-default" : "cursor-pointer"}`}
                   data-testid={`vault-row-${v.id}`}
                 >
                   <div className="flex items-center justify-between mb-2.5">
@@ -592,12 +881,19 @@ export default function Vault() {
                       </div>
                       <div>
                         <p className="font-semibold text-sm text-foreground">{v.name}</p>
-                        {locked && v.lockUntil && (
+                        {pending ? (
+                          <p className="text-xs text-warning flex items-center gap-1 font-medium">
+                            <Clock className="w-3 h-3" />
+                            {pending.minutesRemaining <= 0
+                              ? "Arriving now — tap to view"
+                              : `Arriving in ~${pending.minutesRemaining} min — tap to cancel`}
+                          </p>
+                        ) : locked && v.lockUntil ? (
                           <p className="text-xs text-muted-foreground flex items-center gap-1">
                             <Lock className="w-3 h-3" />
                             Matures {formatDate(v.lockUntil, "dd MMM yyyy")}
                           </p>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                     <div className="text-right">

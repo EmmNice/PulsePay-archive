@@ -1148,6 +1148,136 @@ export function accountClosureRequestedEmailHtml(firstName: string, effectiveDat
   `);
 }
 
+/*
+ * ── Vault withdrawal holds ───────────────────────────────────────────────────
+ *
+ * Three emails for one event, because a vault withdrawal is now three events.
+ *
+ * The FIRST is the important one, and it is the reason the thirty-minute hold exists at all. A
+ * vault withdrawal used to be instantaneous, so the first a customer knew of one was their
+ * balance — too late to do anything about it. This email arrives while the money is still
+ * recoverable and tells them, in the subject line, that they can stop it. Everything about the
+ * hold is worthless if this message is not read, which is why it leads with the cancellation and
+ * not with the amount.
+ *
+ * The vault name is customer-entered free text and is escaped. It reaches the support inbox and
+ * admin views, where unescaped markup from a database field is a stored-XSS delivery mechanism.
+ */
+
+/** Sent the moment a withdrawal is requested, while it can still be called back. */
+export function vaultWithdrawalScheduledEmailHtml(opts: {
+  firstName: string;
+  vaultName: string;
+  gross: number;
+  penalty: number;
+  net: number;
+  /** Minutes until the money lands, so the copy and the countdown in the app agree. */
+  holdMinutes: number;
+  /** Localised arrival time, e.g. "14:35". Computed by the caller from `available_at`. */
+  arrivesAt: string;
+}): string {
+  const { firstName, vaultName, gross, penalty, net, holdMinutes, arrivesAt } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">🔒 Vault withdrawal on its way</h1>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">
+      We've started a withdrawal from your <strong style="color:#111827;">${escapeHtml(vaultName)}</strong> vault.
+      It will reach your wallet in about <strong style="color:#111827;">${holdMinutes} minutes</strong> — around ${escapeHtml(arrivesAt)}.
+    </p>
+    ${amountBadge("Arriving in your wallet", formatNaira(net), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Vault", escapeHtml(vaultName))}
+      ${detailRow("Amount taken from vault", formatNaira(gross))}
+      ${penalty > 0 ? detailRow("Early-break penalty", `− ${formatNaira(penalty)}`) : ""}
+      ${detailRow("You'll receive", formatNaira(net))}
+      ${detailRow("Requested", formatDate())}
+      ${detailRow("Expected arrival", escapeHtml(arrivesAt))}
+    </table>
+    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't do this? You can still stop it.</p>
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
+        The money has left the vault but has <strong>not</strong> been paid out yet. Open PulsePay,
+        go to <strong>Vault</strong> and tap <strong>Cancel withdrawal</strong> — the full
+        ${formatNaira(gross)} goes straight back into your vault and no penalty is charged.
+        After ${escapeHtml(arrivesAt)} the payment completes and cannot be undone.
+      </p>
+      <p style="margin:12px 0 0;color:#7f1d1d;font-size:14px;line-height:1.6;">
+        If you cannot sign in, contact support immediately and change your password.
+      </p>
+    </div>
+  </td></tr>`);
+}
+
+/** Sent when the hold expires and the money actually lands. */
+export function vaultWithdrawalSettledEmailHtml(opts: {
+  firstName: string;
+  vaultName: string;
+  gross: number;
+  penalty: number;
+  net: number;
+  newBalance: number;
+}): string {
+  const { firstName, vaultName, gross, penalty, net, newBalance } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">✅ Your vault money has arrived</h1>
+    ${amountBadge("Credited to your wallet", formatNaira(net), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Vault", escapeHtml(vaultName))}
+      ${detailRow("Amount from vault", formatNaira(gross))}
+      ${penalty > 0 ? detailRow("Early-break penalty", `− ${formatNaira(penalty)}`) : ""}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Completed")}
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </table>
+    ${penalty > 0 ? `<p style="margin:20px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
+      Your statement shows this as two lines — the full ${formatNaira(gross)} coming back from your
+      vault, and the ${formatNaira(penalty)} early-break penalty — so the figures add up.
+    </p>` : ""}
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you did not authorise this withdrawal, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+/** Sent when a payout is called back and the principal returns to the vault. */
+export function vaultWithdrawalCancelledEmailHtml(opts: {
+  firstName: string;
+  vaultName: string;
+  gross: number;
+  /** True when support cancelled it rather than the customer, so the copy can say so. */
+  bySupport?: boolean;
+}): string {
+  const { firstName, vaultName, gross, bySupport } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">↩️ Vault withdrawal cancelled</h1>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">
+      ${bySupport
+        ? "Our support team stopped this withdrawal before it was paid out."
+        : "You stopped this withdrawal before it was paid out."}
+      Nothing left your vault and no penalty was charged.
+    </p>
+    ${amountBadge("Back in your vault", formatNaira(gross), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Vault", escapeHtml(vaultName))}
+      ${detailRow("Amount restored", formatNaira(gross))}
+      ${detailRow("Cancelled", formatDate())}
+      ${detailRow("Penalty charged", "None")}
+    </table>
+    ${bySupport ? `<div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Why did support stop it?</p>
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
+        Usually because the withdrawal looked like it might not have come from you. If you
+        <strong>did</strong> mean to withdraw, sign in and try again. If you did not, change your
+        password now and contact us.
+      </p>
+    </div>` : ""}
+  </td></tr>`);
+}
 
 /**
  * Escape a value that is about to be interpolated into an email body.

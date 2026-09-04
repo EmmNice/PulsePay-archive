@@ -8,12 +8,42 @@ import type { Vault } from '@/lib/types';
 interface VaultItemProps {
   vault: Vault;
   onPress?: () => void;
+  /** A one-line note under the figures — the "arriving in ~24 minutes" strip. */
+  footnote?: string;
 }
 
-export function VaultItem({ vault, onPress }: VaultItemProps) {
+/**
+ * The status word, and the colour it is worth.
+ *
+ * `vault.status` is derived by `vaultStatus()` and WAS NEVER READ HERE. So a withdrawn vault and
+ * a fully funded one rendered identically — "₦0.00 of ₦50,000.00 — 0%" with a coral progress bar,
+ * indistinguishable from a vault the customer had just created and not yet funded. Withdrawal is
+ * now a thirty-minute hold, which makes that worse rather than better: the row would read as
+ * empty with no indication that the money is on its way out.
+ *
+ * Semantic, not brand: `success` for a matured vault, muted for a closed one. `warning` for a
+ * withdrawal in flight, which is the only state that asks the customer to do something.
+ */
+function statusBadge(status: string | undefined, colors: ReturnType<typeof useColors>) {
+  switch (status) {
+    case 'withdrawing':
+      return { label: 'Withdrawing', fg: colors.warning, bg: `${colors.warning}1F` };
+    case 'completed':
+      return { label: 'Matured', fg: colors.success, bg: `${colors.success}1F` };
+    case 'broken':
+      return { label: 'Closed', fg: colors.mutedForeground, bg: colors.muted };
+    case 'locked':
+      return { label: 'Locked', fg: colors.primary, bg: `${colors.primary}18` };
+    default:
+      return null;
+  }
+}
+
+export function VaultItem({ vault, onPress, footnote }: VaultItemProps) {
   const colors = useColors();
   const progress = vault.target > 0 ? Math.min(vault.balance / vault.target, 1) : 0;
   const pct = Math.round(progress * 100);
+  const badge = statusBadge(vault.status, colors);
 
   return (
     <TouchableOpacity
@@ -33,7 +63,13 @@ export function VaultItem({ vault, onPress }: VaultItemProps) {
             {formatNaira(vault.balance)} of {formatNaira(vault.target)}
           </Text>
         </View>
-        <Text style={[styles.pct, { color: colors.primary }]}>{pct}%</Text>
+        {badge ? (
+          <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+            <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+          </View>
+        ) : (
+          <Text style={[styles.pct, { color: colors.primary }]}>{pct}%</Text>
+        )}
       </View>
 
       <View style={[styles.track, { backgroundColor: colors.muted }]}>
@@ -44,6 +80,12 @@ export function VaultItem({ vault, onPress }: VaultItemProps) {
           ]}
         />
       </View>
+
+      {footnote ? (
+        <Text style={[styles.footnote, { color: colors.warning }]} numberOfLines={2}>
+          {footnote}
+        </Text>
+      ) : null}
     </TouchableOpacity>
   );
 }
@@ -82,6 +124,21 @@ const styles = StyleSheet.create({
   pct: {
     fontFamily: 'Outfit_700Bold',
     fontSize: 16,
+  },
+  badge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  badgeText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 10.5,
+  },
+  footnote: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
+    lineHeight: 16,
   },
   track: {
     height: 6,

@@ -121,6 +121,122 @@ describe("withdrawing from a vault requires the PIN, server-side", () => {
   });
 });
 
+describe("a vault withdrawal is held, not paid", () => {
+  const storage = code("storage.ts");
+  const withdraw =
+    storage.slice(
+      storage.indexOf("async withdrawFromVault"),
+      storage.indexOf("\n  async ", storage.indexOf("async withdrawFromVault") + 10),
+    ) || "";
+  const settle = code("vault/settle.ts");
+
+  it("the withdraw path was found", () => {
+    expect(withdraw).not.toBe("");
+  });
+
+  it("credits NOTHING at request time", () => {
+    /*
+     * The behavioural core of the hold, and a source assertion because no type expresses it. If
+     * the withdraw path ever credits again, the thirty minutes become paperwork protecting
+     * nothing: the money is spendable the instant it is taken, which is the state that let a
+     * stolen unlocked phone empty every vault on an account with nobody able to intervene.
+     */
+    expect(withdraw, "a wallet balance must not change at request time").not.toMatch(
+      /update\(wallets\)/,
+    );
+    expect(withdraw, "no ledger row may be written for money that has not moved").not.toMatch(
+      /insert\(transactions\)/,
+    );
+    expect(withdraw, "a cancelled payout must never have booked revenue").not.toMatch(
+      /insert\(platformRevenue\)/,
+    );
+  });
+
+  it("records the payout with a server-computed availableAt", () => {
+    // The hold length must come from the policy module, not be inlined here — the app's
+    // countdown, the email and the settlement job all read that one constant.
+    expect(withdraw).toMatch(/insert\(vaultPayouts\)/);
+    expect(withdraw).toMatch(/availableAt: payoutAvailableAt\(/);
+    expect(withdraw).toMatch(/grossAmount: saved\.toFixed\(2\)/);
+  });
+
+  it("settlement refuses a payout that is not yet due", () => {
+    /*
+     * Both the pre-read and the claim must carry the `available_at` predicate. Dropping it from
+     * either one pays out instantly through a code path that still looks like it delays.
+     */
+    const guards = settle.match(/availableAt\} <= /g) ?? [];
+    expect(guards.length, "pre-read, claim and batch selection must all gate on availableAt")
+      .toBeGreaterThanOrEqual(3);
+  });
+
+  it("settlement is what writes the ledger and books the fee", () => {
+    expect(settle).toMatch(/insert\(transactions\)/);
+    expect(settle).toMatch(/insert\(platformRevenue\)/);
+    // Gross credit then explicit penalty debit — the double entry a customer can reconcile.
+    expect(settle).toMatch(/type: "vault_withdrawal"/);
+    expect(settle).toMatch(/type: "vault_break_penalty"/);
+  });
+
+  it("settlement quotes the payout from the row, and refuses figures that do not reconcile", () => {
+    // gross − penalty − net must be zero. Paying out an unjustifiable number is worse than
+    // parking the row for an operator.
+    expect(settle).toMatch(/gross - penalty - net/);
+    expect(settle).toMatch(/status: "failed"/);
+  });
+
+  it("cancellation restores the recorded principal, not a recomputed guess", () => {
+    /*
+     * The claim zeroed `saved_amount`, so `gross_amount` on the payout row is the only surviving
+     * record of what the vault held. Restoring anything else — including a re-read of the vault —
+     * would restore zero.
+     */
+    const cancel =
+      storage.slice(
+        storage.indexOf("async cancelVaultPayout"),
+        storage.indexOf("\n  async ", storage.indexOf("async cancelVaultPayout") + 10),
+      ) || "";
+    expect(cancel).not.toBe("");
+    expect(cancel).toMatch(/savedAmount: cancelled\.grossAmount/);
+    expect(cancel).toMatch(/isBroken: false/);
+    // Claim-once, so a cancel cannot race a credit and win twice.
+    expect(cancel).toMatch(/eq\(vaultPayouts\.status, PAYOUT_PENDING\)/);
+    // And it must never credit a wallet — nothing was ever debited from one.
+    expect(cancel).not.toMatch(/update\(wallets\)/);
+  });
+
+  it("the settlement cron runs far more often than the hold is long", () => {
+    /*
+     * A thirty-minute hold drained by the HOURLY vault sweep would make customers wait 30–90
+     * minutes for money we named a specific arrival time for in an email. The two crons are
+     * deliberately separate.
+     */
+    const at = ROUTES.indexOf("startVaultPayoutSettlement");
+    expect(at).toBeGreaterThan(-1);
+    // Scoped to this cron's own setInterval line — the neighbouring sweepers legitimately use
+    // hourly intervals, and a loose window would read one of theirs.
+    const intervalAt = ROUTES.indexOf("setInterval", at);
+    const line = ROUTES.slice(intervalAt, ROUTES.indexOf("\n", intervalAt));
+    expect(line).toMatch(/60 \* 1000/);
+    expect(line).not.toMatch(/60 \* 60 \* 1000/);
+  });
+
+  it("the cancel route is rate limited but deliberately needs NO PIN", () => {
+    /*
+     * Worth pinning so nobody "hardens" it. Cancelling moves no money outward — it returns the
+     * customer's own principal to their own vault — and the worst an attacker achieves is
+     * stopping a withdrawal, which is the safe outcome of every scenario the hold exists for.
+     * Requiring a PIN would mean a customer who has just read "this wasn't you" cannot act on it
+     * if the attacker changed their PIN, which is the case that matters most.
+     */
+    const at = ROUTES.indexOf('app.post("/api/vault/payouts/:id/cancel"');
+    expect(at).toBeGreaterThan(-1);
+    const chain = ROUTES.slice(at, ROUTES.indexOf("async (req", at));
+    expect(chain).toMatch(/financialLimiter/);
+    expect(chain).not.toMatch(/requirePinForDebit/);
+  });
+});
+
 describe("spending requires a provisioned funding account", () => {
   const guard = code("requireFundingAccount.ts");
 

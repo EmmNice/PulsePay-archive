@@ -8,12 +8,24 @@ import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
+import { LOCK_OPTIONS, EARLY_BREAK_RATE_COPY } from '@/lib/vaultLogic';
 
 export default function VaultCreateScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const [name, setName] = useState('');
   const [target, setTarget] = useState('');
+  /*
+   * The lock period. It DID NOT EXIST on this screen.
+   *
+   * `POST /api/vault/create` accepts `lockDays` and this screen never sent it, so every vault a
+   * mobile customer created was flexible — no `lock_until`, `is_locked = false`. Locked savings
+   * are the product: the whole reason a Pulse Vault beats leaving money in the wallet is that
+   * you cannot casually spend it, and the early-break penalty that enforces that could never
+   * apply to anything created here. Web has had the picker all along, which is why the same
+   * customer got two different products depending on which app they used.
+   */
+  const [lockDays, setLockDays] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -25,8 +37,9 @@ export default function VaultCreateScreen() {
     setError('');
     setLoading(true);
     try {
-      // Backend requires: { name, targetAmount, lockDays? }
-      await api.post('/api/vault/create', { name: name.trim(), targetAmount: t });
+      // Backend accepts { name, targetAmount, lockDays? }. `lockDays: 0` is a flexible vault,
+      // which is what this screen used to produce by omission rather than by choice.
+      await api.post('/api/vault/create', { name: name.trim(), targetAmount: t, lockDays });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setSuccess(true);
     } catch (err: any) {
@@ -78,6 +91,49 @@ export default function VaultCreateScreen() {
           keyboardType="decimal-pad"
           leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
         />
+        <View style={styles.lockBlock}>
+          <Text style={[styles.lockLabel, { color: colors.foreground }]}>Lock period</Text>
+          <View style={styles.lockRow}>
+            {LOCK_OPTIONS.map((opt) => {
+              const active = lockDays === opt.days;
+              return (
+                <TouchableOpacity
+                  key={opt.days}
+                  onPress={() => { setLockDays(opt.days); setError(''); }}
+                  style={[
+                    styles.lockChip,
+                    {
+                      backgroundColor: active ? colors.primary : colors.card,
+                      borderColor: active ? colors.primary : colors.border,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  testID={`option-lock-${opt.days}`}
+                >
+                  <Text
+                    style={[
+                      styles.lockChipText,
+                      { color: active ? colors.primaryForeground : colors.foreground },
+                    ]}
+                  >
+                    {opt.short}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          {/*
+            The penalty is stated BEFORE the vault is created, not discovered at withdrawal. The
+            rate itself comes from the shared copy constant so this line, the withdraw screen and
+            the server cannot each name a different figure.
+          */}
+          <Text style={[styles.lockHint, { color: lockDays === 0 ? colors.mutedForeground : colors.warning }]}>
+            {lockDays === 0
+              ? 'Flexible. Save or withdraw any time, with no penalty.'
+              : `Locked for ${lockDays} days. Breaking it early costs a ${EARLY_BREAK_RATE_COPY} penalty on your savings.`}
+          </Text>
+        </View>
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
         <Button title="Create Vault" onPress={handleCreate} loading={loading} size="lg" />
       </View>
@@ -92,6 +148,12 @@ const styles = StyleSheet.create({
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 16 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  lockBlock: { gap: 9 },
+  lockLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
+  lockRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  lockChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  lockChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
+  lockHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   success: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },

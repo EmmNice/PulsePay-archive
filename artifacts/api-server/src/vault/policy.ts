@@ -83,7 +83,12 @@ function round2(n: number): number {
  * ₦10,000 vault produced a ₦9,750 "Vault withdrawal" credit and nothing at all
  * explaining the missing ₦250. The penalty is now its own ledger line with this
  * note, and the withdrawal line credits the gross amount.
+ *
+ * Takes the vault name only. It used to also take the whole `VaultBreakQuote` and read nothing
+ * from it — the rate in the text comes from the module constant — which made it look as though
+ * the note were quote-specific and forced the settlement path to fabricate a quote object it
+ * had no other use for.
  */
-export function penaltyNote(vaultName: string, quote: VaultBreakQuote): string {
+export function penaltyNote(vaultName: string): string {
   return `Early-break penalty (${VAULT_EARLY_BREAK_PENALTY_LABEL}) on vault: ${vaultName}`;
 }

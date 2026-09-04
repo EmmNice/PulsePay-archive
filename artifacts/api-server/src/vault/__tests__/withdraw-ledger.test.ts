@@ -1,31 +1,35 @@
 /**
- * Vault withdrawal ledger tests.
+ * The vault withdrawal money path, end to end, against a real database.
  *
- * ## The defect
+ * ## What this file guards
  *
- * Breaking a locked vault credited the wallet with the NET payout and wrote ONE
- * ledger row for it. A ₦10,000 vault therefore produced a single ₦9,750 "Vault
- * withdrawal" credit and nothing at all accounting for the missing ₦250. The
- * customer could not reconcile their own statement, and support had no row to
- * point at when asked where the money went. The company side was recorded
- * (`platform_revenue`), so the money was not lost — but only one of the two
- * parties to the fee could see it.
+ * Two defects and one deliberate new behaviour.
  *
- * ## What is asserted
+ * **The ledger defect.** Breaking a vault used to credit the wallet with the NET payout and write
+ * ONE row for it. A ₦10,000 vault produced a single ₦9,750 "Vault withdrawal" credit and nothing
+ * whatsoever accounting for the missing ₦250. The customer could not reconcile their own
+ * statement and support had no row to point at. It is now a genuine double entry — a gross credit
+ * and an explicit penalty debit — and the tests check the invariant rather than the calls: that
+ * the wallet ends on exactly the payout AND that the rows independently explain how it got there.
+ * Asserting only the final balance would pass on the old, unexplained single-row version.
  *
- * The withdrawal is now a genuine double entry: a gross credit and an explicit
- * penalty debit. The tests check the invariant that matters — that the wallet
- * ends up with exactly the payout, AND that the ledger rows independently
- * explain how it got there. Checking only the final balance would pass on the
- * old, unexplained single-row version.
+ * **The hold.** A withdrawal no longer credits anything. It takes the principal out of the vault
+ * and writes a `pending` row in `vault_payouts`; settlement credits it thirty minutes later. That
+ * interval is the anti-fraud control, so the most important assertions here are the negative
+ * ones: nothing reaches the wallet before `available_at`, and cancelling puts the principal back
+ * with no fee and no ledger entry at all.
+ *
+ * **The stale-balance defect.** `saved_amount` is a STORED column and the claim did not zero it,
+ * so a withdrawn vault reported its old balance for ever. Checked on both paths.
  *
  * ## Why a real database
  *
- * The balance arithmetic is done in SQL (`balance + x`, `balance - y` on a
- * numeric column) and the running-balance snapshots are captured from the
- * returned rows. Mocking the query builder would assert that we call the
- * functions we already know we call, and would not catch a wrong operator, a
- * numeric-precision loss, or a snapshot taken from the wrong UPDATE.
+ * The arithmetic is done in SQL (`balance + x`, `balance - y` on numerics), the running-balance
+ * snapshots are captured from returned rows, and the claims are conditional UPDATEs whose whole
+ * purpose is to succeed at most once. Mocking the query builder would assert that we call the
+ * functions we already know we call, and would catch none of: a wrong operator, numeric precision
+ * loss, a snapshot taken from the wrong UPDATE, or a claim whose WHERE clause no longer excludes
+ * a row it must.
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
@@ -47,11 +51,15 @@ vi.mock("../../db", () => ({
 
 const { storage } = await import("../../storage");
 const { VAULT_EARLY_BREAK_PENALTY_RATE } = await import("../policy");
+const { VAULT_PAYOUT_HOLD_MINUTES } = await import("../payoutPolicy");
+const { settleOnePayout, settleDuePayouts } = await import("../settle");
 
 const USER = "u1";
 const WALLET = 1;
 /** Balance the wallet starts every test with, so credits are visible as a delta. */
 const OPENING = 1_000;
+/** A moment comfortably past any hold created during a test. */
+const AFTER_HOLD = () => new Date(Date.now() + (VAULT_PAYOUT_HOLD_MINUTES + 1) * 60_000);
 
 beforeAll(async () => {
   await client.exec(`
@@ -93,6 +101,26 @@ beforeAll(async () => {
       is_completed boolean NOT NULL DEFAULT false,
       created_at timestamp DEFAULT now()
     );
+    CREATE TABLE vault_payouts (
+      id serial PRIMARY KEY,
+      vault_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      wallet_id integer NOT NULL,
+      vault_name text,
+      gross_amount numeric(12,2) NOT NULL,
+      penalty_amount numeric(12,2) NOT NULL DEFAULT '0.00',
+      net_amount numeric(12,2) NOT NULL,
+      status text NOT NULL DEFAULT 'pending',
+      requested_at timestamp NOT NULL DEFAULT now(),
+      available_at timestamp NOT NULL,
+      credited_at timestamp,
+      cancelled_at timestamp,
+      cancelled_by text,
+      failure_reason text,
+      transaction_id integer
+    );
+    CREATE UNIQUE INDEX vault_payouts_one_pending_per_vault_idx
+      ON vault_payouts (vault_id) WHERE status = 'pending';
     CREATE TABLE platform_revenue (
       id serial PRIMARY KEY,
       type text NOT NULL,
@@ -108,7 +136,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await client.exec(`
-    DELETE FROM platform_revenue; DELETE FROM vault_savings;
+    DELETE FROM platform_revenue; DELETE FROM vault_payouts; DELETE FROM vault_savings;
     DELETE FROM transactions;    DELETE FROM wallets; DELETE FROM users;
     INSERT INTO users (id) VALUES ('${USER}');
     INSERT INTO wallets (id, user_id, balance) VALUES (${WALLET}, '${USER}', ${OPENING}.00);
@@ -124,6 +152,7 @@ async function seedVault(opts: {
   saved: number;
   locked: boolean;
   lockOffsetHours?: number;
+  target?: number;
 }): Promise<number> {
   const lock =
     opts.lockOffsetHours === undefined
@@ -131,7 +160,7 @@ async function seedVault(opts: {
       : `now() + interval '${opts.lockOffsetHours} hours'`;
   const r: any = await client.query(
     `INSERT INTO vault_savings (user_id, wallet_id, name, target_amount, saved_amount, is_locked, lock_until)
-     VALUES ('${USER}', ${WALLET}, 'Rent Fund', 50000.00, ${opts.saved.toFixed(2)}, ${opts.locked}, ${lock})
+     VALUES ('${USER}', ${WALLET}, 'Rent Fund', ${(opts.target ?? 50000).toFixed(2)}, ${opts.saved.toFixed(2)}, ${opts.locked}, ${lock})
      RETURNING id`,
   );
   return r.rows[0].id;
@@ -142,7 +171,33 @@ async function balance(): Promise<number> {
   return r.rows[0].b;
 }
 
+async function vaultRow(id: number): Promise<{ saved: number; broken: boolean; completed: boolean }> {
+  const r: any = await client.query(
+    `SELECT saved_amount::float AS saved, is_broken AS broken, is_completed AS completed
+       FROM vault_savings WHERE id = ${id}`,
+  );
+  return r.rows[0];
+}
+
+async function payouts(): Promise<Array<{
+  id: number;
+  status: string;
+  gross: number;
+  penalty: number;
+  net: number;
+  transaction_id: number | null;
+  cancelled_by: string | null;
+}>> {
+  const r: any = await client.query(
+    `SELECT id, status, gross_amount::float AS gross, penalty_amount::float AS penalty,
+            net_amount::float AS net, transaction_id, cancelled_by
+       FROM vault_payouts ORDER BY id`,
+  );
+  return r.rows;
+}
+
 async function ledger(): Promise<Array<{
+  id: number;
   type: string;
   amount: number;
   direction: string | null;
@@ -151,32 +206,135 @@ async function ledger(): Promise<Array<{
   after: number | null;
 }>> {
   const r: any = await client.query(
-    `SELECT type, amount::float AS amount, direction, note,
+    `SELECT id, type, amount::float AS amount, direction, note,
             available_balance_before::float AS before, available_balance_after::float AS after
      FROM transactions ORDER BY id`,
   );
   return r.rows;
 }
 
-describe("breaking a locked vault early", () => {
+/** Request a withdrawal and immediately settle it, as the cron would after the hold. */
+async function withdrawAndSettle(vaultId: number) {
+  const requested = await storage.withdrawFromVault(vaultId, USER);
+  const settled = await settleOnePayout(requested.payoutRecord.id, { now: AFTER_HOLD() });
+  return { ...requested, settled };
+}
+
+describe("requesting a withdrawal moves nothing yet", () => {
+  const SAVED = 10_000;
+  const PENALTY = SAVED * VAULT_EARLY_BREAK_PENALTY_RATE; // 250
+  const PAYOUT = SAVED - PENALTY; // 9750
+
+  it("leaves the wallet untouched and writes no ledger row", async () => {
+    /*
+     * THE point of the hold. A withdrawal used to be irreversible the moment it was made, so
+     * there was no interval in which anybody could intervene. If anything lands here, the
+     * cancellation window below is decorative.
+     */
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    expect(await balance()).toBe(OPENING);
+    expect(await ledger()).toHaveLength(0);
+  });
+
+  it("books no revenue until the money actually moves", async () => {
+    // A cancelled payout must never have contributed to a revenue figure. It cannot have, as
+    // long as the penalty is booked at settlement rather than at request.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    const r: any = await client.query(`SELECT count(*)::int AS n FROM platform_revenue`);
+    expect(r.rows[0].n).toBe(0);
+  });
+
+  it("empties the vault and records the principal in the payout row", async () => {
+    /*
+     * The vault reads ₦0.00 with nothing yet in the wallet, so for the length of the hold this
+     * row is the ONLY record of what the customer had. Losing it loses their principal.
+     */
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    expect(await vaultRow(vaultId)).toMatchObject({ saved: 0, broken: true });
+    const [p] = await payouts();
+    expect(p).toMatchObject({ status: "pending", gross: SAVED, penalty: PENALTY, net: PAYOUT });
+  });
+
+  it("schedules settlement exactly the hold length ahead of the request", async () => {
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+
+    const gap =
+      new Date(payoutRecord.availableAt).getTime() - new Date(payoutRecord.requestedAt).getTime();
+    expect(gap).toBe(VAULT_PAYOUT_HOLD_MINUTES * 60_000);
+  });
+
+  it("reports the same net figure it always did, so an older client is not wrong about money", async () => {
+    // `payout` keeps its name and value. An app build that predates the hold will say "credited"
+    // a few minutes early — wrong copy, right number.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { penalty, payout } = await storage.withdrawFromVault(vaultId, USER);
+    expect(penalty).toBe(PENALTY);
+    expect(payout).toBe(PAYOUT);
+  });
+});
+
+describe("settlement pays nothing before the hold expires", () => {
+  it("refuses a payout that is not yet due, and leaves it cancellable", async () => {
+    /*
+     * The negative control for the whole feature. If settlement ignores `available_at`, the hold
+     * is thirty minutes of paperwork protecting nothing.
+     */
+    const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+
+    const result = await settleOnePayout(payoutRecord.id, { now: new Date() });
+
+    expect(result).toBeNull();
+    expect(await balance()).toBe(OPENING);
+    expect((await payouts())[0].status).toBe("pending");
+  });
+
+  it("a batch pass does not even select it", async () => {
+    const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    const outcome = await settleDuePayouts({ now: new Date(), database: testDb as any });
+    expect(outcome.scanned).toBe(0);
+    expect(await balance()).toBe(OPENING);
+  });
+
+  it("credits it once the time arrives", async () => {
+    const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    const outcome = await settleDuePayouts({ now: AFTER_HOLD(), database: testDb as any });
+    expect(outcome.credited).toBe(1);
+    expect(outcome.creditedAmount).toBeCloseTo(9_750, 2);
+    expect(await balance()).toBe(OPENING + 9_750);
+  });
+});
+
+describe("settling an early break", () => {
   const SAVED = 10_000;
   const PENALTY = SAVED * VAULT_EARLY_BREAK_PENALTY_RATE; // 250
   const PAYOUT = SAVED - PENALTY; // 9750
 
   it("leaves the wallet with exactly the net payout", async () => {
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    const result = await storage.withdrawFromVault(vaultId, USER);
+    const { penalty, payout } = await withdrawAndSettle(vaultId);
 
-    expect(result.penalty).toBe(PENALTY);
-    expect(result.payout).toBe(PAYOUT);
+    expect(penalty).toBe(PENALTY);
+    expect(payout).toBe(PAYOUT);
     expect(await balance()).toBe(OPENING + PAYOUT);
   });
 
   it("writes TWO ledger rows: the gross return and the fee that explains the difference", async () => {
-    // This is the defect. Previously there was one row, for the net amount, and
-    // the ₦250 was invisible to the customer.
+    // This is the original defect. Previously there was one row, for the net amount, and the
+    // ₦250 was invisible to the customer.
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
 
     const rows = await ledger();
     expect(rows).toHaveLength(2);
@@ -193,18 +351,28 @@ describe("breaking a locked vault early", () => {
 
   it("gives the penalty row a note a customer can understand on a statement", async () => {
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
 
     const penalty = (await ledger()).find((r) => r.type === "vault_break_penalty")!;
     expect(penalty.note).toContain("Rent Fund");
     expect(penalty.note).toContain("2.5%");
   });
 
-  it("keeps the running-balance snapshots continuous across both rows", async () => {
-    // A statement whose per-row balances do not chain is worse than no balances
-    // at all — it looks like money appeared or vanished between lines.
+  it("names the vault on the credit row even though the vault is already empty", async () => {
+    // `vault_name` is snapshotted onto the payout for exactly this: at settlement the vault row
+    // still exists but a customer reading "Vault withdrawal: #7" learns nothing.
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
+
+    const credit = (await ledger()).find((r) => r.type === "vault_withdrawal")!;
+    expect(credit.note).toContain("Rent Fund");
+  });
+
+  it("keeps the running-balance snapshots continuous across both rows", async () => {
+    // A statement whose per-row balances do not chain is worse than no balances at all — it looks
+    // like money appeared or vanished between lines.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    await withdrawAndSettle(vaultId);
 
     const [withdrawal, penalty] = await ledger();
     expect(withdrawal.before).toBe(OPENING);
@@ -213,9 +381,9 @@ describe("breaking a locked vault early", () => {
     expect(penalty.after).toBe(OPENING + PAYOUT);
   });
 
-  it("records the company side exactly once", async () => {
+  it("records the company side exactly once, at settlement", async () => {
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
 
     const r: any = await client.query(
       `SELECT type, amount::float AS amount, reference_id FROM platform_revenue`,
@@ -226,9 +394,20 @@ describe("breaking a locked vault early", () => {
     expect(r.rows[0].reference_id).toBe(String(vaultId));
   });
 
-  it("the two customer rows net to the same figure the API reports as payout", async () => {
+  it("links the payout to the ledger row it produced", async () => {
+    // The audit trail's other end: given a payout, an operator must be able to find the credit.
     const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
-    const { payout } = await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
+
+    const [p] = await payouts();
+    const credit = (await ledger()).find((r) => r.type === "vault_withdrawal")!;
+    expect(p.status).toBe("credited");
+    expect(p.transaction_id).toBe(credit.id);
+  });
+
+  it("the two customer rows net to the same figure the API reported as payout", async () => {
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payout } = await withdrawAndSettle(vaultId);
 
     const rows = await ledger();
     const net = rows.reduce((sum, r) => sum + (r.direction === "CREDIT" ? r.amount : -r.amount), 0);
@@ -236,12 +415,12 @@ describe("breaking a locked vault early", () => {
   });
 });
 
-describe("withdrawing a matured vault", () => {
+describe("settling a matured or flexible vault", () => {
   it("writes a single row and charges nothing", async () => {
-    // No penalty means no penalty row — the statement should not carry a ₦0.00
-    // line implying a fee was considered.
+    // No penalty means no penalty row — the statement should not carry a ₦0.00 line implying a
+    // fee was considered.
     const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: -48 });
-    const { penalty, payout } = await storage.withdrawFromVault(vaultId, USER);
+    const { penalty, payout } = await withdrawAndSettle(vaultId);
 
     expect(penalty).toBe(0);
     expect(payout).toBe(10_000);
@@ -255,10 +434,135 @@ describe("withdrawing a matured vault", () => {
 
   it("charges nothing on a vault that was never locked", async () => {
     const vaultId = await seedVault({ saved: 2_500, locked: false });
-    const { penalty, payout } = await storage.withdrawFromVault(vaultId, USER);
+    const { penalty, payout } = await withdrawAndSettle(vaultId);
     expect(penalty).toBe(0);
     expect(payout).toBe(2_500);
     expect(await ledger()).toHaveLength(1);
+  });
+
+  it("still holds a penalty-free withdrawal for the same thirty minutes", async () => {
+    /*
+     * The hold is not a fee mechanism — it is a fraud window — so it applies whether or not a
+     * penalty does. A flexible vault is the EASIEST one for a thief to empty, precisely because
+     * it costs them nothing.
+     */
+    const vaultId = await seedVault({ saved: 2_500, locked: false });
+    await storage.withdrawFromVault(vaultId, USER);
+    expect(await balance()).toBe(OPENING);
+  });
+});
+
+describe("cancelling a pending payout", () => {
+  const SAVED = 8_000;
+
+  it("puts the full principal back and charges no penalty", async () => {
+    /*
+     * The whole point. The customer who did not authorise the withdrawal must end up exactly
+     * where they started — not net of a fee for a withdrawal that never happened.
+     */
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+
+    await storage.cancelVaultPayout(payoutRecord.id, { userId: USER, cancelledBy: "customer" });
+
+    expect(await vaultRow(vaultId)).toMatchObject({ saved: SAVED, broken: false });
+    expect(await balance()).toBe(OPENING);
+    expect(await ledger()).toHaveLength(0);
+    const r: any = await client.query(`SELECT count(*)::int AS n FROM platform_revenue`);
+    expect(r.rows[0].n).toBe(0);
+  });
+
+  it("records who cancelled it", async () => {
+    // A disputed cancellation is exactly the case where this matters.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    await storage.cancelVaultPayout(payoutRecord.id, { cancelledBy: "admin:ops-7" });
+
+    const [p] = await payouts();
+    expect(p.status).toBe("cancelled");
+    expect(p.cancelled_by).toBe("admin:ops-7");
+  });
+
+  it("makes the vault withdrawable again", async () => {
+    // A restored vault must be usable, otherwise cancelling strands the money differently.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const first = await storage.withdrawFromVault(vaultId, USER);
+    await storage.cancelVaultPayout(first.payoutRecord.id, { userId: USER, cancelledBy: "customer" });
+
+    const second = await withdrawAndSettle(vaultId);
+    expect(second.payout).toBeCloseTo(SAVED * (1 - VAULT_EARLY_BREAK_PENALTY_RATE), 2);
+    expect(await balance()).toBeCloseTo(OPENING + SAVED * (1 - VAULT_EARLY_BREAK_PENALTY_RATE), 2);
+  });
+
+  it("recomputes isCompleted from the restored balance rather than replaying a stored flag", async () => {
+    /*
+     * The same rule `depositToVault` applies, so a restored vault cannot land in a state a
+     * deposit could not have produced. A vault whose principal meets its target is complete.
+     */
+    const vaultId = await seedVault({ saved: 5_000, locked: false, target: 5_000 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    await storage.cancelVaultPayout(payoutRecord.id, { userId: USER, cancelledBy: "customer" });
+
+    expect(await vaultRow(vaultId)).toMatchObject({ saved: 5_000, broken: false, completed: true });
+  });
+
+  it("refuses to cancel a payout that has already settled", async () => {
+    /*
+     * The money is in the wallet and may already have been spent. "Restoring" the vault here
+     * would duplicate the principal — the customer would hold ₦9,750 in cash AND ₦10,000 in a
+     * vault, out of a ₦10,000 saving.
+     */
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    await settleOnePayout(payoutRecord.id, { now: AFTER_HOLD() });
+
+    await expect(
+      storage.cancelVaultPayout(payoutRecord.id, { userId: USER, cancelledBy: "customer" }),
+    ).rejects.toThrow(/already been paid/);
+
+    expect(await vaultRow(vaultId)).toMatchObject({ saved: 0, broken: true });
+  });
+
+  it("refuses a second cancellation of the same payout", async () => {
+    // Otherwise the second one credits the vault again out of nothing.
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    await storage.cancelVaultPayout(payoutRecord.id, { userId: USER, cancelledBy: "customer" });
+
+    await expect(
+      storage.cancelVaultPayout(payoutRecord.id, { userId: USER, cancelledBy: "customer" }),
+    ).rejects.toThrow(/no longer pending/);
+    expect(await vaultRow(vaultId)).toMatchObject({ saved: SAVED });
+  });
+
+  it("will not cancel somebody else's payout, and does not admit it exists", async () => {
+    await client.exec(`INSERT INTO users (id) VALUES ('attacker')`);
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+
+    await expect(
+      storage.cancelVaultPayout(payoutRecord.id, { userId: "attacker", cancelledBy: "customer" }),
+    ).rejects.toThrow(/not found/);
+    expect((await payouts())[0].status).toBe("pending");
+  });
+
+  it("refuses once the window has closed, even though settlement has not run", async () => {
+    /*
+     * The deliberate asymmetry, tested from the storage side. `isCancellable` compares against
+     * `available_at`, so a payout the cron has not yet reached is past its window — but it is
+     * still `pending`, so the CLAIM is what decides, and a customer whose cancel commits before
+     * the credit still wins. What must never happen is a cancellation landing AFTER a credit.
+     */
+    const vaultId = await seedVault({ saved: SAVED, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+
+    await expect(
+      storage.cancelVaultPayout(payoutRecord.id, {
+        userId: USER,
+        cancelledBy: "customer",
+        now: AFTER_HOLD(),
+      }),
+    ).rejects.toThrow(/window/);
   });
 });
 
@@ -268,7 +572,19 @@ describe("withdrawal remains claim-once", () => {
     const vaultId = await seedVault({ saved: 5_000, locked: true, lockOffsetHours: 48 });
     await storage.withdrawFromVault(vaultId, USER);
     await expect(storage.withdrawFromVault(vaultId, USER)).rejects.toThrow(/already withdrawn|not found/);
+
+    await settleDuePayouts({ now: AFTER_HOLD(), database: testDb as any });
     expect(await balance()).toBe(OPENING + 4_875);
+  });
+
+  it("never leaves two payouts in flight for one vault", async () => {
+    // Belt and braces on the claim: the database has a partial unique index for this, because
+    // two pending payouts would each believe they held the principal.
+    const vaultId = await seedVault({ saved: 5_000, locked: true, lockOffsetHours: 48 });
+    await storage.withdrawFromVault(vaultId, USER);
+    await storage.withdrawFromVault(vaultId, USER).catch(() => null);
+
+    expect((await payouts()).filter((p) => p.status === "pending")).toHaveLength(1);
   });
 
   it("refuses a withdrawal by someone who does not own the vault", async () => {
@@ -277,11 +593,26 @@ describe("withdrawal remains claim-once", () => {
     await expect(storage.withdrawFromVault(vaultId, "attacker")).rejects.toThrow(/not found/);
     expect(await balance()).toBe(OPENING);
     expect(await ledger()).toHaveLength(0);
+    expect(await payouts()).toHaveLength(0);
+  });
+
+  it("settling twice credits once", async () => {
+    const vaultId = await seedVault({ saved: 5_000, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    const now = AFTER_HOLD();
+
+    const first = await settleOnePayout(payoutRecord.id, { now });
+    const second = await settleOnePayout(payoutRecord.id, { now });
+
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    expect(await balance()).toBe(OPENING + 4_875);
+    expect(await ledger()).toHaveLength(2);
   });
 
   it("does not pay out or write rows for an empty vault", async () => {
     const vaultId = await seedVault({ saved: 0, locked: true, lockOffsetHours: 48 });
-    const { penalty, payout } = await storage.withdrawFromVault(vaultId, USER);
+    const { penalty, payout } = await withdrawAndSettle(vaultId);
     expect(penalty).toBe(0);
     expect(payout).toBe(0);
     expect(await balance()).toBe(OPENING);
@@ -289,15 +620,37 @@ describe("withdrawal remains claim-once", () => {
   });
 });
 
+describe("a payout whose stored figures do not reconcile is not paid", () => {
+  it("is marked failed rather than credited or retried for ever", async () => {
+    /*
+     * `net = gross − penalty` is an invariant established from ONE server-side quote. If it does
+     * not hold, something has edited these columns and we cannot tell which of the three to
+     * trust — so the one thing that must not happen is paying out a figure we cannot justify.
+     * Marking it `failed` puts it in front of an operator instead of looping hourly on a row that
+     * will never validate.
+     */
+    const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: 48 });
+    const { payoutRecord } = await storage.withdrawFromVault(vaultId, USER);
+    await client.query(
+      `UPDATE vault_payouts SET net_amount = 99999.00 WHERE id = ${payoutRecord.id}`,
+    );
+
+    const result = await settleOnePayout(payoutRecord.id, { now: AFTER_HOLD() });
+
+    expect(result).toBeNull();
+    expect(await balance()).toBe(OPENING);
+    expect((await payouts())[0].status).toBe("failed");
+  });
+});
+
 describe("the early-break fee does not consume the daily transaction allowance", () => {
   it("is excluded from the rolling-24h spend total", async () => {
-    // The penalty is a charge PulsePay levies, not spending the customer chose.
-    // Counting it would quietly shrink the allowance they were promised, and
-    // could produce a "daily limit reached" error on a transfer they were
-    // entitled to make.
+    // The penalty is a charge PulsePay levies, not spending the customer chose. Counting it
+    // would quietly shrink the allowance they were promised, and could produce a "daily limit
+    // reached" error on a transfer they were entitled to make.
     const { sumDailySpend } = await import("../../limits");
     const vaultId = await seedVault({ saved: 10_000, locked: true, lockOffsetHours: 48 });
-    await storage.withdrawFromVault(vaultId, USER);
+    await withdrawAndSettle(vaultId);
 
     expect(await sumDailySpend(testDb as any, WALLET)).toBe(0);
   });

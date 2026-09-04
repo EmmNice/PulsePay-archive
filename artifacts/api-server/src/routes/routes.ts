@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
@@ -176,6 +176,9 @@ import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, tran
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
+  vaultWithdrawalScheduledEmailHtml,
+  vaultWithdrawalSettledEmailHtml,
+  vaultWithdrawalCancelledEmailHtml,
   emailDeliverable,
   emailAttachmentsSupported,
   inboundEmailEnabled,
@@ -304,6 +307,12 @@ import {
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
+import { settleDuePayouts } from "../vault/settle";
+import {
+  VAULT_PAYOUT_HOLD_MINUTES,
+  isCancellable,
+  minutesRemaining,
+} from "../vault/payoutPolicy";
 import { processSubscriptionQueue, billingHistory, resumeSubscription } from "../subscriptions/engine";
 import {
   deactivateFundingCard,
@@ -11347,6 +11356,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         penaltyRate: quote.penaltyRate,
         penaltyRateLabel: VAULT_EARLY_BREAK_PENALTY_LABEL,
         lockUntil: quote.lockUntil ? quote.lockUntil.toISOString() : null,
+        /*
+         * The hold, quoted with the money. A customer confirming a withdrawal is agreeing to
+         * both the amount AND when it arrives, and the second used to be "immediately" without
+         * anyone having to say so. Sent from the server constant so the app's countdown, this
+         * copy and the actual settlement cannot be three different numbers.
+         */
+        holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
+        settlementNote: `For your security, vault withdrawals arrive about ${VAULT_PAYOUT_HOLD_MINUTES} minutes after you confirm. We'll email you straight away, and you can cancel any time before it lands.`,
         message: quote.isEarlyBreak
           ? `Breaking this lock early means a ${VAULT_EARLY_BREAK_PENALTY_LABEL} penalty of ₦${quote.penalty.toLocaleString("en-NG", { minimumFractionDigits: 2 })}. You'll receive ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`
           : `Your lock has matured, so there's no penalty. You'll receive the full ₦${quote.payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
@@ -11378,12 +11395,166 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
-      // Ownership scoping + claim + wallet credit + penalty are all atomic inside storage
-      const { vault: updated, penalty, payout } = await storage.withdrawFromVault(vaultId, userId);
-      res.json({ vault: updated, penalty, payout });
+      // Ownership scoping + claim + the payout record are all atomic inside storage. NOTHING is
+      // credited here — see the docblock on withdrawFromVault and vault/settle.ts.
+      const { vault: updated, penalty, payout, payoutRecord } = await storage.withdrawFromVault(vaultId, userId);
+
+      /*
+       * The email that makes the hold worth having.
+       *
+       * Fire-and-forget, AFTER the transaction has committed. Awaiting it would make a mail
+       * outage look like a failed withdrawal, and putting it inside the transaction would hold a
+       * row lock open for the length of an HTTP call to a third party. `.catch` because a
+       * customer whose email bounces must still get their money.
+       */
+      const u = await storage.getUserById(userId).catch(() => null);
+      if (u?.email) {
+        const arrivesAt = new Date(payoutRecord.availableAt).toLocaleTimeString("en-NG", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        sendEmail({
+          to: u.email,
+          // The subject leads with the cancellation, not the amount: the whole value of the hold
+          // depends on this being opened by somebody who did not authorise it.
+          subject: `🔒 Vault withdrawal of ${formatAmount(payout)} — cancel within ${VAULT_PAYOUT_HOLD_MINUTES} minutes if this wasn't you`,
+          html: vaultWithdrawalScheduledEmailHtml({
+            firstName: u.firstName || "there",
+            vaultName: updated.name,
+            gross: Number(payoutRecord.grossAmount),
+            penalty,
+            net: payout,
+            holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
+            arrivesAt,
+          }),
+        }).catch(() => {});
+      }
+
+      res.json({
+        vault: updated,
+        penalty,
+        payout,
+        /*
+         * The hold, described in the response rather than left for the client to infer.
+         *
+         * `payout` is unchanged in name and value so an older app build still reports the right
+         * figure — it will say "credited to your wallet" a few minutes early, which is wrong copy
+         * but not a wrong number. Anything that knows about `settlement` renders the truth.
+         */
+        settlement: {
+          payoutId: payoutRecord.id,
+          status: payoutRecord.status,
+          holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
+          requestedAt: payoutRecord.requestedAt,
+          availableAt: payoutRecord.availableAt,
+          minutesRemaining: minutesRemaining(payoutRecord.availableAt),
+          cancellable: isCancellable(payoutRecord),
+          message: `${formatAmount(payout)} will reach your wallet in about ${VAULT_PAYOUT_HOLD_MINUTES} minutes. You can cancel any time before then and the full ${formatAmount(Number(payoutRecord.grossAmount))} goes back into your vault.`,
+        },
+      });
     } catch (e: any) {
       const msg = e.message || "Failed to withdraw";
       const status = msg.includes("not found") || msg.includes("already withdrawn") ? 404 : 500;
+      res.status(status).json({ message: msg });
+    }
+  });
+
+  /**
+   * Withdrawals in flight, and the recent history of them.
+   *
+   * Needed because the vault row itself can no longer answer "where is my money": a withdrawn
+   * vault correctly reads ₦0.00, and for up to thirty minutes nothing in the wallet accounts for
+   * the difference. Without this list that gap looks exactly like the bug it replaced.
+   *
+   * Owner-scoped in the query. `cancellable` and `minutesRemaining` are computed server-side
+   * from `available_at` so a client with a skewed clock cannot show a Cancel button that will be
+   * refused, or hide one that would have worked.
+   */
+  app.get("/api/vault/payouts", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await storage.getVaultPayouts(userId);
+      const now = new Date();
+      res.json(
+        rows.map((p) => ({
+          id: p.id,
+          vaultId: p.vaultId,
+          vaultName: p.vaultName,
+          gross: Number(p.grossAmount),
+          penalty: Number(p.penaltyAmount),
+          net: Number(p.netAmount),
+          status: p.status,
+          requestedAt: p.requestedAt,
+          availableAt: p.availableAt,
+          creditedAt: p.creditedAt,
+          cancelledAt: p.cancelledAt,
+          holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
+          minutesRemaining: minutesRemaining(p.availableAt, now),
+          cancellable: isCancellable(p, now),
+        })),
+      );
+    } catch (e: any) {
+      internalError(res, e, "Could not load your vault withdrawals");
+    }
+  });
+
+  /**
+   * Call back a pending withdrawal. The principal goes back into the vault.
+   *
+   * ## Why there is no PIN on this route
+   *
+   * Deliberate, and the opposite of the withdraw route it undoes. Cancelling moves no money
+   * outward — it returns the customer's own principal to their own vault, and the worst an
+   * attacker achieves is stopping a withdrawal, which is the *safe* outcome of every scenario
+   * this hold exists for. Requiring a PIN would mean a customer who has just been shown "this
+   * wasn't me" cannot act on it if the attacker changed their PIN, which is precisely the case
+   * that matters most.
+   *
+   * `financialLimiter` still applies: this is a write on a money object and does not belong on
+   * the blanket per-IP ceiling.
+   */
+  app.post("/api/vault/payouts/:id/cancel", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const payoutId = parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(payoutId)) { res.status(400).json({ message: "Invalid payout id" }); return; }
+
+      const { payout, vault } = await storage.cancelVaultPayout(payoutId, {
+        userId,
+        cancelledBy: "customer",
+      });
+
+      const u = await storage.getUserById(userId).catch(() => null);
+      if (u?.email) {
+        sendEmail({
+          to: u.email,
+          subject: `↩️ Vault withdrawal cancelled — ${formatAmount(Number(payout.grossAmount))} is back in your vault`,
+          html: vaultWithdrawalCancelledEmailHtml({
+            firstName: u.firstName || "there",
+            vaultName: payout.vaultName ?? vault.name,
+            gross: Number(payout.grossAmount),
+          }),
+        }).catch(() => {});
+      }
+
+      res.json({
+        payout: { id: payout.id, status: payout.status, cancelledAt: payout.cancelledAt },
+        vault,
+        restored: Number(payout.grossAmount),
+        message: `${formatAmount(Number(payout.grossAmount))} is back in ${payout.vaultName ?? vault.name}. No penalty was charged.`,
+      });
+    } catch (e: any) {
+      const msg = e.message || "Could not cancel this withdrawal";
+      /*
+       * 404 for "not found" (which includes somebody else's payout — indistinguishable on
+       * purpose), 409 for a window that has closed or a payout that already settled. A closed
+       * window is not a client error to retry; it is a state the customer needs told about.
+       */
+      const status = msg.includes("not found")
+        ? 404
+        : /already been paid|window|no longer pending/i.test(msg)
+          ? 409
+          : 500;
       res.status(status).json({ message: msg });
     }
   });
@@ -12243,6 +12414,81 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     void runSweep("boot");
     setInterval(() => void runSweep("hourly"), 60 * 60 * 1000);
     console.log("[VaultSweep] Started — checking every hour");
+  })();
+
+  /*
+   * ── Vault payout settlement ───────────────────────────────────────────────
+   *
+   * Credits withdrawals whose thirty-minute hold has expired.
+   *
+   * ## Why this is not folded into the hourly sweep above
+   *
+   * Because it would break the promise. A thirty-minute hold drained by an hourly job means a
+   * customer waits anywhere from 30 to 90 minutes for money we told them — in an email, with a
+   * time in it — would arrive at a specific minute. This runs every minute instead, which is
+   * affordable: the selection is a partial-index lookup over a table that only ever holds the
+   * payouts currently in flight, so the common case is one index probe returning nothing.
+   *
+   * A late pass is safe but not harmless: the payout stays `pending` and therefore stays
+   * cancellable, which is the deliberate choice documented in vault/payoutPolicy.ts — while the
+   * money has not moved, the customer must still be able to stop it.
+   *
+   * Emails are sent HERE rather than inside `settleOnePayout`, from the rows it returns, so no
+   * database transaction is ever held open across a call to the mail provider.
+   */
+  (function startVaultPayoutSettlement() {
+    let running = false;
+
+    async function runSettlement(trigger: string): Promise<void> {
+      // Overlapping passes are safe (the per-payout claim refuses a second credit) but they
+      // waste connections re-attempting work already in flight.
+      if (running) return;
+      running = true;
+      try {
+        const outcome = await settleDuePayouts();
+        if (outcome.scanned > 0) {
+          console.log(
+            `[VaultSettle] ${trigger}: ${outcome.credited} credited (₦${outcome.creditedAmount.toFixed(2)}), ` +
+              `${outcome.skipped} already settled or cancelled, ${outcome.failed} failed of ${outcome.scanned} due`,
+          );
+        }
+        for (const payout of outcome.settled) {
+          try {
+            const u = await storage.getUserById(payout.userId);
+            if (!u?.email) continue;
+            const [w] = await db.select().from(wallets).where(eq(wallets.id, payout.walletId)).limit(1);
+            await sendEmail({
+              to: u.email,
+              subject: `✅ ${formatAmount(Number(payout.netAmount))} from your vault has landed`,
+              html: vaultWithdrawalSettledEmailHtml({
+                firstName: u.firstName || "there",
+                vaultName: payout.vaultName ?? `#${payout.vaultId}`,
+                gross: Number(payout.grossAmount),
+                penalty: Number(payout.penaltyAmount),
+                net: Number(payout.netAmount),
+                newBalance: parseFloat(w?.balance ?? "0"),
+              }),
+            });
+          } catch (err: any) {
+            // The money is already in the wallet. A failed notification must not look like a
+            // failed payout, and must not stop the next customer being told.
+            console.error(
+              `[VaultSettle] Could not email payout ${payout.id}:`,
+              err?.message ?? err,
+            );
+          }
+        }
+      } catch (err: any) {
+        console.error(`[VaultSettle] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+
+    // Once on boot, to clear anything that came due while the server was down.
+    void runSettlement("boot");
+    setInterval(() => void runSettlement("minute"), 60 * 1000);
+    console.log(`[VaultSettle] Started — ${VAULT_PAYOUT_HOLD_MINUTES}-minute hold, checking every minute`);
   })();
 
   /*
@@ -15052,10 +15298,23 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           .where(eq(subscriptions.walletId, wallet.id));
         commitments = upcomingCommitments(subs, now);
 
+        /*
+         * `isBroken` is excluded as well as `isCompleted`.
+         *
+         * It was not, and that leaked: a withdrawn vault kept its pre-withdrawal `saved_amount`
+         * for ever (see storage.withdrawFromVault), so every vault a customer had ever emptied
+         * permanently inflated the savings figure Fin reasoned about — advice built on money
+         * that was already spent. The zeroing fix makes this sum right today, but a filter that
+         * is only correct because of a value written elsewhere is not a filter.
+         */
         const vaults = await db
           .select({ saved: vaultSavings.savedAmount })
           .from(vaultSavings)
-          .where(and(eq(vaultSavings.userId, userId), eq(vaultSavings.isCompleted, false)));
+          .where(and(
+            eq(vaultSavings.userId, userId),
+            eq(vaultSavings.isCompleted, false),
+            eq(vaultSavings.isBroken, false),
+          ));
         vaultBalance = vaults.reduce((sum, v) => sum + (Number(v.saved) || 0), 0);
 
         /*

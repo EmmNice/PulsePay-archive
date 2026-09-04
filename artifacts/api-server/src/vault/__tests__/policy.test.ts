@@ -124,8 +124,7 @@ describe("the ledger note", () => {
   it("names the vault and the rate, so the statement line is self-explanatory", () => {
     // The customer used to see a single net credit with nothing accounting for
     // the difference. This note is the row that explains it.
-    const q = quoteVaultBreak({ savedAmount: 10000, isLocked: true, lockUntil: future });
-    const note = penaltyNote("Rent Fund", q);
+    const note = penaltyNote("Rent Fund");
     expect(note).toContain("Rent Fund");
     expect(note).toContain("2.5%");
   });
