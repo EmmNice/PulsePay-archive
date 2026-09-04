@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSystemColors } from '@/hooks/useSystemColors';
 import { checkCompromisedDevice, initializeAppTransportSecurity } from '@/lib/appHardening';
-import { recordLaunchStage } from '@/lib/launchDiagnostics';
+import { recordLaunchStageDurable } from '@/lib/launchDiagnostics';
 import { recordPinningResult } from '@/lib/diagnostics';
 
 /**
@@ -83,7 +83,20 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
          * never returned, `pinning_settled` means pinning is exonerated and the
          * root-detection call is the remaining suspect. See lib/launchDiagnostics.ts.
          */
-        recordLaunchStage('pinning_started');
+        /*
+         * AWAITED, not fire-and-forget — see `recordLaunchStageDurable`.
+         *
+         * A field report read `stopped at stage "pinning_started"`, which taken literally means
+         * the pinning call was entered and never returned. But pinning is disabled in this build,
+         * so that call returns on its first line. The stage was simply STALE: later writes were
+         * still queued when the process died, so the furthest durable stage was behind the
+         * furthest reached one, and the report pointed at the wrong call.
+         *
+         * Inside this effect the whole purpose of the breadcrumb is to identify which of two
+         * native calls killed the process. A stage that can lag cannot do that, so here — and
+         * only here — the write is awaited.
+         */
+        await recordLaunchStageDurable('pinning_started');
         // Whatever pinning decides is recorded for the diagnostics screen. This value was
         // previously discarded, which is why a handset could not report whether pinning was
         // the reason it could not reach the API.
@@ -96,10 +109,16 @@ export function DeviceIntegrityGate({ children }: { children: React.ReactNode })
         // await at this point in the tree is one dropped native promise away from an app
         // that renders the placeholder below forever.
         recordPinningResult(await initializeAppTransportSecurity());
-        recordLaunchStage('pinning_settled');
+        await recordLaunchStageDurable('pinning_settled');
 
+        /*
+         * `checkCompromisedDevice` is the only SYNCHRONOUS native call on the launch path:
+         * `require("jail-monkey")` followed by `isJailBroken()`. A synchronous native call that
+         * faults takes the process with it, and no `try`/`catch` above can see that — which is
+         * why the stage on either side of it has to be durable before it runs.
+         */
         const result = checkCompromisedDevice();
-        recordLaunchStage('integrity_checked');
+        await recordLaunchStageDurable('integrity_checked');
         if (result.compromised) setBlocked(result.reason);
       } finally {
         /*
