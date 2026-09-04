@@ -73,6 +73,7 @@ export function CustomerVerifyBar({
   productKey,
   itemId,
   onVerified,
+  onStateChange,
   leftIcon,
 }: {
   label: string;
@@ -89,6 +90,15 @@ export function CustomerVerifyBar({
    */
   onVerified?: (name: string | null) => void;
   /**
+   * The lookup's state, so the screen can gate its Pay button.
+   *
+   * Reported separately from `onVerified` because a null name is four different situations —
+   * still typing, in flight, genuinely not found, or the provider is unreachable — and only
+   * two of them are a reason to stop the customer paying. See the note on gating in
+   * app/cable.tsx.
+   */
+  onStateChange?: (state: VerifyState['kind']) => void;
+  /**
    * An optional glyph inside the input. There is deliberately no default: it used to be
    * `'hash'`, which drew a `#` against every meter and smartcard number as if the field
    * expected one — meter numbers do not carry a hash, so it was decoration that read as a
@@ -98,6 +108,16 @@ export function CustomerVerifyBar({
 }) {
   const colors = useColors();
   const [state, setState] = useState<VerifyState>({ kind: 'idle' });
+
+  /*
+   * One setter, so a branch cannot update the visible state and forget to tell the screen.
+   * The screen's Pay button is gated on this, and a missed transition would strand the
+   * customer on a disabled button with no way to work out why.
+   */
+  const applyState = (next: VerifyState) => {
+    setState(next);
+    onStateChange?.(next.kind);
+  };
 
   /*
    * Identifies the request the customer is currently waiting on. A response whose token
@@ -111,12 +131,12 @@ export function CustomerVerifyBar({
     const current = ++token.current;
 
     if (digits.length < MIN_DIGITS || !productKey) {
-      setState({ kind: 'idle' });
+      applyState({ kind: 'idle' });
       onVerified?.(null);
       return;
     }
 
-    setState({ kind: 'checking' });
+    applyState({ kind: 'checking' });
     onVerified?.(null);
 
     const timer = setTimeout(async () => {
@@ -130,21 +150,21 @@ export function CustomerVerifyBar({
         if (token.current !== current) return; // superseded
 
         if (result.status === 'ok' && result.customerName) {
-          setState({ kind: 'found', name: result.customerName, detail: result.detail });
+          applyState({ kind: 'found', name: result.customerName, detail: result.detail });
           onVerified?.(result.customerName);
           return;
         }
         if (result.status === 'not_found') {
-          setState({ kind: 'not_found' });
+          applyState({ kind: 'not_found' });
           onVerified?.(null);
           return;
         }
         // unsupported / unavailable — say nothing about validity.
-        setState({ kind: 'unavailable' });
+        applyState({ kind: 'unavailable' });
         onVerified?.(null);
       } catch {
         if (token.current !== current) return;
-        setState({ kind: 'unavailable' });
+        applyState({ kind: 'unavailable' });
         onVerified?.(null);
       }
     }, DEBOUNCE_MS);

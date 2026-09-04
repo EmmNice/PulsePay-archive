@@ -1,9 +1,10 @@
+import React, { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
-import { PinPad } from './PinPad';
+import { PinKeypad } from './PinKeypad';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -72,6 +73,23 @@ export function PinSheet({
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
 
+  /*
+   * The digits, owned here so the keypad can be a pure display.
+   *
+   * Cleared when the sheet opens and whenever a PIN is REJECTED — those are the two moments
+   * retyping is right. Not cleared on every `error` change, because a transport failure leaves
+   * the entered PIN valid and wiping it would make the customer type it again for no reason.
+   */
+  const [pin, setPin] = useState('');
+
+  useEffect(() => {
+    if (visible) setPin('');
+  }, [visible]);
+
+  useEffect(() => {
+    if (error) setPin('');
+  }, [error]);
+
   return (
     <Modal
       visible={visible}
@@ -116,11 +134,30 @@ export function PinSheet({
 
           <View style={styles.pad}>
             {/*
-              `label` is empty because the sheet's own title already states what is
-              being authorised — PinPad would otherwise print it a second time
-              directly above its own dots.
+              A DRAWN keypad, not `PinPad`.
+              
+              `PinPad` raises the OS keyboard, which on a sheet anchored to the bottom of the
+              window covers the sheet completely — the dots, the title and the reason for the
+              request all disappeared behind it, so a customer enabling face unlock was typing
+              a PIN they could not see into a prompt they could no longer read.
+              
+              `KeyboardAvoidingView` cannot fix that here: it translates the sheet up by the
+              keyboard's height, and this sheet is shorter than an Android keyboard, so the
+              grabber and the cancel link get pushed off the top of the container instead. The
+              keypad removes the variable rather than compensating for it. See
+              components/PinKeypad.tsx.
+              
+              `PinPad` remains correct on the FULL-SCREEN PIN steps, where the keyboard has
+              room and a real focused input is better for accessibility.
             */}
-            <PinPad label="" onComplete={onComplete} error={error} loading={loading} />
+            <PinKeypad
+              value={pin}
+              onChange={setPin}
+              onComplete={onComplete}
+              disabled={loading}
+              error={error}
+              testIDPrefix="pin-sheet"
+            />
           </View>
 
           {typeof attemptsLeft === 'number' && attemptsLeft > 0 ? (

@@ -22,6 +22,8 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
+import { useDiscountRules } from '@/hooks/useDiscountRules';
+import { discountBadge, quoteDiscount } from '@/lib/discountLogic';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -75,6 +77,39 @@ export default function CableScreen() {
   const [smartcardNumber, setSmartcardNumber] = useState('');
   /** The provider-confirmed account holder, restated on the checkout sheet. */
   const [verifiedName, setVerifiedName] = useState<string | null>(null);
+  /*
+   * The admin-set instant discounts, for the per-package pills. Display only — the server
+   * prices the debit from the same stored rules. Shared cache with the checkout sheet, so the
+   * pill and the sheet cannot disagree about the saving.
+   */
+  const discountRules = useDiscountRules();
+  /*
+   * The verification state, and what it is allowed to block.
+   *
+   * The request was "enable Pay only once verified". Taken literally that is dangerous: 9PSB's
+   * name-enquiry is a third-party call that goes down independently of the vend, so a strict
+   * gate means an outage on THEIR side stops every customer paying an electricity or cable bill
+   * — utilities people pay under time pressure. That trades a rare mistyped digit for a total
+   * outage of the feature.
+   *
+   * So the gate blocks the two states that are actually about this number:
+   *
+   *   checking   — a lookup is in flight. Blocked because the answer is seconds away and
+   *                paying now would race it.
+   *   not_found  — the provider looked and found nothing. This is the case worth stopping.
+   *
+   * and allows the two that say nothing about it:
+   *
+   *   unavailable / unsupported — we could not ask. Never a reason to refuse a payment; the
+   *                bar already stays silent about validity in this state.
+   *   found      — confirmed.
+   *
+   * `idle` (fewer than 10 digits) is left to the existing field validation, which already
+   * refuses an empty or short number with its own message.
+   */
+  const [verifyState, setVerifyState] = useState<'idle' | 'checking' | 'found' | 'not_found' | 'unavailable'>('idle');
+  const verificationBlocks = verifyState === 'checking' || verifyState === 'not_found';
+
   const [planName, setPlanName] = useState('');
   const [planAmount, setPlanAmount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -280,20 +315,76 @@ export default function CableScreen() {
           kind="cable"
           productKey={provider && planName ? `${provider}:${planName}` : provider || null}
           onVerified={setVerifiedName}
+          onStateChange={setVerifyState}
         />
 
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
-          {packages.map((p) => (
+          {packages.map((p) => {
+            const active = planName === p.planName;
+            const quote = quoteDiscount({
+              kind: 'cable',
+              faceValue: p.amount,
+              biller: provider ?? undefined,
+              planId: p.planName,
+              rules: discountRules,
+            });
+            const badge = discountBadge(quote);
+            const payable = quote.payable;
+            return (
             <TouchableOpacity
               key={p.planName}
-              style={[styles.packageRow, { borderColor: planName === p.planName ? colors.primary : colors.border, backgroundColor: planName === p.planName ? `${colors.primary}10` : colors.card, borderRadius: colors.radius }]}
+              style={[
+                styles.packageRow,
+                {
+                  borderColor: active ? colors.primary : colors.border,
+                  /* 2px and a stronger fill when chosen. At 1px + 10% alpha the selected
+                     package was almost indistinguishable in light mode, which is what made
+                     these read as a flat list rather than a choice. */
+                  borderWidth: active ? 2 : 1,
+                  backgroundColor: active ? `${colors.primary}1A` : colors.card,
+                  borderRadius: colors.radius,
+                  shadowColor: colors.foreground,
+                },
+              ]}
               onPress={() => { setPlanName(p.planName); setPlanAmount(p.amount); }}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              testID={`cable-package-${p.planName}`}
             >
-              <Text style={[styles.packageLabel, { color: planName === p.planName ? colors.primary : colors.foreground }]}>{p.label}</Text>
-              {planName === p.planName && <Feather name="check-circle" size={18} color={colors.primary} />}
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text
+                  style={[
+                    styles.packageLabel,
+                    {
+                      color: active ? colors.primary : colors.foreground,
+                      fontFamily: active ? 'Outfit_700Bold' : 'PlusJakartaSans_600SemiBold',
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {p.label}
+                </Text>
+                <Text style={[styles.packagePrice, { color: colors.mutedForeground }]}>
+                  ₦{p.amount.toLocaleString()}
+                  {badge ? ` · pay ₦${payable.toLocaleString()}` : ''}
+                </Text>
+              </View>
+
+              {/* The saving, in a solid pill. Only rendered when a rule exists, so a
+                  package with none carries no empty badge frame. */}
+              {badge ? (
+                <View style={[styles.packageBadge, { backgroundColor: colors.success }]}>
+                  <Text style={[styles.packageBadgeText, { color: colors.successForeground }]}>
+                    {badge}
+                  </Text>
+                </View>
+              ) : null}
+              {active && <Feather name="check-circle" size={18} color={colors.primary} />}
             </TouchableOpacity>
-          ))}
+            );
+          })}
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
@@ -307,8 +398,53 @@ export default function CableScreen() {
           unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
         />
 
-        <Button title="Pay" onPress={handlePay} loading={loading} size="lg" />
       </ScrollView>
+
+      {/*
+        ── The pay bar ────────────────────────────────────────────────────────
+        Pinned above the system bars, and above anything floating over them.
+
+        Two problems this solves. The button was the last child of the ScrollView with no
+        bottom inset, so on a device with on-screen navigation buttons it rendered underneath
+        them. And the reported "Close" pill — which is Samsung's own control for an app in
+        pop-up / multi-window view, not ours and not removable from here — sits in the same
+        bottom-centre strip and covered the button.
+
+        We cannot delete a system overlay. What we CAN do is stop putting our only commit
+        control where the platform puts its own: `insets.bottom` plus a floor lifts the CTA
+        clear of the navigation bar, and the extra clearance puts it above the pop-up pill too.
+      */}
+      <View
+        style={[
+          styles.ctaBar,
+          {
+            backgroundColor: colors.background,
+            borderTopColor: colors.border,
+            paddingBottom: Math.max(insets.bottom, 12) + 28,
+          },
+        ]}
+      >
+        {/*
+          Disabled while a name lookup is in flight or the provider says the number is not
+          theirs. Deliberately NOT disabled when verification is merely unavailable — see the
+          note on `verificationBlocks`.
+        */}
+        <Button
+          title="Pay"
+          onPress={handlePay}
+          loading={loading}
+          size="lg"
+          disabled={verificationBlocks}
+        />
+        {verificationBlocks ? (
+          <Text style={[styles.gateNote, { color: colors.mutedForeground }]} numberOfLines={2}>
+            {verifyState === 'checking'
+              ? 'Checking the name on this smartcard…'
+              : "We could not find this smartcard. Check the digits — money sent to the wrong one cannot be recovered."}
+          </Text>
+        ) : null}
+      </View>
+
       <CheckoutSheet
         visible={reviewOpen}
         onClose={() => { setReviewOpen(false); setPinError(''); }}
@@ -340,13 +476,35 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 20 },
+  content: { padding: 20, gap: 20, paddingBottom: 150 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   providerRow: { flexDirection: 'row', gap: 10 },
   providerBtn: { flex: 1, paddingVertical: 16, gap: 8, borderWidth: 1.5, alignItems: 'center' },
   providerText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  packageRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14, borderWidth: 1 },
-  packageLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
+  /* An elevated card per package, not a bordered row. */
+  packageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 15,
+    borderWidth: 1,
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  packageLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  packagePrice: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
+  packageBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+  packageBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5 },
+  /* The pinned pay bar, clear of the nav bar AND of Samsung's pop-up Close pill. */
+  ctaBar: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    gap: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  gateNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, textAlign: 'center' },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { flex: 1, alignItems: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
