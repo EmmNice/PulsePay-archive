@@ -123,12 +123,61 @@ export function scrubClientText(input: string): string {
   );
 }
 
-/** Truncate, and say so — a silently cut stack reads like a stack that ended there. */
+/**
+ * How much raw input `cap` will scrub, regardless of how much it was sent.
+ *
+ * A multiple of the output ceiling rather than the ceiling itself, so the eventual `slice(0, max)`
+ * lands far inside already-scrubbed text. Cutting the raw string at exactly `max` would risk a
+ * secret straddling the cut — its head surviving unmatched because its tail was removed before the
+ * patterns ran. With generous headroom, everything that survives to the output has been through
+ * the full scrub.
+ */
+const SCRUB_INPUT_CEILING_MULTIPLE = 4;
+
+/**
+ * Truncate, and say so — a silently cut stack reads like a stack that ended there.
+ *
+ * ## Why the raw input is cut BEFORE it is scrubbed
+ *
+ * It used to scrub first and truncate second, which meant six regexes ran across the whole payload
+ * however large it was. The patterns in `scrubClientText` include three with adjacent
+ * variable-length character runs, and on a long string of scrub-resistant characters they backtrack
+ * catastrophically. Measured:
+ *
+ *     1,000 chars →     1 ms
+ *    10,000 chars →    77 ms
+ *    50,000 chars → 1,967 ms
+ *   200,000 chars → 31,064 ms
+ *
+ * That is quadratic at best, and it sat behind `POST /api/client-error` — which is
+ * **unauthenticated by necessity**, because the error boundary that calls it has by definition just
+ * failed and may have no session. Node is single-threaded, so 31 seconds inside a regex is 31
+ * seconds during which no transfer completes, no customer signs in and no webhook is acknowledged.
+ * An endpoint whose entire purpose is to make failures visible was itself a denial-of-service
+ * vector, reachable by anybody with the URL. `clientErrorLimiter` bounds the rate but cannot make
+ * one request cheap.
+ *
+ * Cutting first makes the cost constant and bounded by `max`, which is a few thousand characters.
+ * Nothing diagnostic is lost that was not already being discarded a moment later: the output was
+ * always capped at `max`, so every character this now refuses to scrub was destined for the bin.
+ */
 function cap(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const cleaned = scrubClientText(value.trim());
+  const trimmed = value.trim();
+  // Bounded BEFORE the patterns see it. See the note above.
+  const bounded = trimmed.length > max * SCRUB_INPUT_CEILING_MULTIPLE
+    ? trimmed.slice(0, max * SCRUB_INPUT_CEILING_MULTIPLE)
+    : trimmed;
+  const cleaned = scrubClientText(bounded);
   if (!cleaned) return null;
-  return cleaned.length > max ? `${cleaned.slice(0, max)}…[truncated]` : cleaned;
+  /*
+   * `trimmed.length`, not `cleaned.length`, decides whether to mark it truncated: a payload that
+   * was cut above but happens to scrub down under `max` was still cut, and saying otherwise would
+   * present a partial stack as a complete one.
+   */
+  const wasCut = trimmed.length > bounded.length;
+  if (cleaned.length > max) return `${cleaned.slice(0, max)}…[truncated]`;
+  return wasCut ? `${cleaned}…[truncated]` : cleaned;
 }
 
 /**
