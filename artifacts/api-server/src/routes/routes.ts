@@ -2571,7 +2571,18 @@ export async function registerRoutes(
   });
 
   // Public: verify invite token
-  app.get("/api/admin/invites/verify/:token", async (req: any, res) => {
+  /*
+   * Rate-limited despite being unauthenticated by necessity.
+   *
+   * These two are the only admin endpoints an anonymous caller can reach that were not behind any
+   * limiter. The token is `randomBytes(32)` — 256 bits — so this is NOT a guessing hole, and the
+   * point is not token entropy: it is that an unauthenticated request was issuing an unbounded
+   * database query, which is the same shape as the ReDoS closed in #298 on `/api/client-error`.
+   *
+   * `adminAuthLimiter` has `skipSuccessfulRequests`, so a genuine admin clicking a valid invite is
+   * never counted. Only failed token attempts are — three per fifteen minutes per IP.
+   */
+  app.get("/api/admin/invites/verify/:token", adminAuthLimiter, async (req: any, res) => {
     try {
       const [invite] = await db.select().from(adminInvites).where(and(eq(adminInvites.token, req.params.token), gt(adminInvites.expiresAt, new Date())));
       if (!invite) { res.status(404).json({ message: "This invitation link is invalid or has expired." }); return; }
@@ -2580,8 +2591,9 @@ export async function registerRoutes(
     } catch (e: any) { internalError(res, e, "Failed to verify invitation"); }
   });
 
-  // Public: accept invite — create/upgrade user with admin role
-  app.post("/api/admin/invites/accept", async (req: any, res) => {
+  // Public: accept invite — create/upgrade user with admin role. Limited for the reason above, and
+  // more so here: this one MINTS an admin.
+  app.post("/api/admin/invites/accept", adminAuthLimiter, async (req: any, res) => {
     try {
       const { token, password, firstName, lastName } = req.body;
       if (!token || !password) { res.status(400).json({ message: "Token and password are required" }); return; }
