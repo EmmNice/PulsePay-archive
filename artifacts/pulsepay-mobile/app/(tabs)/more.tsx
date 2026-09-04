@@ -11,7 +11,13 @@ import { VaultItem } from '@/components/VaultItem';
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
 import { TIER_DISPLAY } from '@/lib/kyc';
-import { toVaults } from '@/lib/vaultLogic';
+import {
+  payoutEtaLabel,
+  pendingPayoutFor,
+  toVaultPayouts,
+  toVaults,
+  withPendingPayouts,
+} from '@/lib/vaultLogic';
 import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
@@ -27,7 +33,22 @@ export default function MoreScreen() {
     retry: 1,
   });
 
-  const vaults = (vaultQ.data ?? []).slice(0, 2);
+  /*
+   * Withdrawals in flight.
+   *
+   * A vault mid-withdrawal reads ₦0.00 and is `is_broken = true`, which is byte-for-byte what a
+   * vault that has already been paid out looks like. Without this the list would show the
+   * customer's savings as gone thirty minutes before the money arrives, with no explanation —
+   * the same "where is my money" the hold was built to answer.
+   */
+  const payoutsQ = useQuery({
+    queryKey: ['vault-payouts'],
+    queryFn: async () => toVaultPayouts(await api.get<unknown>('/api/vault/payouts')),
+    retry: 1,
+  });
+
+  const payouts = payoutsQ.data ?? [];
+  const vaults = withPendingPayouts(vaultQ.data ?? [], payouts).slice(0, 2);
 
   /*
    * The rows come from `lib/homeActions.ts`, which also owns the Home grid.
@@ -118,6 +139,14 @@ export default function MoreScreen() {
               <VaultItem
                 key={v.id}
                 vault={v}
+                /*
+                  The countdown, on the row itself. Tapping through to see why a vault reads zero
+                  is one tap too many when the answer is "your money is arriving in 12 minutes".
+                */
+                footnote={(() => {
+                  const p = pendingPayoutFor(payouts, v.id);
+                  return p ? `${payoutEtaLabel(p)} — tap to cancel` : undefined;
+                })()}
                 onPress={() =>
                   router.push({ pathname: '/vault-detail', params: { id: String(v.id) } })
                 }

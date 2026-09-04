@@ -1036,6 +1036,66 @@ export const vaultSavings = pgTable("vault_savings", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+/**
+ * A vault withdrawal in flight — money that has left the vault and not yet reached the wallet.
+ *
+ * ## Why this table exists
+ *
+ * A vault withdrawal used to be instantaneous: the same transaction that broke the vault
+ * credited the wallet. That is the fastest path and also the one with no defence — the first
+ * the customer knows of it is the balance, by which point the money is spendable and gone.
+ * There was nothing to cancel because there was no interval in which to cancel it.
+ *
+ * A payout row IS that interval. `available_at` is when the money may be credited;
+ * until then the payout is `pending` and either the customer or support can call it
+ * back, which restores the principal to the vault. The thirty-minute delay is not the
+ * feature — the cancellable window is. See api-server/src/vault/payoutPolicy.ts.
+ *
+ * ## Why the amounts are stored rather than recomputed
+ *
+ * `gross_amount` is the principal as it stood when the vault was claimed, and it is the
+ * ONLY surviving record of it: the claim zeroes `vault_savings.saved_amount`, so nothing
+ * else in the database still knows what the vault held. The penalty and net are frozen
+ * alongside it so that the figure the customer was quoted is the figure that settles,
+ * even if the penalty rate changes during the hold.
+ *
+ * It is also what makes cancellation possible — restoring the vault means writing
+ * `gross_amount` back into `saved_amount`. Lose this row and the principal is unrecoverable.
+ */
+export const vaultPayouts = pgTable("vault_payouts", {
+  id: serial("id").primaryKey(),
+  vaultId: integer("vault_id").notNull().references(() => vaultSavings.id),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  /** Vault name at request time, so an email or statement reads correctly later. */
+  vaultName: text("vault_name"),
+  /** The principal taken out of the vault. The only record of it — see above. */
+  grossAmount: numeric("gross_amount", { precision: 12, scale: 2 }).notNull(),
+  /** Early-break fee, frozen at the quote. Zero for a matured or flexible vault. */
+  penaltyAmount: numeric("penalty_amount", { precision: 12, scale: 2 }).default("0.00").notNull(),
+  /** gross − penalty. What actually lands. Stored so the quote cannot drift. */
+  netAmount: numeric("net_amount", { precision: 12, scale: 2 }).notNull(),
+  /** pending | credited | cancelled | failed. Text, per the no-pgEnum convention. */
+  status: text("status").default("pending").notNull(),
+  requestedAt: timestamp("requested_at").defaultNow().notNull(),
+  /** When the hold expires and settlement may credit. Cancellable strictly before this. */
+  availableAt: timestamp("available_at").notNull(),
+  creditedAt: timestamp("credited_at"),
+  cancelledAt: timestamp("cancelled_at"),
+  /** 'customer' or 'admin:<id>' — who called it back. Needed for a dispute. */
+  cancelledBy: text("cancelled_by"),
+  /** Why settlement gave up, on the rows an operator has to look at. */
+  failureReason: text("failure_reason"),
+  /** The gross-credit ledger row, written at settlement. The audit trail's other end. */
+  transactionId: integer("transaction_id"),
+}, (t) => ({
+  /** The settlement queue. Partial in the migration; drizzle cannot express that. */
+  dueQueue: index("vault_payouts_due_idx").on(t.status, t.availableAt),
+  /** The customer's "arriving soon" list. */
+  byUser: index("vault_payouts_user_idx").on(t.userId, t.requestedAt),
+}));
+export type VaultPayout = typeof vaultPayouts.$inferSelect;
+
 // ── Platform Revenue (internal tracking) ────────────────────────────────────
 export const platformRevenue = pgTable("platform_revenue", {
   id: serial("id").primaryKey(),

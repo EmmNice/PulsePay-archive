@@ -57,6 +57,7 @@ import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
+import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 
 // ── Global crash guards ───────────────────────────────────────────────────────
 process.on("unhandledRejection", (reason: any) => {
@@ -1054,6 +1055,30 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Banner placement migration failed — banners will not be filtered by surface",
+    );
+  }
+
+  try {
+    /*
+     * vault_payouts — vault withdrawals in flight.
+     *
+     * A withdrawal now writes a `pending` row here and a settlement pass credits it thirty
+     * minutes later, so the customer has a window in which to cancel one they did not
+     * authorise. See migrate_vault_payouts.ts for why `gross_amount` is the column that
+     * matters.
+     *
+     * `error`, not `warn`, and deliberately not fatal. The withdraw path inserts into this
+     * table inside the same transaction as the vault claim, so if the table is missing the
+     * insert throws, the claim rolls back, and the vault is untouched — nobody is charged and
+     * no principal is stranded. That is the safe direction, and refusing to boot over it would
+     * take down balances, transfers and bills to protect one feature. But vault withdrawals are
+     * entirely broken until this runs, and that must not be discovered from a support ticket.
+     */
+    await runVaultPayoutMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Vault payout migration FAILED — vault withdrawals will be refused until this is fixed (no money is at risk; the claim rolls back)",
     );
   }
 

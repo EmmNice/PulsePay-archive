@@ -1,7 +1,14 @@
 import { db } from "./db";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { assertSpendWithinLimits } from "./limits";
-import { quoteVaultBreak, penaltyNote } from "./vault/policy";
+import { quoteVaultBreak } from "./vault/policy";
+import {
+  PAYOUT_CANCELLED,
+  PAYOUT_CREDITED,
+  PAYOUT_PENDING,
+  isCancellable,
+  payoutAvailableAt,
+} from "./vault/payoutPolicy";
 import { processSubscriptionQueue } from "./subscriptions/engine";
 import {
   supportTickets,
@@ -14,6 +21,7 @@ import {
   bankTransfers,
   virtualCards,
   vaultSavings,
+  vaultPayouts,
   platformRevenue,
   bankControls,
   appBanners,
@@ -32,6 +40,7 @@ import {
   type BankTransfer,
   type VirtualCard,
   type VaultSaving,
+  type VaultPayout,
   type SupportMessage,
   type BankControl,
   type AppBanner,
@@ -1360,9 +1369,38 @@ export class DatabaseStorage implements IStorage {
     return vault;
   }
 
-  async withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }> {
-    // Whole operation is ONE transaction: claim the vault, credit the wallet, and
-    // record the penalty atomically. If the credit fails, the vault stays intact.
+  /**
+   * Request a vault withdrawal. Takes the money OUT of the vault; does NOT credit the wallet.
+   *
+   * ## What changed and why
+   *
+   * This used to claim the vault and credit the wallet in the same transaction, so a withdrawal
+   * was instantaneous and therefore irreversible. The first the customer knew of one was the
+   * balance, and by then the money was spendable and gone — a stolen unlocked phone could empty
+   * every vault on the account with nothing to stop it and no interval in which to intervene.
+   *
+   * It now writes a `pending` row in `vault_payouts` with an `available_at` thirty minutes out.
+   * Settlement (`vault/settle.ts`) credits it when that time arrives; until then the customer or
+   * support can cancel and the principal goes back. The delay is incidental; the cancellable
+   * window is the whole point.
+   *
+   * ## What this means for the money in between
+   *
+   * The vault reads ₦0.00 and no wallet balance has changed, so for up to thirty minutes the
+   * customer's total is understated by the payout. That is deliberate: it is honest about the
+   * money being in transit, and the alternative — credit now, claw back on cancellation — means
+   * a wallet balance that can fall without the customer having spent anything.
+   *
+   * NOTHING is written to the ledger here, and no revenue is booked. A cancelled payout must
+   * never have produced a credit or a fee, and it cannot have, because those rows are written at
+   * settlement. See `vault/settle.ts`.
+   */
+  async withdrawFromVault(
+    vaultId: number,
+    userId: string,
+  ): Promise<{ vault: VaultSaving; penalty: number; payout: number; payoutRecord: VaultPayout }> {
+    // ONE transaction: claim the vault and record what was taken. If the payout row cannot be
+    // written the claim rolls back and the vault is left exactly as it was.
     return await db.transaction(async (tx) => {
       /*
        * Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
@@ -1383,7 +1421,9 @@ export class DatabaseStorage implements IStorage {
        *
        * `RETURNING *` now returns the zeroed row, so the response the client renders is already
        * correct and no refetch is required to make it so. The pre-withdrawal principal is
-       * captured from `principalBefore` below for the payout quote.
+       * captured from `beforeClaim` below for the payout quote — and, now that settlement is
+       * deferred, the `vault_payouts` row is the ONLY surviving record of it, which is why that
+       * insert is in this same transaction rather than after it.
        */
       const [beforeClaim] = await tx
         .select({ savedAmount: vaultSavings.savedAmount, isLocked: vaultSavings.isLocked, lockUntil: vaultSavings.lockUntil })
@@ -1405,15 +1445,15 @@ export class DatabaseStorage implements IStorage {
         .returning();
       if (!updated) throw new Error("Vault not found or already withdrawn");
 
-      // Same pure function the /withdraw-preview endpoint uses, so the figure the
-      // customer confirmed cannot differ from the figure charged.
       /*
-       * Quoted from the figure the vault held BEFORE the claim, read under `FOR UPDATE` above.
+       * Quoted from the figure the vault held BEFORE the claim, read under `FOR UPDATE` above,
+       * by the same pure function the /withdraw-preview endpoint uses — so the figure the
+       * customer confirmed cannot differ from the figure that settles.
        *
-       * `updated.savedAmount` is now "0.00" — reading the quote from it would pay out nothing
-       * and charge no penalty, silently swallowing the customer's principal. This is the one
-       * place the zeroing above could have gone catastrophically wrong, so the pre-claim read
-       * and the quote are deliberately adjacent.
+       * `updated.savedAmount` is now "0.00" — reading the quote from it would record a payout of
+       * nothing and charge no penalty, silently swallowing the customer's principal with no
+       * other copy of it left anywhere. This is the one place the zeroing above could have gone
+       * catastrophically wrong, so the pre-claim read and the quote are deliberately adjacent.
        */
       const quote = quoteVaultBreak({
         savedAmount: beforeClaim.savedAmount,
@@ -1422,68 +1462,124 @@ export class DatabaseStorage implements IStorage {
       });
       const { saved, penalty, payout } = quote;
 
-      if (saved > 0) {
-        // Resolve the owner's wallet inside the same tx (create if missing)
-        let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
-        if (!wallet) {
-          [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
-        }
-        // Lock the wallet for the rest of the transaction
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-
-        // ── Credit the GROSS principal ────────────────────────────────────────
-        // This used to credit the NET payout and write one ledger row for it, so
-        // a ₦10,000 vault broken early produced a single ₦9,750 "Vault
-        // withdrawal" credit and nothing whatsoever accounting for the missing
-        // ₦250. The customer could not reconcile their own statement, and
-        // support had no row to point at.
-        //
-        // Gross credit followed by an explicit penalty debit is the honest
-        // double entry: the net cash effect is identical, but both the money
-        // returned and the fee charged appear as separate lines with correct
-        // running balances.
-        const [grossWallet] = await tx
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} + ${saved.toFixed(2)}::numeric` })
-          .where(eq(wallets.id, wallet.id))
-          .returning();
-        await tx.insert(transactions).values({
-          fromWalletId: null,
-          toWalletId: wallet.id,
-          amount: saved.toFixed(2),
-          type: "vault_withdrawal",
-          status: "completed",
-          note: `Vault withdrawal: ${updated.name}`,
-          ...runningBalance(grossWallet.balance, saved.toFixed(2), "CREDIT"),
-        });
-
-        if (penalty > 0) {
-          // ── Debit the penalty as its own visible ledger line ────────────────
-          const [netWallet] = await tx
-            .update(wallets)
-            .set({ balance: sql`${wallets.balance} - ${penalty.toFixed(2)}::numeric` })
-            .where(eq(wallets.id, wallet.id))
-            .returning();
-          await tx.insert(transactions).values({
-            fromWalletId: wallet.id,
-            toWalletId: null,
-            amount: penalty.toFixed(2),
-            type: "vault_break_penalty",
-            status: "completed",
-            note: penaltyNote(updated.name, quote),
-            ...runningBalance(netWallet.balance, penalty.toFixed(2), "DEBIT"),
-          });
-          await tx.insert(platformRevenue).values({
-            type: "vault_break_penalty",
-            amount: penalty.toFixed(2),
-            referenceId: String(vaultId),
-            description: `Early break penalty for vault ${vaultId}`,
-          });
-        }
+      // Resolve the owner's wallet inside the same tx (create if missing) so the payout row can
+      // name the wallet it will land in. Settlement must not have to guess.
+      let [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId));
+      if (!wallet) {
+        [wallet] = await tx.insert(wallets).values({ userId, balance: "0.00", currency: "NGN" }).returning();
       }
 
-      return { vault: updated, penalty, payout };
+      const requestedAt = new Date();
+      const [payoutRecord] = await tx
+        .insert(vaultPayouts)
+        .values({
+          vaultId,
+          userId,
+          walletId: wallet.id,
+          vaultName: updated.name,
+          grossAmount: saved.toFixed(2),
+          penaltyAmount: penalty.toFixed(2),
+          netAmount: payout.toFixed(2),
+          status: PAYOUT_PENDING,
+          requestedAt,
+          availableAt: payoutAvailableAt(requestedAt),
+        })
+        .returning();
+
+      return { vault: updated, penalty, payout, payoutRecord };
     });
+  }
+
+  /**
+   * Call back a pending vault payout and put the principal back in the vault.
+   *
+   * ## Why this restores rather than refunds
+   *
+   * Nothing has been credited, so there is nothing to take back — cancellation is purely a
+   * matter of undoing the vault claim. `gross_amount` is written back into `saved_amount`
+   * because it IS the pre-withdrawal principal (the claim zeroed the column, so this row is the
+   * only record of it), and `is_broken` is cleared so the vault is usable again.
+   *
+   * `is_completed` is RECOMPUTED from the restored balance against the target rather than being
+   * remembered from before. That is the same rule `depositToVault` applies, so a restored vault
+   * cannot end up in a state a deposit could not have produced — and storing a fourth boolean
+   * purely to replay it would be one more thing able to disagree with the money.
+   *
+   * ## Why the window is compared against `available_at`
+   *
+   * Not "within thirty minutes of the request". The two differ when settlement is late, and in
+   * that gap the money has NOT moved, so the customer must still be able to stop it. Closing
+   * the window on request time would let a fraudulent withdrawal through precisely BECAUSE our
+   * own job was slow. See `vault/payoutPolicy.ts`.
+   *
+   * `cancelledBy` records who did it — 'customer', or 'admin:<id>' — because a disputed
+   * cancellation is exactly the case where that matters.
+   */
+  async cancelVaultPayout(
+    payoutId: number,
+    opts: { userId?: string; cancelledBy: string; now?: Date },
+  ): Promise<{ payout: VaultPayout; vault: VaultSaving }> {
+    const now = opts.now ?? new Date();
+    return await db.transaction(async (tx) => {
+      const [pending] = await tx
+        .select()
+        .from(vaultPayouts)
+        .where(
+          opts.userId
+            ? and(eq(vaultPayouts.id, payoutId), eq(vaultPayouts.userId, opts.userId))
+            : eq(vaultPayouts.id, payoutId),
+        )
+        .for("update")
+        .limit(1);
+      /*
+       * Owner scoping is in the QUERY, not a check after the fetch, so somebody else's payout is
+       * indistinguishable from one that does not exist and no id can be probed.
+       */
+      if (!pending) throw new Error("Payout not found");
+      if (!isCancellable(pending, now)) {
+        throw new Error(
+          pending.status === PAYOUT_CREDITED
+            ? "This withdrawal has already been paid into your wallet"
+            : pending.status === PAYOUT_PENDING
+              ? "The cancellation window for this withdrawal has closed"
+              : "This withdrawal is no longer pending",
+        );
+      }
+
+      // CLAIM the cancellation. Conditional on `pending`, so it succeeds at most once and cannot
+      // race the settlement pass — whichever transaction commits first wins and the other's
+      // claim matches nothing.
+      const [cancelled] = await tx
+        .update(vaultPayouts)
+        .set({ status: PAYOUT_CANCELLED, cancelledAt: now, cancelledBy: opts.cancelledBy })
+        .where(and(eq(vaultPayouts.id, payoutId), eq(vaultPayouts.status, PAYOUT_PENDING)))
+        .returning();
+      if (!cancelled) throw new Error("This withdrawal is no longer pending");
+
+      const [restored] = await tx
+        .update(vaultSavings)
+        .set({
+          savedAmount: cancelled.grossAmount,
+          isBroken: false,
+          // Recomputed, not remembered — see the note above.
+          isCompleted: sql`${vaultSavings.targetAmount} > 0 AND ${cancelled.grossAmount}::numeric >= ${vaultSavings.targetAmount}`,
+        })
+        .where(eq(vaultSavings.id, cancelled.vaultId))
+        .returning();
+      if (!restored) throw new Error("Vault not found");
+
+      return { payout: cancelled, vault: restored };
+    });
+  }
+
+  /** A customer's payouts, newest first. Powers the "arriving soon" strip. */
+  async getVaultPayouts(userId: string, limit = 20): Promise<VaultPayout[]> {
+    return await db
+      .select()
+      .from(vaultPayouts)
+      .where(eq(vaultPayouts.userId, userId))
+      .orderBy(desc(vaultPayouts.requestedAt))
+      .limit(limit);
   }
 
   async refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null> {

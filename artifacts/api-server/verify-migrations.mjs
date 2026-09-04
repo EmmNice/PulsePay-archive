@@ -169,6 +169,34 @@ const EXPECTATIONS = [
   },
   {
     /*
+     * Vault withdrawals in flight. Without this table every vault withdrawal is refused —
+     * the insert throws and the claim rolls back — so nobody loses money, but the feature
+     * is dead and the only evidence is one `error` line in the boot log.
+     */
+    what: "vault_payouts table",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = 'vault_payouts'`,
+    expect: (r) => r.n === 1,
+    detail: () => "table missing",
+  },
+  {
+    /*
+     * At most ONE payout in flight per vault, enforced by the database rather than by the
+     * application claim that also enforces it. Two pending payouts for one vault would each
+     * believe they held the principal, and cancelling one would restore money the other was
+     * still going to pay out — a duplicate of the customer's savings.
+     *
+     * Both `UNIQUE` and the `pending` predicate are checked: a non-unique index of this name
+     * would pass a presence test while enforcing nothing, and a TOTAL unique index would be the
+     * wrong constraint, blocking a customer from ever withdrawing from the same vault twice.
+     */
+    what: "the one-pending-payout-per-vault unique index",
+    sql: `SELECT indexdef FROM pg_indexes
+           WHERE indexname = 'vault_payouts_one_pending_per_vault_idx'`,
+    expect: (r) => Boolean(r?.indexdef?.includes("UNIQUE") && /pending/.test(r.indexdef)),
+    detail: (r) => `indexdef = ${r?.indexdef ?? "missing"}`,
+  },
+  {
+    /*
      * The two objects that make "one account number, one customer" a database property.
      *
      * Asserted here rather than trusted, because the first version of this constraint
