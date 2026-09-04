@@ -105,41 +105,68 @@ let deviceIdPromise: Promise<string> | null = null;
  * customers into one "known device". A per-install random value is a worse identifier but a
  * safe one, so it remains the last resort.
  */
-/*
- * ── THE HARDWARE DERIVATION IS DEFERRED TO THE NEXT NATIVE BUILD ──────────────
- *
- * `deriveHardwareDeviceId()` lived here. It read the Android SSAID via `expo-application` and
- * hashed it with `expo-crypto`, behind a lazy `require` in a `try`/`catch` so an over-the-air
- * update could land on a binary without those modules.
- *
- * The guard was correct and the app still crashed on launch on every OTA. So the reference has
- * been REMOVED rather than guarded: a guard still puts the module in the bundle, and the bundle
- * is what was failing. `lib/nativeBinaryContract.ts` records this, explains the ₦20,000 /
- * reinstall incident the derivation was fixing, and names this function as the place to restore
- * it — and a test fails if the dependencies come back without a new binary to hold them.
- *
- * **Nothing works less well today because of this removal.** On the v20 binary the two modules
- * are absent, so the derivation already returned `null` on every call and the stored random id
- * was already what every device used. Removing dead-on-arrival code is not a regression; it
- * just makes the deferral honest.
- */
+async function deriveHardwareDeviceId(): Promise<string | null> {
+  try {
+    /*
+     * Loaded lazily, and a missing module is a normal outcome.
+     *
+     * `expo-application` and `expo-crypto` are NATIVE modules. They are compiled into the
+     * binary, not shipped in the JS bundle — so an over-the-air update carrying this code can
+     * land on an older build that does not contain them. A top-level `import` would throw
+     * during module evaluation and take the whole app down on launch, which is a far worse
+     * outcome than the bug being fixed here.
+     *
+     * `require` inside the try means an older build simply gets `null` from this function and
+     * falls back to the stored random id — the previous behaviour, no crash — while a build
+     * that has the modules gets the stable hardware id. The app self-upgrades the moment the
+     * native side catches up, with no second code path to maintain.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Application = require('expo-application');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Crypto = require('expo-crypto');
+    if (!Application || !Crypto?.digestStringAsync) return null;
+
+    const sha256Hex = async (input: string): Promise<string> => {
+      const digest = await Crypto.digestStringAsync(
+        Crypto.CryptoDigestAlgorithm.SHA256,
+        input,
+      );
+      return String(digest).slice(0, 32);
+    };
+
+    if (Platform.OS === 'android') {
+      const ssaid = Application.getAndroidId?.();
+      if (ssaid && ssaid.trim() && !/^0+$/.test(ssaid.trim())) {
+        return `a:${await sha256Hex(ssaid.trim())}`;
+      }
+      return null;
+    }
+    if (Platform.OS === 'ios') {
+      const idfv = await Application.getIosIdForVendorAsync?.();
+      if (idfv && idfv.trim()) return `i:${await sha256Hex(idfv.trim())}`;
+      return null;
+    }
+    // Web has no stable hardware handle; the stored random value is correct there.
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getOrCreateDeviceId(): Promise<string> {
   if (deviceIdPromise) return deviceIdPromise;
   deviceIdPromise = (async () => {
-    // An id this installation already has always wins. Migrating every existing customer to a
-    // new id at once would make them all look like new devices on their next launch, and would
-    // trigger for all of them the exact OTP-and-₦20,000-ceiling incident the hardware id was
-    // meant to prevent.
+    // An id this installation already has wins — see the docblock for why migrating
+    // everyone at once would cause the very incident this fixes.
     const stored = await storage.get(DEVICE_ID_KEY);
     if (stored) return stored;
 
-    /*
-     * A per-install random value. Worse than a hardware id — it does not survive a reinstall,
-     * which is the open bug in `nativeBinaryContract.ts` — but safe: it is unique per install,
-     * so unrelated customers are never merged into one "known device", which is what an empty
-     * or constant id would do.
-     */
-    const id = Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+    const hardware = await deriveHardwareDeviceId();
+    const id =
+      hardware ??
+      // Last resort only: an OEM that reports no SSAID, an emulator, or web.
+      Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
     await storage.set(DEVICE_ID_KEY, id);
     return id;
   })().catch((err) => {

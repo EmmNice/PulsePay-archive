@@ -8,8 +8,6 @@
  * thing that must be tested. No `react-native`/`expo-*` imports here.
  */
 
-import { bankShortLabel, bankTile } from '@workspace/nigeria';
-
 export interface BankOption {
   code: string;
   name: string;
@@ -143,44 +141,79 @@ export function validateTransferAmount(
 /**
  * The abbreviation Nigerians actually use for a bank, for the tag under an avatar.
  *
- * ## Now a delegate, and why
+ * A generic "first word, uppercased" rule gets most of the list right and is
+ * catastrophically wrong for the handful everybody knows by an initialism:
+ * "Guaranty Trust" is GTB, "United Bank for Africa" is UBA, and "First City
+ * Monument Bank" is FCMB — none of which fall out of the first word. Those are
+ * mapped explicitly; everything else is derived.
  *
- * The regex table and the noise list that used to be here have moved to
- * `@workspace/nigeria`'s `bankShortLabel`, because web was deriving the same thing
- * differently. `pulsepay-web/src/pages/Transfer.tsx` did an inline
- * `.replace(" Bank","").replace(" MFB","").replace(" Limited","")`, which turned
- * "Guaranty Trust Bank" into "Guaranty Trust" where this said "GTB" — one bank,
- * labelled two ways, in the same transfer flow on the two platforms.
- *
- * The shared table also carries each bank's brand colour, which is what lets the
- * tinted square in the bank picker and the badge on the recents strip show the bank's
- * own colour instead of the same PulsePay coral for every row. `bankBadge` below is
- * that, and it is re-exported from here so a screen needs one import for both.
- *
- * Kept as a named export rather than replaced at its call sites: this is the name the
- * screens and their tests already use, so re-pointing the implementation is a change
- * those tests can verify. Renaming it at every call site is a change they cannot.
+ * Matching is done on a normalised, punctuation-free form so "GTBank Plc",
+ * "Guaranty Trust Bank" and "gtbank" all land on the same entry.
+ */
+const BANK_SHORT_CODES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/guarantytrust|gtbank|^gtb/, "GTB"],
+  [/unitedbankforafrica|^uba/, "UBA"],
+  [/firstcitymonument|^fcmb/, "FCMB"],
+  [/firstbankofnigeria|^firstbank/, "FIRSTBANK"],
+  [/^stanbicibtc|stanbic/, "STANBIC"],
+  [/standardchartered/, "STANCHART"],
+  [/^ecobank/, "ECOBANK"],
+  [/^fidelity/, "FIDELITY"],
+  [/^zenith/, "ZENITH"],
+  [/^access/, "ACCESS"],
+  [/^union/, "UNION"],
+  [/^sterling/, "STERLING"],
+  [/^wema/, "WEMA"],
+  [/^polaris/, "POLARIS"],
+  [/^keystone/, "KEYSTONE"],
+  [/^providus/, "PROVIDUS"],
+  [/^kuda/, "KUDA"],
+  [/^opay|paycom/, "OPAY"],
+  [/^palmpay/, "PALMPAY"],
+  [/^moniepoint/, "MONIEPOINT"],
+  [/^9payment|^9psb/, "9PSB"],
+  [/^jaiz/, "JAIZ"],
+  [/^taj/, "TAJ"],
+  [/^lotus/, "LOTUS"],
+  [/^globus/, "GLOBUS"],
+  [/^titan/, "TITAN"],
+  [/^parallex/, "PARALLEX"],
+  [/^premiumtrust/, "PREMIUM"],
+  [/^signature/, "SIGNATURE"],
+  [/^optimus/, "OPTIMUS"],
+];
+
+/** Words that carry no identity — stripped before deriving a code from the name. */
+const BANK_NOISE = /\b(bank|plc|limited|ltd|nigeria|nig|microfinance|mfb|merchant|commercial|savings|and|of|for|the|company|co)\b/g;
+
+/**
+ * A short, recognisable tag for a bank — "GTB", "ACCESS", "MONIEPOINT".
  *
  * Returns an empty string for an empty input rather than a placeholder, so a caller
  * can decide whether to render the tag at all instead of drawing "—" under an avatar.
  */
 export function bankShortCode(bankName: string | null | undefined, maxLength = 9): string {
-  return bankShortLabel(bankName, maxLength);
-}
+  const raw = (bankName ?? "").trim();
+  if (!raw) return "";
 
-/**
- * The tag AND the colours for a bank badge, from whatever the screen has to hand.
- *
- * A thin pass-through to the shared `bankTile`, exported here so `send-external.tsx`
- * keeps importing its display helpers from one place. It always returns a tile — an
- * unrecognised bank gets a derived tag on a neutral grey — so a caller never has to
- * decide what to draw when the lookup misses.
- */
-export function bankBadge(
-  input: { code?: string | null; name?: string | null },
-  maxLength = 9,
-) {
-  return bankTile(input, maxLength);
+  const normalised = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  for (const [pattern, code] of BANK_SHORT_CODES) {
+    // Capped on this path too. Applying `maxLength` only to the derived branch made the
+    // parameter silently conditional on whether a bank happened to be in the map, so
+    // `bankShortCode(name, 4)` returned "MONIEPOINT" for one bank and "SPAR" for another.
+    if (pattern.test(normalised)) return code.slice(0, maxLength);
+  }
+
+  /*
+   * Derived path. Strip the words shared by every institution, then take what is
+   * left — usually one distinguishing word. If stripping removes everything (a bank
+   * literally called "Commercial Bank"), fall back to the original first word so the
+   * tag is never blank for a non-blank name.
+   */
+  const stripped = raw.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(BANK_NOISE, " ").trim();
+  const source = stripped || raw.toLowerCase().replace(/[^a-z0-9\s]/g, " ").trim();
+  const first = source.split(/\s+/).filter(Boolean)[0] ?? "";
+  return first.toUpperCase().slice(0, maxLength);
 }
 
 /**

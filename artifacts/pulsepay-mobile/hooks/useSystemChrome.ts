@@ -51,26 +51,32 @@ export function useSystemChrome(background: string, isDark: boolean): void {
         // Leave the value from app.json in place.
       }
 
+      if (Platform.OS !== 'android') return;
+
       /*
-       * ── The navigation-bar BUTTON colour is deferred to the next native build ──
-       *
-       * There was a lazily-`require`d `expo-navigation-bar` call here, guarded by try/catch
-       * because the module is not in the v20 binary. The guard was correct and the app still
-       * crashed on launch on every OTA — so the reference itself has been removed rather than
-       * guarded, because a guard still puts the module in the bundle and the bundle was what
-       * was failing. See `lib/nativeBinaryContract.ts`, which records this and is checked by a
-       * test.
-       *
-       * Nothing visible is lost today. The white band on launch — the actual bug — was the
-       * window background, and `SystemUI.setBackgroundColorAsync` above fixes it using
-       * `expo-system-ui`, which IS in the binary. Under edge-to-edge the nav bar is transparent
-       * and only the button tint was ever ours to set.
-       *
-       * `isDark` is still a parameter, and still used: it is what the button style would key
-       * off when this is restored, and removing it would make restoring this a signature change
-       * at every call site rather than a few lines here.
+       * Under edge-to-edge the navigation bar is transparent and the app draws behind it, so
+       * only the BUTTON colour is ours to set — forcing a background here is ignored on
+       * Android 15+ and warns on 14. Light buttons on our dark surface, dark on light.
        */
-      void isDark;
+      try {
+        /*
+         * Lazily required, because `expo-navigation-bar` is a NATIVE module and this code can
+         * reach an older build over the air that does not contain it. A top-level import would
+         * throw while the module is being evaluated and crash the app on launch.
+         *
+         * `expo-system-ui` above needs no such guard — it has been a dependency since before
+         * the current binary was built, so it is present. That is also why the window colour,
+         * which is the actual white-band fix, applies immediately while the button style waits
+         * for the next native build.
+         */
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const NavigationBar = require('expo-navigation-bar');
+        if (!cancelled && NavigationBar?.setButtonStyleAsync) {
+          await NavigationBar.setButtonStyleAsync(isDark ? 'light' : 'dark');
+        }
+      } catch {
+        // Absent on an older build, and rejected by some OEM skins. Both harmless.
+      }
     })();
 
     return () => {

@@ -125,13 +125,13 @@ describe('the clamps, mirrored from the server', () => {
 
 describe('the plan badge', () => {
   it('reads as a percentage for airtime', () => {
-    expect(discountBadge(quoteDiscount({ kind: 'airtime', faceValue: 1000, biller: 'MTN', rules: RULES }))).toBe('Save 2%');
+    expect(discountBadge(quoteDiscount({ kind: 'airtime', faceValue: 1000, biller: 'MTN', rules: RULES }))).toBe('2% off');
   });
 
   it('reads as naira for a flat rule', () => {
     expect(
       discountBadge(quoteDiscount({ kind: 'data', faceValue: 1200, planId: 'mtn-1.5gb-30', rules: RULES })),
-    ).toBe('Save ₦20');
+    ).toBe('₦20 off');
   });
 
   it('is null when there is no discount, so no empty badge frame renders', () => {

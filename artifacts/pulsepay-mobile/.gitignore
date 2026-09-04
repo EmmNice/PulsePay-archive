@@ -52,12 +52,3 @@ yarn-error.*
 .harness/dev.log
 .harness/render.html
 .harness/shot.js
-
-# `expo export` output from the mobile-bundle gate in scripts/verify.sh. Same rule as
-# .harness/dist above: generated, never read, and reproduced on every run.
-#
-# 67 files of it (5.9 MB, including a 6.9 MB Hermes bundle) had been committed by
-# accident. verify.sh `rm -rf`s this directory both before and after the export, so a
-# full `pnpm verify` DELETED all 67 tracked files and left the tree dirty — which is
-# how a routine gate run invites somebody to commit the deletion.
-.bundle-check/
