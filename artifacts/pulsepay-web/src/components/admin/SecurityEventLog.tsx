@@ -28,7 +28,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
-import { Shield, CheckCircle2, Loader2, RefreshCw, Inbox } from "lucide-react";
+import { Shield, CheckCircle2, Loader2, RefreshCw, Inbox, AlertTriangle } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
@@ -112,7 +112,22 @@ export function SecurityEventLog({ active }: { active: boolean }) {
 
   const search = securityEventsQuery({ state, severity, type: typeFilter, offset });
 
-  const { data, isLoading, isFetching, refetch } = useQuery<SecurityEventPage>({
+  /*
+   * `isError` is read, and that is not a detail.
+   *
+   * It was not, and the consequence was the worst failure mode this panel has. On any failed
+   * request — an expired session, a 500, a dropped connection — `data` is `undefined`, so
+   * `events` fell back to `[]` and the component rendered "No security events match these
+   * filters." An operator asking "is anything attacking us right now" was answered "no" by a
+   * panel that had not managed to ask.
+   *
+   * This was found while hunting a mobile launch crash: a report was posted to
+   * `/api/client-error`, accepted, and then could not be found here — and there was no way to
+   * tell from the screen whether the queue was empty or the query had failed. Same shape as the
+   * audit checks that reported ENOENT as a HIGH finding: a control that cannot run must say so,
+   * never render as a pass.
+   */
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<SecurityEventPage>({
     queryKey: ["/api/admin/security-events", search],
     queryFn: async () =>
       (await apiRequest("GET", `${API_BASE}/api/admin/security-events?${search}`)).json(),
@@ -282,6 +297,35 @@ export function SecurityEventLog({ active }: { active: boolean }) {
           {[...Array(5)].map((_, i) => (
             <Skeleton key={i} className="h-12 rounded-xl" />
           ))}
+        </div>
+      ) : isError ? (
+        /*
+         * Checked BEFORE the empty state, because the empty state is a claim about the world
+         * ("there are no events") and this is a claim about us ("we could not find out"). Getting
+         * the order wrong is what made a broken query look like a clean queue.
+         */
+        <div
+          className="text-center py-10 border border-destructive/30 bg-destructive/5 rounded-xl"
+          data-testid="security-events-error"
+        >
+          <AlertTriangle className="w-10 h-10 mx-auto mb-2 text-destructive opacity-70" />
+          <p className="text-sm font-semibold text-destructive">
+            Could not load the security queue.
+          </p>
+          <p className="text-xs text-muted-foreground mt-1 px-4">
+            This is <strong>not</strong> the same as there being no events — nothing is known
+            either way until this succeeds.
+          </p>
+          <p className="text-micro text-muted-foreground mt-2 px-4 break-words">
+            {error instanceof Error ? error.message : "Unknown error"}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-3 text-xs font-medium underline underline-offset-2 text-destructive min-h-11 px-4"
+          >
+            Try again
+          </button>
         </div>
       ) : !events.length ? (
         <div className="text-center py-10 text-muted-foreground" data-testid="security-events-empty">
