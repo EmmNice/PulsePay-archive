@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { useTabBarScroll } from '@/context/TabBarVisibilityContext';
 import { useAuth } from '@/context/AuthContext';
 import { api, ApiError } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
@@ -59,6 +60,7 @@ import type { Transaction, Wallet } from '@/lib/types';
 export default function HomeScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
+  const tabBarScroll = useTabBarScroll();
   const { user } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
   /*
@@ -158,6 +160,12 @@ export default function HomeScreen() {
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
       }
       showsVerticalScrollIndicator={false}
+      /*
+        Drives the dock's scroll auto-hide. Spread rather than two props so the throttle can never
+        be forgotten: without `scrollEventThrottle` iOS fires `onScroll` once per drag, which is
+        far too coarse to notice a change of direction and would leave the dock stuck.
+      */
+      {...tabBarScroll}
     >
       {/*
         Header — mirrors web's Layout.tsx home header exactly (avatar LEFT →
