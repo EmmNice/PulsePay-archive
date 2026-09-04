@@ -35,91 +35,76 @@ quotes the bracketed arbitrary-value syntax counts as a violation of itself.
 
 ---
 
-## 1. ⛔ THE MOBILE APP — READ THIS FIRST
+## 1. ✅ THE MOBILE CRASH — SOLVED, and it was not what anyone thought
 
-**DO NOT PUBLISH AN EAS UPDATE to validate a hypothesis.** It costs the owner an outage per
-attempt. Publishing to RESTORE the UI is a different matter and is now the outstanding action — see
-`artifacts/pulsepay-mobile/docs/restore-the-ui-over-the-air.md`.
+**The evidence is in the EAS update history, which nobody had read.** Pull it with
+`eas update:list --branch preview --limit 40`.
 
-> ✅ **CORRECTED BY THE OWNER, AND HE IS RIGHT.** Two claims in this section were false:
->
-> **"OTA updates crash the app" is too broad.** The owner watched #279–#289 arrive over the air on
-> the v20 APK on the evening of 3 Sep and they worked. OTA delivery is fine. The crash window
-> begins with #290.
->
-> **"You need a new APK for the UI" is false.** Every screen is JavaScript and ships over the air —
-> which the owner proved by receiving them. A new binary is only needed for the three native
-> modules #290 added, none of which draw anything.
->
-> **What actually removed the UI was `eas update:roll-back-to-embedded`**, which discards EVERY
-> update rather than the last one, pinning the phone to the bundle inside the 3 Sep 19:32 binary.
-> That is why the design "went back". It is a channel state, not a lost build, and it is still the
-> current state.
->
-> Two checkable mistakes caused the rest, both now covered by
-> `lib/__tests__/nativeBinaryContract.test.ts`:
->
-> 1. **#290 bumped `versionCode` 20 → 21 with no build.** `runtimeVersion.policy` is
->    `nativeVersion`, so updates went to runtime `1.0.0(21)` — a runtime no device has. The phone
->    silently received nothing. Reverted in #291.
-> 2. **#290 added three native modules absent from the v20 binary.** #291's lazy-`require` guards
->    are genuinely correct — verified — and the app crashed anyway, because a guard still puts the
->    module in the bundle. **#312 removed the references entirely**, so the OTA path is provably
->    free of them. Nothing that worked was lost: on v20 both code paths already took their
->    fallbacks on every device.
->
-> Deferred work is recorded in `lib/nativeBinaryContract.ts`, including that a customer who
-> reinstalls is still capped at ₦20,000 for 24 hours — an OPEN bug.
+### The one decisive fact
 
-### What is known
+`be529990` (#294, published 9h) ran fine for an hour. `91ed7a5a` (#299, published 5h) triggered
+"EMERGENCY 2 — crash is NOT the dock". And:
 
-- The Android app crashes on launch — "PulsePay keeps stopping" — on **every OTA**, and never on
-  the bundle embedded in the APK.
-- **The floating dock is NOT the cause.** That was tested: an OTA of everything-except-the-dock
-  still crashed. The dock and its error boundary were reverted in #299.
-- ~~**No launch breadcrumb was recorded**, which is itself evidence. The earliest recorded stage is
-  `pinning_started` inside `DeviceIntegrityGate`, the outermost component. Nothing was recorded, so
-  **the crash precedes React rendering entirely** — it is during JS module evaluation.~~
-- ~~`POST /api/client-error` exists and works. **Zero reports** during the crashes, consistent with
-  a native abort that JavaScript never survives to report.~~
+```
+git diff 2e958d0 7328a6d -- artifacts/pulsepay-mobile   # #294 vs #299
+→ EMPTY. Not one non-test file differs.
+```
 
-> ⛔ **BOTH STRUCK OUT — THE CRASH IS NOT LOCALISED. Do not act on the module-evaluation claim.**
->
-> The silence was the reporting mechanism, not the symptom. A breadcrumb was never transmitted by
-> the launch that failed: it was written asynchronously to AsyncStorage and read by the NEXT launch,
-> which fired an unawaited `fetch` and then immediately overwrote it. On an app failing every
-> launch, that reporting run died too — before the request resolved — having already destroyed the
-> evidence. **Zero reports was the guaranteed outcome at any crash depth**, and it cannot
-> distinguish "died in module evaluation" from "died in `DeviceIntegrityGate`'s effect" or "died
-> decoding a font".
->
-> Worse, the recorded stage could go BACKWARDS. `beginLaunchDiagnostics` awaited a storage read then
-> wrote `js_loaded` unconditionally, while `fonts_ready` and `pinning_started` are recorded
-> synchronously by effects and could land during that await — so a launch that died at the integrity
-> gate could be recorded as having stopped before React rendered. That is the shape of the claim
-> above.
->
-> And "`DeviceIntegrityGate`, the outermost component" came from a **stale docstring**. It has not
-> been outermost since `ErrorBoundary` was moved above it, and `RootLayout` returns `null` until
-> fonts resolve, so the first committed tree contains no gate at all.
->
-> All three fixed in **#309**: a durable queue that only forgets a failure once the server confirms
-> it, monotonic stages, and the comment corrected. **The practical consequence: the rollback to the
-> embedded bundle now delivers every accumulated failure with its stage.** So the next time an OTA
-> is attempted, the recovery launch reports what actually happened — diagnosis no longer costs an
-> outage per bit of information.
->
-> Also verified in #309: the three post-APK native modules have **no** top-level static import
-> anywhere; both uses really are lazy `require` inside `try`/`catch`, as §1 says below. So that
-> hypothesis still cannot explain a module-evaluation crash, and nothing about it was changed.
->
-> The one thing that genuinely runs before React on the launch path is
-> `SplashScreen.preventAutoHideAsync()` (`app/_layout.tsx:51`) plus ~18 `.ttf` requires pulled in
-> transitively by the two `@expo-google-fonts/*` packages — asset resolution being the one
-> launch-path behaviour that differs between an OTA and the bundle in the APK. **Flagged as a
-> structural difference, NOT a diagnosis.** Nothing has been changed about it.
+**They shipped byte-identical JavaScript.** One worked, one was reported as crashing. Identical
+code cannot do both, so **the bundle content was never the variable.** Every hypothesis in this
+section was chasing a difference that did not exist.
 
-### The leading hypothesis, unproven
+### What actually happened
+
+`updates.fallbackToCacheTimeout: 0` with `checkAutomatically: ON_LOAD` means **an update is
+downloaded on one launch and only RUNS on the next one.** So for a whole launch after any publish,
+the phone is still running the PREVIOUS bundle.
+
+After `911738a1` rolled back to embedded, the previous bundle was **the v20 embedded one — the
+pre-upgrade design.** So when `91ed7a5a` was published and the owner opened the app, he saw the OLD
+design, correctly reported that it was wrong, and that was read as "the restore crashed". Hence
+EMERGENCY 2, which cemented the phone on the embedded bundle. His own words — "I came in and see it
+return it back to where it was before the major upgrade" — describe exactly this, and they describe
+the OLD UI, not a crash.
+
+**The only genuine crash was `b9e014ee` — #295, the floating dock.** The handover's claim that "the
+dock is NOT the cause, an OTA of everything-except-the-dock still crashed" rests entirely on
+`91ed7a5a`, which is the misattribution above. The dock was removed in #299 and is still gone.
+
+### Consequences
+
+- ~~"Every OTA crashes"~~ — false. `efd97365`, `79ebceaa`, `be529990` all ran fine, and
+  `efd97365` **contained the three native modules** for seven hours without incident.
+- ~~The native-module hypothesis~~ — dead. #312 removing them was correct hygiene and a good
+  versionCode guard, but it was never the crash.
+- ~~"You need a new APK for the UI"~~ — false, and the owner disproved it before anyone analysed it.
+- The `1.0.0(21)` orphan from #290 is visible in the history as `e9fb86ab`, published to a runtime
+  no device has. Now impossible: `lib/__tests__/nativeBinaryContract.test.ts`.
+
+### Rules that follow
+
+1. **Never judge a publish until the app has been fully closed and reopened TWICE.** Once to
+   download, once to run. A report taken before the second launch describes the old bundle.
+2. **Never use `update:roll-back-to-embedded`.** It discards every update and drops the phone to the
+   binary's own bundle, which looks exactly like "my design was reverted". Use
+   `update:republish --group <known-good>`.
+3. **Read `update:list` before theorising.** One command would have shown the identical-bundle pair,
+   the runtime-21 orphan, and which groups actually ran.
+
+### Current state
+
+Channel `preview` serves `eaf9d9f5` — a republish of `be529990`, the last known-good bundle. It
+carries every screen the owner praised: bill screens, transfer redesign, Add Money, support centre,
+dashboard, drawn PIN keypad, cable package cards.
+
+**Not yet on the phone: everything from #299 onward** — the dark surface ramp (#300), the
+PulsePay-to-PulsePay entry (#301), and today's mobile work (#309 diagnostics, #312, #314 beneficiary
+header / "Save ₦" pills / elevated provider cards). Publishing current `main` is the next step and
+should be safe — the dock is gone, the native modules are gone, and #309 means a failure now
+self-reports with its stage. Confirm the restore landed first.
+
+### The old leading hypothesis, now DEAD — kept only so nobody re-derives it
+
 
 Three native modules were added to `package.json` **after** the v20 APK was built:
 

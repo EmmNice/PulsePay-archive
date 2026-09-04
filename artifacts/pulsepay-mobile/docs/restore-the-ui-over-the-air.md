@@ -1,5 +1,21 @@
 # Getting the app's UI back on the phone
 
+> ## ✅ RESOLVED — 4 September, and the cause was not the code
+>
+> `be529990` (#294) ran fine. `91ed7a5a` (#299) was reported as crashing. `git diff` between those
+> two commits for the mobile app is **empty** — they shipped byte-identical JavaScript. Identical
+> code cannot both work and crash, so the bundle was never the variable.
+>
+> The mechanism is the two-launch apply cycle described in Step 3 below. After the first emergency
+> rollback the phone was running the **embedded v20 bundle**, so the launch after publishing
+> `91ed7a5a` still showed the OLD design. That was correctly reported as wrong and incorrectly read
+> as a crash, which triggered a second rollback and pinned the phone there.
+>
+> The only genuine crash was `b9e014ee` — the floating dock (#295), removed in #299 and still gone.
+>
+> Channel `preview` now serves `eaf9d9f5`, a republish of `be529990`. **Close and reopen the app
+> twice.** Full analysis in `.kiro/steering/HANDOVER.md` §1.
+
 Written because the owner's phone is currently showing the app as it looked on **3 September at
 19:32**, and every screen built since then is invisible on it. This explains why, and what to run.
 
