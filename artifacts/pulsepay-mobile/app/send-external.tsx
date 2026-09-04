@@ -27,7 +27,7 @@ import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
 import {
-  bankShortCode,
+  bankBadge,
   filterBanks,
   matchBeneficiaries,
   maskAccountForDisplay,
@@ -520,7 +520,10 @@ export default function SendExternalScreen() {
                   {recentRecipients.map((b) => {
                     const active =
                       accountNumber === b.recipientAccountNumber && bankCode === b.recipientBankCode;
-                    const tag = bankShortCode(b.recipientBankName);
+                    const badge = bankBadge(
+                      { code: b.recipientBankCode, name: b.recipientBankName },
+                      4,
+                    );
                     return (
                       <TouchableOpacity
                         key={`${b.recipientAccountNumber}:${b.recipientBankCode}`}
@@ -557,18 +560,20 @@ export default function SendExternalScreen() {
                             common enough that the tile has to distinguish them, and the
                             badge does it without making the tile taller.
                           */}
-                          {tag ? (
+                          {badge.short ? (
                             <View
                               style={[
                                 styles.stripBadge,
-                                { backgroundColor: colors.card, borderColor: colors.border },
+                                // The bank's colour, with the card colour kept as the ring so
+                                // the badge still reads as sitting on top of the avatar.
+                                { backgroundColor: badge.bg, borderColor: colors.card },
                               ]}
                             >
                               <Text
-                                style={[styles.stripBadgeText, { color: colors.mutedForeground }]}
+                                style={[styles.stripBadgeText, { color: badge.fg }]}
                                 numberOfLines={1}
                               >
-                                {tag.slice(0, 4)}
+                                {badge.short}
                               </Text>
                             </View>
                           ) : null}
@@ -582,8 +587,17 @@ export default function SendExternalScreen() {
                         >
                           {recipientShortName(b.recipientAccountName)}
                         </Text>
+                        {/*
+                          The masked account number, not the bank tag.
+                          
+                          The tag was here AND on the badge above, so the tile spent both of its
+                          subtitle slots saying the same thing twice and never showed which
+                          account. Two accounts at the same bank — a customer's own and their
+                          business's — were indistinguishable. The badge carries the bank now, so
+                          this line can carry the part that actually tells them apart.
+                        */}
                         <Text style={[styles.stripTag, { color: colors.mutedForeground }]} numberOfLines={1}>
-                          {tag || maskAccountForDisplay(b.recipientAccountNumber)}
+                          {maskAccountForDisplay(b.recipientAccountNumber)}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -1130,13 +1144,28 @@ export default function SendExternalScreen() {
                       accessibilityRole="button"
                       accessibilityState={{ selected: chosen }}
                     >
-                      {/* The short code doubles as the row's avatar — it is the tag the
-                          customer will see again on the recents strip, so the two agree. */}
-                      <View style={[styles.bankMark, { backgroundColor: `${colors.primary}14` }]}>
-                        <Text style={[styles.bankMarkText, { color: colors.primary }]} numberOfLines={1}>
-                          {bankShortCode(b.name).slice(0, 4) || '—'}
-                        </Text>
-                      </View>
+                      {/*
+                        The short code doubles as the row's avatar — it is the tag the customer
+                        will see again on the recents strip, so the two agree.
+                        
+                        On the bank's OWN colour now, not PulsePay coral at 8% opacity. Every
+                        row in this list was previously the same faint pink square, which made
+                        the tile pure decoration: it took up avatar-sized space and carried no
+                        information the adjacent name did not. A list of forty banks is
+                        scrolled and scanned, and colour is the only thing that survives
+                        scanning. An unrecognised bank gets a neutral grey tile rather than a
+                        coloured guess.
+                      */}
+                      {(() => {
+                        const tile = bankBadge({ code: b.code, name: b.name }, 4);
+                        return (
+                          <View style={[styles.bankMark, { backgroundColor: tile.bg }]}>
+                            <Text style={[styles.bankMarkText, { color: tile.fg }]} numberOfLines={1}>
+                              {tile.short || '—'}
+                            </Text>
+                          </View>
+                        );
+                      })()}
                       <Text style={[styles.bankName, { color: colors.foreground }]} numberOfLines={1}>
                         {b.name}
                       </Text>

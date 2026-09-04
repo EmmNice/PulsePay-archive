@@ -7,7 +7,6 @@ import {
   ArrowDownLeft,
   Copy,
   CheckCircle2,
-  Building2,
   Loader2,
   Info,
   CreditCard,
@@ -23,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { toUserMessage } from "@/lib/errors";
 
 import { copyText } from "@/lib/clipboard";
+import { BankLogo } from "@/components/brand/BankLogo";
 interface BankAccount {
   bankName: string;
   bankCode: string;
@@ -73,11 +73,16 @@ function AccountCard({ acct, isFirst }: { acct: BankAccount; isFirst: boolean })
   return (
     <div className={`rounded-2xl border p-4 ${isFirst ? "border-primary/40 bg-primary/5" : "border-border/60 bg-card"}`}>
       <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-primary/10 flex items-center justify-center">
-            <Building2 className="w-4 h-4 text-primary" />
-          </div>
-          <span className="font-semibold text-sm">{acct.bankName}</span>
+        <div className="flex items-center gap-2 min-w-0">
+          {/*
+            The bank's own tile, replacing a generic building icon that was identical for every
+            account. A customer with two funding accounts had no way to tell them apart at a
+            glance except by reading — and this card exists to be glanced at and copied from.
+            `bankCode` is nullable on `virtual_accounts`, which is fine: `BankLogo` resolves on
+            the name and falls back to a neutral tile.
+          */}
+          <BankLogo code={acct.bankCode} name={acct.bankName} size="sm" decorative />
+          <span className="font-semibold text-sm truncate">{acct.bankName}</span>
         </div>
         {isFirst && <Badge variant="secondary" className="text-micro">Primary</Badge>}
       </div>
