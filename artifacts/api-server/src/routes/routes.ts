@@ -16659,6 +16659,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   // ── Security Events (Admin monitoring) ───────────────────────────────────────
 
+/**
+ * The most rows the security-events endpoint will count exactly.
+ *
+ * `security_events` is append-only telemetry with no retention job, so an exact `count(*)` is a
+ * full scan whose cost rises forever and which no index can serve. That is what made the queue
+ * fail to load rather than merely load slowly — see the note on the count itself.
+ *
+ * 10,000 is far beyond what anybody pages through and cheap to count. Past it the client is told
+ * the number is a floor.
+ */
+const SECURITY_EVENT_TOTAL_CAP = 10_000;
+
   /**
    * GET /api/admin/security-events — the security queue.
    *
@@ -16709,19 +16721,52 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           .orderBy(desc(securityEvents.createdAt))
           .limit(limit)
           .offset(offset),
-        db
-          .select({ n: sql<number>`count(*)::int` })
-          .from(securityEvents)
-          .where(where),
+        /*
+         * ── BOUNDED count, and this is a fix not a micro-optimisation ─────────
+         *
+         * This was `count(*)` over the whole table with the same filters. `security_events` is
+         * append-only telemetry with no retention job, so it grows without limit — and while the
+         * `ORDER BY created_at DESC LIMIT 100` above is served by
+         * `security_events_created_idx`, an unfiltered `count(*)` cannot use any index. It is a
+         * full scan whose cost rises forever.
+         *
+         * The consequence was not a slow page. It was a page that did not load: the request
+         * exceeded the proxy's timeout, the connection was dropped, and the browser reported
+         * `TypeError: Failed to fetch`. Until the error state landed, the panel rendered that as
+         * "No security events match these filters" — so the queue looked EMPTY precisely because
+         * it had grown too large to count. The one screen an operator needs during an incident
+         * failed in the way most likely to be read as all-clear.
+         *
+         * Counting a bounded subquery stops after `TOTAL_CAP + 1` rows, so cost is fixed no
+         * matter how large the table becomes. The exact total is not worth an unbounded scan:
+         * nobody pages to row 40,000 of a security log, they filter.
+         */
+        db.execute(sql`
+          SELECT count(*)::int AS n FROM (
+            SELECT 1 FROM ${securityEvents}
+            ${where ? sql`WHERE ${where}` : sql``}
+            LIMIT ${SECURITY_EVENT_TOTAL_CAP + 1}
+          ) capped
+        `),
       ]);
 
-      const total = Number(totalRow[0]?.n ?? 0);
+      const counted = Number((totalRow as any).rows?.[0]?.n ?? (totalRow as any)[0]?.n ?? 0);
+      /*
+       * `totalIsCapped` tells the client the number is a floor, so it can render "10,000+" rather
+       * than a figure that would be wrong. Reporting a capped count as exact is how a paginator
+       * ends up claiming a last page that does not exist.
+       */
+      const totalIsCapped = counted > SECURITY_EVENT_TOTAL_CAP;
+      const total = totalIsCapped ? SECURITY_EVENT_TOTAL_CAP : counted;
       res.json({
         events: rows,
         total,
+        totalIsCapped,
         limit,
         offset,
-        hasMore: offset + rows.length < total,
+        // With a capped total, "more" is true whenever the cap was hit — otherwise the last page
+        // of a very large log would look like the end of it.
+        hasMore: totalIsCapped || offset + rows.length < total,
       });
     } catch (e: any) { internalError(res, e); }
   });
