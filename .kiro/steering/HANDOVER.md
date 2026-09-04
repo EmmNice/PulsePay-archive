@@ -7,19 +7,31 @@ inclusion: always
 Written by the previous agent at the end of a long session. **Read this before touching mobile or
 the card fee engine.** Delete this file once the queue below is cleared.
 
-Production is healthy: `main` = `815e024`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
-returns 200. Working tree clean. PRs #293–#307 all merged and deployed.
+Production is healthy: `main` = `26dd0e2`, Railway SUCCESS, `https://pulsepay.com.ng/api/health`
+returns 200. Working tree clean. PRs #293–#310 all merged and deployed.
 
 Test baselines — if these numbers drop, you broke something:
 
 | Package | Tests |
 |---|---|
 | `artifacts/api-server` | **5262** pass / 32 skip |
-| `artifacts/pulsepay-web` | **842** pass |
-| `artifacts/pulsepay-mobile` | **1673** pass |
+| `artifacts/pulsepay-web` | **859** pass |
+| `artifacts/pulsepay-mobile` | **1693** pass |
+| `lib/nigeria` | **56** pass |
 
 Gate: `pnpm verify --fast` from the repo root. It is the ONLY CI — GitHub Actions can never run
 (the account has a $0 budget; every workflow returns `startup_failure`).
+
+Run the FULL `pnpm verify` before pushing, not `--fast`. The script says so itself: `--fast` skips
+the production builds and the mobile Hermes bundle, which are the only gates that catch a missing
+module or syntax Hermes rejects. It costs ~100s.
+
+⚠️ **`pnpm --filter @workspace/pulsepay-web run design-lint` FAILS on `main` — 751 against a 605
+baseline**, and has for some time. `pnpm verify` does not run it, which is how it drifted 146 over
+unnoticed. Measure clean `main` before blaming your own branch; #310 was verified to add zero. Worth
+its own change — `pages/Admin.tsx` alone is 461 of the 751 — either fixing the top offenders or
+re-baselining deliberately. Note it is a plain **text scan including comments**: a docblock that
+quotes the bracketed arbitrary-value syntax counts as a violation of itself.
 
 ---
 
@@ -33,12 +45,47 @@ Gate: `pnpm verify --fast` from the repo root. It is the ONLY CI — GitHub Acti
   the bundle embedded in the APK.
 - **The floating dock is NOT the cause.** That was tested: an OTA of everything-except-the-dock
   still crashed. The dock and its error boundary were reverted in #299.
-- **No launch breadcrumb was recorded**, which is itself evidence. The earliest recorded stage is
+- ~~**No launch breadcrumb was recorded**, which is itself evidence. The earliest recorded stage is
   `pinning_started` inside `DeviceIntegrityGate`, the outermost component. Nothing was recorded, so
-  **the crash precedes React rendering entirely** — it is during JS module evaluation.
-- `POST /api/client-error` exists and works (reports land in `security_events` as
-  `type='client_error'`). **Zero reports** during the crashes, consistent with a native abort that
-  JavaScript never survives to report.
+  **the crash precedes React rendering entirely** — it is during JS module evaluation.~~
+- ~~`POST /api/client-error` exists and works. **Zero reports** during the crashes, consistent with
+  a native abort that JavaScript never survives to report.~~
+
+> ⛔ **BOTH STRUCK OUT — THE CRASH IS NOT LOCALISED. Do not act on the module-evaluation claim.**
+>
+> The silence was the reporting mechanism, not the symptom. A breadcrumb was never transmitted by
+> the launch that failed: it was written asynchronously to AsyncStorage and read by the NEXT launch,
+> which fired an unawaited `fetch` and then immediately overwrote it. On an app failing every
+> launch, that reporting run died too — before the request resolved — having already destroyed the
+> evidence. **Zero reports was the guaranteed outcome at any crash depth**, and it cannot
+> distinguish "died in module evaluation" from "died in `DeviceIntegrityGate`'s effect" or "died
+> decoding a font".
+>
+> Worse, the recorded stage could go BACKWARDS. `beginLaunchDiagnostics` awaited a storage read then
+> wrote `js_loaded` unconditionally, while `fonts_ready` and `pinning_started` are recorded
+> synchronously by effects and could land during that await — so a launch that died at the integrity
+> gate could be recorded as having stopped before React rendered. That is the shape of the claim
+> above.
+>
+> And "`DeviceIntegrityGate`, the outermost component" came from a **stale docstring**. It has not
+> been outermost since `ErrorBoundary` was moved above it, and `RootLayout` returns `null` until
+> fonts resolve, so the first committed tree contains no gate at all.
+>
+> All three fixed in **#309**: a durable queue that only forgets a failure once the server confirms
+> it, monotonic stages, and the comment corrected. **The practical consequence: the rollback to the
+> embedded bundle now delivers every accumulated failure with its stage.** So the next time an OTA
+> is attempted, the recovery launch reports what actually happened — diagnosis no longer costs an
+> outage per bit of information.
+>
+> Also verified in #309: the three post-APK native modules have **no** top-level static import
+> anywhere; both uses really are lazy `require` inside `try`/`catch`, as §1 says below. So that
+> hypothesis still cannot explain a module-evaluation crash, and nothing about it was changed.
+>
+> The one thing that genuinely runs before React on the launch path is
+> `SplashScreen.preventAutoHideAsync()` (`app/_layout.tsx:51`) plus ~18 `.ttf` requires pulled in
+> transitively by the two `@expo-google-fonts/*` packages — asset resolution being the one
+> launch-path behaviour that differs between an OTA and the bundle in the APK. **Flagged as a
+> structural difference, NOT a diagnosis.** Nothing has been changed about it.
 
 ### The leading hypothesis, unproven
 
@@ -236,9 +283,31 @@ not a styling pass** — which is why the previous agent stopped rather than sta
 
 ### Tier-1 brief audit (most of it already existed)
 
-Genuine gaps remaining: **bank logos** (asked 3×, still missing — no `BankLogo` anywhere;
-`components/brand/` has only PulsePay marks and FinMark), **receipt PDF/image export**, **segmented
-`All｜Transfers｜Bills｜Cards` tabs**, **shimmer skeletons**.
+Genuine gaps remaining: **receipt PDF/image export**, **segmented `All｜Transfers｜Bills｜Cards`
+tabs**, **shimmer skeletons**.
+
+**Bank logos — DONE in #310**, on both platforms. What shipped is a *tile* (the bank's short name on
+its brand colour), not drawn trademarks: thirty hand-drawn approximations in a banking app invite a
+customer to stop reading the name, and the repo already had the right contract for this — the
+coloured tile is always painted and a licensed logo composites over it later, changing no call site.
+
+The part worth knowing: the short bank label was being derived **twice, differently** — mobile's
+tested regex table said "GTB" where web's inline `.replace(" Bank","")` said "Guaranty Trust". It now
+lives once in `@workspace/nigeria` (`banks.ts`), and mobile's `bankShortCode` delegates to it while
+keeping its name, so its 31 existing tests pass untouched as the equivalence proof.
+
+⚠️ Unlike `discos.ts`, the authoritative key is the **NAME**, not the provider code — deliberately,
+because the bank list is 9PSB's, fetched at runtime and growing whenever a fintech is licensed, so a
+hardcoded NIP table would be unverifiable constants. `codes` is an accelerator; **when the two
+disagree the name wins.** Do not "fix" this to be code-first.
+
+Sites still without a tile, and why — all need a type or schema change rather than a styling pass:
+`UnifiedReceipt` (name only, and it renders into share text and print output where a logo is
+meaningless), mobile `CheckoutSheet` (its `rows` are `{label, value}` strings with no slot for a
+node), mobile `add-money` and `BalanceCard` (`VirtualAccount` in `lib/types.ts` omits `bankCode`
+though the DB column exists). And `Transactions.tsx:335` reads `t.recipientBank`, which appears to
+be a **dead branch** — the `transactions` table carries no bank column at all (the `recipient_bank`
+column belongs to `disputes`). Confirm against a live payload before treating it as a display site.
 
 Already shipped: **#300** dark surface ramp — `#000000` / `#1E1E2E` / `#2A2A3C` as **theme tokens**,
 neutral hue moved 220→240 for temperature coherence. Light mode untouched.
