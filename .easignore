@@ -169,6 +169,10 @@ artifacts/pulsepay-mobile/.harness/dist/
 artifacts/pulsepay-mobile/.harness/dev.log
 artifacts/pulsepay-mobile/.harness/render.html
 artifacts/pulsepay-mobile/.harness/shot.js
+# `expo export` output from the mobile-bundle gate in scripts/verify.sh. Re-anchored for the
+# reason above. Uploading a stale copy of a previous export into an EAS build would ship the
+# bundle twice, one of them out of date.
+artifacts/pulsepay-mobile/.bundle-check/
 
 # Local env overrides, and package-manager debug logs.
 .env*.local
