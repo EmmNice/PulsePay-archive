@@ -221,14 +221,64 @@ describe('the storage shell is wired safely', () => {
 describe('the launch path records the stages', () => {
   it('marks both sides of the pinning call in the integrity gate', () => {
     const gate = codeOnly(read('components/DeviceIntegrityGate.tsx'));
-    const started = gate.indexOf("recordLaunchStage('pinning_started')");
+    const started = gate.indexOf("recordLaunchStageDurable('pinning_started')");
     const pin = gate.indexOf('initializeAppTransportSecurity()');
-    const settled = gate.indexOf("recordLaunchStage('pinning_settled')");
-    const checked = gate.indexOf("recordLaunchStage('integrity_checked')");
+    const settled = gate.indexOf("recordLaunchStageDurable('pinning_settled')");
+    const checked = gate.indexOf("recordLaunchStageDurable('integrity_checked')");
     expect(started).toBeGreaterThan(-1);
     expect(started).toBeLessThan(pin);
     expect(pin).toBeLessThan(settled);
     expect(settled).toBeLessThan(checked);
+
+    /*
+     * And `integrity_checked` must come AFTER the call it brackets.
+     *
+     * Ordering the three stages relative to each other is not enough: recording
+     * `integrity_checked` BEFORE `checkCompromisedDevice()` would still satisfy that, while
+     * labelling a crash INSIDE the root check as the check having completed — sending the next
+     * investigation past the very call that killed the process. Found by an injected control.
+     */
+    const deviceCheck = gate.indexOf('checkCompromisedDevice()');
+    expect(deviceCheck).toBeGreaterThan(settled);
+    expect(checked, 'integrity_checked must be recorded after checkCompromisedDevice returns')
+      .toBeGreaterThan(deviceCheck);
+  });
+
+  it('AWAITS each of those three writes, so the stage cannot lag the crash', () => {
+    /*
+     * The reason this matters, from a real report. A field crash recorded
+     * `stopped at stage "pinning_started"`, which read literally means the pinning call was
+     * entered and never returned. Pinning is DISABLED in this build — `EXPO_PUBLIC_SSL_PINNING`
+     * is unset, verified against the EAS environment — so that call returns on its first line and
+     * cannot hang. The two facts contradicted each other.
+     *
+     * The stage was stale. `recordLaunchStage` persists fire-and-forget, so `pinning_settled` and
+     * `integrity_checked` were very likely reached with their writes still queued when the process
+     * died. The furthest DURABLE stage was behind the furthest REACHED stage, and the report
+     * therefore accused the wrong call.
+     *
+     * Inside this effect the breadcrumb exists solely to identify which of two native calls killed
+     * the process, and a stage that can lag cannot do that. Elsewhere fire-and-forget is still
+     * correct — no frame should wait on a diagnostic — so this is asserted HERE and nowhere else.
+     */
+    const gate = codeOnly(read('components/DeviceIntegrityGate.tsx'));
+    for (const stage of ['pinning_started', 'pinning_settled', 'integrity_checked']) {
+      expect(gate, `${stage} must be awaited in the gate`).toMatch(
+        new RegExp(`await recordLaunchStageDurable\\('${stage}'\\)`),
+      );
+    }
+    // And the fire-and-forget variant must not be used here at all, or one stage silently lags.
+    expect(gate).not.toMatch(/[^e]recordLaunchStage\(/);
+  });
+
+  it('the durable recorder actually waits on the write', () => {
+    // A "durable" recorder that called the same fire-and-forget persist would be a rename, not a
+    // fix — and would read as solved while the stage still lagged.
+    const diag = codeOnly(read('lib/launchDiagnostics.ts'));
+    const fn = diag.slice(diag.indexOf('export async function recordLaunchStageDurable'));
+    const body = fn.slice(0, fn.indexOf('\n}'));
+    expect(body).toMatch(/await store\?\.setItem\(BREADCRUMB_KEY/);
+    expect(body, 'must not delegate to the fire-and-forget persist').not.toMatch(/persist\(/);
   });
 
   it('begins diagnostics above the fonts gate, so a font failure is recorded too', () => {

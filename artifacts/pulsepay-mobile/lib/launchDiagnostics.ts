@@ -290,6 +290,44 @@ export function recordLaunchStage(stage: LaunchStage): void {
 }
 
 /**
+ * Record a stage and WAIT for it to be durable before returning.
+ *
+ * ## Why this exists, and why fire-and-forget was not good enough
+ *
+ * `recordLaunchStage` above returns immediately and lets the storage write happen whenever the
+ * event loop gets to it. That is right for most of the launch path — no frame should wait on a
+ * diagnostic — but it makes the breadcrumb **imprecise in exactly the region where precision is
+ * the whole point.**
+ *
+ * A real crash report from the field read `stopped at stage "pinning_started"`. Read literally,
+ * that meant the certificate-pinning call was entered and never returned. But pinning is
+ * disabled in this build (`EXPO_PUBLIC_SSL_PINNING` is unset, verified against the EAS
+ * environment), so `initializeAppTransportSecurity` returns on its first line and cannot hang.
+ * The two facts contradict each other.
+ *
+ * The resolution is that the stored stage LAGS. `pinning_settled` and `integrity_checked` were
+ * very likely reached, and their writes were still queued when the process died — so the
+ * furthest DURABLE stage was `pinning_started` while the furthest REACHED stage was later. A
+ * breadcrumb that under-reports progress points an investigation at the wrong call, which is the
+ * same failure the monotonic fix addressed from the other direction.
+ *
+ * On this path the trade reverses: a few milliseconds of launch time is worth far less than
+ * knowing which native call killed the process. So the writes inside `DeviceIntegrityGate` are
+ * awaited, and only those.
+ *
+ * Never throws, for the same reason as everything else here.
+ */
+export async function recordLaunchStageDurable(stage: LaunchStage): Promise<void> {
+  try {
+    current = nextBreadcrumb(current, stage, Date.now());
+    const store = await storage();
+    await store?.setItem(BREADCRUMB_KEY, JSON.stringify(current));
+  } catch {
+    /* A diagnostic that cannot write is a diagnostic we lose, not a launch we break. */
+  }
+}
+
+/**
  * Launch succeeded — a real screen is on the display. Clears the breadcrumb so the next
  * launch has nothing to report.
  *
