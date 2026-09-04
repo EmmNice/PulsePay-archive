@@ -420,7 +420,28 @@ const styles = StyleSheet.create({
   typeBtn: { flex: 1, paddingVertical: 12, borderWidth: 1.5, alignItems: 'center' },
   typeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   discoRow: { flexDirection: 'row', gap: 10 },
-  discoBtn: { alignItems: 'center', gap: 8, width: 104, paddingHorizontal: 12, paddingVertical: 14, borderWidth: 1.5 },
+  /*
+   * An elevated card per DisCo, not a flat bordered box.
+   *
+   * Same shadow values as cable's `packageRow`, deliberately — these are the two provider
+   * pickers in the bills flow and they were reading as different kinds of control, one raised
+   * and one flat, for no reason a customer could infer. The lift is what makes a row of these
+   * read as "pick one of these things" rather than as a set of labelled outlines; the active
+   * state stays the 2px primary border plus the tinted fill, because a shadow alone does not
+   * survive being looked at on a dark surface.
+   */
+  discoBtn: {
+    alignItems: 'center',
+    gap: 8,
+    width: 104,
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+    borderWidth: 1.5,
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
   discoText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   /* The pinned pay bar, clear of the nav bar AND of Samsung's pop-up Close pill. */
   ctaBar: {

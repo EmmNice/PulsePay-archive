@@ -479,7 +479,22 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 20, paddingBottom: 150 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   providerRow: { flexDirection: 'row', gap: 10 },
-  providerBtn: { flex: 1, paddingVertical: 16, gap: 8, borderWidth: 1.5, alignItems: 'center' },
+  /*
+   * Elevated, matching `packageRow` below and electricity's `discoBtn`. The provider picker and
+   * the package list sat on the same screen with the packages raised and the providers flat,
+   * which made the providers look like a static legend rather than the first choice to make.
+   */
+  providerBtn: {
+    flex: 1,
+    paddingVertical: 16,
+    gap: 8,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
   providerText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   /* An elevated card per package, not a bordered row. */
   packageRow: {
