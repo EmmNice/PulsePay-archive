@@ -335,6 +335,7 @@ import {
   SUPPORTED_FREQUENCIES,
 } from "../subscriptions/policy";
 import * as cardFees from "../cards/fees";
+import * as feeWaterfall from "../cards/feeWaterfall";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
@@ -12536,6 +12537,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 // `card_settings.card_maintenance_fee_usd` and read per run by `cardFees.cardPricing`.
   (function startCardMaintenanceCron() {
     /**
+     * The outcome of one charge attempt, plus the plan that produced it.
+     *
+     * The plan is returned rather than only logged so the caller can name the source in its
+     * own log line and, on NSF, say what every source actually held. "NSF" on its own is what
+     * the operator saw while a funded card sat frozen.
+     */
+    type MaintenanceChargeResult = {
+      outcome: "charged" | "nsf" | "already";
+      /** Null only when the cycle was already claimed, so no decision was made. */
+      plan: feeWaterfall.WaterfallPlan | null;
+    };
+
+    /**
      * One card's maintenance charge, as a single atomic claim-and-debit.
      *
      * The old version called `storage.debitWallet` and then, in a SEPARATE
@@ -12546,16 +12560,25 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
      *
      * Claiming the cycle and moving the money now happen in ONE transaction. The
      * conditional UPDATE is the claim: it can succeed at most once per cycle. If
-     * the wallet cannot cover the fee the transaction throws and rolls back, which
+     * no source can cover the fee the transaction throws and rolls back, which
      * releases the claim for free — no compensating write to get wrong.
      *
-     * Returns "charged" | "nsf" | "already" so the caller decides what to tell
-     * the customer.
+     * ## Where the money comes from
+     *
+     * This used to debit the NGN wallet and nothing else, guarded by
+     * `wallets.balance >= feeNgn`. So a fully funded USD card whose owner happened to hold
+     * ₦0.30 in their naira wallet was, to this function, indistinguishable from a customer
+     * who would not pay: charge fails → NSF → freeze → termination. That is exactly what
+     * happened to cards #3 and #4 — the money was there the whole time, in the one place the
+     * fee logic did not look.
+     *
+     * The source is now chosen by `feeWaterfall.planFeeCollection`: the target card's own
+     * balance first, then another NGN card, then the wallet. Each candidate balance is read
+     * inside this transaction and re-checked in the debit's own WHERE clause.
      */
     async function chargeMaintenance(opts: {
       card: typeof virtualCards.$inferSelect;
       walletId: number;
-      feeNgn: number;
       /**
        * The operator's price in USD, passed in rather than read from a constant.
        *
@@ -12580,10 +12603,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       dueAt: Date;
       now: Date;
       restoreFromNsfFreeze: boolean;
-    }): Promise<"charged" | "nsf" | "already"> {
-      const { card, walletId, feeNgn, feeUsd, fxBaseRate, dueAt, now, restoreFromNsfFreeze } = opts;
+    }): Promise<MaintenanceChargeResult> {
+      const { card, walletId, feeUsd, fxBaseRate, dueAt, now, restoreFromNsfFreeze } = opts;
+      /*
+       * Held outside the transaction so it survives the rollback.
+       *
+       * An NSF throw discards every database write, but the PLAN is the diagnostic: it
+       * records what each source held against what the fee needed. Losing it on rollback is
+       * part of how the original defect stayed invisible for so long — the log said "NSF"
+       * and never said "the card itself was holding $2.18 and nothing looked at it".
+       */
+      let plan: feeWaterfall.WaterfallPlan | null = null;
       try {
-        return await db.transaction(async (tx) => {
+        const outcome = await db.transaction(async (tx) => {
           const [claimed] = await tx
             .update(virtualCards)
             .set({
@@ -12606,8 +12638,221 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             .returning();
           if (!claimed) return "already";
 
-          // Balance guard lives in the WHERE clause, so a concurrent debit cannot
-          // let this overdraw the wallet.
+          /*
+           * ── Everything the decision depends on, read INSIDE the transaction ────────
+           *
+           * The claim above already holds a row lock on the target card, and `claimed`
+           * is that row as it exists now — so `claimed.balance` is a fresh in-transaction
+           * read, not the possibly-stale `card.balance` the cron selected minutes ago.
+           *
+           * The other two reads are here rather than in the caller for the same reason.
+           * A balance read outside the transaction and acted on inside it is a race, and
+           * this is the code path that decides whether to freeze somebody's card.
+           */
+
+          /*
+           * Another NGN card the customer holds — the second source in the waterfall.
+           *
+           * Restricted to MAINTENANCE_ELIGIBLE_STATUSES (`active`, `frozen`), which is the
+           * same set `isCollectable` accepts, so a terminated card can never be selected:
+           * that balance is money owed back to the customer, not a source of fees.
+           *
+           * Highest balance first, so the fee lands on the card most able to absorb it
+           * instead of emptying a nearly-dust card at random. Cast to numeric for the sort
+           * because `balance` is a numeric column and a text ordering would rank ₦900
+           * above ₦1,000.
+           *
+           * Mock cards are deliberately NOT excluded. A `MOCK-` card has no issuer, but its
+           * balance was bought with real naira debited from the customer's wallet by the
+           * funding route, so it is real money held in PulsePay's records and a legitimate
+           * source. Excluding it would strand that money and freeze a card over a fee the
+           * customer had already funded.
+           */
+          const [otherNgnCard] = await tx
+            .select({
+              cardId: virtualCards.cardId,
+              maskedNumber: virtualCards.maskedNumber,
+              balance: virtualCards.balance,
+              status: virtualCards.status,
+            })
+            .from(virtualCards)
+            .where(
+              and(
+                eq(virtualCards.userId, card.userId),
+                ne(virtualCards.id, card.id),
+                sql`upper(coalesce(${virtualCards.currency}, '')) = 'NGN'`,
+                inArray(virtualCards.status, [...cardFees.MAINTENANCE_ELIGIBLE_STATUSES]),
+              ),
+            )
+            .orderBy(desc(sql`${virtualCards.balance}::numeric`))
+            .limit(1);
+
+          const [walletRow] = await tx
+            .select({ balance: wallets.balance })
+            .from(wallets)
+            .where(eq(wallets.id, walletId))
+            .limit(1);
+
+          /*
+           * The decision. See cards/feeWaterfall.ts for why it is a separate pure module.
+           *
+           * `card.status` is passed rather than `claimed.status` on purpose. The claim may
+           * have just set the status to `active` to lift an NSF freeze, so `claimed.status`
+           * would never show this call site a frozen card — and a frozen card being
+           * debitable is the specific case that matters here. By the time a fee is overdue
+           * the card has usually already been frozen for non-payment, and refusing to
+           * collect from it would make the freeze permanently block the payment that lifts
+           * it. That is the trap card #3 was in.
+           */
+          const decided = feeWaterfall.planFeeCollection({
+            feeUsd,
+            fxRate: fxBaseRate,
+            targetCard: {
+              currency: card.currency,
+              balance: claimed.balance,
+              status: card.status,
+            },
+            ngnCard: otherNgnCard
+              ? { balance: otherNgnCard.balance, status: otherNgnCard.status }
+              : null,
+            walletNgn: walletRow?.balance ?? "0",
+          });
+          plan = decided;
+
+          /*
+           * No source can cover it. Throwing rolls back the claim, so the cycle stays
+           * unclaimed and the caller escalates as NSF — the same release-for-free property
+           * the wallet-only version relied on.
+           */
+          if (!decided.source) throw new Error("CARD_FEE_NSF");
+
+          const feeNgn = decided.feeNgn;
+          const last4 = card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4);
+          const feePrice = cardFees.formatUsdPrice(feeUsd);
+
+          /*
+           * ── The FX snapshot, shared by every branch ───────────────────────────────
+           *
+           * `fxRate` and `fxBaseRate` are deliberately the SAME value. Elsewhere they
+           * differ because `fxRate` carries the customer markup; the maintenance fee is
+           * charged at the wholesale rate with no markup on purpose (`ngnPerUsd` reads only
+           * `fx_base_rate`), because adding a spread to PulsePay's own price would be
+           * marking up our own fee. Storing both, equal, records that rather than leaving a
+           * reader to assume a markup was forgotten.
+           *
+           * `fxSpreadNgn` is "0.00" for the same reason: no spread was earned, and an
+           * absent value would be indistinguishable from one that was never recorded.
+           */
+          const fxSnapshot = {
+            fxRate: fxBaseRate.toFixed(4),
+            fxBaseRate: fxBaseRate.toFixed(4),
+            fxMarkupRate: "0.000000",
+            fxSpreadNgn: "0.00",
+          } as const;
+
+          if (decided.source === "usd_card") {
+            /*
+             * The fee comes off the card it is for, in its own currency. This is the case
+             * the whole waterfall exists for: a USD card holding USD pays a USD fee, and
+             * the customer's naira wallet is irrelevant to it.
+             *
+             * The balance guard stays in the WHERE clause even though `planFeeCollection`
+             * already compared the balance, because the plan was computed from a read and a
+             * concurrent spend could land between them. The module decides; it does not
+             * trust.
+             */
+            const amountUsd = decided.amount;
+            const [debitedCard] = await tx
+              .update(virtualCards)
+              .set({
+                balance: sql`${virtualCards.balance} - ${amountUsd.toFixed(2)}::numeric`,
+                updatedAt: now,
+              })
+              .where(
+                sql`${virtualCards.id} = ${card.id} AND ${virtualCards.balance} >= ${amountUsd.toFixed(2)}::numeric`,
+              )
+              .returning({ id: virtualCards.id });
+            if (!debitedCard) throw new Error("CARD_FEE_NSF");
+
+            await tx.insert(cardTransactions).values({
+              cardId: card.cardId,
+              userId: card.userId,
+              amount: (-amountUsd).toFixed(2),
+              currency: "USD",
+              type: "FEE",
+              status: "SUCCESS",
+              description: `Monthly card maintenance fee (${feePrice}) — paid from the card's own balance`,
+              /*
+               * `sourceAmountNgn` is null, not `feeNgn`.
+               *
+               * The column means "what the customer paid in naira", and the pair
+               * (`amount`, `sourceAmountNgn`) IS the conversion. No naira moved here and no
+               * conversion happened, so writing the naira equivalent would assert a wallet
+               * debit that did not occur and would double-count the fee in any naira
+               * total. The rate is still snapshotted as the reference rate in force.
+               */
+              sourceAmountNgn: null,
+              ...fxSnapshot,
+            });
+            return "charged";
+          }
+
+          if (decided.source === "ngn_card") {
+            /*
+             * Only reachable for the OTHER card, because the cron bills USD cards only
+             * (`attractsMaintenanceFee`) — so a `ngn_card` source cannot be the target.
+             *
+             * That is an inference about which row to debit, so it is asserted rather than
+             * assumed. If NGN cards ever become billable, `planFeeCollection` will return
+             * `ngn_card` for the target itself and this must be taught to tell them apart
+             * instead of silently taking the fee off the wrong card.
+             */
+            if (String(card.currency ?? "").toUpperCase() !== "USD" || !otherNgnCard) {
+              throw new Error("CARD_FEE_AMBIGUOUS_SOURCE");
+            }
+
+            const amountNgn = decided.amount;
+            const [debitedCard] = await tx
+              .update(virtualCards)
+              .set({
+                balance: sql`${virtualCards.balance} - ${amountNgn.toFixed(2)}::numeric`,
+                updatedAt: now,
+              })
+              .where(
+                sql`${virtualCards.cardId} = ${otherNgnCard.cardId} AND ${virtualCards.balance} >= ${amountNgn.toFixed(2)}::numeric`,
+              )
+              .returning({ id: virtualCards.id });
+            if (!debitedCard) throw new Error("CARD_FEE_NSF");
+
+            /*
+             * The row goes on the card that actually paid, because a per-card statement has
+             * to reconcile against that card's own balance. It names the card the fee was
+             * for, so the customer can see why a naira card was debited for a dollar card's
+             * fee rather than finding an unexplained charge.
+             */
+            await tx.insert(cardTransactions).values({
+              cardId: otherNgnCard.cardId,
+              userId: card.userId,
+              amount: (-amountNgn).toFixed(2),
+              currency: "NGN",
+              type: "FEE",
+              status: "SUCCESS",
+              description: `Maintenance fee (${feePrice}) for card ···${last4} at ₦${fxBaseRate.toFixed(2)}/$`,
+              // `amount` is already the naira paid, so a separate naira figure would
+              // restate the same number rather than record a conversion.
+              sourceAmountNgn: null,
+              ...fxSnapshot,
+            });
+            return "charged";
+          }
+
+          /*
+           * ── The main naira wallet: the last resort, and the only source the old code
+           * had ────────────────────────────────────────────────────────────────────────
+           *
+           * Unchanged in behaviour, including the guard in the WHERE clause so a
+           * concurrent debit cannot let this overdraw.
+           */
           const [debited] = await tx
             .update(wallets)
             .set({ balance: sql`${wallets.balance} - ${feeNgn.toFixed(2)}::numeric` })
@@ -12621,7 +12866,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             amount: feeNgn.toFixed(2),
             type: "card_maintenance_fee",
             status: "completed",
-            note: `Card maintenance fee (${cardFees.formatUsdPrice(feeUsd)}) — ···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`,
+            note: `Card maintenance fee (${feePrice}) — ···${last4}`,
             ...runningBalance(debited.balance, feeNgn.toFixed(2), "DEBIT"),
           });
 
@@ -12632,31 +12877,18 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             currency: "USD",
             type: "FEE",
             status: "SUCCESS",
-            description: `Monthly card maintenance fee (${cardFees.formatUsdPrice(feeUsd)} at ₦${fxBaseRate.toFixed(2)}/$)`,
-            /*
-             * The conversion, snapshotted — see `fxBaseRate` on the params above.
-             *
-             * `fxRate` and `fxBaseRate` are deliberately the SAME value here. Elsewhere they
-             * differ because `fxRate` carries the customer markup; the maintenance fee is
-             * charged at the wholesale rate with no markup on purpose (`ngnPerUsd` reads only
-             * `fx_base_rate`), because adding a spread to PulsePay's own price would be marking
-             * up our own fee. Storing both, equal, records that rather than leaving a reader to
-             * assume a markup was forgotten.
-             *
-             * `fxSpreadNgn` is "0.00" for the same reason: no spread was earned, and an absent
-             * value would be indistinguishable from one that was never recorded.
-             */
+            description: `Monthly card maintenance fee (${feePrice} at ₦${fxBaseRate.toFixed(2)}/$)`,
+            // Naira really did move here, so the conversion is recorded in full: the pair
+            // (amount in USD, sourceAmountNgn) is what the customer paid and at what rate.
             sourceAmountNgn: feeNgn.toFixed(2),
-            fxRate: fxBaseRate.toFixed(4),
-            fxBaseRate: fxBaseRate.toFixed(4),
-            fxMarkupRate: "0.000000",
-            fxSpreadNgn: "0.00",
+            ...fxSnapshot,
           });
 
           return "charged";
         });
+        return { outcome, plan };
       } catch (e: any) {
-        if (e?.message === "CARD_FEE_NSF") return "nsf";
+        if (e?.message === "CARD_FEE_NSF") return { outcome: "nsf" as const, plan };
         throw e;
       }
     }
@@ -12720,10 +12952,9 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             const wallet = await storage.getWallet(card.userId);
             if (!wallet) continue;
 
-            const outcome = await chargeMaintenance({
+            const { outcome, plan } = await chargeMaintenance({
               card,
               walletId: wallet.id,
-              feeNgn,
               feeUsd,
               fxBaseRate,
               dueAt,
@@ -12734,12 +12965,28 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             if (outcome === "already") continue;
 
             if (outcome === "charged") {
+              // The source is named, because "charged" without it cannot distinguish a fee
+              // taken off the card from one taken out of the wallet — and which one it was
+              // is the entire difference between this cron working and the incident.
               console.log(
-                `[CardMaint] Charged ${cardFees.formatUsdPrice(feeUsd)} (₦${feeNgn.toFixed(2)}) for card ${card.cardId}` +
+                `[CardMaint] Charged ${cardFees.formatUsdPrice(feeUsd)} for card ${card.cardId}` +
+                  (plan ? ` — ${feeWaterfall.explainPlan(plan)}` : "") +
                   (card.status === "frozen" ? " — card reinstated after arrears settled" : ""),
               );
               continue;
             }
+
+            /*
+             * NSF. Log what every source held before escalating.
+             *
+             * Without this the operator sees only that a charge failed, which is what made the
+             * wallet-only defect invisible: nothing recorded that the card being frozen was
+             * itself holding more than the fee.
+             */
+            console.warn(
+              `[CardMaint] Could not collect ${cardFees.formatUsdPrice(feeUsd)} for card ${card.cardId}: ` +
+                (plan ? feeWaterfall.explainPlan(plan) : "no plan was produced"),
+            );
 
             // ── Non-payment ──────────────────────────────────────────────────
             // Stage is derived from REAL days overdue, so the dates in these
@@ -12756,19 +13003,71 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
             const remaining = cardFees.daysUntilTermination(daysOverdue);
             const feeLabel = `${cardFees.formatUsdPrice(feeUsd)} (₦${feeNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })})`;
+            const cardLabel = `···${card.maskedNumber?.slice(-4) ?? card.cardId.slice(-4)}`;
+
+            /*
+             * ── Telling the customer, on all three channels ───────────────────────────
+             *
+             * `emailUser` was the entire customer contact for this pipeline, and its own comment
+             * says it "sends email and nothing else — no in-app row, no push". The account in the
+             * incident had ZERO in-app notifications across all four cards: the grace period ran
+             * exactly as designed and completely silently, and the first the customer knew of it
+             * was a frozen card. Email is kept and these are added alongside it.
+             *
+             * The dedupe key is the card, the BILLING CYCLE, and the stage. `push_outbox` has a
+             * unique index on `dedupe_key`, so a daily cron that keeps finding the same stage
+             * current enqueues nothing further — which is what the key is for. Including the
+             * cycle is what stops it silencing the same stage forever: next cycle's day-3
+             * reminder is a genuinely different event and gets its own key.
+             *
+             * `stage` is read from the loop variable rather than written out per branch. The
+             * previous attempt at this hardcoded the stage and landed all three warnings in the
+             * "fee due" branch; deriving it makes that particular mistake impossible.
+             */
+            const cycleKey = dueAt.toISOString().slice(0, 10);
+            const notifyNsf = (title: string, body: string, type: "warning" | "alert") =>
+              void notifyUser({
+                userId: card.userId,
+                title,
+                body,
+                type,
+                // Max importance. A card about to be destroyed is not a "general" notice.
+                channelId: "transactions",
+                data: { url: "/cards" },
+                dedupeKey: `card_nsf:${card.cardId}:${cycleKey}:${stage}`,
+              });
 
             if (stage === "notice") {
               await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
+              /*
+               * The wording no longer says "your wallet balance is not enough".
+               *
+               * That was accurate when the wallet was the only source, and it is now misleading
+               * in the one way most likely to cost the customer their card: it tells someone
+               * whose card is funded to top up an account the fee no longer depends on. The fee
+               * is attempted against the card's own balance first, so the honest statement is
+               * that none of the balances could cover it.
+               */
               emailUser(card.userId,
                 "Action Required: Card Maintenance Fee Due",
-                `<p>Hi there,</p><p>Your PulsePay virtual card maintenance fee of <strong>${feeLabel}</strong> is due, but your wallet balance is not enough to cover it.</p><p>Please top up your wallet. If the fee is still unpaid after ${cardFees.NSF_TERMINATION_DAY} days, the card will be permanently terminated.</p><p>PulsePay Team</p>`,
+                `<p>Hi there,</p><p>Your PulsePay virtual card maintenance fee of <strong>${feeLabel}</strong> is due on card ${cardLabel}, but we could not collect it — neither the card's own balance nor your naira wallet could cover it.</p><p>Add money to the card or top up your wallet. If the fee is still unpaid after ${cardFees.NSF_TERMINATION_DAY} days, the card will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              notifyNsf(
+                "Card maintenance fee due",
+                `We could not collect the ${feeLabel} fee for card ${cardLabel}. Add money to the card or your wallet to keep it active.`,
+                "warning",
               );
               console.log(`[CardMaint] NSF notice (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "reminder") {
               await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
               emailUser(card.userId,
                 "Reminder: Card Maintenance Fee Still Unpaid",
-                `<p>Hi there,</p><p>Your virtual card maintenance fee of <strong>${feeLabel}</strong> is still unpaid.</p><p>Top up your wallet within the next <strong>${remaining} day${remaining === 1 ? "" : "s"}</strong> to keep your card. After that it will be permanently terminated.</p><p>PulsePay Team</p>`,
+                `<p>Hi there,</p><p>The maintenance fee of <strong>${feeLabel}</strong> for card ${cardLabel} is still unpaid.</p><p>Add money to the card or top up your wallet within the next <strong>${remaining} day${remaining === 1 ? "" : "s"}</strong> to keep it. After that the card will be permanently terminated.</p><p>PulsePay Team</p>`,
+              );
+              notifyNsf(
+                "Card fee still unpaid",
+                `The ${feeLabel} fee for card ${cardLabel} is still outstanding. ${remaining} day${remaining === 1 ? "" : "s"} left before the card is terminated.`,
+                "warning",
               );
               console.log(`[CardMaint] NSF reminder (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "final_warning") {
@@ -12797,7 +13096,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               }).catch((e: any) => console.error(`[CardMaint] NSF freeze failed for ${card.cardId}:`, e?.message));
               emailUser(card.userId,
                 `Final Warning: Card Will Be Terminated in ${remaining} Day${remaining === 1 ? "" : "s"}`,
-                `<p>Hi there,</p><p><strong>Your card has been suspended</strong> because the maintenance fee of ${feeLabel} is ${daysOverdue} days overdue.</p><p>It will be <strong>permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"}</strong>. Top up your wallet before then and your card will be reinstated automatically.</p><p>PulsePay Team</p>`,
+                `<p>Hi there,</p><p><strong>Card ${cardLabel} has been suspended</strong> because the maintenance fee of ${feeLabel} is ${daysOverdue} days overdue.</p><p>It will be <strong>permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"}</strong>. Add money to the card or your wallet before then and it will be reinstated automatically.</p><p>PulsePay Team</p>`,
+              );
+              notifyNsf(
+                `Card ${cardLabel} suspended`,
+                `The ${feeLabel} fee is ${daysOverdue} days overdue. The card will be permanently terminated in ${remaining} day${remaining === 1 ? "" : "s"} — add money to reinstate it.`,
+                "alert",
               );
               console.log(`[CardMaint] NSF final warning + freeze (day ${daysOverdue}) for card ${card.cardId}`);
             } else if (stage === "terminate") {
@@ -12859,7 +13163,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               }).catch((e: any) => console.error(`[CardMaint] NSF terminate failed for ${card.cardId}:`, e?.message));
               emailUser(card.userId,
                 "Your Virtual Card Has Been Terminated",
-                `<p>Hi there,</p><p>Your PulsePay virtual card has been <strong>permanently terminated</strong> after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees.</p><p>You can create a new card once your wallet is funded.</p><p>PulsePay Team</p>`,
+                `<p>Hi there,</p><p>Your PulsePay virtual card ${cardLabel} has been <strong>permanently terminated</strong> after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees.</p><p>You can create a new card once your wallet is funded.</p><p>PulsePay Team</p>`,
+              );
+              notifyNsf(
+                `Card ${cardLabel} terminated`,
+                `Card ${cardLabel} has been permanently terminated after ${cardFees.NSF_TERMINATION_DAY} days of unpaid maintenance fees. You can create a new one at any time.`,
+                "alert",
               );
               console.log(`[CardMaint] NSF termination (day ${daysOverdue}) for card ${card.cardId}`);
             }
