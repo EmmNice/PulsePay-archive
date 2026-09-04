@@ -27,13 +27,25 @@ import { api } from '@/lib/api';
  *     systems, and on a payments screen that is a claim about where the money goes. One
  *     brand tint, and the icon carries the meaning.
  *
- *  3. **Send money was split into two cards** — "Send to PulsePay" and "Bank Transfer" —
- *     which asks the customer to know, before they have entered anything, whether the
- *     recipient banks with us. Web asks for the account number first and then routes:
- *     `/resolve-account` checks PulsePay's own accounts before spending a provider name
- *     enquiry, so a PulsePay number is recognised automatically and offered the instant,
- *     free route. `send-external.tsx` already implements that offer. Leading with one
- *     "Send money" row lets it do its job instead of pre-empting it.
+ *  3. **Send money was split into two cards** — and collapsing them to one was WRONG.
+ *
+ *     The original reasoning was that `send-external` recognises a PulsePay account number
+ *     on its own and offers the free internal route, so a chooser merely asks the customer
+ *     to know something the app can work out. That argument was made against a version of
+ *     web that no longer exists: web now leads with an explicit "PulsePay Transfer / Bank
+ *     Transfer" choice, so the two clients disagreed — and it was the mobile app that had
+ *     no way to reach PulsePay-to-PulsePay at all.
+ *
+ *     Auto-detection is also narrower than it looks. It keys on a 10-digit NUBAN, so it
+ *     only helps somebody who already has the recipient's ACCOUNT NUMBER. It does nothing
+ *     for the far more common case of sending to a PulsePay user you know by name, and
+ *     `send-internal.tsx` — which handles exactly that — was left reachable only from a QR
+ *     scan or from a redirect out of the bank-transfer screen.
+ *
+ *     The free route was also invisible. "Free — No charges" is the reason to use PulsePay
+ *     over a bank app, and a feature nobody can find is not a feature. Both cards are back,
+ *     PulsePay first, matching web. The auto-detect redirect stays as a safety net for
+ *     someone who pastes a PulsePay number into the bank flow.
  *
  * The rows are grouped under a heading rather than floating, so adding a second group
  * later (web's `NavGroup[]` shape allows it) does not require re-laying-out the screen.
@@ -67,11 +79,19 @@ const PAYMENT_GROUPS: PayGroup[] = [
     title: 'Move money',
     items: [
       {
+        icon: 'users',
+        label: 'Send to PulsePay',
+        // The reason to use PulsePay rather than a bank app. Stated on the row, because a
+        // free route nobody can see is not a benefit.
+        description: 'Instant and free, to any PulsePay user',
+        route: '/send-internal',
+      },
+      {
         icon: 'repeat',
-        label: 'Send money',
+        label: 'Bank Transfer',
         description: 'To any Nigerian bank account',
-        // Bank transfer is the general case and recognises a PulsePay account
-        // number on its own, offering the free internal route when it finds one.
+        // Still recognises a PulsePay account number on its own and offers the free
+        // internal route — now a safety net rather than the only way in.
         route: '/send-external',
       },
       {
