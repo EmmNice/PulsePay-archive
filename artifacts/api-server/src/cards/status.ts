@@ -114,12 +114,65 @@ const ACTIVE = new Set([
 
 const FROZEN = new Set([
   "frozen", "blocked", "block", "suspended", "locked", "paused", "inactive", "disabled",
+  /*
+   * `freeze` — Swerv's OWN terminal word, and it was missing.
+   *
+   * Swerv confirmed their card status ladder in writing on 2026-09-04:
+   *   PENDING → APPROVED → (ACTIVE | FAILED) → (FREEZE | TERMINATE)
+   *
+   * Note the imperative mood: `FREEZE`, not `FROZEN`. The set below matched the past
+   * participle and nothing else, so a card the issuer had frozen normalised to `null` — and
+   * `null` means "unknown, never guess", which is correct policy applied to the wrong input.
+   * The consequence was that the card kept whatever status PulsePay last believed, so a card
+   * frozen on Swerv's side went on reading `active` to the customer and to every guard that
+   * asks whether it is spendable.
+   */
+  "freeze",
 ]);
 
 const TERMINATED = new Set([
   "terminated", "cancelled", "canceled", "closed", "deleted", "destroyed",
   "expired", "revoked", "voided",
+  /*
+   * `terminate` — the other half of the same omission, and the more serious one.
+   *
+   * A terminated card that still reads `active` is a card the customer can be shown, and be
+   * invited to spend on, after the issuer has destroyed it. Every authorisation would fail at
+   * the network with no explanation we could give them.
+   */
+  "terminate",
 ]);
+
+/**
+ * Where a card is in the ISSUANCE ladder, as the provider reports it.
+ *
+ * Separate from `normalizeProviderCardStatus` because these are not settled states and must
+ * never be mapped onto one. Swerv's ladder is:
+ *
+ *     PENDING → APPROVED → (ACTIVE | FAILED) → (FREEZE | TERMINATE)
+ *
+ * `PENDING` and `APPROVED` both mean "not issued yet". `APPROVED` is the easy one to get wrong:
+ * it sounds like a success and it is not a card that can be spent on — it is the step before
+ * `ACTIVE`. Treating it as active would hand the customer a card number that does not work yet.
+ *
+ * `FAILED` means issuance failed. Deliberately NOT mapped to `terminated`: a card that never
+ * existed is not a card that was destroyed, and the two have different remedies — one is
+ * "retry issuance", the other is "it is gone". Callers get a distinct answer and decide.
+ *
+ * Returns `null` for anything unrecognised, on the same principle as the settled normaliser:
+ * never guess about a card's state.
+ */
+export type ProviderIssuanceStage = "provisioning" | "issued" | "failed";
+
+export function classifyProviderIssuanceStatus(raw: unknown): ProviderIssuanceStage | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (s === "pending" || s === "approved" || s === "processing") return "provisioning";
+  if (s === "failed" || s === "declined" || s === "rejected") return "failed";
+  // Anything the settled vocabulary recognises has finished being issued.
+  if (ACTIVE.has(s) || FROZEN.has(s) || TERMINATED.has(s)) return "issued";
+  return null;
+}
 
 /**
  * Map a provider status string onto our settled vocabulary.

@@ -12,6 +12,7 @@ import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
+import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -4408,6 +4409,12 @@ export default function Admin() {
         */}
         {tab === "brands" && <BrandsPanel />}
         {tab === "biller-pricing" && <BillerPricingPanel />}
+        {/*
+          The Kill Switches tab. It was a shell: the tab existed, the query fired on every visit
+          and the mutation was defined, and NOTHING was rendered — so an operator reaching for
+          these during an incident found an empty page. The backend was complete throughout.
+        */}
+        {tab === "controls" && <KillSwitchPanel />}
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (
