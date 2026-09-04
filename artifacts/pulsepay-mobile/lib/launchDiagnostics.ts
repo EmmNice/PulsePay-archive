@@ -27,18 +27,48 @@
  * the diagnostic failing for the same reason as the launch it is trying to explain.
  */
 
-import { reportClientError } from './clientErrorReport';
+import { deliverClientError } from './clientErrorReport';
 import {
   type LaunchBreadcrumb,
   type LaunchStage,
+  appendPendingFailure,
   describeFailedLaunch,
   failureCountForNewLaunch,
   nextBreadcrumb,
   parseBreadcrumb,
+  parsePendingFailures,
   shouldReportFailure,
+  startedBreadcrumb,
 } from './launchDiagnosticsLogic';
 
 const BREADCRUMB_KEY = 'pulsepay_launch_breadcrumb';
+
+/**
+ * Launch failures that have NOT been accepted by the server yet.
+ *
+ * ## Why a queue, and not just a report
+ *
+ * The original design reported a leftover breadcrumb with a fire-and-forget `fetch` and then
+ * immediately overwrote the breadcrumb. That works for a one-off failure on a device that
+ * launches fine afterwards. It cannot work for the case it matters most in.
+ *
+ * If the app fails on EVERY launch, the run that would report failure N is run N+1 — which
+ * also dies, before an unawaited `fetch` resolves. The report never leaves the device, and
+ * the breadcrumb that was the evidence has already been replaced. The result is that a
+ * comprehensively broken build produces **zero** reports, and zero reports reads exactly like
+ * "the crash happened too early to record anything".
+ *
+ * That is not a hypothetical. An Android launch crash was diagnosed as occurring during JS
+ * module evaluation on the strength of no breadcrumb having arrived, when the absence was
+ * fully explained by this mechanism and said nothing at all about depth.
+ *
+ * So a failure now goes into this queue and is removed only once `deliverClientError`
+ * confirms the server took it. The queue survives the crash, and the first launch that
+ * actually completes drains it — in practice the rollback to the embedded bundle, which is
+ * the one thing a person does after a bad update. The stage of every failed launch is then
+ * on the server, after the fact, without anyone having to publish another update to find out.
+ */
+const PENDING_KEY = 'pulsepay_launch_failures_pending';
 
 /**
  * The breadcrumb for the launch currently in progress, held in memory.
@@ -91,24 +121,114 @@ async function reportPreviousLaunchIfFailed(): Promise<LaunchBreadcrumb | null> 
      * report: a corrupt value tells us nothing about the previous launch, and guessing
      * would put a fabricated stage name in front of an operator.
      */
-    return null;
+    previous = null;
   }
 
-  if (!shouldReportFailure(previous) || !previous) return null;
-
-  reportClientError({
-    kind: 'launch_failed',
+  if (previous && shouldReportFailure(previous)) {
     /*
-     * A synthesised Error, not a caught one. `reportClientError` reads `.message` and
-     * `.stack`, and the stack of an Error constructed here would describe this reporting
-     * code rather than the failure — actively misleading. The message carries the whole
-     * diagnosis, and the `launch_failed` kind tells the reader not to expect a stack.
+     * Enqueued BEFORE any delivery is attempted, and persisted before this function returns.
+     * The ordering is the point: `beginLaunchDiagnostics` overwrites the breadcrumb the
+     * moment this resolves, so if the failure were not already durable somewhere else it
+     * would be destroyed by the run that was supposed to report it.
      */
-    error: new Error(describeFailedLaunch(previous, Date.now())),
-    route: `launch:${previous.stage}`,
-  });
+    await enqueuePendingFailure(store, previous);
+  }
 
-  return previous;
+  /*
+   * Drain whatever is queued, including failures from earlier launches that never got a
+   * report out. Not awaited — `beginLaunchDiagnostics` is `void`ed from an effect — so a slow
+   * network delays nothing on screen, and `flushPendingFailures` makes a second concurrent
+   * caller join this drain rather than duplicate it.
+   */
+  void flushPendingFailures();
+
+  return previous && shouldReportFailure(previous) ? previous : null;
+}
+
+/** Read the undelivered queue. Any failure here yields an empty queue, never a throw. */
+async function readPending(store: {
+  getItem(k: string): Promise<string | null>;
+}): Promise<LaunchBreadcrumb[]> {
+  try {
+    const raw = await store.getItem(PENDING_KEY);
+    return raw ? parsePendingFailures(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function enqueuePendingFailure(
+  store: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void> },
+  failure: LaunchBreadcrumb,
+): Promise<void> {
+  try {
+    const next = appendPendingFailure(await readPending(store), failure);
+    await store.setItem(PENDING_KEY, JSON.stringify(next));
+  } catch {
+    /* Cannot record it durably. Nothing further to try, and the launch must not break. */
+  }
+}
+
+/**
+ * The drain currently in flight, so two of them cannot run at once.
+ *
+ * Not defensive tidiness — without it the queue delivers duplicates. `flushPendingFailures`
+ * reads the queue, awaits a network round trip per entry, and only then rewrites the queue.
+ * Two overlapping drains therefore both read the same entries and both POST them, and the
+ * second rewrite undoes the first. There are already two callers close together on the launch
+ * path: the drain fired from `reportPreviousLaunchIfFailed`, and any later call. Found by a
+ * test asserting one report and receiving two.
+ */
+let flushing: Promise<void> | null = null;
+
+/**
+ * Try to deliver every queued launch failure, removing only the ones the server accepted.
+ *
+ * Rewrites the queue once at the end rather than per entry: a write per report would be
+ * several storage round trips on the launch path, and a crash midway through leaves the
+ * queue exactly as it was, which is the safe direction.
+ *
+ * Concurrent callers share the in-flight drain rather than starting a second one.
+ */
+function flushPendingFailures(): Promise<void> {
+  if (flushing) return flushing;
+  flushing = drainPendingFailures().finally(() => {
+    flushing = null;
+  });
+  return flushing;
+}
+
+async function drainPendingFailures(): Promise<void> {
+  try {
+    const store = await storage();
+    if (!store) return;
+
+    const pending = await readPending(store);
+    if (pending.length === 0) return;
+
+    const now = Date.now();
+    const undelivered: LaunchBreadcrumb[] = [];
+    for (const failure of pending) {
+      const delivered = await deliverClientError({
+        kind: 'launch_failed',
+        /*
+         * A synthesised Error, not a caught one. The reporter reads `.message` and `.stack`,
+         * and the stack of an Error constructed here would describe this reporting code
+         * rather than the failure — actively misleading. The message carries the whole
+         * diagnosis, and the `launch_failed` kind tells the reader not to expect a stack.
+         */
+        error: new Error(describeFailedLaunch(failure, now)),
+        route: `launch:${failure.stage}`,
+      });
+      if (!delivered) undelivered.push(failure);
+    }
+
+    if (undelivered.length === pending.length) return; // Nothing got through; leave it alone.
+    if (undelivered.length === 0) await store.removeItem(PENDING_KEY);
+    else await store.setItem(PENDING_KEY, JSON.stringify(undelivered));
+  } catch {
+    /* The queue is unchanged and will be retried on the next launch. */
+  }
 }
 
 /**
@@ -126,19 +246,28 @@ function persist(breadcrumb: LaunchBreadcrumb): void {
 }
 
 /**
- * Start launch diagnostics: report a failed previous launch, then record `js_loaded`.
+ * Start launch diagnostics: queue a failed previous launch, then record `js_loaded`.
  *
  * Safe to call more than once — a remount or a fast refresh re-enters it — because the
  * second call finds no leftover breadcrumb to report and simply rewrites the stage.
+ *
+ * ## Why this cannot just assign `js_loaded`
+ *
+ * It used to, and that was a real defect. This function awaits a storage read; the other two
+ * recorders do not await anything. `recordLaunchStage('fonts_ready')` fires from `_layout`'s
+ * font effect and `recordLaunchStage('pinning_started')` from `DeviceIntegrityGate`'s mount
+ * effect, and both can land while the read above is still in flight. The unconditional
+ * assignment then moved the breadcrumb BACKWARDS to `js_loaded` and persisted it — so a
+ * launch that died at the integrity gate could be recorded, and reported, as having stopped
+ * before React rendered anything.
+ *
+ * `startedBreadcrumb` applies the new failure count while keeping whatever stage has already
+ * been reached, so the count is fresh and the progress is not lost.
  */
 export async function beginLaunchDiagnostics(): Promise<void> {
   try {
     const previous = await reportPreviousLaunchIfFailed();
-    current = {
-      stage: 'js_loaded',
-      at: Date.now(),
-      consecutiveFailures: failureCountForNewLaunch(previous),
-    };
+    current = startedBreadcrumb(current, failureCountForNewLaunch(previous), Date.now());
     persist(current);
   } catch {
     /* Never allowed to affect the launch it is observing. */
@@ -187,7 +316,19 @@ export function completeLaunchDiagnostics(): void {
 export function __resetLaunchDiagnosticsForTests(): void {
   current = null;
   storagePromise = null;
+  flushing = null;
 }
+
+/** Test seam — lets a test drive the queue drain without waiting on a launch. */
+export async function __flushPendingFailuresForTests(): Promise<void> {
+  await flushPendingFailures();
+}
+
+/** Test seam — the storage keys, so a test cannot assert against a stale literal. */
+export const __LAUNCH_DIAGNOSTIC_KEYS = {
+  breadcrumb: BREADCRUMB_KEY,
+  pending: PENDING_KEY,
+} as const;
 
 /** Test seam — lets a test assert what would be persisted without a native module. */
 export function __currentBreadcrumbForTests(): LaunchBreadcrumb | null {

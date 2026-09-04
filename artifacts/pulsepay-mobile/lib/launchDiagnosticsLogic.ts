@@ -143,7 +143,22 @@ export function describeFailedLaunch(previous: LaunchBreadcrumb, now: number): s
   );
 }
 
-/** The breadcrumb to persist when a launch reaches `stage`, given what was there before. */
+/**
+ * The breadcrumb to persist when a launch reaches `stage`, given what was there before.
+ *
+ * ## Monotonic, because `stage` is documented as "the furthest stage reached"
+ *
+ * It was not enforced, and the gap mattered. `beginLaunchDiagnostics` awaits a storage read
+ * and only then writes `js_loaded`, while `fonts_ready` (from `_layout`'s font effect) and
+ * `pinning_started` (from `DeviceIntegrityGate`'s mount effect) are recorded synchronously
+ * and can both land during that await. The late write then moved the breadcrumb BACKWARDS
+ * and persisted it, so a launch that reached the integrity gate could be recorded as having
+ * stopped at `js_loaded`.
+ *
+ * A stage that under-reports how far the launch got is worse than no stage at all: it points
+ * an investigation at module evaluation for a crash that happened well after it. Going
+ * backwards is now impossible — a later record wins, an earlier one is ignored.
+ */
 export function nextBreadcrumb(
   previous: LaunchBreadcrumb | null,
   stage: LaunchStage,
@@ -155,11 +170,74 @@ export function nextBreadcrumb(
    * subsequent stage of that same launch. Recomputing it per stage would count one failed
    * launch once per stage the next launch happens to reach.
    */
-  return {
-    stage,
-    at: now,
-    consecutiveFailures: previous?.consecutiveFailures ?? 0,
-  };
+  const consecutiveFailures = previous?.consecutiveFailures ?? 0;
+  if (previous && stageIndex(stage) <= stageIndex(previous.stage)) {
+    // Already at or beyond this stage. Keep the furthest one, and keep ITS timestamp — `at`
+    // means "when the recorded stage was reached", so refreshing it here would date the
+    // further stage to the moment of an earlier, out-of-order write.
+    return previous;
+  }
+  return { stage, at: now, consecutiveFailures };
+}
+
+/**
+ * The breadcrumb for a launch that has just started, preserving any stage already recorded.
+ *
+ * `beginLaunchDiagnostics` cannot simply write `js_loaded`: by the time its storage read has
+ * resolved, later stages may already have been recorded by effects that do not await
+ * anything. It needs to apply the new failure count — which only it knows, having just read
+ * the previous breadcrumb — WITHOUT discarding progress. Hence a separate function rather
+ * than a `nextBreadcrumb(null, 'js_loaded')` call, which would have no previous to preserve.
+ */
+export function startedBreadcrumb(
+  existing: LaunchBreadcrumb | null,
+  consecutiveFailures: number,
+  now: number,
+): LaunchBreadcrumb {
+  if (existing && stageIndex(existing.stage) > stageIndex('js_loaded')) {
+    return { ...existing, consecutiveFailures };
+  }
+  return { stage: 'js_loaded', at: now, consecutiveFailures };
+}
+
+/**
+ * How many undelivered launch failures may be held on the device.
+ *
+ * Small on purpose. The queue exists so a repeating launch crash is still reportable once
+ * some launch survives, and five consecutive failures already establish that beyond doubt;
+ * a sixth adds a row and no information. Bounded storage on the launch path is also the
+ * whole reason this can be written without a size check on every start.
+ */
+export const MAX_PENDING_LAUNCH_FAILURES = 5;
+
+/**
+ * Add a failed launch to the undelivered queue, keeping the OLDEST entries.
+ *
+ * Oldest rather than newest, which is the opposite of most bounded buffers and is deliberate:
+ * the first failure after a change is the diagnostic one. Once a device is failing every
+ * launch, entry six is a copy of entry five, whereas entry one is the only record of what the
+ * app was doing when it first broke.
+ */
+export function appendPendingFailure(
+  pending: readonly LaunchBreadcrumb[],
+  failure: LaunchBreadcrumb,
+): LaunchBreadcrumb[] {
+  if (pending.length >= MAX_PENDING_LAUNCH_FAILURES) return [...pending];
+  return [...pending, failure];
+}
+
+/** Narrow an unknown parsed value to a queue of breadcrumbs, dropping malformed entries. */
+export function parsePendingFailures(raw: unknown): LaunchBreadcrumb[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LaunchBreadcrumb[] = [];
+  for (const entry of raw) {
+    const parsed = parseBreadcrumb(entry);
+    // A malformed entry is dropped, not treated as a corrupt queue. One bad row must not
+    // discard the others — they are the only evidence that exists.
+    if (parsed) out.push(parsed);
+    if (out.length >= MAX_PENDING_LAUNCH_FAILURES) break;
+  }
+  return out;
 }
 
 /**
