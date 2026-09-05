@@ -3038,21 +3038,44 @@ export async function registerRoutes(
        * by the server … It was also the pricing hole".
        */
       const priced = await resolveCataloguePrice("cable", input.provider, input.planName);
-      const clientAmount = parseFloat(input.amount);
       /*
-       * When the catalogue cannot price it, the client's amount is still used — a
-       * deliberate, narrow fail-open. The catalogue depends on a third party, and refusing
-       * every cable purchase because 9PSB's catalogue endpoint is slow would turn a pricing
-       * inaccuracy into an outage on a working payment path. Logged loudly, because this is
-       * the one branch where a wrong price can still be charged.
+       * The client's figure is read for COMPARISON ONLY and can never be charged.
+       *
+       * It used to be the fallback when the catalogue could not price a package, described as a
+       * narrow fail-open so a 9PSB blip would not become a payment outage. That reasoning does
+       * not survive contact with what the null actually means.
+       *
+       * `resolveCataloguePrice` returns null only when the provider is unreachable AND nothing
+       * has ever been cached — there is a six-hour in-memory cache and a persisted copy in
+       * `bank_controls` behind it. In that state `GET /api/bills/catalogue` answers 503, so the
+       * client cannot have obtained this package from us on this build: its `amount` came from
+       * a stale bundle or a hardcoded list. Charging it is charging a number of unknown age
+       * from a source we have already decided not to trust.
+       *
+       * billerCatalogue.ts's own docblock states the rule this now follows: "a screen that says
+       * packages unavailable, try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet
+       * is not." The fallback was the one remaining path by which a client-supplied price reached
+       * a debit.
        */
-      const amount = priced ? priced.amount : clientAmount;
+      const clientAmount = Number.parseFloat(String(input.amount ?? ""));
+      const clientQuoted = Number.isFinite(clientAmount) ? clientAmount : null;
+
       if (!priced) {
-        console.warn(
-          `[Cable] catalogue could not price ${input.provider}/${input.planName} — ` +
-            `falling back to the client amount ₦${clientAmount}`,
+        console.error(
+          `[Cable] catalogue could not price ${input.provider}/${input.planName} — refusing ` +
+            `rather than charging the client's ₦${clientQuoted ?? "(none)"}. The provider is ` +
+            `unreachable and nothing is cached, so no trustworthy price exists.`,
         );
-      } else if (Math.round(priced.amount * 100) !== Math.round(clientAmount * 100)) {
+        res.status(503).json({
+          message:
+            "We can't confirm the price of that package right now, so we haven't taken any " +
+            "money. Please try again in a moment.",
+        });
+        return;
+      }
+
+      const amount = priced.amount;
+      if (clientQuoted !== null && Math.round(priced.amount * 100) !== Math.round(clientQuoted * 100)) {
         /*
          * A mismatch is charged at the CATALOGUE price rather than refused: the customer
          * chose a package, and the provider's price for that package is the correct one, so
@@ -3066,7 +3089,7 @@ export async function registerRoutes(
           endpoint: "/api/cable/pay",
           severity: "medium",
           details:
-            `Client quoted ₦${clientAmount} for ${input.provider}/${input.planName}; ` +
+            `Client quoted ₦${clientQuoted} for ${input.provider}/${input.planName}; ` +
             `catalogue says ₦${priced.amount}. Charged the catalogue price.`,
         }).catch(() => {});
       }
