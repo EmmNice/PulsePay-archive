@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -14,13 +14,39 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
+import { categoryVisual } from '@/lib/transactionsLogic';
 import {
-  categoryVisual,
-  spendByCategory,
-  summariseMoney,
-  type RawTransaction,
-} from '@/lib/transactionsLogic';
-import type { Transaction, Wallet } from '@/lib/types';
+  currentLagosMonth,
+  formatMonthKey,
+  shiftMonth,
+  type MonthKey,
+} from '@workspace/statement-period';
+
+/**
+ * The month summary, as `/api/money/summary` returns it.
+ *
+ * Every figure is computed server-side over the WHOLE ledger for the month, in Lagos time.
+ * Nothing on this screen sums transactions any more — see the note at the query.
+ */
+interface MoneySummary {
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+  periodLabel: string;
+  /** `"2026-09"`, or null when the window is not a single calendar month. */
+  month: string | null;
+  canGoForward: boolean;
+  transactionCount: number;
+  categoryBreakdown: Array<{
+    category: string;
+    label: string;
+    total: number;
+    count: number;
+    percentage: number;
+  }>;
+  /** What the totals leave out, so the screen can say so rather than quietly disagree. */
+  excluded?: { unsettled: number; internal: number };
+}
 import { FinMark } from '@/components/brand/FinMark';
 
 /**
@@ -40,29 +66,81 @@ import { FinMark } from '@/components/brand/FinMark';
  * moves) are DISCLOSED on screen rather than silently applied, because a total
  * that quietly disagrees with the transaction list is worse than no total.
  */
+/**
+ * "September 2026" from a month key, for the ONE frame before the server answers.
+ *
+ * Local, but only ever a placeholder: once `summary.periodLabel` exists it wins, because a
+ * label formatted here and figures computed there could disagree about which month it is for
+ * an hour after Lagos midnight on the 1st — which is the exact bug this change fixes on the
+ * server side.
+ */
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+function monthNameFor(key: MonthKey): string {
+  return `${MONTH_NAMES[key.month - 1]} ${key.year}`;
+}
+
 export default function MoneyScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
 
-  const walletQ = useQuery({
-    queryKey: ['wallet'],
-    queryFn: () => api.get<Wallet>('/api/wallet'),
+  /*
+   * ── The month being viewed ─────────────────────────────────────────────────
+   *
+   * Held as a Lagos month key rather than a `Date`, so stepping between months is integer
+   * arithmetic that cannot land on 31 February. `shiftMonth` owns the rollover.
+   */
+  const [month, setMonth] = useState<MonthKey>(() => currentLagosMonth());
+  const monthParam = formatMonthKey(month);
+
+  /*
+   * ── One server-computed summary, replacing four client-side sums ────────────
+   *
+   * What was here: `GET /api/transactions` with NO parameters, then `summariseMoney(txs)` and
+   * `spendByCategory(txs)` over every row returned. Two things were wrong with that, and the
+   * second is worse than the reported one.
+   *
+   *  1. **No date window at all.** Money in / Money out / Net change / Spending by category
+   *     were cumulative over whatever came back — not this month, as a banking app shows.
+   *
+   *  2. **And "whatever came back" is 50 rows.** `/api/transactions` is paged
+   *     (`TRANSACTION_PAGE_DEFAULT = 50`) and this screen sent no `limit` and never paged. So
+   *     the totals were not lifetime either — they were "the last 50 transactions, whenever
+   *     they happened", an arbitrary window that silently shrinks in calendar terms the more
+   *     the customer transacts. Two customers with identical Septembers saw different
+   *     Septembers.
+   *
+   * `/api/money/summary` already computed this correctly and month-scoped, and this screen
+   * simply never called it — while the Fin tab in the same app did. So the same account could
+   * report two different figures on two tabs. Now there is one answer, computed once, in
+   * Lagos time, from the whole ledger rather than a page of it.
+   */
+  const summaryQ = useQuery({
+    queryKey: ['money-summary', monthParam],
+    queryFn: () => api.get<MoneySummary>(`/api/money/summary?month=${monthParam}`),
     retry: 1,
+    staleTime: 60_000,
+    /*
+     * Keeps the previous month's numbers on screen while the next month loads, so stepping
+     * between months does not blank the cards and reflow the page on every tap.
+     */
+    placeholderData: (prev) => prev,
   });
 
-  const txQ = useQuery({
-    queryKey: ['transactions'],
-    queryFn: () => api.get<Transaction[]>('/api/transactions'),
-    retry: 1,
-  });
+  const summary = summaryQ.data;
+  const categories = summary?.categoryBreakdown ?? [];
+  const excluded = (summary?.excluded?.unsettled ?? 0) + (summary?.excluded?.internal ?? 0);
 
-  const myWalletId = walletQ.data?.id ?? null;
-  const txs = (txQ.data ?? []) as RawTransaction[];
-
-  const summary = useMemo(() => summariseMoney(txs, myWalletId), [txs, myWalletId]);
-  const categories = useMemo(() => spendByCategory(txs, myWalletId), [txs, myWalletId]);
-
-  const excluded = summary.unsettledCount + summary.internalCount;
+  /*
+   * Forward navigation stops at the current month, and the SERVER decides where that is.
+   * A device set to another timezone would get the answer wrong on the 1st — the same class
+   * of bug as the boundary this change fixed. Optimistic until the first response so the
+   * control is not dead on first paint.
+   */
+  const canGoForward = summary ? summary.canGoForward : false;
 
   return (
     <ScrollView
@@ -70,10 +148,9 @@ export default function MoneyScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20, paddingBottom: tabBarClearance }]}
       refreshControl={
         <RefreshControl
-          refreshing={txQ.isRefetching}
+          refreshing={summaryQ.isRefetching}
           onRefresh={() => {
-            void txQ.refetch();
-            void walletQ.refetch();
+            void summaryQ.refetch();
           }}
           tintColor={colors.primary}
         />
@@ -85,12 +162,82 @@ export default function MoneyScreen() {
         <Text style={[styles.sub, { color: colors.mutedForeground }]}>Where your money went</Text>
       </View>
 
-      {txQ.isLoading ? (
+      {/*
+        ── The month navigator ────────────────────────────────────────────────
+        
+        The screen never said what window it was showing, which was half the reported problem:
+        a cumulative total is wrong, but an UNLABELLED total cannot even be checked. Now the
+        month is the most prominent thing after the heading, and it is the label the SERVER
+        returned for the window it actually queried — not one built here from the device clock,
+        which would disagree with the figures for an hour after Lagos midnight on the 1st.
+        
+        Forward is disabled at the current month rather than hidden. A disabled control says
+        "this is the latest month"; a missing one says nothing, and the customer taps where it
+        used to be. A future month would render as a confident ₦0.00 for a month that has not
+        happened.
+        
+        There is deliberately no backward limit. An account opened this year has no
+        transactions in 2021, and "no transactions in March 2021" is a true answer the screen
+        can state — see the empty states below, which are already written for it.
+      */}
+      <View style={[styles.monthBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <TouchableOpacity
+          onPress={() => setMonth((m) => shiftMonth(m, -1))}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="Previous month"
+          testID="money-month-prev"
+          style={styles.monthArrow}
+        >
+          <Feather name="chevron-left" size={20} color={colors.foreground} />
+        </TouchableOpacity>
+
+        <View style={styles.monthCentre}>
+          <Text
+            style={[styles.monthLabel, { color: colors.foreground }]}
+            numberOfLines={1}
+            testID="money-month-label"
+          >
+            {/*
+              The server's label while we have one, the local name only as the first-paint
+              placeholder. Never a locally-formatted label sitting over server figures.
+            */}
+            {summary?.periodLabel ?? monthNameFor(month)}
+          </Text>
+          {/*
+            A quiet marker while the next month's figures are in flight. `placeholderData`
+            keeps the previous month's numbers on screen, so without this the customer would
+            see September's totals under an October heading for a moment.
+          */}
+          {summaryQ.isFetching && !summaryQ.isLoading ? (
+            <ActivityIndicator size="small" color={colors.mutedForeground} />
+          ) : null}
+        </View>
+
+        <TouchableOpacity
+          onPress={() => canGoForward && setMonth((m) => shiftMonth(m, 1))}
+          disabled={!canGoForward}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="Next month"
+          accessibilityState={{ disabled: !canGoForward }}
+          testID="money-month-next"
+          style={[styles.monthArrow, !canGoForward && styles.monthArrowDisabled]}
+        >
+          <Feather
+            name="chevron-right"
+            size={20}
+            color={canGoForward ? colors.foreground : colors.mutedForeground}
+          />
+        </TouchableOpacity>
+      </View>
+
+      {summaryQ.isLoading ? (
         <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
-      ) : txQ.isError ? (
+      ) : summaryQ.isError || !summary ? (
         <View style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Couldn't load your activity</Text>
-          <TouchableOpacity onPress={() => txQ.refetch()}>
+          <TouchableOpacity onPress={() => summaryQ.refetch()}>
             <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
           </TouchableOpacity>
         </View>
@@ -190,11 +337,11 @@ export default function MoneyScreen() {
                           percentage — never a fixed or decorative value. */}
                       <View style={[styles.barTrack, { backgroundColor: colors.muted }]}>
                         <View
-                          style={[styles.barFill, { width: `${c.percent}%`, backgroundColor: colors.primary }]}
+                          style={[styles.barFill, { width: `${c.percentage}%`, backgroundColor: colors.primary }]}
                         />
                       </View>
                       <Text style={[styles.catMeta, { color: colors.mutedForeground }]}>
-                        {c.percent}% · {c.count} transaction{c.count === 1 ? '' : 's'}
+                        {c.percentage}% · {c.count} transaction{c.count === 1 ? '' : 's'}
                       </Text>
                     </View>
                   </View>
@@ -212,17 +359,17 @@ export default function MoneyScreen() {
           {excluded > 0 && (
             <View style={[styles.notice, { backgroundColor: colors.muted, borderColor: colors.border }]}>
               <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-                {summary.unsettledCount > 0 && (
+                {(summary.excluded?.unsettled ?? 0) > 0 && (
                   <>
-                    {summary.unsettledCount} unsettled transaction
-                    {summary.unsettledCount === 1 ? '' : 's'} not counted (pending or failed money has not
+                    {(summary.excluded?.unsettled ?? 0)} unsettled transaction
+                    {(summary.excluded?.unsettled ?? 0) === 1 ? '' : 's'} not counted (pending or failed money has not
                     moved).
                   </>
                 )}
-                {summary.unsettledCount > 0 && summary.internalCount > 0 ? ' ' : ''}
-                {summary.internalCount > 0 && (
+                {(summary.excluded?.unsettled ?? 0) > 0 && (summary.excluded?.internal ?? 0) > 0 ? ' ' : ''}
+                {(summary.excluded?.internal ?? 0) > 0 && (
                   <>
-                    {summary.internalCount} transfer{summary.internalCount === 1 ? '' : 's'} between your own
+                    {(summary.excluded?.internal ?? 0)} transfer{(summary.excluded?.internal ?? 0) === 1 ? '' : 's'} between your own
                     wallet, cards and vaults not counted — that money has not left your account.
                   </>
                 )}
@@ -278,6 +425,25 @@ export default function MoneyScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  /* ── Month navigator ──────────────────────────────────────────────────────── */
+  monthBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    paddingHorizontal: 6,
+    /*
+     * A fixed height, so stepping months cannot change the bar's size — the label is one line
+     * and the spinner is inline rather than stacked, for the same reason.
+     */
+    height: 48,
+  },
+  /* 40×40 so each arrow clears the 44pt minimum with its hitSlop, without visible chrome. */
+  monthArrow: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  monthArrowDisabled: { opacity: 0.4 },
+  monthCentre: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  monthLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 16, letterSpacing: -0.2 },
   content: { paddingHorizontal: 20, gap: 18 },
   heading: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 2 },
