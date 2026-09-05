@@ -256,14 +256,50 @@ describe('the transaction PIN is confirmed in a sheet, not inline', () => {
     expect(keypad).not.toMatch(/TextInput/);
   });
 
-  it('the full-screen PIN step still uses the native keyboard', () => {
+  it('the full-screen PIN step uses the drawn keypad too', () => {
     /*
-     * The counterpart, so the fix above is not over-applied. `PinStepUp` fills the screen, the
-     * keyboard has room, and a real focused `TextInput` is the accessible choice there — that was
-     * a deliberate earlier decision and this keeps it from being "tidied" into a drawn keypad.
+     * ── This assertion used to say the opposite ──────────────────────────────
+     *
+     * It read: "the full-screen PIN step still uses the native keyboard … `PinStepUp` fills the
+     * screen, the keyboard has room, and a real focused `TextInput` is the accessible choice
+     * there — that was a deliberate earlier decision and this keeps it from being 'tidied' into
+     * a drawn keypad."
+     *
+     * A customer disproved it. Send-to-PulsePay is full-screen and goes through `PinStepUp`;
+     * Bank Transfer goes through `CheckoutSheet` and therefore `PinKeypad`. The report was that
+     * Send-to-PulsePay "is not giving the transfer UI like other banks when you want to type
+     * your pin" — and it was right about both halves: it did not look like a bank, and it did
+     * not look like the other transfer screen in the same app.
+     *
+     * The "keyboard has room" premise fails exactly where it was invoked. On the reported device
+     * the system keyboard took ~45% of the screen to collect four digits, leaving a void between
+     * the "Send ₦2,000.00 to …" summary and the keys. And it put a clipboard button — with
+     * clipboard HISTORY on Samsung — a mic and an emoji picker directly beside a secret that
+     * authorises a debit.
+     *
+     * The accessibility premise fails too: no password manager fills a 4-digit transaction PIN,
+     * and `PinKeypad` carries `accessibilityRole="button"` and a label on every key.
+     *
+     * So the rule is now: any PIN that authorises MONEY uses the drawn keypad, in a sheet or
+     * full-screen. `PinPad` remains correct for SETTING a PIN and for genuinely text-like
+     * surfaces — the assertion below pins that, so this is not over-applied in the other
+     * direction.
      */
     const stepUp = code('components/PinStepUp.tsx');
-    expect(stepUp).toMatch(/PinPad/);
+    expect(stepUp).toMatch(/import \{ PinKeypad \}/);
+    expect(stepUp, 'the OS keyboard does not belong beside a transaction PIN').not.toMatch(/<PinPad\b/);
+  });
+
+  it('PinPad is still used where a PIN is SET, not spent', () => {
+    /*
+     * The counterpart, so the change above is not over-applied. Setting a PIN, unlocking with
+     * one, and the vault surfaces are text-entry moments on full screens where a real focused
+     * input is the right control — and `PinPad` is still shared, so none of them reimplements
+     * anything.
+     */
+    for (const screen of ['app/(auth)/pin-setup.tsx', 'app/security.tsx']) {
+      expect(code(screen), `${screen} should still use PinPad`).toMatch(/PinPad/);
+    }
   });
 
   it('can be dismissed the two ways people try', () => {

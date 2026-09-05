@@ -19,6 +19,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
 import { checkAffordability } from '@/lib/affordability';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -428,13 +429,18 @@ export default function SendInternalScreen() {
                 <Text style={[styles.recipientId, { color: colors.mutedForeground }]}>{recipient.accountNumber}</Text>
               </View>
             </View>
-            <FormInput
-              label="Amount (₦)"
-              placeholder="0.00"
+            {/*
+              The shared amount field. Live grouping so 20000 cannot be misread as 200000, and
+              the spelled-out amount underneath so it cannot be misread at all — which matters
+              most here, on the screen where the money actually leaves.
+              See components/CurrencyInput.tsx.
+            */}
+            <Text style={[styles.label, { color: colors.foreground, fontSize: 13 }]}>Amount</Text>
+            <CurrencyInput
+              size="hero"
               value={amount}
-              onChangeText={(t) => { setAmount(t.replace(/[^0-9.]/g, '')); setError(''); }}
-              keyboardType="decimal-pad"
-              leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
+              onChangeValue={(v) => { setAmount(v); setError(''); }}
+              testID="send-internal-amount"
             />
             <FormInput
               label="Narration (optional)"

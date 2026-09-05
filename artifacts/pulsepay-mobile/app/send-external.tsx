@@ -23,6 +23,8 @@ import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { groupAmountInput, sanitiseAmountInput } from '@/lib/amountInput';
+import { amountToWords } from '@workspace/statement-period';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
@@ -195,6 +197,12 @@ export default function SendExternalScreen() {
    * (which would compare false against everything and quietly pass the check again).
    */
   const availableBalance = parseAmount(walletQ.data?.balance);
+
+  /*
+   * The typed amount, spelled out. Null while there is nothing worth saying, which renders as
+   * no line at all rather than "Zero naira" under a field being typed into.
+   */
+  const amountWords = amountToWords(parseAmount(amount));
 
   /*
    * Whether the CTA can state the transaction rather than say "Continue".
@@ -973,18 +981,57 @@ export default function SendExternalScreen() {
                 <Text style={[styles.amountPrefix, { color: amount ? colors.foreground : colors.mutedForeground }]}>
                   ₦
                 </Text>
+                {/*
+                  Grouped as it is typed, and stored clean.
+                  
+                  This displayed `amount` raw, so a ₦200,000 transfer read as `200000` in a
+                  32pt field — one character different from `20000` in the middle of a run of
+                  zeros, which is exactly where the eye does not count. It is the single
+                  highest-stakes number in the app.
+                  
+                  `sanitiseAmountInput` also fixes pasting: the old
+                  `replace(/[^0-9.]/g, '')` turned a pasted "₦200,000.00" into "200000.00"
+                  correctly by luck, but "₦2,00,000" (a mistyped paste) into "200000" —
+                  silently. The shared helper normalises both the same way.
+                  
+                  Kept as a bare `TextInput` rather than swapped for `CurrencyInput` because
+                  this field is composed INTO the amount block — the ₦ prefix, the hairline
+                  rule and the preset pills below it are laid out around it — and the shared
+                  component brings its own frame. The formatter and the words preview are the
+                  parts that matter, and both are here.
+                */}
                 <TextInput
-                  value={amount}
-                  onChangeText={(t) => { setAmount(t.replace(/[^0-9.]/g, '')); setError(''); }}
+                  value={groupAmountInput(amount)}
+                  onChangeText={(t) => { setAmount(sanitiseAmountInput(t)); setError(''); }}
                   placeholder="0.00"
                   placeholderTextColor={colors.mutedForeground}
                   keyboardType="decimal-pad"
                   style={[styles.amountInput, { color: colors.foreground }]}
                   accessibilityLabel="Amount to send"
+                  /* The spelled-out figure as the announced value, so a screen reader does not
+                     read "two zero zero zero zero zero". */
+                  accessibilityValue={amountWords ? { text: amountWords } : undefined}
                   testID="transfer-amount-input"
                 />
               </View>
               <View style={[styles.amountRule, { backgroundColor: colors.border }]} />
+
+              {/*
+                The amount in words, directly under the figure.
+                
+                The verification that makes a mistyped digit visible rather than merely
+                present. Rendered only when there is something to say — an empty field shows
+                nothing rather than "Zero naira", which looks like a stuck control.
+              */}
+              {amountWords ? (
+                <Text
+                  style={[styles.amountWords, { color: colors.mutedForeground }]}
+                  numberOfLines={2}
+                  testID="transfer-amount-words"
+                >
+                  {amountWords}
+                </Text>
+              ) : null}
 
               {/*
                 Tap-to-fill amounts, and the balance as one of them.
@@ -1516,6 +1563,12 @@ const styles = StyleSheet.create({
   amountPrefix: { fontFamily: 'Outfit_700Bold', fontSize: 32 },
   amountInput: { flex: 1, fontFamily: 'Outfit_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
+  amountWords: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 12.5,
+    lineHeight: 17,
+    marginTop: -4,
+  },
   /*
    * One wrapping row for the presets AND "Use balance", vertically centred.
    *

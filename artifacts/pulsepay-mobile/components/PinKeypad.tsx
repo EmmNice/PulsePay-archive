@@ -27,8 +27,24 @@ import { useColors } from '@/hooks/useColors';
  * other in-sheet PIN (enabling face unlock, card PIN, vault) was covered by the keyboard. One
  * component means a sheet cannot be added later that quietly gets the broken variant.
  *
- * `PinPad` is still correct where it is used FULL-SCREEN: there the keyboard has room, and a
- * real focused input is better for accessibility and for password managers.
+ * ## This is now the keypad for every MONEY PIN, full-screen included
+ *
+ * The line here used to read: "`PinPad` is still correct where it is used FULL-SCREEN: there
+ * the keyboard has room, and a real focused input is better for accessibility and for password
+ * managers." A customer disproved it — Send-to-PulsePay, which is full-screen, "does not give
+ * the transfer UI like other banks when you want to type your pin", while Bank Transfer (this
+ * keypad, via `CheckoutSheet`) does.
+ *
+ * The room argument is weakest exactly where it was invoked: on the reported device the system
+ * keyboard took ~45% of the screen to collect four digits, leaving a void between the summary
+ * and the keys. And the OS keyboard puts a clipboard button — with clipboard HISTORY on Samsung
+ * — a mic and an emoji picker directly beside a secret that authorises a debit. No password
+ * manager fills a 4-digit transaction PIN, and every key here carries an
+ * `accessibilityRole` and label, so neither half of the original trade holds.
+ *
+ * So `PinStepUp` renders this now, which covers all six PIN-authorised money flows. `PinPad`
+ * remains correct for SETTING a PIN and for genuinely text-like surfaces — pin-setup,
+ * security, vault-detail and PinSheet still use it.
  *
  * ## Why the dots live here too
  *

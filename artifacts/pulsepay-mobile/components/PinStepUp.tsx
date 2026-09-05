@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { PinPad } from '@/components/PinPad';
+import { PinKeypad } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 
@@ -103,6 +103,24 @@ export function PinStepUp({
 }) {
   const colors = useColors();
 
+  /*
+   * The digits live here now, because `PinKeypad` is controlled where `PinPad` was not.
+   *
+   * That is the better arrangement anyway: the caller's `error` prop is what tells us a PIN
+   * was rejected, and clearing the dots is this component's business rather than something
+   * hidden inside the input.
+   */
+  const [pin, setPin] = useState('');
+
+  /*
+   * A rejected PIN empties the boxes, so the next attempt starts clean rather than requiring
+   * four deletes. `PinPad` did this internally; keeping the behaviour is deliberate — losing
+   * it would be a regression dressed as a refactor.
+   */
+  useEffect(() => {
+    if (error) setPin('');
+  }, [error]);
+
   const biometric = useTxnBiometricStepUp(
     biometricScope ?? 'transfer',
     title !== 'Confirm with your transaction PIN' ? title : summary,
@@ -170,16 +188,47 @@ export function PinStepUp({
         </TouchableOpacity>
       ) : null}
 
-      <PinPad
+      {/*
+        ── A drawn keypad, not the OS keyboard ────────────────────────────────
+        
+        This was `<PinPad>`, which focuses a real hidden `TextInput` and raises the system
+        keyboard. `PinKeypad`'s own docblock argued that was "still correct where it is used
+        FULL-SCREEN: there the keyboard has room, and a real focused input is better for
+        accessibility and for password managers." That reasoning does not survive contact with
+        the actual screen, and a customer reported it plainly: Send-to-PulsePay did not look
+        like a bank when it asked for a PIN, while Bank Transfer — which goes through
+        `CheckoutSheet` and therefore `PinKeypad` — did.
+        
+        Four reasons the trade goes the other way for a TRANSACTION PIN:
+        
+         1. **No password manager fills a 4-digit transaction PIN.** The accessibility argument
+            was about text entry in general; this is four digits with a fixed length, and
+            `PinKeypad` carries `accessibilityRole="button"` and a label on every key.
+         2. **The OS keyboard puts a clipboard button next to a secret.** On the reported
+            device that row also had a mic and an emoji picker. Samsung's keyboard offers
+            clipboard HISTORY. None of that belongs beside a PIN that authorises a debit.
+         3. **It looked broken.** The keyboard took ~45% of the screen for four digits, leaving
+            a large void between the "Send ₦2,000.00 to …" summary and the keys. Every Nigerian
+            banking app draws its own keypad, full-screen included.
+         4. **Consistency.** Two PIN experiences for the same action in one app is the kind of
+            inconsistency that makes a customer wonder which screen is the real one.
+        
+        `PinPad` stays exactly as it is, and is still the right control where a PIN is being
+        SET or where the surface is a genuine text field — pin-setup, security, vault-detail and
+        PinSheet all keep it. This changes the six PIN-authorised MONEY flows that render
+        `PinStepUp`.
+      */}
+      <PinKeypad
+        value={pin}
+        onChange={setPin}
         onComplete={onComplete}
         /*
-         * Deliberately blank: the panel above already says what this authorises,
-         * and repeating "Enter PIN to confirm" here would be the generic prompt
-         * this component exists to replace.
+         * Disabled rather than unmounted while the request is in flight, so the dots stay
+         * visible under `ProcessingOverlay` and a second tap cannot queue a fifth digit.
          */
-        label=""
+        disabled={!!loading}
         error={error}
-        loading={loading}
+        testIDPrefix="stepup-pin"
       />
 
       {/*

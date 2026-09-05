@@ -15,6 +15,7 @@ import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollV
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
@@ -348,13 +349,17 @@ export default function ElectricityScreen() {
           onVerified={setVerifiedName}
           onStateChange={setVerifyState}
         />
-        <FormInput
-          label="Amount (₦)"
+        {/*
+          Electricity is a customer-entered amount with no package list, so this field IS the
+          price — which makes live grouping and the spelled-out preview matter more here than
+          anywhere with a fixed tariff to fall back on. See components/CurrencyInput.tsx.
+        */}
+        <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Amount</Text>
+        <CurrencyInput
           placeholder="1000"
           value={amount}
-          onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ''))}
-          keyboardType="decimal-pad"
-          leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
+          onChangeValue={setAmount}
+          testID="electricity-amount"
         />
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
