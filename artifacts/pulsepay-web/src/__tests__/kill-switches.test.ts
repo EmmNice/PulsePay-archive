@@ -110,10 +110,45 @@ describe("every default matches the server, in the right direction", () => {
      * running-total keys are excluded: they are counters the referral engine writes, not settings.
      */
     const engineWritten = new Set(["referral_cash_paid_ngn"]);
+    /*
+     * Controls edited on a DIFFERENT tab, each named with the panel that owns it.
+     *
+     * This check's purpose is "no control is unreachable except by hand against the
+     * database" — not "every control lives on Kill Switches". That distinction only started
+     * to matter once a control existed that this panel cannot sensibly render:
+     * `vas_convenience_fees` is a table keyed by biller, while every row here is a scalar
+     * toggle or a single number. Forcing it in would have meant a JSON textarea on the
+     * kill-switch tab, which is a worse answer than a proper per-biller editor beside the
+     * other biller pricing.
+     *
+     * The allowlist names the file so the claim cannot rot — the assertion below opens it and
+     * fails if the key is not actually there.
+     */
+    const managedElsewhere: Record<string, string> = {
+      vas_convenience_fees: "components/admin/UtilityFeeSettings.tsx",
+    };
+
     const missing = [...DEFAULTS.keys()].filter(
-      (k) => !MANAGED_CONTROL_KEYS.includes(k) && !engineWritten.has(k),
+      (k) =>
+        !MANAGED_CONTROL_KEYS.includes(k) &&
+        !engineWritten.has(k) &&
+        !(k in managedElsewhere),
     );
     expect(missing, `controls with no UI: ${missing.join(", ")}`).toEqual([]);
+
+    /*
+     * And prove the allowlist is telling the truth. An entry here that names a file which
+     * does not edit the key would be a comment claiming coverage that does not exist — the
+     * exact failure mode this whole check guards against.
+     */
+    for (const [key, file] of Object.entries(managedElsewhere)) {
+      const source = readFileSync(join(import.meta.dirname, "..", file), "utf8");
+      expect(source, `${file} is claimed to manage ${key} but does not reference it`).toContain(key);
+      expect(
+        source,
+        `${file} is claimed to manage ${key} but never writes it`,
+      ).toContain(`/api/admin/controls/`);
+    }
   });
 
   it("does not expose the referral running total as an editable setting", () => {

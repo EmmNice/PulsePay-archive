@@ -45,6 +45,7 @@ import { bearerSessionShim } from "./bearerSession";
 import { runRefreshTokensMigration } from "./migrate_refresh_tokens";
 import { runDeviceModelMigration } from "./migrate_device_model";
 import { runPurgeUtilityDiscountsMigration } from "./migrate_purge_utility_discounts";
+import { runPerBillerFeesMigration } from "./migrate_per_biller_fees";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
@@ -999,6 +1000,24 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Utility discount purge FAILED — stale cable/electricity discount values remain in " +
         "biller_instant_discounts. They are inert, but they will still show in the admin editor",
+    );
+  }
+  try {
+    /*
+     * Translate the single flat utility fee into the per-biller map — see
+     * migrate_per_biller_fees.ts.
+     *
+     * Not fatal, and the failure direction is safe: if it does not run,
+     * `vas_convenience_fees` stays empty, `feeForBiller` finds no entry, and no
+     * convenience fee is charged. Charging nothing because a pricing migration failed is
+     * recoverable; charging a guess is not.
+     */
+    await runPerBillerFeesMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Per-biller fee migration FAILED — vas_convenience_fees may be empty, so no utility " +
+        "convenience fee will be charged until it is set in the admin panel",
     );
   }
   try {

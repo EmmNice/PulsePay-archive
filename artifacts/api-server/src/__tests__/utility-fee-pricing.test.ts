@@ -105,7 +105,9 @@ describe("the fee is published so a client can state the total", () => {
   const handler = routeBody('app.get("/api/bills/utility-fee"', 'app.get("/api/admin');
 
   it("exposes the fee to authenticated customers", () => {
-    expect(handler).toContain("computeUtilityConvenienceFee()");
+    // Per biller now: the endpoint takes kind + biller so the number it returns is the number
+    // that will actually be debited for the biller the customer chose.
+    expect(handler).toContain("computeUtilityConvenienceFee(kind, biller)");
     expect(handler).toContain("isAuthenticated");
     expect(handler).toContain("res.json({ fee })");
   });

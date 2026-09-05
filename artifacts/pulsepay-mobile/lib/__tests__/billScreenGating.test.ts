@@ -208,7 +208,9 @@ describe('cable packages read as a choice', () => {
   });
 
   it('reads the fee that is actually applied, not the rules that are not', () => {
-    expect(cable).toMatch(/useUtilityFee\(\)/);
+    // Per biller now — DSTV can carry ₦200 while electricity carries nothing, so the hook
+    // has to be told which biller it is asking about.
+    expect(cable).toMatch(/useUtilityFee\('cable', provider\)/);
     expect(cable).not.toMatch(/useDiscountRules\(\)/);
   });
 });

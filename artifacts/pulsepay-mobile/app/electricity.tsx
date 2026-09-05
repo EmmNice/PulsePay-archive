@@ -84,7 +84,7 @@ export default function ElectricityScreen() {
 
   const [amount, setAmount] = useState('');
   /** The fee the server ADDS to this bill. Display only — see lib/utilityFee.ts. */
-  const utilityFee = useUtilityFee();
+  const utilityFee = useUtilityFee('electricity', disco);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);

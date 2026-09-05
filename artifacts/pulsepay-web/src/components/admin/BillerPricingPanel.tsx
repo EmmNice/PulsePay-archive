@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { UtilityFeeSettings } from "./UtilityFeeSettings";
 import { DiscountSettings } from "./BrandsPanel";
 
 /**
@@ -51,6 +52,7 @@ export function BillerPricingPanel() {
       <GlobalCommissionSettings />
 
       <DiscountSettings />
+      <UtilityFeeSettings />
     </div>
   );
 }

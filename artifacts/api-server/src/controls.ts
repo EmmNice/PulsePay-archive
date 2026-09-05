@@ -33,7 +33,38 @@ export interface BankControlDefaults {
   inbound_cap: number;               // NGN ceiling for the inbound fee
   // Utilities/VAS convenience fee (electricity/cable). DISABLED by default.
   vas_convenience_fee_enabled: boolean;
-  utility_convenience_fee: number;   // NGN flat convenience fee for electricity/cable
+  /**
+   * DEPRECATED as a charging input — kept as the migration source only.
+   *
+   * This was ONE flat fee applied to electricity and cable alike, so "charge ₦200 on DSTV
+   * but nothing on electricity" was not expressible: the routes both called
+   * `computeUtilityConvenienceFee()` with no arguments. Superseded by
+   * `vas_convenience_fees` below, which is per biller.
+   *
+   * `migrate_per_biller_fees.ts` copies this value into that map once, so an existing
+   * deployment keeps charging exactly what it charged before. Nothing reads it afterwards.
+   */
+  utility_convenience_fee: number;
+  /**
+   * The convenience fee per biller, as JSON: `{"cable":{"DSTV":200},"electricity":{}}`.
+   *
+   * ## One rule, deliberately
+   *
+   * **The fee is the value found for that exact biller. No entry means no fee.** That is the
+   * whole rule — there is no flat fallback, no per-kind default, and no precedence ladder.
+   *
+   * That austerity is a direct response to how the last pricing bug happened: two controls
+   * with opposite signs and an implicit precedence between them, which an operator read as
+   * one setting. A ladder here would recreate exactly that — "why is electricity being
+   * charged when I only filled in DSTV?" is the same question in a new costume.
+   *
+   * So electricity gets no fee by leaving its table empty, which is also the default. Cable
+   * gets ₦200 on DSTV by having `{"cable":{"DSTV":200}}` and nothing else.
+   *
+   * `vas_convenience_fee_enabled` remains the master switch and still forces every fee to
+   * zero when off, because one place to stop charging during an incident is worth keeping.
+   */
+  vas_convenience_fees: string;
   // KYC lookup cost handling. When true, platform absorbs the lookup fee.
   absorb_kyc_costs: boolean;
   kyc_lookup_fee: number;            // NGN charged to user when absorb_kyc_costs = false
@@ -137,6 +168,12 @@ const DEFAULTS: BankControlDefaults = {
   inbound_cap: 50,
   vas_convenience_fee_enabled: false,
   utility_convenience_fee: 100,
+  /*
+   * Empty by default, which means NO biller carries a fee. A default with figures in it
+   * would start charging real customers the moment the master switch was flipped, for
+   * billers nobody had chosen.
+   */
+  vas_convenience_fees: "{}",
   absorb_kyc_costs: true,               // platform absorbs BVN/NIN lookup costs by default
   kyc_lookup_fee: 50,
   outbound_fee_flat_rate: 50,           // spec default: ₦50 flat when no tier matches
@@ -233,6 +270,60 @@ export function validateControlValue(
       return { ok: false, error: `inbound_fee_type must be "flat" or "percentage", got "${str}"` };
     }
     return { ok: true, value: t };
+  }
+
+  /*
+   * The per-biller fee table is JSON, and it is validated HERE rather than trusted.
+   *
+   * `parseUtilityFees` treats anything malformed as "no fees" — the right behaviour at read
+   * time, because a broken config must never invent a charge. But that same tolerance means
+   * a typo saved through this endpoint would be accepted, displayed back as saved, and
+   * silently stop charging every fee the operator had configured. The failure would be
+   * invisible until somebody noticed the revenue had gone.
+   *
+   * So the write path is strict where the read path is lenient: bad JSON, a non-object, a
+   * negative, or an unrecognised kind is refused with a message naming the problem.
+   */
+  if (key === "vas_convenience_fees") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(str || "{}");
+    } catch {
+      return { ok: false, error: `${key} must be valid JSON, e.g. {"cable":{"DSTV":200}}` };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: `${key} must be a JSON object, e.g. {"cable":{"DSTV":200}}` };
+    }
+    for (const [kind, table] of Object.entries(parsed as Record<string, unknown>)) {
+      if (kind !== "cable" && kind !== "electricity") {
+        return { ok: false, error: `${key}: unknown kind "${kind}" — expected cable or electricity` };
+      }
+      if (!table || typeof table !== "object" || Array.isArray(table)) {
+        return { ok: false, error: `${key}.${kind} must be an object of biller → naira` };
+      }
+      for (const [biller, value] of Object.entries(table as Record<string, unknown>)) {
+        const n = typeof value === "number" ? value : Number(value);
+        if (!Number.isFinite(n)) {
+          return { ok: false, error: `${key}.${kind}.${biller} must be a number, got "${value}"` };
+        }
+        /*
+         * Negatives refused outright rather than clamped. A negative fee is a DISCOUNT, and
+         * the cable and electricity routes do not discount — conflating the two is exactly
+         * the bug this whole area was fixed for. Zero is allowed, because "explicitly free"
+         * is a legitimate thing to record.
+         */
+        if (n < 0) {
+          return {
+            ok: false,
+            error:
+              `${key}.${kind}.${biller} cannot be negative. A negative would be a discount, ` +
+              `and utility routes only ever add a fee. Use 0 for free.`,
+          };
+        }
+      }
+    }
+    // Re-serialised from the parsed value, so stored JSON is always canonical.
+    return { ok: true, value: JSON.stringify(parsed) };
   }
 
   return { ok: true, value: str };

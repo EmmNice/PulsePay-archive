@@ -1802,7 +1802,12 @@ export async function registerRoutes(
       const desc = `Electricity Bill (${input.disco}) for Meter: ${input.meterNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
-      const elecConvFee = await computeUtilityConvenienceFee();
+      /*
+       * Per DISCO now, not one fee for all utilities. An operator charging ₦200 on DSTV
+       * and nothing on electricity leaves the electricity table empty, which is the
+       * default — see `vas_convenience_fees` in controls.ts.
+       */
+      const elecConvFee = await computeUtilityConvenienceFee("electricity", input.disco);
       // Integer kobo, like the airtime/data commission above it: `amount + fee`
       // in floats then .toFixed(2) can land a kobo away from the two figures we
       // record separately on the revenue row and the refund amount.
@@ -3069,7 +3074,8 @@ export async function registerRoutes(
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
       // Module 1: VAS convenience fee — disabled by default (0). Charged atomically
       // with the bill in a single debit so a partial charge is impossible.
-      const cableConvFee = await computeUtilityConvenienceFee();
+      // Per BILLER now: DSTV, GOTV and Startimes can each carry a different fee, or none.
+      const cableConvFee = await computeUtilityConvenienceFee("cable", input.provider);
       // Integer kobo, like the airtime/data commission above it: `amount + fee`
       // in floats then .toFixed(2) can land a kobo away from the two figures we
       // record separately on the revenue row and the refund amount.
@@ -12716,7 +12722,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * ## Why this endpoint had to exist
    *
    * `POST /api/cable/pay` and `POST /api/electricity/pay` debit
-   * `amount + computeUtilityConvenienceFee()`. That has always been the behaviour, and
+   * `amount + computeUtilityConvenienceFee(kind, biller)`. That has always been the
    * it is the correct behaviour. But the fee lived in `bank_controls` behind
    * `GET /api/admin/controls`, so no customer client could read it — which means no
    * client could display the amount it was about to cause to leave the wallet. The
@@ -12796,9 +12802,27 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.get("/api/bills/utility-fee", isAuthenticated, async (_req: any, res) => {
+  app.get("/api/bills/utility-fee", isAuthenticated, async (req: any, res) => {
+    /*
+     * The fee is per biller now, so the client has to say which one it is asking about.
+     *
+     * Both parameters are required rather than defaulted. A default would answer a
+     * question the caller did not ask — "the cable fee" when they meant electricity — and
+     * the whole point of this endpoint is that the number it returns is the number that
+     * will be debited.
+     */
+    const kind = String(req.query?.kind ?? "").toLowerCase();
+    const biller = typeof req.query?.biller === "string" ? req.query.biller.trim() : "";
+    if (kind !== "cable" && kind !== "electricity") {
+      res.status(400).json({ message: "kind must be 'cable' or 'electricity'." });
+      return;
+    }
+    if (!biller) {
+      res.status(400).json({ message: "biller is required." });
+      return;
+    }
     try {
-      const fee = await computeUtilityConvenienceFee();
+      const fee = await computeUtilityConvenienceFee(kind, biller);
       /*
        * Briefly cacheable. The value changes when an operator edits a control, and a
        * customer seeing a 60-second-stale fee is not a correctness problem: the server
