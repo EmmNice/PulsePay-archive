@@ -210,9 +210,21 @@ describe("a password reset ends every existing session", () => {
   });
 
   it("and that path really does delete every session when no sid is exempted", () => {
-    // Verifying the delegation is worthless if the delegate does not do it.
+    /*
+     * Verifying the delegation is worthless if the delegate does not do it.
+     *
+     * The deletion moved again — out of an inline branch in `applyTransferHold` and into a
+     * private `destroySessions(userId, keepSid)`, so that the administrative suspension path
+     * could revoke sessions WITHOUT also applying a twelve-hour transfer hold. So this now
+     * checks two links instead of one: that `applyTransferHold` forwards the caller's
+     * exemption (or its absence) to the single destroyer, and that the destroyer branches on
+     * it and deletes everything when nothing is exempted. Pinning the hand-off as well as the
+     * SQL is what stops a future refactor from quietly dropping `currentSid` on the floor and
+     * exempting nothing — or, worse, exempting everything.
+     */
     const holdCode = code(transferHold);
-    expect(holdCode).toMatch(/if \(opts\.currentSid\)/);
+    expect(holdCode).toMatch(/destroySessions\(userId, opts\.currentSid \?\? null\)/);
+    expect(holdCode).toMatch(/if \(keepSid\)/);
     expect(holdCode).toMatch(/DELETE FROM sessions WHERE sess->>'userId' = \$\{userId\}`\)/);
     expect(holdCode).toMatch(/db\.delete\(activeSessions\)\.where\(eq\(activeSessions\.userId, userId\)\)/);
   });

@@ -10,7 +10,7 @@ import {
 } from "./accountLifecycle";
 import { db } from "./db";
 import { users } from "@workspace/db";
-import { passwordResetTokens, activeSessions, otpVerifications } from "@workspace/db";
+import { passwordResetTokens, activeSessions, contactVerifications } from "@workspace/db";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
@@ -553,20 +553,24 @@ export function registerLocalAuthRoutes(app: Express) {
       const outcome = await verifyCode({ userId: pending.id, channel: "EMAIL", code });
 
       /*
-       * Fall back to the legacy table for signups that were mid-flight when the
-       * hashed store shipped. Removable once no unconsumed rows remain in
-       * otp_verifications; nothing writes there any more.
+       * The legacy `otp_verifications` fallback that used to sit here is gone.
+       *
+       * It read a PLAINTEXT code out of that table, compared it with `===`, and
+       * counted no attempts — so it was an unbounded guessing surface reachable from
+       * an unauthenticated endpoint. It survived because its comment said "nothing
+       * writes there any more", which was false: `/api/pin/reset-request` was still
+       * writing PIN-reset codes into the same email-keyed table. That is also why it
+       * had to go rather than merely being bounded — one namespace shared by a signup
+       * check and a transfer-PIN reset meant a code issued for one purpose could be
+       * spent on the other.
+       *
+       * Nothing writes that table now (the PIN reset uses the `PIN_RESET` channel of
+       * `contact_verifications`), and rows there carry a ten-minute expiry which the
+       * fallback checked — so every row it could ever have accepted expired long ago.
+       * Removing it changes no reachable behaviour and retires the last reader of a
+       * plaintext credential table.
        */
-      let verified = outcome.ok;
-      if (!outcome.ok && outcome.code === "NO_CODE") {
-        const [legacy] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-        if (legacy && new Date() <= legacy.expiresAt! && legacy.code === String(code).trim()) {
-          verified = true;
-          await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
-        }
-      }
-
-      if (!verified && !outcome.ok) {
+      if (!outcome.ok) {
         // Keep the legacy `OTP_EXPIRED` contract both clients already branch on,
         // while passing the remaining-attempts count the new store can provide.
         res.status(400).json({
@@ -698,8 +702,19 @@ export function registerLocalAuthRoutes(app: Express) {
       // Create wallet
       await storage.createWallet(updatedUser.id);
 
-      // Clean up OTP record
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, normalEmail));
+      /*
+       * Clean up any outstanding email code, so test mode leaves the same state a
+       * real verification would. Pointed at `contact_verifications` because that is
+       * where email codes actually live — this used to clear `otp_verifications`,
+       * which nothing has written to since the hashed store shipped, so the cleanup
+       * had silently become a no-op that left the real pending code alive.
+       */
+      await db.delete(contactVerifications).where(
+        and(
+          eq(contactVerifications.userId, updatedUser.id),
+          eq(contactVerifications.channel, "EMAIL"),
+        ),
+      );
 
       /*
        * New session id on authentication.
@@ -2543,16 +2558,52 @@ export function registerLocalAuthRoutes(app: Express) {
       if (!/[a-zA-Z]/.test(newPassword)) { res.status(400).json({ message: "Password must contain at least one letter" }); return; }
       if (!/[0-9]/.test(newPassword)) { res.status(400).json({ message: "Password must contain at least one number" }); return; }
 
+      /*
+       * `String(token)` rather than the raw value: `createHash().update()` throws a
+       * TypeError on a non-string, so `{"token":{}}` produced a 500 from the catch
+       * below instead of the same 400 every other malformed token gets. A distinct
+       * status code for a distinct input shape is a small oracle, and an avoidable one.
+       */
       // Look up by the HASH of the supplied token — raw tokens are never stored
-      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-      const [record] = await db.select().from(passwordResetTokens)
+      const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
+
+      /*
+       * CLAIM the token, rather than reading it and marking it used afterwards.
+       *
+       * This was a SELECT with `used = false` in the WHERE, then an UPDATE setting
+       * `used = true` some twenty lines later, with a bcrypt hash of the new password
+       * in between. Two requests carrying the same valid token could both pass the
+       * read before either reached the write, and both would then set a password —
+       * last writer winning, with the loser's password silently discarded and both
+       * callers told they had succeeded.
+       *
+       * Making the UPDATE itself the gate collapses the check and the consumption into
+       * one statement, so Postgres decides the winner: `used = false` in the WHERE of
+       * an UPDATE ... RETURNING means exactly one caller gets a row back. Expiry moves
+       * into the same predicate for the same reason.
+       *
+       * Claiming BEFORE the password is written is the deliberate direction. If the
+       * write that follows fails, the token is spent and the customer must request
+       * another — mildly annoying, and strictly better than the reverse, where a
+       * failure after a successful password change would leave a live token that could
+       * set the password again.
+       */
+      const [record] = await db.update(passwordResetTokens)
+        .set({ used: true })
         .where(and(
           eq(passwordResetTokens.token, tokenHash),
           eq(passwordResetTokens.used, false),
           gt(passwordResetTokens.expiresAt, new Date()),
-        ));
+        ))
+        .returning({ id: passwordResetTokens.id, userId: passwordResetTokens.userId });
 
       if (!record) {
+        /*
+         * One message for every failure — fabricated, already used, and expired are
+         * indistinguishable. A token that reports "already used" tells an attacker
+         * holding a stale link that the address it belongs to is real and that the
+         * owner completed a reset.
+         */
         { res.status(400).json({ message: "This reset link is invalid or has expired. Please request a new one." }); return; }
       }
 
@@ -2574,7 +2625,8 @@ export function registerLocalAuthRoutes(app: Express) {
         loginBlockedUntil: null,
         updatedAt: new Date(),
       }).where(eq(users.id, record.userId));
-      await db.update(passwordResetTokens).set({ used: true }).where(eq(passwordResetTokens.id, record.id));
+      // The token was already marked used by the claiming UPDATE above, which is what
+      // makes it single-use under concurrency.
 
       /*
        * Every session for this user is destroyed below, by `applyTransferHold`

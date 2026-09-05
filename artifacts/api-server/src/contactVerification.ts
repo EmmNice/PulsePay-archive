@@ -20,7 +20,39 @@ import { sendSms, smsDeliverable, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
 
-export type Channel = "EMAIL" | "PHONE";
+/**
+ * What a code PROVES, not merely how it is delivered.
+ *
+ * `PIN_RESET` travels by email exactly as `EMAIL` does, and it is still a separate
+ * channel, for two reasons:
+ *
+ *   1. Rows are keyed `(userId, channel)`, so a code issued to reset a transfer PIN
+ *      can never satisfy a signup email check, and vice versa. Before this existed,
+ *      the PIN-reset code lived in the plaintext `otp_verifications` table keyed by
+ *      EMAIL STRING, which the signup verifier also read — so the two purposes
+ *      shared a namespace and a code issued for one could be spent on the other.
+ *   2. Issuing a second code must not silently invalidate the first. `issueCode`
+ *      supersedes per channel, so a customer half-way through verifying their email
+ *      does not lose that code because they also asked to reset their PIN.
+ */
+export type Channel = "EMAIL" | "PHONE" | "PIN_RESET";
+
+/** Channels delivered over email rather than SMS. */
+const EMAIL_CHANNELS: readonly Channel[] = ["EMAIL", "PIN_RESET"];
+
+/**
+ * The subject line per channel.
+ *
+ * Distinct on purpose. A customer must be able to tell a code that verifies their
+ * email from a code that resets the PIN protecting their money — otherwise an
+ * attacker who can trigger a PIN reset can phone the customer, call it an "email
+ * confirmation code", and be told it. Identical subjects would make that lie
+ * indistinguishable from the truth.
+ */
+const EMAIL_SUBJECTS: Record<"EMAIL" | "PIN_RESET", string> = {
+  EMAIL: "Your PulsePay verification code",
+  PIN_RESET: "PulsePay — Transfer PIN Reset Code",
+};
 
 /** Codes live for 10 minutes. */
 export const CODE_TTL_MS = 10 * 60 * 1000;
@@ -181,7 +213,7 @@ export async function issueCode(opts: {
   );
   await db.insert(contactVerifications).values({ userId, channel, destination, codeHash, expiresAt });
 
-  if (channel === "EMAIL") {
+  if (EMAIL_CHANNELS.includes(channel)) {
     /*
      * `sendEmail` NEVER THROWS — it returns `{ ok: false, error }`.
      *
@@ -198,7 +230,7 @@ export async function issueCode(opts: {
      */
     const result = await sendEmail({
       to: destination,
-      subject: "Your PulsePay verification code",
+      subject: EMAIL_SUBJECTS[channel as "EMAIL" | "PIN_RESET"],
       html: otpEmailHtml(opts.firstName?.trim() || "there", code),
     });
     if (!result.ok) {
@@ -341,6 +373,12 @@ export async function verifyCode(opts: {
    * real because email delivery works. A code row must still exist and be unexpired
    * (we are inside those checks already), so this shortens the loop rather than
    * removing it: the customer still has to have requested a code for that number.
+   *
+   * PHONE-only is load-bearing now that `PIN_RESET` shares this function. A fixed,
+   * published code that unlocked a transfer-PIN reset would hand the money to anyone
+   * who read this file on any deployment without an SMS provider — and it would do
+   * so through a channel that does not even use SMS. The check is on the channel
+   * rather than on the transport for exactly that reason.
    *
    * Recorded as a security event on every acceptance. A bypass that leaves no trace
    * is indistinguishable afterwards from a genuine verification, and this one is

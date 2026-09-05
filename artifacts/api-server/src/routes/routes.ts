@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
@@ -336,7 +336,13 @@ import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { resolveBillerTarget } from "../subscriptions/billerTarget";
 import { requireFundingAccount } from "../requireFundingAccount";
-import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
+import {
+  applyTransferHold,
+  evaluateTransferHold,
+  revokeSessionsForSecurityAction,
+  TRANSFER_HOLD_REASON,
+} from "../transferHold";
+import { issueCode, verifyCode } from "../contactVerification";
 import { FacialVerificationService } from "../biometrics";
 import {
   advanceDueDate,
@@ -3127,7 +3133,33 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      
+
+      /*
+       * Suspending kills the customer's live sessions.
+       *
+       * Writing `isSuspended: true` alone left every existing cookie working, and
+       * relied entirely on `checkSuspension` re-reading the row on each request —
+       * which is real protection, but only on the routes that attach it, so a handler
+       * that omitted it kept serving a suspended account. Suspension is normally
+       * applied because something is wrong RIGHT NOW (fraud, a compliance freeze), and
+       * "wrong right now" is the case where waiting for the customer's next request to
+       * hit a guarded route is the wrong answer.
+       *
+       * Not routed through `applyTransferHold`: that would also impose a twelve-hour
+       * outgoing-transfer cool-off and stamp a `transferHoldReason` naming a credential
+       * change that did not happen. A suspended customer is already stopped from
+       * everything; the hold would expire while the suspension continued.
+       *
+       * Only on suspend. Un-suspending is a restoration, and there is no reason to
+       * sign a customer out of a device as a reward for having their access returned.
+       */
+      if (suspend) {
+        await revokeSessionsForSecurityAction(userId, {
+          ip: getClientIp(req),
+          details: `All sessions revoked because the account was suspended by an administrator${reason ? ` (${reason})` : ""}`,
+        });
+      }
+
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
       const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
@@ -5371,7 +5403,10 @@ export async function registerRoutes(
   });
 
   // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget Allawee customer
-  app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, async (req: any, res) => {
+  // `otpLimiter` here as well as on /api/kyc/verify-otp: this is the route that makes
+  // 9PSB DISPATCH an OTP, so without it the send side was throttled only by the global
+  // 120 req/min while the verify side was capped at 5 per 10 minutes.
+  app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -16576,44 +16611,105 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // Request OTP to email for PIN reset (must be authenticated)
-  app.post("/api/pin/reset-request", isAuthenticated, async (req: any, res) => {
+  /*
+   * Request an emailed code to reset the transfer PIN.
+   *
+   * ## Why this went through `contactVerification` rather than staying as it was
+   *
+   * This route used to write a PLAINTEXT six-digit code into `otp_verifications` —
+   * the table whose own schema docblock explains that it was replaced because codes
+   * were stored in the clear, there was no attempt counter, and it was keyed by
+   * email string. Every other one-time code in the product had been migrated off it.
+   * This one had not, and it was the one that guards the money: the emailed code is
+   * the second factor standing between a stolen password and a new transfer PIN.
+   *
+   * Concretely, before this change: `reset-verify` compared `record.code !== otp`
+   * against the stored plaintext, counted nothing, and carried no rate limiter of
+   * its own — so only the global 120 req/min/IP applied. A wrong guess left the row
+   * intact, which meant a six-digit space could be walked at roughly 1,200 guesses
+   * per ten-minute code, with unlimited fresh codes and no per-account brake at all.
+   * An attacker holding the password but not the mailbox could therefore defeat the
+   * email factor by grinding, which is the whole thing the factor exists to prevent.
+   *
+   * `issueCode` supplies bcrypt storage, a five-attempt counter incremented in SQL,
+   * single-use consumption and expiry — all already proven by
+   * `attempt-counters-atomic.test.ts` against real Postgres. Reusing it was
+   * preferable to re-implementing those four controls beside it.
+   *
+   * ## Why both limiters
+   *
+   * `financialLimiter` is keyed by USER ID, `otpLimiter` by IP. That combination is
+   * the point: an IP-scoped limit alone is defeated by rotating addresses, which is
+   * cheap, and an account-scoped limit alone lets one host grind many accounts in
+   * parallel. `financialLimiter` is also the same limiter the card-PIN verify route
+   * carries, which is the right comparison — this route sets the credential that
+   * authorises money, so it belongs in the financial bucket rather than the auth one.
+   * (`authLimiter` would additionally have shared its budget with the whole
+   * `/api/auth` surface, so resetting a PIN would eat into the customer's login
+   * allowance.)
+   */
+  app.post("/api/pin/reset-request", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
-      await db.insert(otpVerifications).values({ email: u.email, code, expiresAt });
-      await sendEmail({
-        to: u.email,
-        subject: "PulsePay — Transfer PIN Reset Code",
-        html: otpEmailHtml(u.firstName || "there", code),
+
+      const issued = await issueCode({
+        userId,
+        channel: "PIN_RESET",
+        destination: u.email,
+        firstName: u.firstName,
       });
-      const maskedEmail = u.email.replace(/(.{2}).+?(@.+)/, "$1***$2");
-      logSecurityEvent("pin_reset_otp_sent", { userId, ipAddress: getClientIp(req), details: `PIN reset OTP sent to ${maskedEmail}` });
-      res.json({ sent: true, maskedEmail });
+
+      logSecurityEvent("pin_reset_otp_sent", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: `PIN reset OTP sent to ${issued.masked}`,
+      });
+
+      /*
+       * `sent` comes from the mail provider rather than being asserted. `sendEmail`
+       * never throws — it returns `{ ok: false }` — and the previous version of this
+       * route replied `{ sent: true }` unconditionally, so a customer whose code was
+       * never delivered was told to go and look for it. Same defect, and same fix, as
+       * the signup verification email.
+       */
+      res.json({ sent: issued.sent, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
     } catch (e: any) {
       internalError(res, e, "Failed to send reset code.");
     }
   });
 
-  // Verify OTP and set new PIN (must be authenticated)
-  app.post("/api/pin/reset-verify", isAuthenticated, async (req: any, res) => {
+  // Verify OTP and set new PIN (must be authenticated). See the docblock on
+  // /api/pin/reset-request for why the code now lives in contact_verifications.
+  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { otp, newPin } = req.body;
       if (!otp || !newPin || !/^\d{4}$/.test(newPin)) {
         { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
-      const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, u.email));
-      if (!record || record.code !== otp.trim() || new Date() > record.expiresAt) {
-        { res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." }); return; }
+
+      /*
+       * The attempt is counted by `verifyCode`, in SQL, whether or not the guess is
+       * right — that counter is what makes the six-digit space unwalkable, and it is
+       * the control this route did not have.
+       *
+       * `attemptsLeft` is surfaced on an incorrect code for the same reason the signup
+       * flow does: a customer who mistypes needs to know the code is about to die, and
+       * telling them costs nothing an attacker cannot already measure by counting their
+       * own requests.
+       */
+      const outcome = await verifyCode({ userId, channel: "PIN_RESET", code: String(otp) });
+      if (!outcome.ok) {
+        res.status(400).json({
+          code: outcome.code,
+          message: outcome.message,
+          ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}),
+        });
+        return;
       }
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
+
       await setTransferPin(userId, newPin);
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
 

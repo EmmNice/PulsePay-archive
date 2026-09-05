@@ -160,3 +160,65 @@ describe("7. admin banner update does not leak raw error detail on a 500", () =>
     expect(handler).not.toMatch(/status\(e\.message === ["']Banner not found["'] \? 404 : 500\)/);
   });
 });
+
+
+describe("8. a password-reset token is consumed atomically, so it is genuinely single-use", () => {
+  /*
+   * The token was READ with `used = false` in the WHERE, and marked used about twenty
+   * lines later — with a bcrypt hash of the new password in between. bcrypt at cost 12
+   * is deliberately slow, so that gap is wide: two requests carrying the same valid
+   * token could both pass the read before either reached the write, and both would then
+   * set a password. Last writer wins, the loser's password is silently discarded, and
+   * both callers are told they succeeded.
+   *
+   * The fix is the pattern the rest of the codebase already insists on for exactly this
+   * shape (see attempt-counters-atomic.test.ts): make the UPDATE itself the gate, so
+   * Postgres picks the winner and `RETURNING` tells the loser it lost.
+   */
+  const handler = (() => {
+    const m = localAuthCode.match(/app\.(post|put)\(\s*["'`][^"'`]*\/reset-password["'`]/);
+    expect(m, "reset-password route not found").toBeTruthy();
+    return localAuthCode.slice(m!.index!, m!.index! + 3000);
+  })();
+
+  it("claims the token with an UPDATE ... RETURNING rather than a SELECT", () => {
+    const claimAt = handler.indexOf("db.update(passwordResetTokens)");
+    expect(claimAt, "the claiming UPDATE was not found").toBeGreaterThan(-1);
+
+    const claim = handler.slice(claimAt, claimAt + 700);
+    expect(claim).toMatch(/set\(\{ used: true \}\)/);
+    expect(claim).toMatch(/eq\(passwordResetTokens\.used, false\)/);
+    expect(claim).toMatch(/gt\(passwordResetTokens\.expiresAt, new Date\(\)\)/);
+    expect(claim).toMatch(/\.returning\(/);
+  });
+
+  it("does not read the token with a SELECT before consuming it", () => {
+    /*
+     * The specific regression: reintroducing `db.select().from(passwordResetTokens)` here
+     * would restore the read-then-write window even if the UPDATE above survived.
+     */
+    expect(handler).not.toMatch(/db\.select\(\)\.from\(passwordResetTokens\)/);
+  });
+
+  it("no longer marks the token used a second time, after the password write", () => {
+    // A leftover `set({ used: true })` keyed by id would be harmless but would signal
+    // that the claim had been reverted to a non-authoritative read.
+    expect(handler).not.toMatch(/passwordResetTokens\.id, record\.id/);
+  });
+
+  it("answers every failure — forged, expired, already used — with one message", () => {
+    /*
+     * Preserved property, re-pinned because the control flow around it changed. A token
+     * that reports "already used" tells whoever holds a stale link that the address is
+     * real and that its owner completed a reset.
+     */
+    expect(handler).toMatch(/This reset link is invalid or has expired/);
+    expect(handler).not.toMatch(/already been used/i);
+  });
+
+  it("hashes the supplied token as a string, so a non-string body cannot 500", () => {
+    // `createHash().update({})` throws a TypeError, which fell through to the catch and
+    // answered 500 where every other malformed token gets 400 — a small status-code oracle.
+    expect(handler).toMatch(/createHash\("sha256"\)\.update\(String\(token\)\)/);
+  });
+});
