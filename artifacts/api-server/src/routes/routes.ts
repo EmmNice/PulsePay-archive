@@ -51,6 +51,7 @@ import { buildFinancialContext } from "../ai/finContext";
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
+import { searchTermInQuestion, escapeLikeTerm, MAX_NOTE_SEARCH_RESULTS } from "../fin/transactionSearch";
 import { listGoals, createGoal, updateGoal, deleteGoal, goalProgress, vaultBalancesFor, GoalInputError, type GoalProgress } from "../fin/goals";
 import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputError, MEMORY_KINDS, type MemoryEntry } from "../fin/memory";
 import {
@@ -16744,6 +16745,71 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         memory = undefined;
       }
 
+      /*
+       * ── Narration search ──────────────────────────────────────────────────────
+       *
+       * "Can Fin find a transaction if I give it the remark I wrote on it?" Only if it was one
+       * of the 40 rows listed above — everything older was aggregate-only, so Fin had never
+       * seen the words and a customer reading its shrug heard "that payment does not exist".
+       *
+       * The term is parsed from the customer's own message, deterministically, by
+       * `searchTermInQuestion`. The model never authors a query — same boundary as
+       * `proposeActions`. Null on almost every turn, and then this whole block is skipped.
+       *
+       * Three things this query does differently from the window above, each deliberate:
+       *
+       *  - NO date floor. The point is to reach transactions older than the window.
+       *  - NO status filter. "What happened to the payment I marked 'school fees'?" is usually
+       *    asked because something went wrong with it; hiding the failed row would answer that
+       *    the payment was never made. Safe only because these rows land in their own prompt
+       *    block, are never added to a total, and carry their real status.
+       *  - `escapeLikeTerm`, so a customer searching for "50% off" does not have the `%` read
+       *    as a wildcard and match their entire ledger.
+       *
+       * Ownership is in the statement via the same `walletStatementScope` predicate every other
+       * ledger read uses. Fetches one more row than it shows, which is how `truncated` is known
+       * without a second COUNT.
+       */
+      let noteSearch: { term: string; rows: typeof recentTxs; truncated: boolean } | undefined;
+      const searchTerm = searchTermInQuestion(message);
+      if (searchTerm) {
+        try {
+          const pattern = `%${escapeLikeTerm(searchTerm)}%`;
+          const found = await db
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                storage.walletStatementScope(wallet.id),
+                or(
+                  sql`${transactions.note} ILIKE ${pattern}`,
+                  sql`${transactions.transferNote} ILIKE ${pattern}`,
+                ),
+              ),
+            )
+            .orderBy(desc(transactions.createdAt))
+            .limit(MAX_NOTE_SEARCH_RESULTS + 1);
+
+          noteSearch = {
+            term: searchTerm,
+            rows: found.slice(0, MAX_NOTE_SEARCH_RESULTS),
+            truncated: found.length > MAX_NOTE_SEARCH_RESULTS,
+          };
+        } catch (e: any) {
+          /*
+           * A failed search must not become "nothing found".
+           *
+           * Leaving `noteSearch` undefined omits the block entirely, so Fin answers from its
+           * ordinary context instead of telling a customer their whole history was searched and
+           * came back empty. That would be the one wrong answer here.
+           */
+          console.error(
+            `[Fin] narration search failed (${e?.message}) — answering without it.`,
+          );
+          noteSearch = undefined;
+        }
+      }
+
       const context = buildFinancialContext({
         balance: wallet.balance,
         currency: "NGN",
@@ -16767,6 +16833,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
          * affordability block at all.
          */
         affordabilityAmount: spendAmountInQuestion(message),
+        /*
+         * Raw rows, not pre-shaped matches: `buildFinancialContext` is the single gate that
+         * applies `safeNote` and `sanitiseCounterparty`, and shaping them here would be a
+         * second path around it.
+         */
+        noteSearch,
       });
 
       /*

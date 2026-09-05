@@ -107,6 +107,14 @@ const OPENER_GROUPS: Array<{ title: string; prompts: string[] }> = [
     title: "Track",
     prompts: ["How am I doing this month?", "Give me a financial health check"],
   },
+  /*
+   * Deliberately term-free — see the long note on the same group in mobile's lib/aiLogic.ts.
+   * An opener that named a search term would have Fin search for the opener's own wording.
+   */
+  {
+    title: "Find",
+    prompts: ["Help me find a payment I made", "What happened to my failed payment?"],
+  },
 ];
 
 /** Below this distance from the bottom, the customer is considered "at the latest". */

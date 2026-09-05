@@ -178,6 +178,22 @@ export const FIN_OPENER_GROUPS: FinOpenerGroup[] = [
     title: 'Track',
     prompts: ['How am I doing this month?', 'Give me a financial health check'],
   },
+  /*
+   * Search is worth an opener because it is the one capability nobody guesses at.
+   *
+   * Note what these prompts do NOT do: name a search term. Fin can search the narration of
+   * every transaction on the account, but only once the customer supplies the WORDING — so an
+   * opener like "Find a transaction by its remark" would have Fin search for the phrase "by its
+   * remark" and report, accurately and uselessly, that nothing matches.
+   *
+   * These are deliberately term-free. `searchTermInQuestion` returns null for both, which is
+   * what makes the prompt tell Fin to ask what the remark said. The customer's ANSWER is the
+   * message that triggers the search. `finOpenerSearchIntent.test.ts` on the server pins that.
+   */
+  {
+    title: 'Find',
+    prompts: ['Help me find a payment I made', 'What happened to my failed payment?'],
+  },
 ];
 
 /**

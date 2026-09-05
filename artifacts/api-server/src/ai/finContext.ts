@@ -168,6 +168,20 @@ export function buildFinancialContext(params: {
    * assessment is built on the cash-flow picture.
    */
   affordabilityAmount?: number | null;
+  /**
+   * Transactions found by searching narrations, when this turn's message asked for one.
+   *
+   * Passed as RAW rows rather than pre-shaped matches, on purpose: routing them through this
+   * function is what applies `safeNote` and `sanitiseCounterparty` to them. This module is the
+   * single gate deciding what leaves PulsePay, and a caller that shaped its own rows would be a
+   * second path around it.
+   *
+   * `rows: []` is a real answer — searched, nothing found — and is rendered differently from an
+   * absent key. See the note on `noteSearch` in prompts/fin.ts.
+   *
+   * These rows deliberately include unsettled statuses and are never added to any total.
+   */
+  noteSearch?: { term: string; rows: TransactionLike[]; truncated: boolean };
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
@@ -256,6 +270,41 @@ export function buildFinancialContext(params: {
   });
 
   /*
+   * Narration search results, shaped here so the note and counterparty gates apply to them.
+   *
+   * Deliberately NOT part of `buildPlanning`, which returns `{}` unless the caller looked up
+   * commitments. A customer looking for a payment must get their search answered even when the
+   * planning reads failed — those are unrelated concerns, and coupling them would make the
+   * feature vanish during exactly the kind of partial outage that makes people check their
+   * money.
+   *
+   * `rows: []` produces `matches: []`, which the prompt renders as "searched, found nothing" —
+   * a different and better answer than the block being absent.
+   */
+  const noteSearch: Partial<FinancialContext> = params.noteSearch
+    ? {
+        noteSearch: {
+          term: params.noteSearch.term,
+          truncated: params.noteSearch.truncated,
+          matches: params.noteSearch.rows.map((tx) => ({
+            amount: Math.abs(Number(tx.amount) || 0),
+            direction: isCredit(tx) ? ("in" as const) : ("out" as const),
+            label: humaniseType(tx.type),
+            /*
+             * The status as recorded, lowercased for consistency with `recentTransactions`.
+             * Never normalised into a friendlier word: the prompt requires Fin to repeat it,
+             * and "failed" must not become "unsuccessful" on the way out.
+             */
+            status: String(tx.status ?? "unknown").trim().toLowerCase() || "unknown",
+            date: formatDate(tx.createdAt),
+            note: safeNote(tx),
+            counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
+          })),
+        },
+      }
+    : {};
+
+  /*
    * Budgets, goals and memory are mapped straight through rather than computed here: their
    * progress needs database reads (this month's spend against a limit, a vault balance), and
    * this function is deliberately pure so it can be tested without one. The caller does the
@@ -324,6 +373,7 @@ export function buildFinancialContext(params: {
     periods,
     ...planning,
     ...planningExtras,
+    ...noteSearch,
   };
 }
 
@@ -353,6 +403,7 @@ function buildPlanning(params: {
   /** An amount the customer is weighing up, when they named one. */
   affordabilityAmount?: number | null;
   now: Date;
+  /* Narration search is NOT here — see the note at its assembly in buildFinancialContext. */
 }): Partial<FinancialContext> {
   if (!params.commitments) return {};
   const { commitments, now } = params;
