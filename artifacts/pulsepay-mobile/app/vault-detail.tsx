@@ -285,7 +285,20 @@ export default function VaultDetailScreen() {
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      {/*
+        Explicit flex, a real bottom inset, and `flexGrow: 1` on the content. The header used
+        `insets.top` and the bottom of the screen used nothing, so the scroll content ran flush
+        into the Android navigation bar — and the actions at the end of this screen include
+        breaking a locked vault. See lib/__tests__/transferLayout.test.ts.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
         {/*
           Loading and failure are RENDERED now.
 
@@ -580,7 +593,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 16 },
+  /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
+  content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   statsRow: { flexDirection: 'row', padding: 16, borderWidth: StyleSheet.hairlineWidth },
   stat: { flex: 1, alignItems: 'center', gap: 4 },
   statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },

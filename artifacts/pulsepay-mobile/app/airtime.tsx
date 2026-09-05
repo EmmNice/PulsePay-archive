@@ -379,7 +379,24 @@ export default function AirtimeScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {/*
+        Explicit flex, real bottom inset, and `flexGrow: 1` on the content — the same three-part
+        fix send-internal needed, for the same reason. See the long note there, and
+        lib/__tests__/transferLayout.test.ts for the rule.
+
+        data-plans, the screen one tap away from this one, was fixed in #325. This one was
+        missed because it pins nothing: its CTA is inside the scroll container, so it fell
+        outside the pinned-bar list and kept both halves of the defect.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         {/*
           One bar: the network on the left, the number in the middle, recents behind the
           chevron. This replaced a phone field, a wrapped grid of recent-number pills and
@@ -512,7 +529,8 @@ const styles = StyleSheet.create({
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   headerAction: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  content: { padding: 20, gap: 20 },
+  /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
+  content: { paddingHorizontal: 20, paddingTop: 20, gap: 20, flexGrow: 1 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   // A scrolling strip, so the number of saved lines cannot grow the form downward.
