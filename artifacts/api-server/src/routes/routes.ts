@@ -2889,7 +2889,7 @@ export async function registerRoutes(
    * `identityStatus` is therefore resolved alongside the tier, in the direction the
    * new tier implies.
    */
-  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { kycTier } = req.body;
@@ -3416,12 +3416,44 @@ export async function registerRoutes(
       if (!["pending", "completed", "failed"].includes(status)) {
         { res.status(400).json({ message: "Invalid status" }); return; }
       }
+      const txId = Number(req.params.txId);
+      /*
+       * The terminal-state guard is part of the UPDATE, not just the middleware.
+       *
+       * `requireMutableTx()` above reads the row on a SEPARATE db handle and outside any
+       * transaction, so a webhook or the reconciler that completes/refunds this transaction
+       * in the window between that read and this write would be silently overwritten — a
+       * TOCTOU that both misstates the ledger and can make an already-handled row eligible
+       * for a second pass. Only a still-`pending` row may be transitioned, and that check is
+       * now atomic with the write (`AND status = 'pending'`). The middleware stays as the
+       * friendly early rejection; this is the backstop that actually closes the race.
+       */
       const [tx] = await db
         .update(transactions)
         .set({ status })
-        .where(eq(transactions.id, Number(req.params.txId)))
+        .where(and(eq(transactions.id, txId), eq(transactions.status, "pending")))
         .returning();
-      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+      if (!tx) {
+        // No row updated: either it does not exist, or it reached a terminal state first.
+        // Re-read so the caller gets the honest reason instead of a misleading 404.
+        const [current] = await db
+          .select({ status: transactions.status })
+          .from(transactions)
+          .where(eq(transactions.id, txId));
+        if (!current) { res.status(404).json({ message: "Transaction not found" }); return; }
+        await logSecurityEvent("terminal_state_violation", {
+          userId: String((req as any).user?.id ?? (req as any).session?.userId ?? ""),
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Refused admin status change on transaction ${txId}: already terminal ('${current.status}')`,
+        }).catch(() => {});
+        res.status(409).json({
+          message: `Transaction ${txId} is in terminal state '${current.status}' and cannot be modified.`,
+          code: "TERMINAL_STATE",
+          currentStatus: current.status,
+        });
+        return;
+      }
       res.json(tx);
     } catch (e: any) {
       if (e instanceof TerminalStateError) {
@@ -6210,7 +6242,7 @@ export async function registerRoutes(
 
   // POST /api/admin/kyc/review — Approve or reject a Tier 3 KYC submission
   // Body: { userId: string, action: "APPROVE" | "REJECT", reason?: string }
-  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;
@@ -12184,7 +12216,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_UPDATE", "banner", String(id), req.body);
       res.json(updated);
     } catch (e: any) {
-      res.status(e.message === "Banner not found" ? 404 : 500).json({ message: e.message });
+      // "Banner not found" is a safe, known business message. Anything else is an
+      // internal/DB error whose raw text must not reach the client — route it through
+      // internalError (logs detail server-side, returns a generic message).
+      if (e?.message === "Banner not found") { res.status(404).json({ message: "Banner not found" }); return; }
+      internalError(res, e, "Failed to update banner");
     }
   });
 
@@ -13440,9 +13476,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
-      adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
-      // Also persist to DB so code survives container restarts
-      await db.update(users).set({ adminOtpCode: code, adminOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000) } as any).where(eq(users.id, userId));
+      /*
+       * Store only a HASH of the admin OTP — never the plaintext — matching every other OTP
+       * in this system (contact verification, device reactivation, which are all bcrypt-hashed).
+       * Plaintext at rest (both the in-memory map and the users.adminOtpCode column) meant a
+       * database read, a backup, or a log/replica exposure handed an attacker the second factor
+       * for the most privileged account on the platform. The emailed message below is the ONLY
+       * place the plaintext code exists.
+       */
+      const codeHash = await bcrypt.hash(code, 10);
+      const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      adminOtpStore.set(userId, { code: codeHash, expiresAt: otpExpiresAt, attempts: 0 });
+      // Also persist the HASH to DB so the factor survives container restarts.
+      await db.update(users).set({ adminOtpCode: codeHash, adminOtpExpiresAt: otpExpiresAt } as any).where(eq(users.id, userId));
 
       const otpHtml = `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
@@ -13568,7 +13614,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(429).json({ message: "Too many attempts. Please request a new OTP." }); return; }
       }
 
-      if (stored.code !== code.trim()) {
+      // Constant-time via bcrypt.compare against the stored HASH — the plaintext `!==`
+      // it replaced both required the code at rest in plaintext and leaked a timing
+      // side-channel on the 6-digit value.
+      const codeMatches = await bcrypt.compare(String(code).trim(), stored.code);
+      if (!codeMatches) {
         // getClientIp uses req.ip (trust-proxy aware). Keying this counter off the
         // left-most X-Forwarded-For made the block trivially evadable: the proxy
         // appends, so the caller chose the key and could pick a fresh one per attempt.

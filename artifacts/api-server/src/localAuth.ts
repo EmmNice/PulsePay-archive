@@ -15,7 +15,7 @@ import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
-import { authLimiter, registrationLimiter, requireRecentActivity, describeSessionDevice } from "./security";
+import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, describeSessionDevice } from "./security";
 import {
   biometricEnrolmentStatus,
   issueBiometricToken,
@@ -741,7 +741,10 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 
   // Sign up — resend OTP (after expiry)
-  app.post("/api/auth/resend-otp", authLimiter, async (req: any, res) => {
+  // otpLimiter (5 / 10 min / IP) on TOP of authLimiter: this route re-issues an email/SMS
+  // OTP, so without a send-specific throttle it is an email/SMS amplification vector aimed at
+  // the platform's own providers (and inboxes) — distinct from the login-guessing authLimiter.
+  app.post("/api/auth/resend-otp", authLimiter, otpLimiter, async (req: any, res) => {
     try {
       const { email } = req.body;
       const normalEmail = (email || "").toLowerCase().trim();
@@ -2505,13 +2508,20 @@ export function registerLocalAuthRoutes(app: Express) {
         { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
       }
 
-      console.log(`[DEV] Password reset link: ${resetLink}`);
       if (isProduction) {
         // Email is down. Say nothing more than usual — the response must not differ
         // from the success case, or it becomes an account-existence oracle.
+        //
+        // And do NOT log the reset link here. It is a bearer credential that resets the
+        // password, and the server log is a far wider trust circle than the customer's
+        // inbox — the previous `console.log(resetLink)` ran BEFORE this guard, so on a
+        // production deploy with email briefly unconfigured a valid reset token was
+        // written to the log stream.
         console.error("[auth] password reset email could not be delivered — no email provider configured.");
         { res.json({ message: "If that email exists, a reset link has been sent." }); return; }
       }
+      // Non-production only: surface the link so a developer can use it. Never retained.
+      console.log(`[DEV] Password reset link: ${resetLink}`);
       { res.json({
         message: "If that email exists, a reset link has been sent.",
         dev_link: resetLink,
@@ -2527,7 +2537,11 @@ export function registerLocalAuthRoutes(app: Express) {
     try {
       const { token, newPassword } = req.body;
       if (!token || !newPassword) { res.status(400).json({ message: "Token and new password are required" }); return; }
+      // Same policy as signup — a recovery must not be a way to set a WEAKER password than
+      // registration allows (signup enforces length + a letter + a number).
       if (newPassword.length < 8) { res.status(400).json({ message: "Password must be at least 8 characters" }); return; }
+      if (!/[a-zA-Z]/.test(newPassword)) { res.status(400).json({ message: "Password must contain at least one letter" }); return; }
+      if (!/[0-9]/.test(newPassword)) { res.status(400).json({ message: "Password must contain at least one number" }); return; }
 
       // Look up by the HASH of the supplied token — raw tokens are never stored
       const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
