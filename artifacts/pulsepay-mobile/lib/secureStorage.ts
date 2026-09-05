@@ -100,6 +100,18 @@ export const PREFERENCE_KEYS = {
    * app cannot reset a timed lock.
    */
   backgroundedAt: "pulsepay_lock_hidden_at",
+  /**
+   * Whether the customer has hidden their wallet balance with the eye toggle.
+   *
+   * A preference, not a credential: it conceals a figure from someone glancing at the
+   * screen and grants nothing. The balance itself is fetched and authorised exactly the
+   * same either way, so this belongs on this side of the door.
+   *
+   * `@`-prefixed unlike its neighbours because that is the key it was specified with, and
+   * a storage key is a compatibility surface — renaming it later would silently reset the
+   * preference for everyone who had set it. See lib/balanceVisibility.ts.
+   */
+  hideBalance: "@pulsepay_hide_balance",
 } as const;
 
 export class InsecureStorageError extends Error {

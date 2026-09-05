@@ -208,6 +208,59 @@ export function quoteDataPurchase(input: {
   });
 }
 
+/**
+ * The kinds whose discount rules the PURCHASE ROUTES actually apply.
+ *
+ * ## The bug this constant exists to make impossible
+ *
+ * Only airtime and data are here, and that is not an oversight — it is the whole point.
+ * `POST /api/cable/pay` and `POST /api/electricity/pay` never call `quoteDiscount`. They
+ * compute `amount + computeUtilityConvenienceFee()` and debit that. So a `cable` or
+ * `electricity` rule in this table has never changed a single debit.
+ *
+ * Meanwhile `GET /api/billers/discounts` served the whole table, and the mobile cable
+ * screen rendered it: a ₦2,150 DSTV Padi package with a `cable: { DSTV: 200 }` rule
+ * displayed "₦2,150 · pay ₦1,950" and a green "Save ₦200" pill, then posted `amount:
+ * "2150"` and the customer was debited ₦2,150 plus the convenience fee. The saving was
+ * pure client-side fiction, and it was fiction in the direction that makes a bank look
+ * like it is lying about a price.
+ *
+ * It is easy to see how it happened: the operator wanted a ₦200 CONVENIENCE FEE, found a
+ * box labelled with the biller's name and a naira amount, and typed 200 into the discount
+ * table. Nothing pushed back, because this table cannot express a markup at all —
+ * `parseDiscountRules` drops zero and negatives, `lookup` returns only positives, and
+ * `quoteDiscount` only ever subtracts. The markup knob is `utility_convenience_fee` in
+ * `bank_controls`, on a different admin tab, consumed by `computeUtilityConvenienceFee`
+ * in fees.ts.
+ *
+ * So rather than leave a table half of which is live and half of which is decorative,
+ * the dead half stops being served and stops being writable. See
+ * `customerFacingDiscountRules` and `setDiscountRules`.
+ */
+export const APPLIED_DISCOUNT_KINDS = ["airtime", "data"] as const satisfies readonly BillKind[];
+
+/** Whether a purchase route actually honours this kind's discount rules. */
+export function isAppliedDiscountKind(kind: string): boolean {
+  return (APPLIED_DISCOUNT_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * The rules a customer client is allowed to see: only the ones that change a debit.
+ *
+ * A client cannot be trusted to know which kinds are live — that knowledge lives in the
+ * purchase routes — so it is enforced at the boundary instead of documented in a comment
+ * a future screen will not read. A screen that renders whatever this returns cannot
+ * invent a saving the server will not honour, because it never receives one.
+ */
+export function customerFacingDiscountRules(rules: DiscountRules): DiscountRules {
+  const out: DiscountRules = {};
+  for (const kind of APPLIED_DISCOUNT_KINDS) {
+    const table = rules[kind];
+    if (table && Object.keys(table).length > 0) out[kind] = table;
+  }
+  return out;
+}
+
 /** Parse the stored JSON, tolerating anything malformed as "no discounts". */
 export function parseDiscountRules(raw: string | null | undefined): DiscountRules {
   if (!raw) return EMPTY_RULES;
@@ -278,9 +331,23 @@ export async function getDiscountRules(): Promise<DiscountRules> {
   }
 }
 
-/** Replace the rules. Validated through `parseDiscountRules` so only clean values land. */
+/**
+ * Replace the rules. Validated through `parseDiscountRules` so only clean values land.
+ *
+ * Cable and electricity entries are DROPPED on write, not merely ignored on read. A
+ * setting that saves without complaint and then does nothing is how the phantom-saving
+ * bug was created in the first place: an operator typed 200 into a cable box meaning a
+ * fee, the write succeeded, and the only visible consequence was customers being shown a
+ * discount nobody would honour. Refusing the write means the next operator who tries it
+ * finds out immediately, from the panel, instead of from a customer complaint.
+ *
+ * Dropping rather than erroring is deliberate: a PUT carries the whole object, so an
+ * admin saving an unrelated airtime change should not be rejected because a legacy cable
+ * key is still sitting in the payload. The route reports what it discarded.
+ */
 export async function setDiscountRules(rules: unknown): Promise<DiscountRules> {
-  const clean = parseDiscountRules(typeof rules === "string" ? rules : JSON.stringify(rules ?? {}));
+  const parsed = parseDiscountRules(typeof rules === "string" ? rules : JSON.stringify(rules ?? {}));
+  const clean = customerFacingDiscountRules(parsed);
   const value = JSON.stringify(clean);
   const { db } = await import("./db.js");
   const { bankControls } = await import("@workspace/db");

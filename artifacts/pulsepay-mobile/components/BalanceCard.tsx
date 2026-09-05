@@ -6,6 +6,8 @@ import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { formatNaira } from '@/lib/api';
 import type { AccountNextAction } from '@/hooks/useAccountNumber';
+import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
+import { MASKED_BALANCE } from '@/lib/balanceVisibility';
 
 interface BalanceCardProps {
   /**
@@ -105,7 +107,20 @@ export function BalanceCard({
   onResolveAccount,
   resolvingAccount,
 }: BalanceCardProps) {
-  const [hidden, setHidden] = useState(false);
+  /*
+   * The eye toggle, PERSISTED.
+   *
+   * This was `useState(false)`, so hiding the balance lasted until the component
+   * unmounted — backgrounding the app, navigating away and back, or a cold start all put
+   * the figure back on screen. Somebody hides their balance because of who might see the
+   * phone, and the phone being picked up again later is precisely when the preference
+   * needs to still hold.
+   *
+   * `masked` is true while the stored preference is still being read, so a customer who
+   * had hidden their balance does not see it flash on screen for a frame during every
+   * launch. See lib/balanceVisibility.ts for that asymmetry.
+   */
+  const { masked: hidden, preference, toggle } = useBalanceVisibility();
   const [copied, setCopied] = useState(false);
 
   const copyAccount = async () => {
@@ -139,20 +154,32 @@ export function BalanceCard({
           <Text style={styles.sublabel}>NGN Wallet</Text>
         </View>
         <TouchableOpacity
-          onPress={() => setHidden((h) => !h)}
+          onPress={toggle}
           hitSlop={{ top: 14, bottom: 14, left: 14, right: 14 }}
           style={styles.eyeToggle}
           activeOpacity={0.6}
           accessibilityRole="button"
           accessibilityLabel={hidden ? 'Show balance' : 'Hide balance'}
           accessibilityState={{ selected: !hidden }}
+          /*
+           * Disabled only while the preference is genuinely unknown — a tap in that window
+           * would resolve against a value we are about to overwrite from storage, so the
+           * customer could tap "Show" and have the loaded preference immediately hide it
+           * again. It is a single AsyncStorage read, so this is imperceptible.
+           */
+          disabled={preference === null}
+          testID="balance-eye-toggle"
         >
           <Feather name={hidden ? 'eye-off' : 'eye'} size={18} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
 
-      <Text style={styles.balance} accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(balance)}>
-        {hidden ? '₦ *****' : formatNaira(balance)}
+      <Text
+        style={styles.balance}
+        accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(balance)}
+        testID="balance-amount"
+      >
+        {hidden ? MASKED_BALANCE : formatNaira(balance)}
       </Text>
 
       {/*
