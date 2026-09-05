@@ -233,7 +233,7 @@ import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
-import { maskAdminTransfer, maskAdminUser } from "../piiMask";
+import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -6831,7 +6831,23 @@ export async function registerRoutes(
       }
 
       const { event, data } = req.body;
-      console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
+      /*
+       * Field NAMES and value shapes, never the values.
+       *
+       * This was `JSON.stringify(data).slice(0, 200)`, and it was the only place in
+       * the codebase where a whole provider object reached a log unscrubbed. The
+       * first 200 characters of a JSON object are its top-level fields, and
+       * Allawee's `customer.kyc.*` and `card.*` events carry customer identity and
+       * card fields — so a routine card-provider delivery wrote customer PII into
+       * the log, where it then inherits the log's retention rather than the
+       * database's.
+       *
+       * Nothing is lost. What made this line useful was knowing WHICH fields a
+       * delivery carried when reconciling an event against Allawee's docs, and that
+       * is exactly what the shape gives. Same convention as the `open_wallet`
+       * request diagnostic in psb-waas.ts, which documents the reasoning at length.
+       */
+      console.log(`[Allawee Webhook] event=${event} payload=${describePayloadShape(data)}`);
 
       /*
        * Replay protection for the NON-money events.

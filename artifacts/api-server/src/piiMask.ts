@@ -124,3 +124,72 @@ export function maskAdminTransfer<T extends Record<string, any>>(row: T): Record
   out.piiMasked = true;
   return out;
 }
+
+
+/**
+ * Describe an object's SHAPE for a log line, without reproducing any value.
+ *
+ * ## Why a log line needs this at all
+ *
+ * The useful thing about logging a provider payload is knowing which fields a
+ * delivery carried — that is what you compare against the provider's documentation
+ * when an event does not behave as expected. The values are what make it a liability:
+ * a webhook body from a card or identity provider carries names, dates of birth,
+ * phone numbers, account numbers and card fields, and a log has a different retention
+ * period, a different access list and a different backup story from the database the
+ * same data is deliberately encrypted in.
+ *
+ * `JSON.stringify(payload).slice(0, 200)` is the shape that looks like a compromise
+ * and is not one: the first 200 characters of a JSON object are precisely its
+ * top-level fields, values included.
+ *
+ * ## Convention
+ *
+ * This is the same approach as the `describe()` helper inside `psb-waas.ts`'s
+ * `open_wallet` diagnostic, whose comment sets out the reasoning in full. Kept here so
+ * that the next place needing it copies a shared function instead of a pattern.
+ *
+ * Digit counts are reported (`<11 digits>`) because the LENGTH of an identifier is
+ * often the actual diagnostic — an 11-digit BVN against a 10-digit account number —
+ * while the digits themselves are the sensitive part.
+ */
+export function describePayloadShape(payload: unknown, depth = 1): string {
+  if (payload === undefined) return "<omitted>";
+  if (payload === null) return "<null>";
+  if (Array.isArray(payload)) return `<array, ${payload.length} items>`;
+  if (typeof payload !== "object") return describeScalar(payload);
+
+  const entries = Object.entries(payload as Record<string, unknown>);
+  if (entries.length === 0) return "<empty object>";
+
+  const parts = entries.map(([key, value]) => {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      /*
+       * One level of nesting is described, deeper levels collapse to `<object>`.
+       * Provider payloads nest a `card` or `customer` object whose field names matter;
+       * below that it is envelope noise, and unbounded recursion on an
+       * attacker-influenced body is a log-flooding primitive.
+       */
+      return depth > 0 ? `${key}={${describePayloadShape(value, depth - 1)}}` : `${key}=<object>`;
+    }
+    return `${key}=${describePayloadShape(value, 0)}`;
+  });
+
+  return parts.join(" ");
+}
+
+/**
+ * A single value's shape.
+ *
+ * Booleans and numbers are printed literally: neither identifies anybody, and both are
+ * usually the reason the line is being read — an `amount`, a `success` flag, a status
+ * code. Strings never are.
+ */
+function describeScalar(value: unknown): string {
+  if (typeof value === "boolean") return String(value);
+  if (typeof value === "number") return String(value);
+  const s = String(value);
+  if (s === "") return "<empty string>";
+  if (/^\d+$/.test(s)) return `<${s.length} digits>`;
+  return `<string, ${s.length} chars>`;
+}

@@ -58,6 +58,52 @@ export const psbWaasEnabled = !!(
 
 // ── Auth / token cache ────────────────────────────────────────────────────────
 
+/**
+ * Describe an AUTHENTICATE response body without reproducing it.
+ *
+ * The three diagnostics on the auth path used to interpolate `text.slice(0, 300)`.
+ * That is the response to a request whose body carried `username`, `password`,
+ * `clientId` and `clientSecret`, and one of those diagnostics fires on a 2xx whose
+ * only fault is a missing `accessToken` — i.e. on a body that plausibly contains
+ * token material under a name we did not expect. Providers echo request fields back
+ * in error envelopes routinely, so "the provider would have to be chatty for this to
+ * leak" is a bet, not a control.
+ *
+ * What an operator actually needs from a failed authentication is the status and
+ * which keys came back, so that is what this gives them: key names, and the shape of
+ * each value. Same convention as the `describe()` used for the `open_wallet` payload
+ * further down this file, applied to a response instead of a request.
+ */
+function describeAuthBody(text: string): string {
+  if (!text) return "<empty body>";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Not JSON — almost always an HTML error page from a gateway. Report the size
+    // and nothing else; an HTML body can carry anything.
+    return `<non-JSON body, ${text.length} chars>`;
+  }
+  if (parsed === null || typeof parsed !== "object") return `<${typeof parsed}>`;
+  const shape = Object.entries(parsed as Record<string, unknown>)
+    .map(([key, value]) => {
+      if (value === null) return `${key}=<null>`;
+      if (typeof value === "object") return `${key}=<${Array.isArray(value) ? "array" : "object"}>`;
+      const s = String(value);
+      /*
+       * `status`/`message`/`code` are the fields 9PSB puts its human-readable reason
+       * in, and they are the whole point of the diagnostic — so they are reported
+       * verbatim, but only when short enough to be a reason rather than a payload.
+       */
+      if (/^(status|message|code|responseCode|error|error_description)$/i.test(key) && s.length <= 120) {
+        return `${key}=${JSON.stringify(s)}`;
+      }
+      return `${key}=<${typeof value}, ${s.length} chars>`;
+    })
+    .join(" ");
+  return shape || "<empty object>";
+}
+
 let cachedToken: { token: string; expiresAt: number } | null = null;
 
 async function getToken(): Promise<string> {
@@ -98,21 +144,21 @@ async function getToken(): Promise<string> {
 
   const text = await res.text();
   let data: any;
-  try { data = JSON.parse(text); } catch { throw new Error(`9PSB auth non-JSON: ${text.slice(0, 300)}`); }
+  try { data = JSON.parse(text); } catch { throw new Error(`9PSB auth non-JSON: ${describeAuthBody(text)}`); }
   if (!res.ok) {
     const isAuthFailure = res.status === 401 || res.status === 403;
     console.error(
       `[9PSB] AUTH ${isAuthFailure ? "CREDENTIALS REJECTED" : "FAILED"}: ` +
-      `HTTP ${res.status} — ${text.slice(0, 200)}`,
+      `HTTP ${res.status} — ${describeAuthBody(text)}`,
     );
     throw new Error(
-      `9PSB auth failed (${res.status}): ${isAuthFailure ? "Invalid credentials — check PSB_WAAS_USERNAME/PASSWORD/CLIENT_ID/CLIENT_SECRET" : text.slice(0, 300)}`,
+      `9PSB auth failed (${res.status}): ${isAuthFailure ? "Invalid credentials — check PSB_WAAS_USERNAME/PASSWORD/CLIENT_ID/CLIENT_SECRET" : describeAuthBody(text)}`,
     );
   }
 
   const token     = data.accessToken;
   const expiresIn = Number(data.expiresIn) || 3600;
-  if (!token) throw new Error(`9PSB: no accessToken in response: ${text.slice(0, 300)}`);
+  if (!token) throw new Error(`9PSB: no accessToken in response: ${describeAuthBody(text)}`);
 
   cachedToken = { token, expiresAt: Date.now() + expiresIn * 1000 - 60_000 };
   return token;

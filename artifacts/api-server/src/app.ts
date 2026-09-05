@@ -15,6 +15,7 @@ import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
+import { terminalErrorHandler } from "./http-errors";
 import {
   generalApiLimiter,
   securityHeaders,
@@ -1375,6 +1376,22 @@ app.use("/api/", generalApiLimiter);
   } else {
     logger.info("No dist/public found — skipping static serving (dev mode)");
   }
+
+  /*
+   * The terminal error handler. LAST, and after serveStatic, so nothing can be
+   * registered behind it.
+   *
+   * Until this existed there was no error-handling middleware in the application at
+   * all, so any failure reaching `next(err)` — most importantly the body-size limits
+   * above, which reject from middleware before a route runs — fell through to
+   * Express's `finalhandler`. That answers `text/html` and includes the stack whenever
+   * `NODE_ENV` is not byte-for-byte `"production"`, which is a condition this
+   * deployment has already failed: `readiness.ts` carries a
+   * `nodeEnvHasStrayWhitespace` check because the live value was once
+   * `"production "`. Posting an oversized body to any endpoint returned a stack trace
+   * with absolute container paths. See `terminalErrorHandler` for the measurements.
+   */
+  app.use(terminalErrorHandler);
 
   /*
    * Boot is complete: every migration has run and every route is registered. Only now does
