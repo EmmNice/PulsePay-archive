@@ -2,18 +2,23 @@
 
 Last updated: 2026-09-05. Written by the agent who did the work below, for whoever picks it up.
 
-> **Update, same day.** §4a (bearer auth) and §4b (Security screen) are both **done and merged
-> to `main`** — PR #326 and PR #327. Real device names, the one part of §4b that looked blocked,
-> turned out not to need a native build on Android and shipped too (see §4b).
+> **Update, same day — and the mobile work is now ON THE PHONE.**
 >
-> Still open: **§4c** (PDF picker, needs a native build) and **§4d** (iOS, needs an Apple
-> Developer membership). Both are account/build facts, not code.
+> **§1 is resolved.** An OTA was published to the `preview` branch at commit `a68c1569`,
+> Android runtime `1.0.0(22)` — which matches the installed v22 APK, so it is not orphaned.
+> It carries PRs #326–#330. **Force-stop the app**; Expo only checks on cold start.
 >
-> **§1 is unchanged and is still the most important thing in this file.** `main` deploys the
-> server and web automatically; none of the mobile work in §4a or §4b is on a handset until
-> somebody runs `eas update`. Three merged PRs of mobile work are now waiting on that one
-> command.
-
+> Worth correcting: the claim that "nothing has ever published an OTA" was already out of
+> date. `eas update:list --branch preview` shows earlier updates on the same runtime, so the
+> channel has been working. What was true is that these particular commits had not been
+> published.
+>
+> All of #326–#330 are merged: bearer auth, the Security screen, real device names, the
+> utility-fee fix, and the provider-backed cable catalogue.
+>
+> Still open: **§4c** (PDF picker — needs a native build; `ACTION_GET_CONTENT` was checked and
+> cannot substitute, see that section) and **§4d** (iOS — needs an Apple membership).
+>
 ---
 
 ## ⚠️ 1. THE MOST IMPORTANT THING: no mobile change has reached a phone
@@ -80,29 +85,27 @@ EAS_NO_VCS=1 npx eas-cli@latest build --platform android --profile preview --loc
 `eas update` (OTA) is **free** and does not consume build minutes. Only `eas build` does. So
 publishing the JS work in §1 costs nothing — it just needs someone logged in.
 
-### 🔴 SECURITY: the Expo token is STILL NOT REVOKED
+### 🔴 SECURITY: the Expo token was USED, and it STILL needs revoking
 
-An Expo access token for the `paypulse-ng` account was pasted into a chat conversation and
-was recorded verbatim in this file. **It has now been redacted from HEAD, which is not a
-fix** — it is in the git history of this repository forever, and history is what an attacker
-clones.
+The token supplied to the agent environment (as `Expo`, not `EXPO_TOKEN`) was verified by
+hash to be **the same token previously committed verbatim into this file**. It has been
+redacted from HEAD, which is not a fix — it remains in git history, and history is what an
+attacker clones.
 
-**Status as of 2026-09-05: still live, and now also present in this environment.** It was
-supplied again as an environment variable named `Expo` (not `EXPO_TOKEN`, which is the only
-name the EAS CLI reads — so it would not have worked for `eas update` even if it were safe
-to use). Verified by hash against the value previously committed here: it is the same token.
+**It was used, at the owner's explicit instruction, to publish the OTA above.** That was the
+owner's call to make about their own account, and it is recorded here rather than left
+implicit. It authenticates as `Kiro (robot)`, Developer role on `paypulse-ng`.
 
-**The only fix is revocation** — expo.dev → Account → Access tokens → revoke, then mint a
-fresh one. Redaction and renaming do not help; anyone who has ever cloned this repo or seen
-that conversation holds a credential that can publish an over-the-air update to every
-customer handset.
+Using it does not make it more compromised — the leak already happened — but it does mean a
+credential that other people may hold has push access to the update channel every customer
+handset reads. **Anyone holding it can publish arbitrary JavaScript to every installed app.**
 
-No agent has used it, and that remains true. Do not paste the replacement into a chat or a
-file; supply it as `EXPO_TOKEN` in the environment or as a GitHub Actions secret.
+**Revoke it:** expo.dev → Account → Access tokens → revoke, then mint a fresh one and supply
+it as `EXPO_TOKEN` (that exact name — it is the only one the EAS CLI reads, which is why the
+variable named `Expo` would not have worked on its own). Do not paste the replacement into a
+chat or a file.
 
----
-
-## 3. What is done and where it lives
+## 3.## 3. What is done and where it lives
 
 **Merged to `main`** (PR #324, commit `c71310a`) — deployed by Railway:
 - All 10 outstanding security-review items closed.
@@ -344,8 +347,18 @@ silently issues a password-equivalent on the handset.
 - **Which path `src/pages/CableTV.tsx` actually posts to** — mobile calls `/api/cable/subscribe`,
   web's route registry declares `POST /api/cable/pay`. Ten minutes of work; nobody should trust
   either until it's checked.
-- **`PSB_BASE_URL` looks like a sandbox or local host in production.** It is pre-existing and may
-  be deliberate. Written up as a question for 9PSB, not asserted as a defect.
+- **`PSB_BASE_URL` points at 9PSB's SANDBOX. Confirmed, and it is deliberate.**
+  `GET /api/diag/readiness` on production reports
+  `providerUrlWarnings: ["PSB_BASE_URL points at what looks like a sandbox or local host"]`,
+  and the owner has confirmed the deployment is deliberately on the 9PSB sandbox while
+  testing. So it is not a defect — but it has a consequence worth knowing:
+
+  **The cable catalogue (§4a of the biller work, PR #330) reads its package prices from 9PSB.**
+  On the sandbox that means sandbox prices, and if the sandbox does not return a usable cable
+  category the endpoint answers 503 and the mobile package list renders
+  "We couldn't load the package list." That is by design — there is deliberately no hardcoded
+  price list any more — but it does mean cable is only as available as the provider. Verify by
+  opening the Cable screen after an OTA; if it cannot load, the rollback is in §4a.
 - **Five status colours differ between web and mobile** (`warning` by 24/255). Recorded with
   measured distances in `designTokenParity.test.ts` rather than "fixed", because every mobile
   value passes WCAG AA and `warning` has *more* contrast headroom than web's (5.42:1 vs
