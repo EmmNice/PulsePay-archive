@@ -1,24 +1,101 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, ApiError } from "@/lib/queryClient";
 import { PERSISTENT_STORAGE_KEYS } from "@/lib/storageKeys";
 // @ts-ignore
 type User = Record<string, any>;
 
-async function fetchUser(): Promise<User | null> {
-  const response = await apiRequest("GET", "/api/auth/user").catch(() => null);
-  if (!response) return null;
+/**
+ * Thrown when we could not find out whether the customer is signed in.
+ *
+ * Distinct from "they are not signed in", which is a `null` user. See `fetchUser`.
+ */
+export class SessionCheckFailedError extends Error {
+  readonly sessionCheckFailed = true;
+  constructor(cause: string) {
+    super(`Could not reach the session endpoint: ${cause}`);
+    this.name = "SessionCheckFailedError";
+  }
+}
 
-  // Treat both 401 and 403 as unauthenticated (suspension or session invalid)
+export function isSessionCheckFailure(error: unknown): boolean {
+  return !!error && (error as any).sessionCheckFailed === true;
+}
+
+/**
+ * The signed-in customer, `null` if there is definitively nobody, or a throw if we could
+ * not find out.
+ *
+ * ## Why the third case exists
+ *
+ * This used to be `.catch(() => null)`. Every failure — a dropped connection, a 502 while
+ * the server was redeploying, DNS — became indistinguishable from "you are not signed in",
+ * and `ProtectedRoute` sent the customer to the login form. Someone opening the app during
+ * a deploy was told, in effect, that their session had ended. It had not; we simply had not
+ * managed to ask.
+ *
+ * The mobile client already draws this distinction and it is the reason it does not flash a
+ * login screen on a bad connection — see `sessionCheckFailed` in `context/AuthContext.tsx`.
+ * This brings web into line.
+ *
+ * 401 and 403 remain a definitive `null`: those are the server answering. A 5xx is the
+ * server failing to answer, which is not the same thing and must not be treated as one.
+ */
+async function fetchUser(): Promise<User | null> {
+  let response: Response;
+  try {
+    response = await apiRequest("GET", "/api/auth/user");
+  } catch (e: unknown) {
+    /*
+     * `apiRequest` throws for BOTH a transport failure and a non-2xx response — it ends in
+     * `throwIfResNotOk`, which raises an `ApiError` carrying the status. So the status has to
+     * be read off the error, not inferred from the fact that one was thrown.
+     *
+     * Getting this wrong is not a subtle bug: treating a thrown 401 as "could not ask" would
+     * show every signed-out visitor "Can't reach PulsePay" and never send anyone to the login
+     * form. `ApiError.status` is the discriminator, and it is why this reads the property
+     * rather than parsing the message.
+     */
+    const status = e instanceof ApiError ? e.status : undefined;
+    if (status === 401 || status === 403) return null;
+    /*
+     * Any other ApiError status is also the server answering — a 500 from the session
+     * endpoint means the server is unwell, which is exactly the "could not ask" case.
+     * A non-ApiError is a transport fault, likewise.
+     */
+    throw new SessionCheckFailedError(
+      e instanceof Error ? e.message : "network error",
+    );
+  }
+
+  /*
+   * Retained as a belt-and-braces branch even though `apiRequest` throws before reaching it.
+   * If that helper is ever changed to return non-2xx responses instead of throwing, the
+   * safe reading of a 401 must already be here rather than have to be remembered.
+   */
   if (response.status === 401 || response.status === 403) {
     return null;
   }
 
   if (!response.ok) {
-    throw new Error(`${response.status}: ${response.statusText}`);
+    // The server failed to answer. Not an answer of "no".
+    throw new SessionCheckFailedError(`${response.status}: ${response.statusText}`);
   }
 
   return response.json();
 }
+
+/**
+ * `fetchUser`, exported under a deliberately awkward name so it is only ever used by tests.
+ *
+ * The three-way decision it makes — signed out, signed in, could not tell — is otherwise
+ * reachable only through a React hook, and it is the part of this file most worth testing
+ * directly: an earlier version read the status out of the error message, which `ApiError`
+ * does not populate, and would have made the login form unreachable while typechecking
+ * cleanly and passing every source-level assertion.
+ *
+ * Not part of the app's API. Components use `useAuth`.
+ */
+export const fetchUserForTest = fetchUser;
 
 // Keys that must survive logout so the device is recognized on next login.
 // Clearing these forces a new device UUID → triggers OTP screen every time.
@@ -40,7 +117,7 @@ async function localLogout(): Promise<void> {
 
 export function useAuth() {
   const queryClient = useQueryClient();
-  const { data: user, isLoading, error } = useQuery<User | null>({
+  const { data: user, isLoading, error, refetch } = useQuery<User | null>({
     queryKey: ["/api/auth/user"],
     queryFn: fetchUser,
     retry: false,
@@ -50,6 +127,16 @@ export function useAuth() {
   if (error) {
     console.error("Auth fetch error:", error);
   }
+
+  /*
+   * True only when we could not ask AND have no answer cached.
+   *
+   * The `!user` half matters: react-query keeps the last successful data on a failed
+   * refetch, so a customer already signed in whose background refresh fails is not in
+   * doubt — they stay signed in, and this stays false. It reports genuine ignorance,
+   * which is almost always a cold start on a bad connection or mid-deploy.
+   */
+  const sessionCheckFailed = isSessionCheckFailure(error) && !user;
 
   const logoutMutation = useMutation({
     mutationFn: localLogout,
@@ -83,7 +170,15 @@ export function useAuth() {
   return {
     user,
     isLoading,
+    /*
+     * Deliberately NOT true when `sessionCheckFailed`. Not knowing is not permission — a
+     * client that optimistically assumed a session would render the dashboard and then have
+     * every request on it refused.
+     */
     isAuthenticated: !!user,
+    /** We could not determine the session. The caller should offer a retry, not a login form. */
+    sessionCheckFailed,
+    retrySessionCheck: refetch,
     logout: logoutMutation.mutate,
     isLoggingOut: logoutMutation.isPending,
   };

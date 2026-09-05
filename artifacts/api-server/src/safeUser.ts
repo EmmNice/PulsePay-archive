@@ -14,7 +14,14 @@
  *
  * The client is given boolean presence flags instead of values, so UI that needs
  * to know "does this user have a PIN" keeps working without seeing the material.
+ *
+ * The one import is deliberate and deliberately narrow: `userDateOfBirth` depends on
+ * `piiCrypto`, which depends on `node:crypto` and nothing else. This module must stay
+ * free of anything that reaches `./db`, because constructing the connection pool at
+ * import time would make the sanitiser — and its guard test, which reads this file —
+ * require DATABASE_URL.
  */
+import { resolveDateOfBirth } from "./userDateOfBirth.js";
 
 export const SECRET_USER_FIELDS = [
   "passwordHash",
@@ -28,6 +35,13 @@ export const SECRET_USER_FIELDS = [
   // reading an actual response body rather than by reading this file.
   "bvnEncrypted",
   "ninEncrypted",
+  /*
+   * The date-of-birth ciphertext. The customer's own date of birth is still returned
+   * to them — `toSafeUser` decrypts it back onto `dateOfBirth` below — but the
+   * ciphertext itself has no business on a client, for the same reason as the two
+   * above.
+   */
+  "dateOfBirthEncrypted",
   /*
    * Tier 2 now accepts a driver's licence, voter's card or passport as well as a
    * NIN, so the submitted document number has its own column. It is ciphertext,
@@ -277,5 +291,32 @@ export function toSafeUser<T extends Record<string, any>>(user: T): Record<strin
    * back into a locked account and offering them a dead end.
    */
   safe.faceOnFile = !!user.faceTemplateEncrypted;
+
+  /*
+   * Put the customer's own date of birth back, decrypted.
+   *
+   * `users.date_of_birth` is now ciphertext in `date_of_birth_encrypted` (see the
+   * column comments in lib/db auth.ts). Without this, every screen that shows a
+   * customer their own date of birth — the profile page on both clients, and the
+   * "request a correction" form that pre-fills from it — would read null and display
+   * "Not provided" for every customer who has one. The apps are already shipped and
+   * read `user.dateOfBirth`, so the compatibility has to be on this side.
+   *
+   * This is the right place for it precisely because it is the only place: fourteen
+   * call sites serialise a user, and resolving it at each of them is the copy-pasted
+   * partial sanitisation that this module was created to replace.
+   *
+   * Only touched when at least one of the two columns was actually projected. A
+   * narrow select that omits both must be left alone — overwriting `dateOfBirth`
+   * with null there would invent a fact the row never carried, which is the
+   * absent-property-as-absent-value bug documented in userDateOfBirth.ts.
+   */
+  if ("dateOfBirthEncrypted" in user || "dateOfBirth" in user) {
+    const resolution = resolveDateOfBirth(user);
+    if (resolution.status !== "unknown") {
+      safe.dateOfBirth = resolution.status === "resolved" ? resolution.value : null;
+    }
+  }
+
   return safe;
 }

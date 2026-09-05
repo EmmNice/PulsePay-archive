@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, otpVerifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
@@ -35,6 +35,14 @@ import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, co
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
+import {
+  hasPermission,
+  assertRoleChangeAllowed,
+  assertNotLastSuperAdmin,
+  PrivilegeEscalationError,
+  describeAdminAuthority,
+  type AdminPermission,
+} from "../adminPermissions";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
@@ -63,10 +71,20 @@ import {
   affectsProviderIdentity,
   summariseChanges,
   waitingDays,
+  verifyNameCorrection,
+  isDocumentType,
   REQUESTABLE_FIELDS,
   FIELD_LABELS,
+  DOCUMENT_TYPES,
+  DOCUMENT_TYPE_LABELS,
+  IN_FLIGHT_STATUSES,
+  // documentBytes is imported separately below — it is not change-request specific.
+  SUPPORTING_DOCUMENT_REQUIRED_CODE,
+  VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+  VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
 } from "../profileChangeRequests";
+import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
@@ -225,7 +243,7 @@ import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
-import { maskAdminTransfer, maskAdminUser } from "../piiMask";
+import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -282,6 +300,7 @@ import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
 import { isExpoPushToken, pushConfig } from "../notifications/config";
 import { deepLinkConfig } from "../deepLinks/config";
 import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
+import { dateOfBirthWritePatch, readDateOfBirth } from "../userDateOfBirth.js";
 import {
   enforceKycLimits,
   requireKycVerified,
@@ -327,7 +346,13 @@ import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { resolveBillerTarget } from "../subscriptions/billerTarget";
 import { requireFundingAccount } from "../requireFundingAccount";
-import { applyTransferHold, evaluateTransferHold, TRANSFER_HOLD_REASON } from "../transferHold";
+import {
+  applyTransferHold,
+  evaluateTransferHold,
+  revokeSessionsForSecurityAction,
+  TRANSFER_HOLD_REASON,
+} from "../transferHold";
+import { issueCode, verifyCode } from "../contactVerification";
 import { FacialVerificationService } from "../biometrics";
 import {
   advanceDueDate,
@@ -1159,33 +1184,57 @@ export async function registerRoutes(
        */
       countEligibleApprovers: (actorId, approverRole) =>
         countOtherActiveAdmins(actorId, approverRole),
-      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip }) => {
+      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip, overridden, reason }) => {
         /*
-         * The action went through without a second pair of eyes, because nobody else
-         * could have approved it. Recorded at CRITICAL severity — not because something
-         * went wrong, but because this is the one circumstance in which a
-         * balance adjustment has no witness, and that fact belongs in the audit trail
-         * rather than being inferred later from the absence of an approval row.
+         * There is no second administrator who could approve this critical action.
          *
-         * The remedy differs depending on WHY there was no approver, so the event says
-         * which: "no other admin at all" is solved by inviting one, whereas "no admin
-         * holds Finance Admin" is solved by granting that role to an admin who already
-         * exists — and an operator reading only the first message would go looking for
-         * a second account that is already there.
+         * TWO distinct outcomes are reported here, and separating them is the point. The
+         * middleware no longer proceeds silently: without an explicit `emergencyOverride` the
+         * request is REFUSED (428), and only an acknowledged override goes through. So:
+         *
+         *   overridden: false → an attempt was refused. Routine, expected, low signal.
+         *   overridden: true  → a critical action executed on ONE person's authority. This is
+         *                       the only circumstance in which a balance adjustment has no
+         *                       witness, and it belongs in the audit trail explicitly rather
+         *                       than being inferred later from a missing approval row.
+         *
+         * The remedy differs depending on WHY there was no approver, so the event says which:
+         * "no other admin at all" is solved by inviting one, whereas "no admin holds Finance
+         * Admin" is solved by granting that role to an admin who already exists — and an
+         * operator reading only the first message would go looking for a second account that
+         * is already there.
          */
         const remedy = approverRole
           ? `Grant the ${approverRole} admin role to a second administrator to restore ` +
             `dual control on this action.`
           : `Invite a second administrator to restore dual control.`;
-        logSecurityEvent("admin_dual_control_sole_administrator", {
+
+        if (!overridden) {
+          logSecurityEvent("admin_dual_control_sole_administrator", {
+            severity: "medium",
+            userId: actorId,
+            ipAddress: ip ?? null,
+            details:
+              `${actionKey} was REFUSED: it requires a second approver and no other active ` +
+              `administrator account could approve it` +
+              (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
+              `. The administrator was told to resend with emergencyOverride. ${remedy}`,
+          }).catch(() => {});
+          return;
+        }
+
+        logSecurityEvent("admin_emergency_override", {
           severity: "critical",
           userId: actorId,
           ipAddress: ip ?? null,
           details:
-            `${actionKey} was performed without a second approver because no other active ` +
-            `administrator account could approve it` +
+            `EMERGENCY OVERRIDE: ${actionKey} was executed on a single administrator's authority ` +
+            `because no other active account could approve it` +
             (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
-            `. ${remedy} It re-applies automatically, including to super-admins.`,
+            `. This action has NO second witness.` +
+            (reason ? ` Stated reason: ${reason}` : ` No reason was supplied.`) +
+            ` ${remedy} Dual control re-applies automatically, including to super-admins, as ` +
+            `soon as a second eligible approver exists.`,
         }).catch(() => {});
       },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
@@ -1844,7 +1893,30 @@ export async function registerRoutes(
    * least protected debit and the cheapest one to hammer, which is how the
    * negative-amount hole in it went unnoticed.
    */
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
+  /*
+   * Creating a subscription TAKES THE FIRST PAYMENT, so it is a wallet debit and needs
+   * the same at-most-once guarantee as every other one.
+   *
+   * It was the only customer-initiated debit route in the codebase without
+   * `idempotent()`. The debit itself is safe against concurrency — the wallet row is
+   * locked `FOR UPDATE` and sufficiency is asserted in the SQL `WHERE` — but that
+   * protects against overdraft, not against duplication: a double-tapped button or a
+   * client retry on a dropped response created TWO subscriptions and took TWO payments,
+   * and because the amount is stored on the subscription row the duplicate then billed
+   * again on every cycle for ever.
+   *
+   * `financialLimiter` is not a substitute. It caps request RATE; it does not make a
+   * repeated request the same request.
+   *
+   * The fingerprint is the four fields that identify the commitment — name, amount,
+   * frequency and due date. Two genuinely different subscriptions differ in at least one
+   * of them, and a customer who really does want a second identical standing order can
+   * still have it after the derived-key window, or immediately by sending their own
+   * `Idempotency-Key`. `billerKind`/`billerParams` are deliberately excluded: they are
+   * optional delivery targets, and including an absent optional field in the fingerprint
+   * buys nothing while widening the surface for an accidental key change.
+   */
+  app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -2373,6 +2445,36 @@ export async function registerRoutes(
     return res.status(404).json({ message: "Not found" });
   };
 
+  /**
+   * Authorise by PERMISSION rather than by role name.
+   *
+   * Built on `requireAdminRole` on purpose, so it inherits — rather than re-implements — the
+   * admin-session check, the IP/User-Agent binding, the refusal logging and the uniform 404.
+   * Those four are the properties that must hold for EVERY admin gate, and the reason
+   * `requireAdminRole` was consolidated in the first place was that a fix landing in three
+   * copies and not the fourth is the shape of an authorization bug.
+   *
+   * Mounted ADDITIVELY beside the existing role middleware rather than replacing it. Two
+   * reasons, both deliberate:
+   *
+   *  1. A deployment cannot LOSE a control by adopting this. The role gate keeps working; the
+   *     permission gate is a second, narrower question asked after it.
+   *  2. The role→permission table is the reviewable answer to "who can do what", so a route
+   *     naming its permission is self-documenting in a way `isFinanceAdminMiddleware` is not.
+   *
+   * Super Admin and the bootstrap identity satisfy every permission, so a single-Super-Admin
+   * platform is unaffected. See `adminPermissions.ts` for the table and the escalation guards.
+   */
+  const requirePermission = (permission: AdminPermission) =>
+    requireAdminRole(
+      `permission ${permission}`,
+      (u) => hasPermission(u, permission),
+      // The ADMIN_USER_ID recovery identity outranks the database for the super-admin gate;
+      // it must therefore also satisfy a permission check, or recovery would be able to reach
+      // the console and nothing inside it.
+      { allowBootstrap: true },
+    );
+
   // Super Admin: the database flag, or the bootstrap environment identity.
   const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin, { allowBootstrap: true });
   // Finance Admin: revenue, balance adjustments, settlement and reconciliation.
@@ -2801,16 +2903,49 @@ export async function registerRoutes(
       const requesterId = getUserId(req);
       const { id } = req.params;
       const { isAdmin: makeAdmin } = req.body;
-      
-      // Prevent changing super admin
+
       const targetUser = await storage.getUserById(id);
       if (!targetUser) { res.status(404).json({ message: "User not found" }); return; }
-      if (targetUser.isSuperAdmin) { res.status(400).json({ message: "Cannot change super admin role" }); return; }
-      
-      // Prevent removing all admins (ensure at least one super admin exists)
+
+      /*
+       * The escalation guards, from the one place that defines them.
+       *
+       * The hand-rolled checks that used to live here (refuse if the target is a super admin;
+       * refuse if it would remove the last admin) were correct as far as they went, but they
+       * were a local copy of a rule that also has to hold on the RBAC route and on any future
+       * admin-management endpoint. `adminPermissions.ts` owns the rule now, so all of them
+       * agree by construction:
+       *
+       *   • nobody edits their own roles — the self-promotion class, closed outright;
+       *   • only a Super Admin may change roles at all, or touch another Super Admin;
+       *   • the LAST Super Admin cannot lose the flag, because recovering from that needs the
+       *     ADMIN_USER_ID environment identity and a platform whose only way back into its own
+       *     console is an env var is one bad deploy from being locked out.
+       *
+       * Both throw `PrivilegeEscalationError`, which the catch below maps to a 403 — a refusal
+       * a caller can act on, rather than the generic 400 this used to return.
+       */
+      const actorRecord = await storage.getUserById(requesterId);
+      assertRoleChangeAllowed({
+        actor: actorRecord ? { ...actorRecord, id: requesterId } : null,
+        targetUserId: id,
+        target: targetUser,
+        changes: { isAdmin: !!makeAdmin },
+      });
+
+      const allUsers = await storage.getAllUsers();
+      assertNotLastSuperAdmin({
+        target: targetUser,
+        changes: { isAdmin: !!makeAdmin },
+        // Super admins OTHER than the target — the count that decides whether the platform
+        // still has somebody who can grant roles afterwards.
+        remainingSuperAdmins: allUsers.filter((u) => u.isSuperAdmin && u.id !== id).length,
+        action: makeAdmin ? "promote" : "demote",
+      });
+
+      // Preserved from the original: never leave the platform with no administrator at all,
+      // which is a weaker condition than the super-admin rule above but still worth keeping.
       if (!makeAdmin) {
-        // Check if trying to remove admin from the user
-        const allUsers = await storage.getAllUsers();
         const otherAdmins = allUsers.filter(u => u.isSuperAdmin || (u.isAdmin && u.id !== id));
         if (otherAdmins.length === 0) {
           { res.status(400).json({ message: "Cannot remove the last admin" }); return; }
@@ -2822,8 +2957,40 @@ export async function registerRoutes(
       await auditLog(req, action, "user", id, { targetEmail: targetUser.email });
       res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
     } catch (err: any) {
+      // A refused escalation is the caller's answer, not a server fault — and it must say so
+      // rather than being flattened into a 500 by internalError.
+      if (err instanceof PrivilegeEscalationError) {
+        await logSecurityEvent("admin_forbidden", {
+          userId: String(getUserId(req) ?? ""),
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Role change refused: ${err.message}`,
+        }).catch(() => {});
+        res.status(403).json({ code: err.code, message: err.message });
+        return;
+      }
       console.error("Error updating admin role:", err);
       internalError(res, err, "Failed to update role");
+    }
+  });
+
+  /**
+   * GET /api/admin/me/authority — what does this administrator actually hold?
+   *
+   * The role→permission table is the reviewable answer to "who can do what", and it is worth
+   * nothing if an operator cannot ask it about their own account. The admin console uses this
+   * to decide which controls to render, which stops the UI from offering an action the server
+   * will refuse — and it means "why can't I do X" is answerable in one request instead of by
+   * reading middleware.
+   *
+   * Behind the ordinary admin gate: it discloses only the caller's own authority.
+   */
+  app.get("/api/admin/me/authority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const me = await storage.getUserById(getUserId(req));
+      res.json(describeAdminAuthority(me));
+    } catch (e: any) {
+      internalError(res, e, "Could not resolve your admin authority");
     }
   });
 
@@ -2889,7 +3056,7 @@ export async function registerRoutes(
    * `identityStatus` is therefore resolved alongside the tier, in the direction the
    * new tier implies.
    */
-  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.tier.change"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { kycTier } = req.body;
@@ -2999,7 +3166,33 @@ export async function registerRoutes(
         .where(eq(users.id, userId))
         .returning();
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
-      
+
+      /*
+       * Suspending kills the customer's live sessions.
+       *
+       * Writing `isSuspended: true` alone left every existing cookie working, and
+       * relied entirely on `checkSuspension` re-reading the row on each request —
+       * which is real protection, but only on the routes that attach it, so a handler
+       * that omitted it kept serving a suspended account. Suspension is normally
+       * applied because something is wrong RIGHT NOW (fraud, a compliance freeze), and
+       * "wrong right now" is the case where waiting for the customer's next request to
+       * hit a guarded route is the wrong answer.
+       *
+       * Not routed through `applyTransferHold`: that would also impose a twelve-hour
+       * outgoing-transfer cool-off and stamp a `transferHoldReason` naming a credential
+       * change that did not happen. A suspended customer is already stopped from
+       * everything; the hold would expire while the suspension continued.
+       *
+       * Only on suspend. Un-suspending is a restoration, and there is no reason to
+       * sign a customer out of a device as a reward for having their access returned.
+       */
+      if (suspend) {
+        await revokeSessionsForSecurityAction(userId, {
+          ip: getClientIp(req),
+          details: `All sessions revoked because the account was suspended by an administrator${reason ? ` (${reason})` : ""}`,
+        });
+      }
+
       await auditLog(req, suspend ? "SUSPEND_USER" : "UNSUSPEND_USER", "user", userId, { reason: reason || null });
       const safeUser = toSafeUser(updated as any);
       res.json(safeUser);
@@ -3410,18 +3603,50 @@ export async function registerRoutes(
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requireMutableTx(), async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
         { res.status(400).json({ message: "Invalid status" }); return; }
       }
+      const txId = Number(req.params.txId);
+      /*
+       * The terminal-state guard is part of the UPDATE, not just the middleware.
+       *
+       * `requireMutableTx()` above reads the row on a SEPARATE db handle and outside any
+       * transaction, so a webhook or the reconciler that completes/refunds this transaction
+       * in the window between that read and this write would be silently overwritten — a
+       * TOCTOU that both misstates the ledger and can make an already-handled row eligible
+       * for a second pass. Only a still-`pending` row may be transitioned, and that check is
+       * now atomic with the write (`AND status = 'pending'`). The middleware stays as the
+       * friendly early rejection; this is the backstop that actually closes the race.
+       */
       const [tx] = await db
         .update(transactions)
         .set({ status })
-        .where(eq(transactions.id, Number(req.params.txId)))
+        .where(and(eq(transactions.id, txId), eq(transactions.status, "pending")))
         .returning();
-      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+      if (!tx) {
+        // No row updated: either it does not exist, or it reached a terminal state first.
+        // Re-read so the caller gets the honest reason instead of a misleading 404.
+        const [current] = await db
+          .select({ status: transactions.status })
+          .from(transactions)
+          .where(eq(transactions.id, txId));
+        if (!current) { res.status(404).json({ message: "Transaction not found" }); return; }
+        await logSecurityEvent("terminal_state_violation", {
+          userId: String((req as any).user?.id ?? (req as any).session?.userId ?? ""),
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Refused admin status change on transaction ${txId}: already terminal ('${current.status}')`,
+        }).catch(() => {});
+        res.status(409).json({
+          message: `Transaction ${txId} is in terminal state '${current.status}' and cannot be modified.`,
+          code: "TERMINAL_STATE",
+          currentStatus: current.status,
+        });
+        return;
+      }
       res.json(tx);
     } catch (e: any) {
       if (e instanceof TerminalStateError) {
@@ -3835,6 +4060,21 @@ export async function registerRoutes(
           reviewedAt: row.reviewedAt,
           createdAt: row.createdAt,
           changes: safeParseChanges(row.changes),
+          /*
+           * What they attached, by name — never the key and never a URL. The customer knows
+           * which document they sent; echoing the storage key would put an internal
+           * identifier in a client for no purpose, and a fetchable link to their own
+           * identity document is a disclosure surface with no feature behind it.
+           */
+          documentType: row.documentType
+            ? (DOCUMENT_TYPE_LABELS as Record<string, string>)[row.documentType] ?? "Supporting document"
+            : null,
+          /*
+           * `internal_failure_reason` is deliberately ABSENT from this projection. It names
+           * which internal check tripped, and the customer gets the fixed first-party
+           * sentence instead. Leaving it out of the select is what makes that structural
+           * rather than something a future edit could undo by adding one line.
+           */
         })),
         /*
          * Which fields may be asked about, sent with the list so the client does not carry
@@ -3842,30 +4082,165 @@ export async function registerRoutes(
          * one that decides what the customer is offered.
          */
         requestableFields: REQUESTABLE_FIELDS.map((field) => ({ field, label: FIELD_LABELS[field] })),
+        /*
+         * The document contract, sent for the same reason as the field allowlist: so the
+         * picker's accepted types, its size ceiling and the document-type list come from the
+         * server rather than from a second copy in each client that could drift from what
+         * multer actually accepts.
+         */
+        supportingDocument: {
+          required: true,
+          maxBytes: 5 * 1024 * 1024,
+          acceptedExtensions: [".png", ".jpg", ".jpeg", ".pdf"],
+          types: DOCUMENT_TYPES.map((value) => ({ value, label: DOCUMENT_TYPE_LABELS[value] })),
+        },
       });
     } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
   });
 
-  /** POST /api/profile/change-requests — ask for a correction. Grants nothing. */
-  app.post("/api/profile/change-requests", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /**
+   * POST /api/profile/change-requests — ask for a correction. Grants nothing.
+   *
+   * ## Multipart, with a mandatory supporting document
+   *
+   * A reviewer is being asked to change the name on a bank account, and until now the only
+   * evidence was a sentence the customer typed. `changes` and `reason` still arrive as
+   * fields; the document arrives as `document`, and `documentType` names what it claims to
+   * be.
+   *
+   * `kycUpload` is the same multer instance the Tier-3 address upload uses, so the accepted
+   * formats and the 5 MB ceiling are already the platform's contract rather than a second
+   * definition that could drift: `.jpg`, `.jpeg`, `.png`, `.pdf`, `.webp`.
+   *
+   * Multer only parses `multipart/form-data`; a JSON request passes straight through with
+   * `req.file` undefined. That is what makes this additive at the parsing layer — the change
+   * in BEHAVIOUR is the mandatory document below, which is deliberate and does refuse older
+   * clients, with its own code so they can say why.
+   */
+  app.post(
+    "/api/profile/change-requests",
+    isAuthenticated,
+    checkSuspension,
+    (req: any, res: any, next: any) => {
+      kycUpload.single("document")(req, res, (err: any) => {
+        /*
+         * Multer's own refusals — over 5 MB, or an extension the filter rejects — are the
+         * customer's mistake and must say so. Left to the terminal handler they would become
+         * a generic 413, which tells somebody uploading a 12 MB photo nothing useful.
+         */
+        if (err) {
+          res.status(400).json({
+            code: "DOCUMENT_REJECTED",
+            message: err.message || "That file could not be accepted. Use a PNG, JPG or PDF under 5 MB.",
+          });
+          return;
+        }
+        next();
+      });
+    },
+    async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
+      /*
+       * `changes` may arrive as an object (JSON body) or as a JSON string (a multipart text
+       * field, where everything is a string). Parsed here rather than in
+       * `validateChangeRequest` because that function is pure over plain values and should
+       * not know how the request was encoded.
+       */
+      let requestedChanges: unknown = req.body?.changes;
+      if (typeof requestedChanges === "string") {
+        try {
+          requestedChanges = JSON.parse(requestedChanges);
+        } catch {
+          res.status(400).json({ message: "The requested changes could not be read." });
+          return;
+        }
+      }
+
       const validated = validateChangeRequest({
-        requested: req.body?.changes,
+        requested: requestedChanges,
         reason: req.body?.reason,
         current: {
           firstName: user.firstName,
           middleName: user.middleName,
           lastName: user.lastName,
-          dateOfBirth: user.dateOfBirth,
+          dateOfBirth: readDateOfBirth(user),
           dateOfBirthSource: (user as any).dateOfBirthSource,
         },
       });
       if (!validated.ok) {
         res.status(400).json({ message: validated.message, field: validated.field });
+        return;
+      }
+
+      /*
+       * Evidence is mandatory, and the refusal is specific.
+       *
+       * Checked AFTER the change validation so a customer who has both problems is told
+       * about the fields first — the document is the harder thing to go and fetch, and
+       * asking for it before the request is even well-formed wastes that trip.
+       */
+      if (!req.file) {
+        res.status(400).json({
+          code: SUPPORTING_DOCUMENT_REQUIRED_CODE,
+          message:
+            "Please attach proof of the correction — a photo of your NIN slip, voter's card, " +
+            "passport or court affidavit. PNG, JPG or PDF, up to 5 MB.",
+        });
+        return;
+      }
+
+      const documentType = isDocumentType(req.body?.documentType) ? req.body.documentType : "OTHER";
+
+      /*
+       * Is the file the document it claims to be?
+       *
+       * `kycUpload` validated the EXTENSION, which is not evidence. A `.pdf` holding a
+       * truncated upload, a renamed JPEG, or a password-protected document all pass that
+       * filter, get stored, and reach the review queue — where the reviewer cannot open them
+       * and declines a correction from somebody whose only mistake was a dropped connection.
+       * Checked before storage so a bad upload leaves nothing behind.
+       *
+       * See documentBytes.ts: this is an integrity check, NOT a malware boundary, and the
+       * headers on the document-serving route remain the containment.
+       */
+      const byteProblem = validateDocumentBytes(
+        req.file.buffer,
+        req.file.originalname ?? "correction-document",
+      );
+      if (byteProblem) {
+        res.status(400).json({ code: byteProblem.code, message: byteProblem.message });
+        return;
+      }
+
+      /*
+       * Store the document BEFORE the row exists, for the same reason the Tier-3 upload
+       * does: a request in the review queue whose evidence was never stored can only be
+       * resolved by rejecting a customer who did nothing wrong. If storage fails, nothing is
+       * recorded and they are told to retry.
+       */
+      let documentKey: string;
+      try {
+        documentKey = await StorageService.putKycDocument(
+          userId,
+          req.file.buffer,
+          req.file.originalname ?? "correction-document",
+          req.file.mimetype,
+        );
+      } catch (storageErr: any) {
+        console.error(
+          "[ProfileChangeRequest] document storage failed:",
+          storageErr?.code,
+          storageErr?.message,
+        );
+        res.status(503).json({
+          message:
+            "We could not store your document just now. Please try again in a moment — " +
+            "nothing has been submitted.",
+        });
         return;
       }
 
@@ -3877,6 +4252,8 @@ export async function registerRoutes(
             changes: JSON.stringify(validated.changes),
             reason: validated.reason,
             status: "PENDING",
+            documentKey,
+            documentType,
           })
           .returning();
 
@@ -3896,12 +4273,16 @@ export async function registerRoutes(
         });
       } catch (err: any) {
         /*
-         * The partial unique index on (user_id) WHERE status = 'PENDING'.
+         * The partial unique index on (user_id) WHERE status IN ('PENDING','PROCESSING').
          *
          * Reached by a double tap on a slow connection, which is two concurrent
          * transactions neither of which can see the other's uncommitted row — so a
          * pre-flight SELECT cannot prevent it. Answered as the same 409 a pre-flight check
          * would have given, because from the customer's side it is the same situation.
+         *
+         * PROCESSING counts as in flight: a request that has been approved and is being
+         * verified must also block a second submission, or the two would race to arm
+         * different names.
          */
         if (String(err?.code) === "23505") {
           res.status(409).json({
@@ -5068,7 +5449,11 @@ export async function registerRoutes(
           bvnEncrypted: encryptPii(pendingIdentity.bvn),
           kycTier: Math.max(user.kycTier ?? 0, 1),
           identityStatus: "VERIFIED",
-          dateOfBirth: pendingIdentity.dateOfBirth,
+          // Encrypted, with the legacy plaintext column nulled in the same statement.
+          // This is the resumable OTP path, which is the least-travelled of the four
+          // writes and so the one where a plaintext date of birth would have survived
+          // longest unnoticed.
+          ...dateOfBirthWritePatch(pendingIdentity.dateOfBirth),
           // Only ever widen what we know — never overwrite a stored value with null.
           ...(verifiedGender ? { gender: verifiedGender } : {}),
           updatedAt: new Date(),
@@ -5207,7 +5592,10 @@ export async function registerRoutes(
   });
 
   // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget Allawee customer
-  app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, async (req: any, res) => {
+  // `otpLimiter` here as well as on /api/kyc/verify-otp: this is the route that makes
+  // 9PSB DISPATCH an OTP, so without it the send side was throttled only by the global
+  // 120 req/min while the verify side was capped at 5 per 10 minutes.
+  app.post("/api/kyc/tier1", isAuthenticated, checkSuspension, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -5476,7 +5864,10 @@ export async function registerRoutes(
           // SIMULATED, not VERIFIED, when no provider actually checked the BVN, so
           // the row itself records that the verification did not happen.
           identityStatus: simulatedGrant ? "SIMULATED" : "VERIFIED",
-          dateOfBirth,
+          // Encrypted at rest, with the legacy plaintext column nulled in the same
+          // statement. This is the write that stores the BANK's date of birth, so it is
+          // the one most worth protecting: it is known-correct and matches the BVN.
+          ...dateOfBirthWritePatch(dateOfBirth),
           /*
            * Mark the date of birth as bank-sourced — but only when a provider
            * really checked it.
@@ -6012,6 +6403,92 @@ export async function registerRoutes(
     }
   });
 
+  /**
+   * GET /api/profile-change-requests/docs/:token — the proof attached to a name correction.
+   *
+   * The sibling of `/api/kyc/docs/:token` below, and deliberately a separate route rather
+   * than a widened one. That route resolves the token's claim against `users.kycDocPath`;
+   * the authority for a correction document is `profile_change_requests.document_key`, so
+   * sharing one handler would mean a token minted for either purpose could be redeemed
+   * against the other's store. Two narrow lookups cannot be confused; one branching lookup
+   * eventually is.
+   *
+   * The token IS the auth — no session — which is safe only because it expires in 60 seconds
+   * and is minted per listing by the compliance-gated admin queue.
+   */
+  app.get("/api/profile-change-requests/docs/:token", async (req: any, res) => {
+    try {
+      const claim = verifyDocToken(req.params.token);
+      if (!claim) { res.status(401).json({ message: "Invalid or expired document token" }); return; }
+
+      /*
+       * Bind the token to a document this customer actually has on a request.
+       *
+       * A signed token proves we minted it; it does not prove it names this customer's
+       * document. Without this the claim's `docPath` would be trusted as a storage key,
+       * and a reviewer holding one valid token could read any object in the bucket by
+       * re-signing — which is not possible, but the check is what makes that true rather
+       * than incidental.
+       */
+      const ownedRows = await db
+        .select({ documentKey: profileChangeRequests.documentKey })
+        .from(profileChangeRequests)
+        .where(
+          and(
+            eq(profileChangeRequests.userId, claim.userId),
+            eq(profileChangeRequests.documentKey, claim.docPath),
+          ),
+        )
+        .limit(1);
+      const owned = ownedRows[0];
+      if (!owned?.documentKey) {
+        logSecurityEvent("idor_attempt", {
+          userId: claim.userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/profile-change-requests/docs/:token",
+          details:
+            "Change-request document token did not match any document stored against this customer's requests",
+        }).catch(() => {});
+        res.status(403).json({ message: "This document token is not valid for that document" });
+        return;
+      }
+
+      let doc: Awaited<ReturnType<typeof StorageService.getDocument>>;
+      try {
+        // Read with the value from the database, never the one off the token.
+        doc = await StorageService.getDocument(owned.documentKey);
+      } catch (storageErr: any) {
+        /*
+         * A storage outage is not a missing document, and must not read as one — a reviewer
+         * who is told "not found" declines a request whose proof was there all along.
+         */
+        console.error(
+          "[ProfileChangeRequest Docs] Storage read failed:",
+          storageErr?.code,
+          storageErr?.message,
+        );
+        res.status(503).json({
+          message: "Document storage is unavailable — this is not a missing document. Try again shortly.",
+        });
+        return;
+      }
+      if (!doc) { res.status(404).json({ message: "Document not found" }); return; }
+
+      // Identity documents must never be cached by a proxy or on the browser's disk.
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Type", doc.contentType);
+      res.setHeader("Content-Length", String(doc.body.length));
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Disposition",
+        `inline; filename="${path.basename(owned.documentKey).replace(/[^A-Za-z0-9._-]/g, "_")}"`,
+      );
+      res.send(doc.body);
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to serve document" });
+    }
+  });
+
   // GET /api/kyc/docs/:token — Stream KYC document via 60-second HMAC-signed token
   // Token is generated by /api/admin/kyc/docs/generate/:userId (admin-only endpoint).
   // The token IS the auth — no session cookie required — safe because it expires in 60 s.
@@ -6210,7 +6687,7 @@ export async function registerRoutes(
 
   // POST /api/admin/kyc/review — Approve or reject a Tier 3 KYC submission
   // Body: { userId: string, action: "APPROVE" | "REJECT", reason?: string }
-  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.review"), async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;
@@ -6298,6 +6775,20 @@ export async function registerRoutes(
         const status = typeof req.query.status === "string" && req.query.status.trim()
           ? req.query.status.trim().toUpperCase()
           : "PENDING";
+        /*
+         * The default view is everything still in flight, not just PENDING.
+         *
+         * A request is claimed into PROCESSING before it is verified. If that verification
+         * crashes between the claim and the decision, the row keeps PROCESSING for ever —
+         * and with an `eq(status, "PENDING")` filter no reviewer could see it, while the
+         * one-in-flight index went on blocking the customer from submitting a replacement.
+         * An invisible row that blocks the customer is the worst of both, so the queue shows
+         * the whole in-flight set by default and marks which is which.
+         */
+        const statusFilter =
+          status === "PENDING"
+            ? inArray(profileChangeRequests.status, [...IN_FLIGHT_STATUSES])
+            : eq(profileChangeRequests.status, status);
         const rows = await db
           .select({
             id: profileChangeRequests.id,
@@ -6309,6 +6800,15 @@ export async function registerRoutes(
             reviewedBy: profileChangeRequests.reviewedBy,
             reviewedAt: profileChangeRequests.reviewedAt,
             createdAt: profileChangeRequests.createdAt,
+            documentKey: profileChangeRequests.documentKey,
+            documentType: profileChangeRequests.documentType,
+            /*
+             * The internal reason a verification failed — a reviewer-facing diagnostic, never
+             * the customer's. It is safe on this route because it is compliance-admin gated;
+             * the customer's own `GET /api/profile/change-requests` does not select it, and
+             * `reviewNote` carries the plain-English sentence instead.
+             */
+            internalFailureReason: profileChangeRequests.internalFailureReason,
             email: users.email,
             phone: users.phone,
             firstName: users.firstName,
@@ -6318,25 +6818,41 @@ export async function registerRoutes(
           })
           .from(profileChangeRequests)
           .leftJoin(users, eq(users.id, profileChangeRequests.userId))
-          .where(eq(profileChangeRequests.status, status))
+          .where(statusFilter)
           // Oldest first for PENDING — the same ordering the KYC queue uses, so the person
           // who has waited longest is worked first rather than last.
           .orderBy(status === "PENDING" ? profileChangeRequests.createdAt : desc(profileChangeRequests.createdAt))
           .limit(200);
 
         res.json({
-          requests: rows.map((row) => ({
-            ...row,
-            changes: safeParseChanges(row.changes),
-            waitingDays: waitingDays(row.createdAt),
-            /*
-             * Surfaced so the reviewer knows the stakes without opening another screen. A
-             * BVN-verified customer's name is the one 9PSB and the card issuer already hold,
-             * so approving a change there means a provider re-sync and a card that will be
-             * reissued in a different name.
-             */
-            identityVerified: !!row.bvnVerified,
-          })),
+          requests: rows.map((row) => {
+            const { documentKey, ...rest } = row;
+            return {
+              ...rest,
+              changes: safeParseChanges(row.changes),
+              waitingDays: waitingDays(row.createdAt),
+              /*
+               * Surfaced so the reviewer knows the stakes without opening another screen. A
+               * BVN-verified customer's name is the one 9PSB and the card issuer already hold,
+               * so approving a change there means a provider re-sync and a card that will be
+               * reissued in a different name.
+               */
+              identityVerified: !!row.bvnVerified,
+              /*
+               * A 60-second tokenised path, minted per listing — never the storage key.
+               *
+               * The key is destructured out above so it cannot escape in the response by
+               * accident: a durable identifier for somebody's ID document is a standing
+               * disclosure, and a link built from it would still work after the reviewer
+               * closed the tab, left the team, or pasted it into a ticket. The token expires
+               * on its own and the stream route re-checks that the document belongs to this
+               * request before serving a byte.
+               */
+              documentUrl: documentKey
+                ? `/api/profile-change-requests/docs/${generateDocToken(row.userId, documentKey)}`
+                : null,
+            };
+          }),
           count: rows.length,
         });
       } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
@@ -6447,6 +6963,132 @@ export async function registerRoutes(
          * date of birth is not on the card, not in an account-name enquiry and not on a
          * statement header, so it has nothing to propagate and applies immediately.
          */
+        /*
+         * ── THE GATE ──────────────────────────────────────────────────────────────────
+         *
+         * The reviewer's decision moves the request to PROCESSING. Nothing on the customer's
+         * profile is touched until the preconditions have been re-checked against LIVE state.
+         *
+         * Why a second check at all: the request was validated when it was submitted, which
+         * may have been days ago, and `changes` stores the `from` value as it was THEN —
+         * deliberately, because deriving it live would silently rewrite what the reviewer
+         * approved. The consequence is that an approval can be applied to a row that has
+         * moved underneath it, and applying a stale diff writes a name nobody reviewed.
+         *
+         * The claim is a conditional UPDATE, not a read followed by a write. Two reviewers
+         * opening the queue at once is the ordinary case, and only one may pass: the second
+         * gets zero rows back and is told the request is already being handled.
+         */
+        const [claimed] = await db
+          .update(profileChangeRequests)
+          .set({ status: "PROCESSING", reviewedBy: adminId, updatedAt: new Date() })
+          .where(and(eq(profileChangeRequests.id, id), eq(profileChangeRequests.status, "PENDING")))
+          .returning({ id: profileChangeRequests.id });
+        if (!claimed) {
+          res.status(409).json({
+            code: "ALREADY_REVIEWED",
+            message: "This request has just been picked up by another reviewer.",
+          });
+          return;
+        }
+
+        /*
+         * Is the evidence still there? Fetched rather than assumed: a request approved on a
+         * document that has since gone — a bucket lifecycle rule, a botched migration — has
+         * nothing behind it, and the compliance record would assert a reviewer saw something
+         * that cannot now be produced.
+         */
+        let documentPresent = false;
+        if (request.documentKey) {
+          try {
+            documentPresent = (await StorageService.getDocument(request.documentKey)) !== null;
+          } catch (storageErr: any) {
+            console.error(
+              `[ProfileChangeRequest] could not read the supporting document for request ${id}:`,
+              storageErr?.code,
+              storageErr?.message,
+            );
+          }
+        }
+
+        const verification = verifyNameCorrection(changes, {
+          current: {
+            firstName: user.firstName,
+            middleName: user.middleName,
+            lastName: user.lastName,
+            dateOfBirth: readDateOfBirth(user),
+            dateOfBirthSource: (user as any).dateOfBirthSource,
+          },
+          documentPresent,
+          identityOnFile: !!(user as any).bvnEncrypted || !!(user as any).ninEncrypted,
+        });
+
+        if (!verification.ok) {
+          /*
+           * Verification failed: the customer's existing name stays EXACTLY as it is, and the
+           * request lands on REJECTED.
+           *
+           * Two separate records of why. `internalFailureReason` names the check that tripped,
+           * for the operator and the compliance trail. `reviewNote` — the field the customer
+           * sees — carries the fixed first-party sentence, because none of the internal
+           * causes is something they could act on differently, and naming them would leak how
+           * the review works.
+           */
+          await db
+            .update(profileChangeRequests)
+            .set({
+              status: "REJECTED",
+              reviewNote: VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+              internalFailureReason: verification.internalReason,
+              reviewedBy: adminId,
+              reviewedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(profileChangeRequests.id, id));
+
+          await auditLog(req, "PROFILE_CHANGE_VERIFICATION_FAILED", "user", request.userId, {
+            requestId: id,
+            changes: summariseChanges(changes),
+            internalReason: verification.internalReason,
+          });
+
+          notifyUser({
+            userId: request.userId,
+            title: "We could not update your name",
+            body: VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+            type: "warning",
+            channelId: "security",
+            dedupeKey: `profile-change-${id}-verification-failed`,
+          }).catch(() => {});
+
+          if (user.email) {
+            sendEmail({
+              to: user.email,
+              subject: "Your PulsePay details change request",
+              html: profileChangeRejectedEmailHtml(
+                user.firstName || "there",
+                summariseChanges(changes),
+                VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+              ),
+            }).catch(() => {});
+          }
+
+          /*
+           * 200, not 4xx. The ADMIN's action succeeded — they approved, and the platform
+           * then refused on its own preconditions. A 4xx here would tell the reviewer they
+           * had made a mistake and invite them to retry an action that has already been
+           * recorded and will fail again for the same reason.
+           */
+          res.json({
+            success: true,
+            status: "REJECTED",
+            verified: false,
+            message: "Approved, but verification did not pass. The customer's name is unchanged.",
+            internalReason: verification.internalReason,
+          });
+          return;
+        }
+
         const patch = approvedPatch(changes);
         const { firstName: pFirst, middleName: pMiddle, lastName: pLast, ...immediate } =
           patch as Record<string, any>;
@@ -6629,7 +7271,23 @@ export async function registerRoutes(
       }
 
       const { event, data } = req.body;
-      console.log(`[Allawee Webhook] event=${event}`, JSON.stringify(data).slice(0, 200));
+      /*
+       * Field NAMES and value shapes, never the values.
+       *
+       * This was `JSON.stringify(data).slice(0, 200)`, and it was the only place in
+       * the codebase where a whole provider object reached a log unscrubbed. The
+       * first 200 characters of a JSON object are its top-level fields, and
+       * Allawee's `customer.kyc.*` and `card.*` events carry customer identity and
+       * card fields — so a routine card-provider delivery wrote customer PII into
+       * the log, where it then inherits the log's retention rather than the
+       * database's.
+       *
+       * Nothing is lost. What made this line useful was knowing WHICH fields a
+       * delivery carried when reconciling an event against Allawee's docs, and that
+       * is exactly what the shape gives. Same convention as the `open_wallet`
+       * request diagnostic in psb-waas.ts, which documents the reasoning at length.
+       */
+      console.log(`[Allawee Webhook] event=${event} payload=${describePayloadShape(data)}`);
 
       /*
        * Replay protection for the NON-money events.
@@ -7195,7 +7853,7 @@ export async function registerRoutes(
             userId,
             user,
             bvn: storedBvn,
-            dateOfBirth: (user as any).dateOfBirth ?? "",
+            dateOfBirth: readDateOfBirth(user as any) ?? "",
             phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
             gender: req.body?.gender,
           });
@@ -7336,7 +7994,7 @@ export async function registerRoutes(
             userId,
             user,
             bvn: storedBvn,
-            dateOfBirth: (user as any).dateOfBirth ?? "",
+            dateOfBirth: readDateOfBirth(user as any) ?? "",
             phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
             // Allow an operator to supply the gender when the BVN record did not
             // carry one — the single most common cause of this failure.
@@ -9011,7 +9669,20 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/create", isAuthenticated, checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
+  /*
+   * Creating a card charges an issuance fee, so this is a wallet debit route and needs
+   * the same at-most-once guarantee as the others.
+   *
+   * Without it, two concurrent creates both satisfied the `balance >= fee` predicate
+   * whenever the wallet covered two fees, so a double-tap charged twice and — depending
+   * on what the issuer did with the second call — could provision a second card.
+   *
+   * The fingerprint is the currency plus the customer's own preview price, which is what
+   * distinguishes "the same request twice" from "a second card, deliberately". A customer
+   * who genuinely wants two cards of the same currency can send their own
+   * `Idempotency-Key`, or retry after the derived-key window.
+   */
+  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "expectedNgn"] })), checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -9130,14 +9801,14 @@ export async function registerRoutes(
        */
       if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
-          const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
+          const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, dateOfBirthEncrypted: users.dateOfBirthEncrypted, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
           const ensured = await cardIssuer.ensureCardCustomer({
             userId,
             currency: normalizedCurrency,
             profile: {
               firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
-              bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+              bvn: bvnPlain, dateOfBirth: readDateOfBirth(fu) ?? "", phone: fu?.phone ?? "",
             },
           });
           // Keep the in-memory user object consistent for the rest of this request
@@ -9233,15 +9904,51 @@ export async function registerRoutes(
 
       let feeCharged = false;
       if (issuanceFee > 0) {
-        const [debited] = await db
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
-          .returning();
+        /*
+         * The debit and its ledger row are ONE transaction.
+         *
+         * They used to be two independent statements on the pool handle. A crash, a
+         * connection reset or a deploy between them left a wallet that had been debited
+         * with no `transactions` row to explain it — money missing from the customer's
+         * balance and absent from their statement, with nothing to reconcile against.
+         * This was the only wallet debit in the codebase where that pairing was not
+         * atomic; `storage.debitWallet` has always done both inside one transaction, and
+         * this route writes the balance itself rather than calling it.
+         *
+         * Deliberately NOT switched to `storage.debitWallet`. That would additionally
+         * apply the daily-spend and recovery-restriction checks, which would be a
+         * behavioural change to card issuance — a customer near their daily limit would
+         * start being refused a card they can currently buy. The fix here is atomicity,
+         * not a different debit policy.
+         */
+        const debited = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
+            .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
+            .returning();
+          if (!row) return null;
+          await tx.insert(transactions).values({
+            fromWalletId: feeWallet.id,
+            toWalletId: null,
+            amount: issuanceFee.toFixed(2),
+            type: "card_issuance_fee",
+            status: "completed",
+            note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
+            ...runningBalance(row.balance, issuanceFee.toFixed(2), "DEBIT"),
+          });
+          return row;
+        });
         if (!debited) {
-          // The balance guard is in the WHERE clause, so this is also the
-          // concurrency answer: two simultaneous create requests cannot both
-          // pass on the same funds.
+          /*
+           * The balance guard is in the WHERE clause, so a customer who cannot afford
+           * ONE fee cannot be charged by two concurrent requests either.
+           *
+           * That is narrower than it used to claim. It does NOT make the route
+           * idempotent: if the balance covers two fees, two concurrent creates both
+           * satisfy the predicate and both charge. The route-level `idempotent()` above
+           * is what stops that.
+           */
           const shortfall = issuanceFee - parseFloat(feeWallet.balance);
           res.status(400).json({
             code: "INSUFFICIENT_BALANCE_FOR_CARD_FEE",
@@ -9253,15 +9960,6 @@ export async function registerRoutes(
           return;
         }
         feeCharged = true;
-        await db.insert(transactions).values({
-          fromWalletId: feeWallet.id,
-          toWalletId: null,
-          amount: issuanceFee.toFixed(2),
-          type: "card_issuance_fee",
-          status: "completed",
-          note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
-          ...runningBalance(debited.balance, issuanceFee.toFixed(2), "DEBIT"),
-        });
       }
 
       /** Give the fee back. Used on every path where issuance does not complete. */
@@ -12184,7 +12882,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       await auditLog(req, "BANNER_UPDATE", "banner", String(id), req.body);
       res.json(updated);
     } catch (e: any) {
-      res.status(e.message === "Banner not found" ? 404 : 500).json({ message: e.message });
+      // "Banner not found" is a safe, known business message. Anything else is an
+      // internal/DB error whose raw text must not reach the client — route it through
+      // internalError (logs detail server-side, returns a generic message).
+      if (e?.message === "Banner not found") { res.status(404).json({ message: "Banner not found" }); return; }
+      internalError(res, e, "Failed to update banner");
     }
   });
 
@@ -13440,9 +14142,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       }
 
       const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
-      adminOtpStore.set(userId, { code, expiresAt: new Date(Date.now() + 5 * 60 * 1000), attempts: 0 });
-      // Also persist to DB so code survives container restarts
-      await db.update(users).set({ adminOtpCode: code, adminOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000) } as any).where(eq(users.id, userId));
+      /*
+       * Store only a HASH of the admin OTP — never the plaintext — matching every other OTP
+       * in this system (contact verification, device reactivation, which are all bcrypt-hashed).
+       * Plaintext at rest (both the in-memory map and the users.adminOtpCode column) meant a
+       * database read, a backup, or a log/replica exposure handed an attacker the second factor
+       * for the most privileged account on the platform. The emailed message below is the ONLY
+       * place the plaintext code exists.
+       */
+      const codeHash = await bcrypt.hash(code, 10);
+      const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      adminOtpStore.set(userId, { code: codeHash, expiresAt: otpExpiresAt, attempts: 0 });
+      // Also persist the HASH to DB so the factor survives container restarts.
+      await db.update(users).set({ adminOtpCode: codeHash, adminOtpExpiresAt: otpExpiresAt } as any).where(eq(users.id, userId));
 
       const otpHtml = `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
@@ -13568,7 +14280,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         { res.status(429).json({ message: "Too many attempts. Please request a new OTP." }); return; }
       }
 
-      if (stored.code !== code.trim()) {
+      // Constant-time via bcrypt.compare against the stored HASH — the plaintext `!==`
+      // it replaced both required the code at rest in plaintext and leaked a timing
+      // side-channel on the 6-digit value.
+      const codeMatches = await bcrypt.compare(String(code).trim(), stored.code);
+      if (!codeMatches) {
         // getClientIp uses req.ip (trust-proxy aware). Keying this counter off the
         // left-most X-Forwarded-For made the block trivially evadable: the proxy
         // appends, so the caller chose the key and could pick a fresh one per attempt.
@@ -14611,7 +15327,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         let dateOfBirth: string | null = null;
         let dateOfBirthError: string | null = null;
         try {
-          dateOfBirth = toPsbDateOfBirth(String((user as any).dateOfBirth ?? ""));
+          dateOfBirth = toPsbDateOfBirth(String(readDateOfBirth(user as any) ?? ""));
         } catch (e: any) {
           dateOfBirthError = String(e?.message ?? e);
         }
@@ -16391,44 +17107,105 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  // Request OTP to email for PIN reset (must be authenticated)
-  app.post("/api/pin/reset-request", isAuthenticated, async (req: any, res) => {
+  /*
+   * Request an emailed code to reset the transfer PIN.
+   *
+   * ## Why this went through `contactVerification` rather than staying as it was
+   *
+   * This route used to write a PLAINTEXT six-digit code into `otp_verifications` —
+   * the table whose own schema docblock explains that it was replaced because codes
+   * were stored in the clear, there was no attempt counter, and it was keyed by
+   * email string. Every other one-time code in the product had been migrated off it.
+   * This one had not, and it was the one that guards the money: the emailed code is
+   * the second factor standing between a stolen password and a new transfer PIN.
+   *
+   * Concretely, before this change: `reset-verify` compared `record.code !== otp`
+   * against the stored plaintext, counted nothing, and carried no rate limiter of
+   * its own — so only the global 120 req/min/IP applied. A wrong guess left the row
+   * intact, which meant a six-digit space could be walked at roughly 1,200 guesses
+   * per ten-minute code, with unlimited fresh codes and no per-account brake at all.
+   * An attacker holding the password but not the mailbox could therefore defeat the
+   * email factor by grinding, which is the whole thing the factor exists to prevent.
+   *
+   * `issueCode` supplies bcrypt storage, a five-attempt counter incremented in SQL,
+   * single-use consumption and expiry — all already proven by
+   * `attempt-counters-atomic.test.ts` against real Postgres. Reusing it was
+   * preferable to re-implementing those four controls beside it.
+   *
+   * ## Why both limiters
+   *
+   * `financialLimiter` is keyed by USER ID, `otpLimiter` by IP. That combination is
+   * the point: an IP-scoped limit alone is defeated by rotating addresses, which is
+   * cheap, and an account-scoped limit alone lets one host grind many accounts in
+   * parallel. `financialLimiter` is also the same limiter the card-PIN verify route
+   * carries, which is the right comparison — this route sets the credential that
+   * authorises money, so it belongs in the financial bucket rather than the auth one.
+   * (`authLimiter` would additionally have shared its budget with the whole
+   * `/api/auth` surface, so resetting a PIN would eat into the customer's login
+   * allowance.)
+   */
+  app.post("/api/pin/reset-request", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const code = randomInt(100000, 1000000).toString()  /* CSPRNG: admin OTP gates admin access */;
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
-      await db.insert(otpVerifications).values({ email: u.email, code, expiresAt });
-      await sendEmail({
-        to: u.email,
-        subject: "PulsePay — Transfer PIN Reset Code",
-        html: otpEmailHtml(u.firstName || "there", code),
+
+      const issued = await issueCode({
+        userId,
+        channel: "PIN_RESET",
+        destination: u.email,
+        firstName: u.firstName,
       });
-      const maskedEmail = u.email.replace(/(.{2}).+?(@.+)/, "$1***$2");
-      logSecurityEvent("pin_reset_otp_sent", { userId, ipAddress: getClientIp(req), details: `PIN reset OTP sent to ${maskedEmail}` });
-      res.json({ sent: true, maskedEmail });
+
+      logSecurityEvent("pin_reset_otp_sent", {
+        userId,
+        ipAddress: getClientIp(req),
+        details: `PIN reset OTP sent to ${issued.masked}`,
+      });
+
+      /*
+       * `sent` comes from the mail provider rather than being asserted. `sendEmail`
+       * never throws — it returns `{ ok: false }` — and the previous version of this
+       * route replied `{ sent: true }` unconditionally, so a customer whose code was
+       * never delivered was told to go and look for it. Same defect, and same fix, as
+       * the signup verification email.
+       */
+      res.json({ sent: issued.sent, maskedEmail: issued.masked, undeliverable: issued.undeliverable });
     } catch (e: any) {
       internalError(res, e, "Failed to send reset code.");
     }
   });
 
-  // Verify OTP and set new PIN (must be authenticated)
-  app.post("/api/pin/reset-verify", isAuthenticated, async (req: any, res) => {
+  // Verify OTP and set new PIN (must be authenticated). See the docblock on
+  // /api/pin/reset-request for why the code now lives in contact_verifications.
+  app.post("/api/pin/reset-verify", isAuthenticated, financialLimiter, otpLimiter, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { otp, newPin } = req.body;
       if (!otp || !newPin || !/^\d{4}$/.test(newPin)) {
         { res.status(400).json({ message: "Valid 6-digit OTP and 4-digit PIN are required." }); return; }
       }
-      const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      if (!u?.email) { res.status(404).json({ message: "User not found." }); return; }
-      const [record] = await db.select().from(otpVerifications).where(eq(otpVerifications.email, u.email));
-      if (!record || record.code !== otp.trim() || new Date() > record.expiresAt) {
-        { res.status(400).json({ message: "Invalid or expired reset code. Please request a new one." }); return; }
+
+      /*
+       * The attempt is counted by `verifyCode`, in SQL, whether or not the guess is
+       * right — that counter is what makes the six-digit space unwalkable, and it is
+       * the control this route did not have.
+       *
+       * `attemptsLeft` is surfaced on an incorrect code for the same reason the signup
+       * flow does: a customer who mistypes needs to know the code is about to die, and
+       * telling them costs nothing an attacker cannot already measure by counting their
+       * own requests.
+       */
+      const outcome = await verifyCode({ userId, channel: "PIN_RESET", code: String(otp) });
+      if (!outcome.ok) {
+        res.status(400).json({
+          code: outcome.code,
+          message: outcome.message,
+          ...(outcome.code === "INCORRECT" ? { attemptsLeft: outcome.attemptsLeft } : {}),
+        });
+        return;
       }
-      await db.delete(otpVerifications).where(eq(otpVerifications.email, u.email));
+
       await setTransferPin(userId, newPin);
       logSecurityEvent("pin_reset", { userId, ipAddress: getClientIp(req), details: "Transfer PIN reset via OTP" });
 
@@ -17672,16 +18449,108 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // DISPUTE MANAGEMENT ROUTES
   // ═══════════════════════════════════════════════════
 
-  // User: File a dispute
-  app.post("/api/disputes", isAuthenticated, async (req: any, res) => {
+  /*
+   * User: file a dispute about one of THEIR OWN transactions.
+   *
+   * ## What was wrong
+   *
+   * The handler was `insertDisputeSchema.safeParse({ ...req.body, userId })` and inserted
+   * the result. `insertDisputeSchema` is `createInsertSchema(disputes).omit({ id, createdAt,
+   * updatedAt })`, so every other column was client-settable, and nothing checked the
+   * transaction being disputed:
+   *
+   *   transactionRef  — any reference at all, including another customer's transaction.
+   *                     Every sibling route puts the owner in the WHERE clause; this one
+   *                     did not look the transaction up at all.
+   *   amount          — chosen by the client, not read from the transaction. This is the
+   *                     figure an operator sees next to the customer's name when deciding
+   *                     a refund.
+   *   status          — settable, so a dispute could arrive pre-stamped RESOLVED and never
+   *                     appear in a queue filtered on PENDING.
+   *   adminNotes      — settable, i.e. forged operator text in the compliance record.
+   *
+   * The `userId` was safe, but only because the spread put the session value last — one
+   * token's worth of ordering between correct and account-spoofing.
+   *
+   * ## The shape now
+   *
+   * Three fields are accepted and nothing else. The transaction is resolved through the
+   * same `walletStatementScope` predicate `GET /api/transactions/:id` uses, so a reference
+   * that is not the caller's is indistinguishable from one that does not exist — the 404
+   * convention the rest of this file documents at length. Everything an operator relies on
+   * (`amount`, `transactionType`) is derived from the row, and `status`/`adminNotes` are
+   * left to the column defaults so they can only ever be written by the admin route.
+   *
+   * Also switched from `req.session?.userId` to `getUserId(req)`. This was the only handler
+   * reading the session directly, and it answered 401 to a perfectly authenticated OIDC
+   * caller, because `isAuthenticated` resolves that path onto `req.localUser` instead.
+   */
+  app.post("/api/disputes", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
-      const userId = req.session?.userId;
-      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      const userId = getUserId(req);
 
-      const parsed = insertDisputeSchema.safeParse({ ...req.body, userId });
-      if (!parsed.success) { res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() }); return; }
+      const transactionRef = String(req.body?.transactionRef ?? "").trim();
+      const issueType = String(req.body?.issueType ?? "").trim();
+      const rawComment = req.body?.userComment;
+      const userComment =
+        rawComment === undefined || rawComment === null ? null : String(rawComment).slice(0, 2000);
 
-      const [dispute] = await db.insert(disputes).values(parsed.data).returning();
+      if (!transactionRef || !issueType) {
+        res.status(400).json({ message: "A transaction reference and an issue type are required." });
+        return;
+      }
+      /*
+       * Bounded rather than enumerated. `disputes.issue_type` is free text and no
+       * canonical list exists in the schema, so inventing one here would reject a category
+       * a future client legitimately sends; capping the length stops it being a place to
+       * store arbitrary payloads.
+       */
+      if (issueType.length > 120) {
+        res.status(400).json({ message: "That issue type is not recognised." });
+        return;
+      }
+
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      /*
+       * A customer with no wallet gets the same answer as a customer naming a reference
+       * that is not theirs. Distinguishing them would say whether the reference is real.
+       */
+      if (!wallet) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      /*
+       * Matched on either reference a customer could be holding: the internal
+       * `wallet_transaction_reference` (what the app shows) or the provider's
+       * `gateway_transaction_reference` (what a bank statement or receipt shows). Both are
+       * combined with the ownership scope, so neither can reach another wallet's row.
+       */
+      const [tx] = await db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            or(
+              eq(sql`${transactions.walletTransactionReference}::text`, transactionRef),
+              eq(transactions.gatewayTransactionReference, transactionRef),
+            ),
+            storage.walletStatementScope(wallet.id),
+          ),
+        );
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      const [dispute] = await db
+        .insert(disputes)
+        .values({
+          userId,
+          transactionRef,
+          issueType,
+          userComment,
+          // Server-owned: read off the disputed transaction, never taken from the request.
+          transactionType: tx.type,
+          amount: tx.amount,
+          // `status` and `adminNotes` are deliberately omitted so the column defaults
+          // apply — they belong to PATCH /api/admin/disputes/:id and to nobody else.
+        })
+        .returning();
 
       // Notify user: dispute received
       await db.insert(notifications).values({
@@ -17698,8 +18567,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // User: Get their own disputes
   app.get("/api/disputes/my", isAuthenticated, async (req: any, res) => {
     try {
-      const userId = req.session?.userId;
-      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      // `getUserId`, not `req.session?.userId`: the latter is set only by the local-session
+      // path, so this answered 401 to an authenticated OIDC caller. Already owner-scoped
+      // below, so this is a reachability fix rather than an authorisation one.
+      const userId = getUserId(req);
       const myDisputes = await db.select().from(disputes)
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));

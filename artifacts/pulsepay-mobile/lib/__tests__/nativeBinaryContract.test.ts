@@ -43,6 +43,7 @@ import { join } from "node:path";
 import {
   DEFERRED_UNTIL_NATIVE_BUILD,
   MODULES_IN_BINARY,
+  SHIPPED_IOS_BUILD_NUMBER,
   SHIPPED_VERSION_CODE,
 } from "../nativeBinaryContract";
 
@@ -204,6 +205,98 @@ describe("deferred work is recorded, not lost", () => {
           MODULES_IN_BINARY.includes(mod),
           `${mod} is listed as deferred but IS in the binary — restore ${item.restoreIn}`,
         ).toBe(false);
+      }
+    }
+  });
+});
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * iOS
+ *
+ * Everything above this point is about Android, because Android is all that has ever
+ * shipped. `runtimeVersion.policy = "nativeVersion"` resolves PER PLATFORM, though — from
+ * `android.versionCode` on Android and `ios.buildNumber` on iOS — so an iOS binary gets its
+ * own runtime and its own way to be orphaned. The dependency list is shared and correctly so;
+ * the version is not.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("iOS is configured to be buildable", () => {
+  it("declares the identifiers an App Store build needs", () => {
+    /*
+     * Asserted because these cannot be filled in later by whoever runs the build: a bundle
+     * identifier chosen at build time is a different app from the one whose associated domain
+     * is registered, and universal links then silently stop resolving.
+     */
+    expect(appJson.ios?.bundleIdentifier, "ios.bundleIdentifier is required").toBeTruthy();
+    expect(appJson.ios?.bundleIdentifier).toMatch(/^[a-z0-9.-]+$/i);
+    expect(appJson.ios?.buildNumber, "ios.buildNumber is required").toBeTruthy();
+  });
+
+  it("keeps the universal-link domain in step with the API host", () => {
+    // An `applinks:` entry for a host we do not serve is a link that opens Safari instead
+    // of the app, which is indistinguishable from the feature being broken.
+    const links: string[] = appJson.ios?.associatedDomains ?? [];
+    expect(links.some((l) => l.startsWith("applinks:"))).toBe(true);
+    expect(links.join(" ")).toContain("pulsepay.com.ng");
+  });
+
+  it("has an EAS profile that can produce a store build", () => {
+    const eas = JSON.parse(readFileSync(join(ROOT, "eas.json"), "utf8"));
+    expect(eas.build?.production?.ios, "a production iOS profile is required").toBeTruthy();
+    expect(eas.build?.production?.distribution).toBe("store");
+    // A simulator build cannot be submitted; the production profile must not be one.
+    expect(eas.build?.production?.ios?.simulator).not.toBe(true);
+  });
+});
+
+describe("the iOS OTA contract", () => {
+  it("records whether an iOS binary exists at all", () => {
+    /*
+     * `null` is a real answer, not a placeholder: while no iOS build exists there is no
+     * device to orphan, so `ios.buildNumber` is a statement about the FIRST build rather
+     * than a claim about an installed one.
+     */
+    expect(
+      SHIPPED_IOS_BUILD_NUMBER === null || typeof SHIPPED_IOS_BUILD_NUMBER === "string",
+    ).toBe(true);
+  });
+
+  it("app.json's buildNumber matches the shipped iOS binary once one exists", () => {
+    /*
+     * The iOS half of the check that `#290` failed on Android. Skipped while no iOS build
+     * exists, and load-bearing from the first one: with the nativeVersion policy, a
+     * buildNumber that gets ahead of a build makes every published update's runtime one that
+     * no installed device has — no error, no crash, the phone simply never sees it.
+     */
+    if (SHIPPED_IOS_BUILD_NUMBER === null) return;
+    expect(
+      String(appJson.ios?.buildNumber),
+      `app.json ios.buildNumber (${appJson.ios?.buildNumber}) must equal the shipped iOS ` +
+        `binary (${SHIPPED_IOS_BUILD_NUMBER}). A bump ahead of a build orphans every iOS update.`,
+    ).toBe(SHIPPED_IOS_BUILD_NUMBER);
+  });
+
+  it("shares one module list across both platforms, because EAS compiles one dependency set", () => {
+    /*
+     * Guards against the tempting wrong fix — a second, iOS-specific module list. `eas build`
+     * compiles the same `package.json` for both platforms, so two lists could only ever
+     * disagree by mistake, and the OTA bundle is shared anyway.
+     */
+    const source = readFileSync(join(ROOT, "lib", "nativeBinaryContract.ts"), "utf8");
+    expect(source).not.toMatch(/MODULES_IN_IOS_BINARY|IOS_MODULES_IN_BINARY/);
+  });
+
+  it("does not let the deferred list be satisfied by an Android build alone", () => {
+    /*
+     * Once iOS ships, a module compiled into the Android binary but not the iOS one would
+     * make a deferred entry look resolved while still crashing on iPhone. The single shared
+     * list is what prevents that — this asserts the invariant the list relies on, namely
+     * that a deferred module is absent from it entirely rather than per-platform.
+     */
+    for (const item of DEFERRED_UNTIL_NATIVE_BUILD) {
+      for (const mod of item.needs) {
+        expect(MODULES_IN_BINARY).not.toContain(mod);
       }
     }
   });

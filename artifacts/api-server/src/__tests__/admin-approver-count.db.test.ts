@@ -340,13 +340,21 @@ describe("the middleware and this query agree on what 0 means", () => {
       () => { nexted = true; },
     );
 
+    /*
+     * The seam still resolves 0 the same way — `onSoleAdministrator` fires, and no draft is
+     * created that nobody could approve. What CHANGED deliberately is the outcome: the
+     * middleware no longer passes the action through silently. It refuses with 428 and names
+     * the explicit `emergencyOverride` needed, so a critical action can never execute
+     * unwitnessed without somebody choosing that.
+     */
     expect(bypassed).toBe(true);
-    expect(nexted).toBe(true);
+    expect(nexted).toBe(false);
+    expect(res.statusCode).toBe(428);
     expect(created).toHaveLength(0);
   });
 
   /** The three deployment shapes that matter, driven through the real middleware. */
-  const runBalanceAdjust = async (seed: string) => {
+  const runBalanceAdjust = async (seed: string, extraBody: Record<string, unknown> = {}) => {
     const { requireDualControl, DUAL_CONTROL_ACTIONS } = await import("../fourEyes");
     await client.exec(seed);
 
@@ -372,7 +380,7 @@ describe("the middleware and this query agree on what 0 means", () => {
       json(p: any) { this.body = p; return this; },
     };
     await middleware(
-      { method: "PATCH", path: "/api/admin/users/u1/balance", baseUrl: "", params: { userId: "u1" }, body: { amount: "5000" }, ip: "203.0.113.7" } as any,
+      { method: "PATCH", path: "/api/admin/users/u1/balance", baseUrl: "", params: { userId: "u1" }, body: { amount: "5000", ...extraBody }, ip: "203.0.113.7" } as any,
       res as any,
       () => { nexted = true; },
     );
@@ -389,11 +397,25 @@ describe("the middleware and this query agree on what 0 means", () => {
       INSERT INTO users (id, is_admin, is_super_admin) VALUES ('solo', true, true);
       INSERT INTO users (id, is_admin) VALUES ('peer', true);
     `);
+    /*
+     * The reported bug was a DEADLOCK: a 202 plus a draft nobody on the deployment could
+     * approve. That is still fixed — `created` is empty, so there is no unapprovable row.
+     *
+     * The action no longer proceeds silently, though: it is refused with 428 until the sole
+     * administrator explicitly overrides, which is asserted immediately below. Refusing is not
+     * a deadlock — it is an answer, with the remedy in it.
+     */
     expect(r.bypassed).toBe(true);
-    expect(r.nexted).toBe(true);
+    expect(r.nexted).toBe(false);
+    expect(r.res.statusCode).toBe(428);
     expect(r.created).toHaveLength(0);
     // The audit event must be able to say a *role* was missing, not a person.
     expect(r.soleAdminRole).toBe("finance");
+
+    // And the owner is not locked out: an acknowledged override executes the action.
+    const o = await runBalanceAdjust(``, { emergencyOverride: true });
+    expect(o.nexted).toBe(true);
+    expect(o.created).toHaveLength(0);
   });
 
   it("enforces once a peer who can actually approve exists, through the same real query", async () => {

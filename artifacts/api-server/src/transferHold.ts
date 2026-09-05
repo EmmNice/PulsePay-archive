@@ -65,6 +65,84 @@ const REASON_COPY: Record<TransferHoldReason, string> = {
 };
 
 /**
+ * Destroy a customer's sessions — every one, or every one but `keepSid`.
+ *
+ * The single implementation of session destruction in the codebase. Both tables
+ * matter: `sessions` is the connect-pg-simple store that the cookie resolves
+ * against, and `active_sessions` is the record the customer's own "where am I
+ * signed in" screen reads. Deleting one without the other either leaves a live
+ * cookie or leaves a phantom entry in the UI.
+ *
+ * Private on purpose. Callers go through `applyTransferHold` (a credential change,
+ * which also needs the hold and the biometric revocations) or
+ * `revokeSessionsForSecurityAction` (an administrative action, which must not apply
+ * a transfer hold). `transfer-hold-session-revocation.test.ts` asserts that this
+ * SQL exists nowhere else, because four call sites previously hand-wrote it and the
+ * fifth forgot.
+ */
+async function destroySessions(userId: string, keepSid: string | null): Promise<void> {
+  if (keepSid) {
+    await db.execute(
+      sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${keepSid}`,
+    );
+    await db
+      .delete(activeSessions)
+      .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, keepSid)));
+    return;
+  }
+  await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
+  await db.delete(activeSessions).where(eq(activeSessions.userId, userId));
+}
+
+/**
+ * Revoke every session for a customer because of an administrative security
+ * action, without applying a transfer hold.
+ *
+ * ## Why this is separate from `applyTransferHold`
+ *
+ * A transfer hold is a *cool-off* on a customer who still has an account they can
+ * use. Suspension is not that: a suspended customer is meant to be able to do
+ * nothing at all, so a twelve-hour outgoing-transfer window is both irrelevant and
+ * misleading — it would expire while the suspension continued, and it would write a
+ * `transferHoldReason` describing a credential change that never happened.
+ *
+ * What suspension DOES share is the session problem. Before this existed, the
+ * suspend handler wrote `isSuspended: true` and stopped there, leaving every live
+ * cookie for that account working. That was mostly covered by the `checkSuspension`
+ * middleware, which re-reads the row per request — but only on the routes that
+ * remember to attach it, so enforcement was per-route rather than absolute, and the
+ * neighbouring flows in `accountLifecycle.ts` and `device-auth.ts` already revoked
+ * sessions for comparable state changes. Closing a session is the difference between
+ * "suspended everywhere" and "suspended on the endpoints we listed".
+ */
+export async function revokeSessionsForSecurityAction(
+  userId: string,
+  opts: { ip?: string | null; details: string },
+): Promise<void> {
+  try {
+    await destroySessions(userId, null);
+    await logSecurityEvent("session_revoked", {
+      userId,
+      ipAddress: opts.ip ?? null,
+      details: opts.details,
+    });
+  } catch (err) {
+    /*
+     * Loud, and deliberately non-fatal. The state change that prompted this —
+     * suspension — has already been committed by the caller, and throwing here would
+     * report failure for an action that did take effect, tempting an operator to
+     * retry it. `checkSuspension` still refuses the surviving cookie on every route
+     * that carries it, so the fallback is the behaviour that existed before.
+     */
+    console.error(
+      `[TransferHold] Failed to revoke sessions for ${userId} (${opts.details}) — ` +
+        "a session opened before this action may still be live:",
+      err,
+    );
+  }
+}
+
+/**
  * Apply a hold.
  *
  * Extends an existing hold rather than replacing it, and never shortens one: two
@@ -146,17 +224,7 @@ export async function applyTransferHold(
    * oversight at the call site.
    */
   try {
-    if (opts.currentSid) {
-      await db.execute(
-        sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${opts.currentSid}`,
-      );
-      await db
-        .delete(activeSessions)
-        .where(and(eq(activeSessions.userId, userId), ne(activeSessions.sessionToken, opts.currentSid)));
-    } else {
-      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId}`);
-      await db.delete(activeSessions).where(eq(activeSessions.userId, userId));
-    }
+    await destroySessions(userId, opts.currentSid ?? null);
     await logSecurityEvent("session_revoked", {
       userId,
       ipAddress: opts.ip ?? null,

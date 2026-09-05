@@ -18,7 +18,8 @@ import { toUserMessage } from "@/lib/errors";
 import { formatDate } from "@/lib/formatDate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Clock, CheckCircle2, XCircle, Pencil, X } from "lucide-react";
+import { Clock, CheckCircle2, XCircle, Pencil, X, Upload, FileCheck2, ShieldCheck } from "lucide-react";
+import { API_BASE } from "@/lib/apiBase";
 import {
   approvedChangeNotYetVisible,
   changedFields,
@@ -26,11 +27,15 @@ import {
   draftFromCurrent,
   outcomeStillRelevant,
   pendingRequest,
-  requestPayload,
+  pendingReviewNotice,
   scheduledNameChangeOf,
   scheduledNameText,
   statusPresentation,
   validateDraft,
+  validateDocument,
+  requestFormData,
+  DOCUMENT_ACCEPT_ATTRIBUTE,
+  DOCUMENT_TYPE_OPTIONS,
   REASON_MAX_LENGTH,
   type ChangeRequestDraft,
   type ChangeRequestSummary,
@@ -61,6 +66,9 @@ export function ChangeRequestCard({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ChangeRequestDraft>(() => draftFromCurrent(current));
   const [touched, setTouched] = useState(false);
+  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [documentType, setDocumentType] = useState<string>("NIN_SLIP");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data } = useQuery<{ requests: ChangeRequestSummary[] }>({
     queryKey: ["/api/profile/change-requests"],
@@ -132,7 +140,18 @@ export function ChangeRequestCard({
 
   const submit = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/profile/change-requests", requestPayload(draft, current));
+      if (!documentFile) throw new Error("Attach proof of the correction before submitting.");
+      /*
+       * Raw fetch, not `apiRequest`: that helper JSON-stringifies its body and sets
+       * `Content-Type: application/json`, so it cannot carry a file. This mirrors the
+       * Tier-3 KYC upload in KYC.tsx, including `credentials: "include"` — the request is
+       * cookie-authenticated and the boundary header must be left for the browser to set.
+       */
+      const res = await fetch(`${API_BASE}/api/profile/change-requests`, {
+        method: "POST",
+        credentials: "include",
+        body: requestFormData(draft, current, documentFile, documentType),
+      });
       const body = await res.json();
       if (!res.ok) throw Object.assign(new Error(body.message || "Request failed"), { body });
       return body;
@@ -141,9 +160,14 @@ export function ChangeRequestCard({
       queryClient.invalidateQueries({ queryKey: ["/api/profile/change-requests"] });
       setOpen(false);
       setTouched(false);
+      // Cleared with the rest of the form state. A retained file name after a successful
+      // submit reads as though the attachment is still pending, and re-opening the form
+      // would silently reuse a document the customer thinks they have already sent.
+      setDocumentFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       toast({
-        title: "Request submitted",
-        description: "We will review it and let you know. Nothing has changed yet.",
+        title: "Correction request submitted",
+        description: "Our compliance team will review it. Nothing has changed yet.",
       });
     },
     onError: (e: any) =>
@@ -166,6 +190,8 @@ export function ChangeRequestCard({
        */
       setOpen(false);
       setTouched(false);
+      setDocumentFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       toast({ title: "Request withdrawn", description: "You can submit a new one now." });
     },
     onError: (e: any) =>
@@ -174,6 +200,13 @@ export function ChangeRequestCard({
 
   const problem = validateDraft(draft, current);
   const drafted = changedFields(draft, current);
+  /*
+   * Field problems are reported before document problems.
+   *
+   * Fetching an ID document is the more expensive errand, so asking for it while the form
+   * is still malformed wastes that trip. The button stays disabled for either.
+   */
+  const firstProblem = problem ?? validateDocument(documentFile, documentType);
 
   /*
    * ── A name change that is authorised but not live yet ──────────────────────
@@ -223,7 +256,16 @@ export function ChangeRequestCard({
             <Clock className="w-4 h-4 text-warning shrink-0 mt-0.5" />
             <div className="flex-1 min-w-0">
               <p className="font-semibold text-sm text-foreground">{presentation.label}</p>
-              <p className="text-xs text-muted-foreground mt-0.5">{presentation.detail}</p>
+              {/*
+                The submission date and the review state in one sentence, because that is the
+                pair of facts a waiting customer is actually after. `presentation.detail`
+                follows it and says what has NOT happened yet, which is the reassurance the
+                date alone does not give.
+              */}
+              <p className="text-xs text-muted-foreground mt-0.5" data-testid="change-request-pending-notice">
+                {pendingReviewNotice(pending)}
+              </p>
+              <p className="text-xs text-muted-foreground mt-1">{presentation.detail}</p>
               <div className="mt-3 space-y-1">
                 {pending.changes.map((c) => (
                   <p key={c.field} className="text-xs text-foreground">
@@ -233,9 +275,6 @@ export function ChangeRequestCard({
                   </p>
                 ))}
               </div>
-              <p className="text-caption text-muted-foreground/70 mt-2">
-                Submitted {formatDate(pending.createdAt, "MMM d")}
-              </p>
               {/*
                 Withdrawing matters more than it looks. Only one request may be in flight at a
                 time, so a customer who mistyped their own request would otherwise be stuck
@@ -314,6 +353,16 @@ export function ChangeRequestCard({
                 className="rounded-xl h-10 text-sm"
                 data-testid="input-change-last-name"
               />
+              {/*
+                The single most common reason a correction is declined.
+                The name we hold is matched against the BVN/NIN record on every identity call,
+                so a spelling that differs from those records cannot be approved however
+                correct it looks — saying so here is cheaper for the customer than a decline
+                three days later.
+              */}
+              <p className="text-caption text-muted-foreground" data-testid="bvn-match-note">
+                Ensure spelling matches your BVN/NIN records exactly to avoid rejection.
+              </p>
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Date of birth</Label>
@@ -330,6 +379,79 @@ export function ChangeRequestCard({
                 message naming the real remedy — correct it with your bank. Two places deciding
                 that would eventually disagree.
               */}
+            </div>
+
+            {/*
+              ── Proof of the correction ────────────────────────────────────────────────
+              Mandatory, and placed directly under the fields it evidences. A reviewer is
+              being asked to change the name on a bank account; before this existed the only
+              thing they had to go on was the sentence in `reason`.
+            */}
+            <div className="space-y-2 rounded-xl border border-border/60 bg-muted/30 px-3 py-3">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-foreground">
+                    Proof of Name Correction / Legal ID
+                  </p>
+                  <p className="text-caption text-muted-foreground mt-0.5">
+                    Upload a photo of your NIN slip, Voter's Card, Passport, or Court Affidavit.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Document type</Label>
+                <select
+                  value={documentType}
+                  onChange={(e) => setDocumentType(e.target.value)}
+                  className="w-full rounded-xl border border-border/60 bg-background px-3 h-10 text-sm"
+                  data-testid="select-change-document-type"
+                >
+                  {DOCUMENT_TYPE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/*
+                A styled label driving a hidden input, rather than a bare file input. The
+                native control cannot be restyled consistently across browsers and shows a
+                system-language button, which on this screen sits beside carefully worded copy.
+                `accept` is derived from the same list the validator uses.
+              */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={DOCUMENT_ACCEPT_ATTRIBUTE}
+                className="sr-only"
+                id="change-request-document"
+                onChange={(e) => {
+                  setDocumentFile(e.target.files?.[0] ?? null);
+                  // Any attachment attempt counts as engagement, so problems may show now.
+                  setTouched(true);
+                }}
+                data-testid="input-change-document"
+              />
+              <label
+                htmlFor="change-request-document"
+                className="flex items-center gap-2 h-11 px-3 rounded-xl border border-dashed border-border cursor-pointer hover:bg-muted/50 transition-colors"
+                data-testid="label-change-document"
+              >
+                {documentFile ? (
+                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
+                ) : (
+                  <Upload className="w-4 h-4 text-muted-foreground shrink-0" />
+                )}
+                <span className="text-sm text-foreground truncate">
+                  {documentFile ? documentFile.name : "Choose a file"}
+                </span>
+              </label>
+              <p className="text-caption text-muted-foreground" data-testid="document-limits-note">
+                PNG, JPG, PDF (Max 5MB)
+              </p>
             </div>
 
             <div className="space-y-1">
@@ -369,19 +491,19 @@ export function ChangeRequestCard({
               instant it opens — every field starts unchanged, so `problem` is non-null from the
               first render.
             */}
-            {touched && problem && (
+            {touched && firstProblem && (
               <p className="text-xs text-destructive" data-testid="change-request-problem">
-                {problem.message}
+                {firstProblem.message}
               </p>
             )}
 
             <button
               className="w-full h-12 rounded-xl bg-primary-fill text-primary-foreground text-sm font-bold hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
-              disabled={submit.isPending || !!problem}
+              disabled={submit.isPending || !!firstProblem}
               onClick={() => submit.mutate()}
               data-testid="button-submit-change-request"
             >
-              {submit.isPending ? "Submitting…" : "Submit request"}
+              {submit.isPending ? "Submitting…" : "Submit Correction Request"}
             </button>
           </div>
         )}

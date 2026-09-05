@@ -207,8 +207,23 @@ describe('the transfer CTA clears the Android navigation bar', () => {
     expect(transfer).toMatch(/Math\.max\(insets\.bottom, 12\)/);
   });
 
-  it('reserves scroll clearance for the pinned bar', () => {
-    // Without this the last field cannot be scrolled clear of the button.
-    expect(transfer).toMatch(/content: \{[^}]*paddingBottom: 120/);
+  it('constrains the scroll view so the bar cannot overlay the last field', () => {
+    /*
+     * This used to assert `paddingBottom: 120` on `content`, described as clearance "without
+     * [which] the last field cannot be scrolled clear of the button".
+     *
+     * That was insurance against an ambiguity rather than a fix for it. The bar is a sibling
+     * AFTER `</ScrollView>` (asserted above), so it only overlays anything if the ScrollView
+     * grows past it — which, with no explicit flex on the ScrollView, depended on React
+     * Native's default sizing. Nobody could state which it was, so 120px was reserved in case.
+     *
+     * Pinning the ScrollView to `flex: 1` settles it: it takes the space left above the bar and
+     * the bar covers nothing. The clearance then became dead air at the end of the form, and it
+     * was enough on its own to make a form that fits scroll — which is what was reported.
+     *
+     * The invariant worth holding is this one, not the magic number.
+     */
+    expect(transfer).toMatch(/<ScrollView\s+style=\{styles\.flex\}/);
+    expect(transfer).toMatch(/flex: \{ flex: 1 \}/);
   });
 });

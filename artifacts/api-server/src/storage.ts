@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { isUniqueViolation } from "./idempotency";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak } from "./vault/policy";
@@ -1585,6 +1586,26 @@ export class DatabaseStorage implements IStorage {
   async refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null> {
     // Claim + credit in ONE transaction. The original tx is only marked refunded if
     // the wallet credit also succeeds, so a partial failure can never strand money.
+    try {
+      return await this.refundTransactionInner(txId);
+    } catch (err) {
+      /*
+       * The `uniq_bill_refund_ref` index refused a SECOND `REFUND-<txId>` credit, so this
+       * transaction has already been refunded. That is success for the caller, not an error —
+       * the same reading `isDuplicateRefund` applies on the bill path. Returning null (the
+       * established "nothing to refund" signal) keeps the contract identical to the
+       * application-level guard above, so no caller has to learn a new outcome.
+       *
+       * Deliberately narrow: ONLY a unique violation is swallowed. Any other failure must
+       * still surface, because mistaking a real error for "already done" would silently lose
+       * a customer's refund.
+       */
+      if (isUniqueViolation(err)) return null;
+      throw err;
+    }
+  }
+
+  private async refundTransactionInner(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null> {
     return await db.transaction(async (tx) => {
       // Lock the original transaction row to serialize concurrent refunds
       await tx.execute(sql`SELECT id FROM transactions WHERE id = ${txId} FOR UPDATE`);
@@ -1595,7 +1616,12 @@ export class DatabaseStorage implements IStorage {
       // transfer refund-approval flow (flagTransferForRefund → approveTransferRefund).
       // Refunding its wallet-history row here would double-credit. Block it.
       if (orig.type === "bank_transfer") throw new Error("BANK_TRANSFER_REFUND_BLOCKED");
-      // Idempotency: a failed/already-refunded transaction cannot be refunded again
+      /*
+       * Application-level idempotency: a failed/already-refunded transaction cannot be
+       * refunded again. This is the FIRST of two guards, and deliberately not the only one —
+       * it is a status/note heuristic, and a heuristic is not an invariant. The
+       * database-enforced guarantee is the `REFUND-<txId>` reference on the credit row below.
+       */
       if (orig.status === "failed" || (orig.note ?? "").includes("[Refunded]")) return null;
 
       const amt = parseFloat(orig.amount);
@@ -1624,6 +1650,31 @@ export class DatabaseStorage implements IStorage {
           type: "credit",
           status: "completed",
           note: `Refund for transaction #${txId}`,
+          /*
+           * ── THE DATABASE-ENFORCED EXACTLY-ONCE GUARANTEE ─────────────────────
+           *
+           * `REFUND-<txId>` brings this credit under the EXISTING partial unique index
+           * `uniq_bill_refund_ref`:
+           *
+           *   CREATE UNIQUE INDEX uniq_bill_refund_ref ON transactions
+           *     (gateway_transaction_reference) WHERE gateway_transaction_reference LIKE 'REFUND-%'
+           *
+           * (see migrate_provider_rename.ts). Until now this path was the ONE refund route
+           * with no such reference: it inserts the credit row directly rather than through
+           * `storage.creditWallet` — which is what sets this column from its `gatewayReference`
+           * option — so exactly-once rested entirely on the row lock plus the "[Refunded]"
+           * note substring above. The lock does serialise two callers on the SAME txId, so this
+           * was not trivially exploitable, but a note-string heuristic is not an invariant:
+           * anything that rewrote or truncated the note, or a second code path that credited
+           * without taking the same lock, would have double-credited a customer.
+           *
+           * Now the invariant lives where invariants belong. A second refund of the same
+           * transaction raises SQLSTATE 23505 and is treated as "already refunded" by the
+           * caller below — the same technique, the same index, and the same reference format
+           * the bill-refund path has always used. No new migration and no new refund
+           * architecture: the constraint already existed, this path simply was not using it.
+           */
+          gatewayTransactionReference: `REFUND-${txId}`,
           ...runningBalance(updatedWallet.balance, amt.toFixed(2), "CREDIT"),
         })
         .returning();

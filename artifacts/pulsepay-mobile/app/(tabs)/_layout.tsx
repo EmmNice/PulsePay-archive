@@ -57,6 +57,12 @@ export default function TabLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
+        /*
+         * Same fix as the root stack's `contentStyle`: react-navigation paints the scene
+         * container from its OWN theme, which this app never sets, so it defaulted to the
+         * built-in light background and showed as a near-white strip under the content.
+         */
+        sceneStyle: { backgroundColor: colors.background },
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.mutedForeground,
         tabBarStyle: {

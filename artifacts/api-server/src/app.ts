@@ -15,12 +15,14 @@ import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
+import { terminalErrorHandler } from "./http-errors";
 import {
   generalApiLimiter,
   securityHeaders,
 } from "./security";
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
+import { runDobEncryptionMigration } from "./migrate_dob_encryption";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
@@ -382,12 +384,54 @@ declare module "http" {
   }
 }
 
+/*
+ * ── JSON BODY LIMITS: small by default, large only where earned ───────────────
+ *
+ * This was a single `limit: "12mb"` applied to EVERY route, including the
+ * unauthenticated ones (login, signup, forgot-password, client crash reports, the
+ * public support form). Any of those would buffer and parse up to 12 MB per request
+ * before a single line of application code ran, which is a cheap memory/CPU
+ * amplification vector: the request is rate-limited by count, not by weight, so an
+ * attacker got 120 × 12 MB per minute per IP of parser work for almost no cost.
+ *
+ * A financial JSON API does not need megabytes. `DEFAULT_JSON_LIMIT` is now the rule
+ * and the large limit is the documented exception, which is the right way round.
+ *
+ * WHY 512kb rather than something tighter: it is a ~24× reduction that still leaves
+ * generous headroom for the biggest legitimate non-image payload in the system — an
+ * admin saving a whole biller-discount or product-map JSON object. Choosing a limit
+ * so tight that a real admin save fails would trade a DoS vector for an outage.
+ *
+ * WHY `/api/kyc/tier1` is exempt: it carries the liveness selfie as a base64 string
+ * in the JSON body (`req.body.image`, see the Tier-1 route), and base64 inflates by
+ * 4/3. `biometricConfig.maxImageBytes` defaults to 3 MB, so the encoded form is
+ * ~4 MB before any other field. `LARGE_JSON_LIMIT` covers that with slack, and
+ * `app.ts`'s own test asserts the relationship holds so raising
+ * FACIAL_MAX_IMAGE_BYTES cannot silently start rejecting valid selfies.
+ *
+ * ORDERING IS LOAD-BEARING. The exempt parser is mounted FIRST: body-parser marks
+ * `req._body` once it has parsed, and every later parser skips an already-parsed
+ * request. Mounted the other way round the 512kb parser would reject the selfie
+ * before the generous one was ever consulted.
+ */
+export const DEFAULT_JSON_LIMIT = "512kb";
+export const LARGE_JSON_LIMIT = "6mb";
+/** Routes that legitimately carry a large JSON body. Keep this list as short as possible. */
+export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1"];
+
+const captureRawBody = (req: any, _res: any, buf: Buffer) => {
+  req.rawBody = buf;
+};
+
+app.use(
+  [...LARGE_JSON_ROUTES],
+  express.json({ limit: LARGE_JSON_LIMIT, verify: captureRawBody }),
+);
+
 app.use(
   express.json({
-    limit: "12mb",
-    verify: (req, _res, buf) => {
-      req.rawBody = buf;
-    },
+    limit: DEFAULT_JSON_LIMIT,
+    verify: captureRawBody,
   }),
 );
 
@@ -405,6 +449,9 @@ app.use(
 app.use(
   express.urlencoded({
     extended: false,
+    // Same conservative cap as JSON. Form-encoded deliveries here are provider
+    // webhooks, which are small; there is no reason for this to be unbounded.
+    limit: DEFAULT_JSON_LIMIT,
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
     },
@@ -752,6 +799,28 @@ app.use("/api/", generalApiLimiter);
   } catch (e) {
     logger.error({ err: e }, "Card PCI migration failed — refusing to serve with unprotected card credentials at rest");
     throw e;
+  }
+  try {
+    /*
+     * Moves users.date_of_birth into users.date_of_birth_encrypted.
+     *
+     * Deliberately AFTER the card PCI migration: that one throws when
+     * KYC_ENCRYPTION_KEY is missing or malformed, which is also the only realistic
+     * way this one fails — so by the time it runs the key has been proven, and a
+     * failure here is genuinely exceptional rather than the ordinary misconfiguration.
+     *
+     * Logged rather than fatal, unlike its neighbour. A failure leaves the table as it
+     * was and `readDateOfBirth()` falls back to the plaintext column, so the degraded
+     * mode is "still plaintext, everything works" — whereas refusing to boot would
+     * trade a working bank for a column rename.
+     */
+    await runDobEncryptionMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Date-of-birth encryption migration FAILED — dates of birth remain in plaintext at rest. " +
+        "Reads fall back to the plaintext column so customers are unaffected; chase this.",
+    );
   }
   try {
     // The subscription biller's at-most-once guarantee IS the partial unique index
@@ -1216,11 +1285,22 @@ app.use("/api/", generalApiLimiter);
     const { promoteDueNameChanges } = await import("./nameChangePromoter");
     const { notifyUser } = await import("./notifications/notifyUser");
     const cardKyc = await import("./cards/kycSync");
+    const { VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE } = await import("./profileChangeRequests");
     const outcome = await promoteDueNameChanges({
       notify: async ({ userId, firstName, lastName }) => {
         await notifyUser({
           userId,
-          title: "Your name has been updated",
+          /*
+           * The success sentence lives in profileChangeRequests.ts beside the failure one,
+           * so the two halves of the customer-facing contract are defined together and
+           * neither can drift into naming a partner, a provider or a technical cause.
+           *
+           * It is announced HERE and nowhere earlier, which is the whole reason this hook
+           * exists: the name is armed at approval and becomes live an hour later, so a
+           * past-tense message sent at approval time would be a claim the customer could
+           * immediately disprove by opening their own profile. This fires after the write.
+           */
+          title: VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
           body: `Your account now shows ${firstName} ${lastName}.`,
           type: "success",
           channelId: "security",
@@ -1307,6 +1387,22 @@ app.use("/api/", generalApiLimiter);
   } else {
     logger.info("No dist/public found — skipping static serving (dev mode)");
   }
+
+  /*
+   * The terminal error handler. LAST, and after serveStatic, so nothing can be
+   * registered behind it.
+   *
+   * Until this existed there was no error-handling middleware in the application at
+   * all, so any failure reaching `next(err)` — most importantly the body-size limits
+   * above, which reject from middleware before a route runs — fell through to
+   * Express's `finalhandler`. That answers `text/html` and includes the stack whenever
+   * `NODE_ENV` is not byte-for-byte `"production"`, which is a condition this
+   * deployment has already failed: `readiness.ts` carries a
+   * `nodeEnvHasStrayWhitespace` check because the live value was once
+   * `"production "`. Posting an oversized body to any endpoint returned a stack trace
+   * with absolute container paths. See `terminalErrorHandler` for the measurements.
+   */
+  app.use(terminalErrorHandler);
 
   /*
    * Boot is complete: every migration has run and every route is registered. Only now does

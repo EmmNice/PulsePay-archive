@@ -556,7 +556,25 @@ export default function SendExternalScreen() {
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {/*
+        `style={styles.flex}` is what makes the pay bar's position provable rather than
+        incidental.
+
+        Without an explicit flex on the ScrollView itself, whether it stops above the pinned bar
+        or grows past it depends on React Native's default sizing — and the answer decides
+        whether the last field is reachable. That ambiguity is why `content` used to reserve
+        120px of clearance for a bar that sits outside the scroll container: the padding was
+        insurance against a layout nobody could state with confidence.
+
+        Pinned to `flex: 1`, the ScrollView takes exactly the space left above the bar, the bar
+        overlays nothing, and the clearance is unnecessary rather than merely unused.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         {step === 'form' && (
           <View style={styles.section}>
             {/*
@@ -1309,19 +1327,31 @@ const styles = StyleSheet.create({
   },
   beneHeaderBankText: { fontFamily: 'Outfit_700Bold', fontSize: 10, letterSpacing: 0.2 },
   /*
-   * Tighter vertical rhythm, and room for the pinned CTA.
+   * ── Why this screen was scrolling with nothing on it ──────────────────────
    *
-   * The gaps were 20/16/14 at three nesting levels, which compound: the space between the
-   * recipients strip and the account bar was the sum of two of them. The form ran past the
-   * fold on a 6.1" screen with nothing but whitespace to show for it. 12 between sections and
-   * 14 inside one reads as deliberate grouping rather than drift.
+   * `paddingBottom` was **120**, described as clearance for a pay bar that "is pinned and
+   * therefore covers the last ~100px of scroll content".
    *
-   * `paddingBottom: 120` is clearance for the pay bar, which is pinned and therefore covers
-   * the last ~100px of scroll content. Without it the narration field cannot be scrolled clear
-   * of the button.
+   * That stopped being true when the button was moved OUT of the ScrollView to fix the
+   * collision with the Android navigation bar (see the pay bar below). It is now a sibling in
+   * the flex column with its own `insets.bottom` padding, so it occupies its own space and
+   * covers nothing. The 120px became dead air at the end of the scroll content — and it was
+   * enough on its own to push a form that otherwise fits onto a second screen. The reported
+   * symptom was exactly that: too much space, and it scrolls.
+   *
+   * 16 is real breathing room above the pay bar's hairline seam. The clearance the old value
+   * was for is now the bar's own padding, in one place instead of two that have to agree.
+   *
+   * `flexGrow: 1` is the other half. Without it a form shorter than the viewport clusters at
+   * the top under a band of empty background; with it the content owns the full height, which
+   * is what makes the spacing read as composed rather than left over.
+   *
+   * The ScrollView stays. It is not needed at rest on a 6.1" screen, but it is needed with the
+   * keyboard up, at large font scales, and on a 5.5" device — and a form that cannot scroll in
+   * those cases is unusable rather than merely tight.
    */
-  content: { padding: 20, paddingBottom: 120, gap: 12 },
-  section: { gap: 14 },
+  content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 10, flexGrow: 1 },
+  section: { gap: 12 },
   /* The pinned pay bar. A hairline seam so it reads as a shelf over the list. */
   ctaBar: {
     paddingHorizontal: 20,

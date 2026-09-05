@@ -2563,8 +2563,45 @@ export const profileChangeRequests = pgTable("profile_change_requests", {
   changes: text("changes").notNull(),
   /** Why the customer needs it. Mandatory — see REASON_MIN_LENGTH. */
   reason: text("reason").notNull(),
-  /** PENDING | APPROVED | REJECTED | WITHDRAWN */
+  /**
+   * PENDING | PROCESSING | APPROVED | REJECTED | WITHDRAWN
+   *
+   * `PROCESSING` is the gate. An approval used to write the new name in the same request
+   * that recorded the decision, which meant the local database was the first and only
+   * authority: if anything downstream could not be brought into line, PulsePay already
+   * held a name nothing else agreed with. The reviewer's decision now moves the request to
+   * PROCESSING, the preconditions are re-checked against live state, and only then is the
+   * name armed. A failure leaves the customer's existing name untouched and lands on
+   * REJECTED.
+   */
   status: text("status").default("PENDING").notNull(),
+  /**
+   * Storage KEY for the supporting document — never a public URL.
+   *
+   * A name correction on a bank account is a decision about identity, and the reviewer
+   * needs the evidence: a NIN slip, voter's card, passport or court affidavit. The column
+   * holds the object key that `documentStorage`'s StorageService returns, and the document
+   * is served to administrators through the same 60-second HMAC-signed token used for KYC
+   * documents.
+   *
+   * Deliberately NOT a public `document_url`. A durable, guessable URL to a customer's
+   * identity document is a standing disclosure that outlives the review, survives in
+   * browser history and cannot be revoked; the signed-token route is already built and
+   * already audited. The admin API still exposes a `documentUrl` field — it is just a
+   * short-lived tokenised one, minted per view.
+   */
+  documentKey: text("document_key"),
+  /** NIN_SLIP | VOTERS_CARD | PASSPORT | DRIVERS_LICENCE | COURT_AFFIDAVIT | OTHER */
+  documentType: text("document_type"),
+  /**
+   * Why verification failed, for operators only.
+   *
+   * Kept apart from `review_note` because that field is shown to the customer. A
+   * precondition failure is internal detail — which check tripped, on which field — and the
+   * customer gets a fixed first-party sentence instead. Two columns is what makes "never
+   * show the customer a technical reason" enforceable rather than a habit.
+   */
+  internalFailureReason: text("internal_failure_reason"),
   /** Mandatory on a rejection, so the customer can act on the refusal. */
   reviewNote: text("review_note"),
   reviewedBy: varchar("reviewed_by"),
@@ -2575,7 +2612,7 @@ export const profileChangeRequests = pgTable("profile_change_requests", {
   userIdx: index("profile_change_requests_user_idx").on(t.userId),
   statusIdx: index("profile_change_requests_status_idx").on(t.status),
   /**
-   * At most one request in flight per customer.
+   * At most one request IN FLIGHT per customer.
    *
    * Partial unique index rather than a check in the handler: two taps on a slow
    * connection are two concurrent inserts, and a handler-level "does a PENDING one
@@ -2583,10 +2620,17 @@ export const profileChangeRequests = pgTable("profile_change_requests", {
    * yet. Without this the reviewer gets two identical requests and approving both
    * applies the same change twice — harmless for a name, but it makes the queue
    * untrustworthy, and the handler's own 409 would look like it worked.
+   *
+   * `PROCESSING` is included, and that is the whole reason this comment changed. The
+   * predicate used to be `status = 'PENDING'` alone, which was complete while PENDING
+   * was the only in-flight state. Once an approval moves a request to PROCESSING while
+   * verification runs, a PENDING-only predicate stops blocking: the customer could
+   * submit a second request against a name that is mid-change, and the two would race
+   * to arm different values. "In flight" means not yet decided, and both states qualify.
    */
   onePending: uniqueIndex("profile_change_requests_one_pending_idx")
     .on(t.userId)
-    .where(sql`status = 'PENDING'`),
+    .where(sql`status IN ('PENDING', 'PROCESSING')`),
 }));
 export type ProfileChangeRequest = typeof profileChangeRequests.$inferSelect;
 

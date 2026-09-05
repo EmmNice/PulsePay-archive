@@ -58,6 +58,38 @@
 export const SHIPPED_VERSION_CODE = 22;
 
 /**
+ * The `buildNumber` of the newest iOS binary customers have installed, or null if none exists.
+ *
+ * ## Why this is separate, and why null is a real answer
+ *
+ * Everything above is about Android, because Android is all that has ever shipped. But
+ * `runtimeVersion.policy = "nativeVersion"` resolves per platform — from `android.versionCode`
+ * on Android and from `ios.buildNumber` on iOS — so the moment an iOS binary exists it has its
+ * own runtime and its own OTA contract. `MODULES_IN_BINARY` is shared, which is correct
+ * (`eas build` compiles the same dependency list for both), but the *version* is not.
+ *
+ * Null means iOS has never been built, and that is load-bearing rather than a placeholder:
+ * while it is null there is no iOS device to orphan, so an `ios.buildNumber` of "1" in
+ * app.json is a statement about the FIRST build rather than a claim about an installed one.
+ * The test below therefore does not require the two to agree yet — it requires that they
+ * start agreeing the moment this stops being null, which is the point at which getting it
+ * wrong begins to cost something.
+ *
+ * ## What to do for the first iOS build
+ *
+ *   1. Build it, and note the `buildNumber` EAS used.
+ *   2. Set this to that string.
+ *   3. From then on, treat it exactly like `SHIPPED_VERSION_CODE`: `ios.buildNumber` in
+ *      app.json says what the NEXT build will be, this says what the LAST one was, and an OTA
+ *      only reaches an iOS device when they agree.
+ *
+ * `submit.ios` in eas.json is still `{}` — an iOS build additionally needs an Apple Developer
+ * Program membership and its `appleId` / `appleTeamId` / `ascAppId`. That is an account fact,
+ * not a code one, which is why it is recorded here rather than stubbed.
+ */
+export const SHIPPED_IOS_BUILD_NUMBER: string | null = null;
+
+/**
  * Every native-capable package compiled into that binary.
  *
  * Taken from `package.json` at `3a7e801`, the commit the v20 APK was built from. A package
@@ -131,10 +163,27 @@ export const DEFERRED_UNTIL_NATIVE_BUILD: ReadonlyArray<{
   why: string;
   restoreIn: string;
 }> = [
+  {
+    needs: ["expo-document-picker"],
+    what:
+      "Attaching a PDF as proof of a name correction — the 'Choose a file' source in " +
+      "lib/proofPicker.ts. Everything except the import and the launch call is written and " +
+      "tested: availableProofSources() already filters the source out by consulting " +
+      "MODULES_IN_BINARY, and proofFormatsNote() already downgrades the copy from " +
+      "'PNG, JPG, PDF (Max 5MB)' to 'PNG or JPG (Max 5MB)' while it is absent. Adding the " +
+      "package to package.json AND to MODULES_IN_BINARY turns the option and the copy on by " +
+      "itself; the only code to write is the DocumentPicker.getDocumentAsync call in " +
+      "attachProof, which hands its result to the existing proofFromAsset().",
+    why:
+      "Without it the mobile app can only attach photographs. A court affidavit or a NIN slip " +
+      "that a customer holds as a PDF — which is how they arrive by email — cannot be " +
+      "submitted from the phone at all, so those customers have to find a computer to correct " +
+      "the spelling of their own name. The server already accepts PDFs and verifies them by " +
+      "magic bytes (api-server/src/documentBytes.ts), and the web client already offers them.",
+    restoreIn: "lib/proofPicker.ts",
+  },
   /*
-   * EMPTY, and correctly so, as of the v22 build.
-   *
-   * Both entries that lived here were satisfied by v22:
+   * Both entries that lived here before were satisfied by v22:
    *   • expo-application — the hardware-derived device id (Android SSAID / iOS IDFV, hashed),
    *     restored in `lib/api.ts` → `deriveHardwareDeviceId()`. This ends the reinstall →
    *     false "new device" → CBN ₦20,000 / 24-hour incident: the same phone now derives the

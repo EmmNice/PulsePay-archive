@@ -165,6 +165,38 @@ export type SecurityEventType =
    * Stops occurring the moment a second administrator account exists.
    */
   | "admin_dual_control_sole_administrator"
+  /**
+   * A CRITICAL action executed on one administrator's authority because no second approver
+   * existed, and the administrator explicitly acknowledged the override.
+   *
+   * Separate from `admin_dual_control_sole_administrator`, which now records the REFUSAL of
+   * such an attempt. Splitting them matters: a refusal is routine, an executed override is the
+   * only circumstance in which a balance adjustment or a limit change has no witness, and the
+   * two must not share a severity or a coalescing window.
+   */
+  | "admin_emergency_override"
+  /*
+   * A date of birth was read from a row that projected neither `date_of_birth_encrypted`
+   * nor `date_of_birth`.
+   *
+   * Not an attack — a bug, and specifically the bug that took `users.gender` out for every
+   * customer: an absent PROPERTY read as an absent VALUE, so a fully-onboarded customer was
+   * told to go and add a date of birth they had already given and their wallet was never
+   * opened. It is a security event because the alternative is a silent read of encrypted PII
+   * returning empty, and because it is the failure mode that would tempt someone to "fix" it
+   * by reading the plaintext column again.
+   */
+  | "pii_date_of_birth_not_projected"
+  /*
+   * `date_of_birth_encrypted` was present and did not decrypt.
+   *
+   * Means KYC_ENCRYPTION_KEY has changed since the value was written. High, because it is
+   * indistinguishable to the customer from having no date of birth on file — their wallet
+   * cannot be opened and no provider call will match — while the data itself is intact and
+   * recoverable the moment the correct key is restored. Kept separate from "absent" so that
+   * an operator can tell "restore the key" from "ask the customer".
+   */
+  | "pii_date_of_birth_undecryptable"
   /*
    * An admin session was used from a different address than it was issued to, and allowed.
    *
@@ -574,7 +606,17 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
-  admin_dual_control_sole_administrator: "critical",
+  // The REFUSAL of a critical action with no second approver: expected, and actionable only
+  // in that it tells the operator to invite/grant a second admin. Downgraded from critical
+  // because it no longer means the action went through — an executed override now has its own
+  // event below, and leaving both at critical would bury the one that matters.
+  admin_dual_control_sole_administrator: "medium",
+  admin_emergency_override: "critical",
+  // A projection bug, not an intrusion — but it silently blanks encrypted PII for every
+  // customer that call site serves, so it must not sit at "low" where it would never be read.
+  pii_date_of_birth_not_projected: "medium",
+  // The key is wrong. Every affected customer looks like they have no date of birth.
+  pii_date_of_birth_undecryptable: "high",
   /*
    * "low" by default, escalated to "high" by the caller when the address moved to a
    * DIFFERENT network.

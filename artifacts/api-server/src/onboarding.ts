@@ -27,6 +27,12 @@ import { isNigerianState, isLgaOfState, lgasForState, formatNigerianAddress } fr
 import { validateStreet, checkProvisioningReadiness } from "@workspace/onboarding-profile";
 import { db } from "./db.js";
 import { toSafeUser } from "./safeUser.js";
+import {
+  dateOfBirthWritePatch,
+  describeDateOfBirthProblem,
+  readDateOfBirth,
+  resolveDateOfBirth,
+} from "./userDateOfBirth.js";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
 import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
@@ -197,6 +203,36 @@ export function buildOnboardingStatus(
   const phoneVerified = !!user.phoneVerified;
 
   /*
+   * Resolve the date of birth ONCE, and complain loudly if it could not be read for
+   * a reason other than the customer not having supplied one.
+   *
+   * This function drives the dashboard's single `nextAction`, so a date of birth that
+   * reads as missing here is what sends a customer to the onboarding form and refuses
+   * to open their account. Both non-`absent` failure modes therefore have to be
+   * visible rather than inferred from an outage:
+   *
+   *   `unknown`    — a caller passed a row that projected neither column. This
+   *                  function is documented as accepting whatever shape a caller has,
+   *                  which is exactly why this cannot be left silent.
+   *   `unreadable` — KYC_ENCRYPTION_KEY changed. The date is intact; every affected
+   *                  customer will nonetheless be told to go and add one.
+   */
+  const dobResolution = resolveDateOfBirth(user);
+  const dateOfBirth = dobResolution.status === "resolved" ? dobResolution.value : null;
+  if (dobResolution.status === "unknown" || dobResolution.status === "unreadable") {
+    logSecurityEvent(
+      dobResolution.status === "unknown"
+        ? "pii_date_of_birth_not_projected"
+        : "pii_date_of_birth_undecryptable",
+      {
+        userId: user?.id ?? undefined,
+        severity: dobResolution.status === "unknown" ? "medium" : "high",
+        details: describeDateOfBirthProblem(dobResolution, "buildOnboardingStatus") ?? undefined,
+      },
+    );
+  }
+
+  /*
    * What is REQUIRED to progress — not merely what is absent.
    *
    * A customer who predates staged onboarding is COMPLETE by backfill and will
@@ -213,7 +249,7 @@ export function buildOnboardingStatus(
   if (!onboardingComplete(step)) {
     if (!emailVerified) missing.push("Verify your email address");
     if (phoneRequired && !phoneVerified) missing.push("Verify your phone number");
-    if (!user.dateOfBirth || !user.gender) missing.push("Add your date of birth and gender");
+    if (!dateOfBirth || !user.gender) missing.push("Add your date of birth and gender");
     if (!user.streetAddress || !user.state || !user.lga) missing.push("Add your residential address");
   }
 
@@ -279,7 +315,7 @@ export function buildOnboardingStatus(
    */
   const readiness = checkProvisioningReadiness(
     {
-      dateOfBirth: user.dateOfBirth,
+      dateOfBirth,
       gender: user.gender,
       address: user.address,
       placeOfBirth: user.placeOfBirth,
@@ -325,7 +361,7 @@ export function buildOnboardingStatus(
       maskedPhone: user.phone ? String(user.phone).replace(/^(\d{3})\d+(\d{4})$/, "$1•••$2") : null,
     },
     personal: {
-      dateOfBirth: user.dateOfBirth ?? null,
+      dateOfBirth,
       gender: user.gender ?? null,
       source: user.dateOfBirthSource ?? null,
     },
@@ -487,7 +523,7 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
        * letting a self-entered value win would break the BVN match on every later
        * provider call, and nothing would report it.
        */
-      const keepVerifiedDob = user.dateOfBirthSource === "BVN" && !!user.dateOfBirth;
+      const keepVerifiedDob = user.dateOfBirthSource === "BVN" && !!readDateOfBirth(user);
 
       /*
        * The composed line is what 9PSB takes and what provisionPsbWallet reads.
@@ -499,7 +535,10 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       // One write for both halves: a customer cannot end up with a date of birth
       // saved and an address lost because the second request never arrived.
       const [updated] = await db.update(users).set({
-        ...(keepVerifiedDob ? {} : { dateOfBirth: dob.value, dateOfBirthSource: "SELF" }),
+        // Encrypted, and the legacy plaintext column explicitly nulled — see
+        // dateOfBirthWritePatch(). Writing only the ciphertext would leave a stale
+        // plaintext date of birth on every row that already had one.
+        ...(keepVerifiedDob ? {} : { ...dateOfBirthWritePatch(dob.value), dateOfBirthSource: "SELF" }),
         gender,
         streetAddress: street,
         city: city || null,

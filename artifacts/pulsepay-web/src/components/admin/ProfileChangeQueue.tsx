@@ -17,7 +17,7 @@ import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { describeNameChangeTime } from "@/features/profile/changeRequestLogic";
 import { useToast } from "@/hooks/use-toast";
-import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck } from "lucide-react";
+import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck, FileText } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
@@ -34,6 +34,18 @@ export interface AdminChangeRequest {
   firstName: string | null;
   lastName: string | null;
   kycTier: number | null;
+  /** The human label of the attached proof — "NIN slip". Null on requests predating it. */
+  documentType: string | null;
+  /**
+   * A 60-second tokenised path, minted per listing. Never the storage key.
+   *
+   * It expires on its own, which is the point: a durable link to somebody's ID document goes
+   * on working after the tab is closed or the URL is pasted into a ticket.
+   */
+  documentUrl: string | null;
+  /** The reviewer-facing diagnostic when a verification failed. Never shown to a customer. */
+  internalFailureReason?: string | null;
+  reviewNote?: string | null;
   changes: Array<{ field: string; label: string; from: string | null; to: string | null }>;
 }
 
@@ -86,6 +98,27 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
        * name and conclude the approval failed. The server reports the effective time for
        * exactly this.
        */
+      /*
+       * An approval that failed verification comes back HTTP 200.
+       *
+       * The reviewer's action succeeded — they did approve it — but the platform then checked
+       * its own preconditions, declined the request and left the customer's name alone. That
+       * is not a 4xx, so this branch has to read `verified` rather than the status code.
+       *
+       * Without it the reviewer was toasted "Change applied" for a request that had just been
+       * REJECTED, and would go looking for a name that was never going to change.
+       */
+      if (input.action === "APPROVE" && _result?.verified === false) {
+        toast({
+          title: "Approved, but not applied",
+          description:
+            _result?.internalReason
+              ? `Verification did not pass (${_result.internalReason}). The customer's name is unchanged and they have been told why.`
+              : "Verification did not pass. The customer's name is unchanged and they have been told why.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast(
         input.action !== "APPROVE"
           ? { title: "Request declined" }
@@ -215,6 +248,92 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 <p className="text-xs mt-0.5 break-words">{request.reason}</p>
               </div>
 
+              {/*
+                ── The proof ────────────────────────────────────────────────────────────
+                The evidence the whole gate exists for. Before this, a reviewer was asked to
+                change the name on a bank account with nothing but the sentence above.
+
+                Opens in a new tab rather than rendering inline: the file may be a PDF, and
+                the token lasts 60 seconds, so a stale <img> on a long-lived list would show
+                a broken image the moment it expired. A fresh token is minted on every
+                listing, and the list refetches each minute.
+              */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-micro font-bold text-muted-foreground uppercase tracking-wider">
+                  Proof
+                </p>
+                {request.documentType && (
+                  <span className="text-micro font-semibold px-1.5 py-0.5 rounded bg-muted text-foreground">
+                    {request.documentType}
+                  </span>
+                )}
+                {request.documentUrl ? (
+                  <a
+                    href={`${API_BASE}${request.documentUrl}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-semibold text-primary inline-flex items-center gap-1 hover:underline"
+                    data-testid={`link-document-${request.id}`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    View document
+                  </a>
+                ) : (
+                  /*
+                   * Requests created before the document was mandatory have none. Said plainly
+                   * rather than hidden: a reviewer needs to know the difference between "no
+                   * proof was required" and "the proof is missing", because only one of those
+                   * is a reason to decline.
+                   */
+                  <span className="text-xs text-muted-foreground" data-testid={`no-document-${request.id}`}>
+                    None attached — this request predates the requirement.
+                  </span>
+                )}
+                <span className="text-micro text-muted-foreground/70">Link expires in 60s</span>
+              </div>
+
+              {/*
+                A row already claimed by a reviewer and mid-verification.
+                Visible because the default queue now lists the whole in-flight set: a
+                verification that crashed between the claim and the decision would otherwise
+                leave this row invisible to everyone while still blocking the customer from
+                submitting a replacement.
+              */}
+              {request.status === "PROCESSING" && (
+                <div
+                  className="rounded-lg bg-warning-surface border border-warning/30 px-3 py-2"
+                  data-testid={`processing-${request.id}`}
+                >
+                  <p className="text-xs text-foreground font-semibold">
+                    Already approved — verification in progress
+                  </p>
+                  <p className="text-micro text-muted-foreground mt-0.5">
+                    Nothing has been written to the customer's record yet. If this row is still
+                    here after a few minutes, the verification did not finish and it needs
+                    looking at.
+                  </p>
+                </div>
+              )}
+
+              {/*
+                The internal diagnostic, on the one surface that should see it. The customer's
+                copy of this row carries `reviewNote` — a plain-English sentence — instead, and
+                a test asserts this reason never appears in a customer-facing component.
+              */}
+              {request.internalFailureReason && (
+                <div
+                  className="rounded-lg bg-destructive-surface border border-destructive/30 px-3 py-2"
+                  data-testid={`internal-reason-${request.id}`}
+                >
+                  <p className="text-micro font-bold text-muted-foreground uppercase tracking-wider">
+                    Internal — not shown to the customer
+                  </p>
+                  <p className="text-xs font-mono mt-0.5 break-words">
+                    {request.internalFailureReason}
+                  </p>
+                </div>
+              )}
+
               <input
                 value={notes[request.id] ?? ""}
                 onChange={(e) => setNotes({ ...notes, [request.id]: e.target.value })}
@@ -223,10 +342,16 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 data-testid={`input-note-${request.id}`}
               />
 
+              {/*
+                Both actions are disabled once a row is PROCESSING. The server refuses it
+                anyway — the review handler claims the row conditionally and returns 409
+                ALREADY_REVIEWED for anything that is no longer PENDING — so leaving the
+                buttons live would offer the reviewer an action whose only outcome is an error.
+              */}
               <div className="flex gap-2">
                 <Button
                   size="sm"
-                  disabled={busyId === request.id}
+                  disabled={busyId === request.id || request.status === "PROCESSING"}
                   onClick={() => decide(request, "APPROVE")}
                   data-testid={`button-approve-${request.id}`}
                 >
@@ -240,7 +365,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busyId === request.id}
+                  disabled={busyId === request.id || request.status === "PROCESSING"}
                   onClick={() => decide(request, "REJECT")}
                   data-testid={`button-reject-${request.id}`}
                 >

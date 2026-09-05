@@ -108,7 +108,9 @@ export function retentionPolicy(): RetentionCategory[] {
     {
       id: "kyc_identity",
       label: "Identity and KYC evidence",
-      covers: "users.bvn_encrypted, users.nin_encrypted, date_of_birth, identity_status, kyc_doc_path",
+      covers:
+        "users.bvn_encrypted, users.nin_encrypted, users.date_of_birth_encrypted, " +
+        "identity_status, kyc_doc_path",
       basis: "Anti-money-laundering and know-your-customer obligations.",
       envVar: "RETENTION_KYC_MONTHS",
       months: months("RETENTION_KYC_MONTHS"),

@@ -34,6 +34,13 @@ import {
   validateNameDraft,
 } from '@/lib/profileLogic';
 import {
+  availableProofSources,
+  proofFormatsNote,
+  proofFromAsset,
+  proofSourcesNote,
+  type ProofSourceId,
+} from '@/lib/proofPicker';
+import {
   approvedChangeNotYetVisible,
   changedFields,
   describeNameChangeTime,
@@ -41,11 +48,14 @@ import {
   nameChangeCountdown,
   outcomeStillRelevant,
   pendingRequest,
-  requestPayload,
+  pendingReviewNotice,
+  requestFormData,
   scheduledNameChangeOf,
   scheduledNameText,
   statusPresentation,
+  validateDocument,
   validateDraft,
+  DOCUMENT_TYPE_OPTIONS,
   REASON_MAX_LENGTH,
   type ChangeRequestDraft,
   type ChangeRequestSummary,
@@ -146,6 +156,20 @@ export default function ProfileScreen() {
   );
   const [requestTouched, setRequestTouched] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
+  /*
+   * The proof of the correction, and what kind of document it is.
+   *
+   * `size` is optional because ImagePicker does not always report `fileSize` — see
+   * `validateDocument`, which lets an unmeasurable file through to the server rather than
+   * refusing it on the basis of a missing field.
+   */
+  const [requestDoc, setRequestDoc] = useState<{
+    uri: string;
+    name: string;
+    type: string;
+    size?: number;
+  } | null>(null);
+  const [requestDocType, setRequestDocType] = useState<string>('NIN_SLIP');
 
   const changeRequestsQuery = useQuery<{ requests: ChangeRequestSummary[] }>({
     queryKey: ['/api/profile/change-requests'],
@@ -236,16 +260,39 @@ export default function ProfileScreen() {
   }, [scheduledAtMs, dueTick, refreshUser]);
   const draftProblem = validateDraft(requestDraft, currentDetails);
   const draftedChanges = changedFields(requestDraft, currentDetails);
+  /*
+   * Field problems are reported before document problems.
+   *
+   * Fetching an ID document is the more expensive errand, so asking for it while the form is
+   * still malformed wastes that trip. The button stays disabled for either.
+   */
+  const firstProblem = draftProblem ?? validateDocument(requestDoc, requestDocType);
 
+  /*
+   * Multipart, not JSON.
+   *
+   * The server requires a supporting document on every correction, so `api.post` — which
+   * JSON-stringifies — can no longer carry this request at all. `api.request` is handed a
+   * `FormData` body; `apiFetch` sees it and leaves the Content-Type unset so the platform
+   * can add the multipart boundary, and skips HMAC signing, which only covers string bodies.
+   */
   const submitRequest = useMutation({
-    mutationFn: () =>
-      api.post('/api/profile/change-requests', requestPayload(requestDraft, currentDetails)),
+    mutationFn: () => {
+      if (!requestDoc) throw new Error('Attach proof of the correction before submitting.');
+      return api.uploadForm(
+        '/api/profile/change-requests',
+        requestFormData(requestDraft, currentDetails, requestDoc, requestDocType),
+      );
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/profile/change-requests'] });
       setShowRequest(false);
       setRequestTouched(false);
       setRequestError(null);
-      Alert.alert('Request submitted', 'We will review it and let you know. Nothing has changed yet.');
+      // Cleared with the rest of the form. A retained attachment would be silently reused
+      // by the next request the customer opened.
+      setRequestDoc(null);
+      Alert.alert('Request submitted', 'Our compliance team will review it. Nothing has changed yet.');
     },
     onError: (err: unknown) => {
       setRequestError(
@@ -269,6 +316,7 @@ export default function ProfileScreen() {
       setShowRequest(false);
       setRequestTouched(false);
       setRequestError(null);
+      setRequestDoc(null);
       Alert.alert('Request withdrawn', 'You can submit a new one now.');
     },
     onError: (err: unknown) => {
@@ -347,6 +395,84 @@ export default function ProfileScreen() {
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : 'Could not upload your photo.'),
   });
+
+  /*
+   * Attach the proof of the correction.
+   *
+   * ## Why the camera and the library, and not a document browser
+   *
+   * `expo-document-picker` would add PDFs, and it is a native module — adding it means a new
+   * binary, so every customer on the current build would have to reinstall before they could
+   * request a correction at all. An ID document is something you photograph, so the camera
+   * and the photo library cover the real cases; the validator still accepts a `.pdf` if one
+   * ever arrives from elsewhere, and the copy on this screen promises only what these two
+   * buttons can actually produce.
+   *
+   * The size and extension checks are `validateDocument`'s, shared with web, so a file this
+   * screen accepts is one the server will accept.
+   */
+  const attachProof = async (source: ProofSourceId) => {
+    setRequestError(null);
+
+    /*
+     * ── The PDF source ───────────────────────────────────────────────────────
+     * `availableProofSources()` only offers this once `expo-document-picker` is in
+     * MODULES_IN_BINARY, so on a build that has it this branch is replaced by the picker
+     * call — see DEFERRED_UNTIL_NATIVE_BUILD in lib/nativeBinaryContract.ts, which explains
+     * why a lazy require in a try/catch is NOT an acceptable substitute. Everything after the
+     * picker returns is already wired: `proofFromAsset` normalises a document asset exactly
+     * as it normalises a photo.
+     *
+     * Unreachable on the current binary, and kept as a courtesy rather than a dead end in
+     * case a build lands the module without this call being written.
+     */
+    if (source === 'files') {
+      Alert.alert(
+        'Attach a photo instead',
+        'Choosing a PDF needs the next app update. For now, take or choose a photo of the document.',
+      );
+      return;
+    }
+
+    const permission =
+      source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert(
+        source === 'camera' ? 'Camera access needed' : 'Photo access needed',
+        source === 'camera'
+          ? 'PulsePay needs your camera so you can photograph your ID. You can enable it in Settings.'
+          : 'PulsePay needs access to your photos so you can attach your ID. You can enable it in Settings.',
+      );
+      return;
+    }
+    const result =
+      source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ quality: 0.8 })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.8,
+            allowsMultipleSelection: false,
+          });
+    if (result.canceled || !result.assets?.length) return;
+
+    /*
+     * One normaliser for every source. It settles the filename against the reported MIME
+     * type, which matters more than it did: the server now verifies magic bytes, so a name
+     * whose extension contradicts the content is refused as a format mismatch — a refusal
+     * caused by our own naming rather than by anything the customer did.
+     */
+    const picked = proofFromAsset(result.assets[0]!);
+    const problem = validateDocument(picked, requestDocType);
+    if (problem) {
+      setRequestError(problem.message);
+      return;
+    }
+    setRequestDoc(picked);
+    // Attaching counts as engaging with the form, so problems may surface from here on.
+    setRequestTouched(true);
+  };
 
   const pickPhoto = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -477,6 +603,17 @@ export default function ProfileScreen() {
                 {statusPresentation(pending.status).label}
               </Text>
             </View>
+            {/*
+              The submission date and the review state in one sentence, because that is the
+              pair of facts a waiting customer is actually after. The `detail` line that
+              follows says what has NOT happened yet, which the date alone does not give.
+            */}
+            <Text
+              style={[styles.requestSub, { color: colors.mutedForeground }]}
+              testID="change-request-pending-notice"
+            >
+              {pendingReviewNotice(pending)}
+            </Text>
             <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
               {statusPresentation(pending.status).detail}
             </Text>
@@ -544,12 +681,134 @@ export default function ProfileScreen() {
                   onChangeText={(v) => setRequestDraft({ ...requestDraft, lastName: v })}
                   colors={colors}
                 />
+                {/*
+                  The single most common reason a correction is declined. The name we hold is
+                  matched against the BVN/NIN record on every identity call, so a spelling
+                  that differs from those records cannot be approved however correct it
+                  looks — saying so here is cheaper for the customer than a decline three
+                  days later.
+                */}
+                <Text
+                  style={[styles.requestHint, { color: colors.mutedForeground }]}
+                  testID="bvn-match-note"
+                >
+                  Ensure spelling matches your BVN/NIN records exactly to avoid rejection.
+                </Text>
                 <LabeledInput
                   label="Date of birth (YYYY-MM-DD)"
                   value={requestDraft.dateOfBirth}
                   onChangeText={(v) => setRequestDraft({ ...requestDraft, dateOfBirth: v })}
                   colors={colors}
                 />
+
+                {/*
+                  ── Proof of the correction ──────────────────────────────────────────────
+                  Mandatory, and placed directly under the fields it evidences. A reviewer is
+                  being asked to change the name on a bank account; before this existed the
+                  only thing they had to go on was the sentence in `reason`.
+                */}
+                <View
+                  style={[
+                    styles.proofBox,
+                    { backgroundColor: colors.muted, borderColor: colors.border },
+                  ]}
+                >
+                  <View style={styles.requestHeaderRow}>
+                    <Feather name="shield" size={15} color={colors.primary} />
+                    <Text style={[styles.proofTitle, { color: colors.foreground }]}>
+                      Proof of Name Correction / Legal ID
+                    </Text>
+                  </View>
+                  <Text style={[styles.requestHint, { color: colors.mutedForeground }]}>
+                    {proofSourcesNote()}
+                  </Text>
+
+                  <Text style={[styles.proofLabel, { color: colors.mutedForeground }]}>
+                    Document type
+                  </Text>
+                  {/*
+                    Chips rather than a picker. React Native has no cross-platform inline
+                    select, and a modal for six options is more ceremony than the choice
+                    deserves. The values are the server's own DOCUMENT_TYPES.
+                  */}
+                  <View style={styles.docTypeRow}>
+                    {DOCUMENT_TYPE_OPTIONS.map((option) => {
+                      const active = option.value === requestDocType;
+                      return (
+                        <TouchableOpacity
+                          key={option.value}
+                          onPress={() => setRequestDocType(option.value)}
+                          style={[
+                            styles.docTypeChip,
+                            {
+                              backgroundColor: active ? colors.primary : 'transparent',
+                              borderColor: active ? colors.primary : colors.border,
+                            },
+                          ]}
+                          testID={`chip-document-type-${option.value}`}
+                        >
+                          <Text
+                            style={[
+                              styles.docTypeChipText,
+                              { color: active ? colors.primaryForeground : colors.mutedForeground },
+                            ]}
+                          >
+                            {option.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {/*
+                    Rendered from `availableProofSources()`, which consults MODULES_IN_BINARY.
+                    The PDF source appears by itself in the build that ships
+                    expo-document-picker — there is no second place to remember to update, so
+                    the buttons and the formats line below cannot get out of step and promise
+                    a format nothing on this build can produce.
+                  */}
+                  <View style={styles.proofActions}>
+                    {availableProofSources().map((source) => (
+                      <TouchableOpacity
+                        key={source.id}
+                        onPress={() => attachProof(source.id)}
+                        style={[styles.proofButton, { borderColor: colors.border }]}
+                        testID={`button-attach-proof-${source.id}`}
+                      >
+                        <Feather name={source.icon} size={15} color={colors.primary} />
+                        <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
+                          {source.label}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {requestDoc ? (
+                    <View style={styles.requestHeaderRow}>
+                      <Feather name="check-circle" size={15} color={colors.success} />
+                      <Text
+                        style={[styles.proofAttached, { color: colors.foreground }]}
+                        numberOfLines={1}
+                        testID="text-proof-attached"
+                      >
+                        {requestDoc.name}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setRequestDoc(null)}
+                        testID="button-remove-proof"
+                      >
+                        <Text style={[styles.requestLink, { color: colors.primary }]}>Remove</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <Text
+                      style={[styles.requestHint, { color: colors.mutedForeground }]}
+                      testID="document-limits-note"
+                    >
+                      {proofFormatsNote()}
+                    </Text>
+                  )}
+                </View>
                 <LabeledInput
                   label="Why is this change needed?"
                   value={requestDraft.reason}
@@ -575,22 +834,22 @@ export default function ProfileScreen() {
                   Held until the reason has been blurred: every field starts unchanged, so the
                   form would otherwise be red the instant it opens.
                 */}
-                {requestTouched && draftProblem && (
+                {requestTouched && firstProblem && (
                   <Text style={[styles.error, { color: colors.destructive }]} testID="change-request-problem">
-                    {draftProblem.message}
+                    {firstProblem.message}
                   </Text>
                 )}
                 {requestError && (
                   <Text style={[styles.error, { color: colors.destructive }]}>{requestError}</Text>
                 )}
                 <Button
-                  title="Submit request"
+                  title="Submit Correction Request"
                   onPress={() => {
                     setRequestError(null);
                     submitRequest.mutate();
                   }}
                   loading={submitRequest.isPending}
-                  disabled={!!draftProblem || submitRequest.isPending}
+                  disabled={!!firstProblem || submitRequest.isPending}
                 />
               </View>
             )}
@@ -839,6 +1098,18 @@ const styles = StyleSheet.create({
   requestLink: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   diffBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 2 },
   diffLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
+  // ── The supporting-document block ──────────────────────────────────────────
+  requestHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
+  proofBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 8 },
+  proofTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, flex: 1 },
+  proofLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
+  docTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  docTypeChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  docTypeChipText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
+  proofActions: { flexDirection: 'row', gap: 8 },
+  proofButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderStyle: 'dashed', borderRadius: 12, height: 44 },
+  proofButtonText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
+  proofAttached: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, flex: 1 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },
   memberSince: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, textAlign: 'center' },

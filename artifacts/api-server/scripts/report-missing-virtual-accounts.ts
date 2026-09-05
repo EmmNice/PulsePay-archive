@@ -30,6 +30,7 @@
 import { and, eq, gte, isNull, sql } from "drizzle-orm";
 import { db } from "../src/db";
 import { users, virtualAccounts } from "@workspace/db";
+import { readDateOfBirth } from "../src/userDateOfBirth.js";
 
 async function main() {
   const asJson = process.argv.includes("--json");
@@ -49,7 +50,10 @@ async function main() {
       bvnVerified: users.bvnVerified,
       identityStatus: users.identityStatus,
       gender: users.gender,
+      // Both date-of-birth columns: the plaintext one is legacy-only, and a
+      // projection carrying just it reads as "no date of birth on file".
       dateOfBirth: users.dateOfBirth,
+      dateOfBirthEncrypted: users.dateOfBirthEncrypted,
       onboardingStep: users.onboardingStep,
       walletAccountReference: users.walletAccountReference,
       provisioningError: users.walletProvisioningError,
@@ -59,8 +63,23 @@ async function main() {
     .leftJoin(virtualAccounts, eq(virtualAccounts.userId, users.id))
     .where(and(gte(users.kycTier, 1), isNull(virtualAccounts.id)));
 
+  /*
+   * Reduce the date of birth to a boolean before anything is printed.
+   *
+   * This report answers "why does this customer have no account number", and the only
+   * thing it needs from the date of birth is whether one exists. It used to select the
+   * plaintext column and `--json` dumped the whole row, so running an operational
+   * report wrote a list of customers' dates of birth into a terminal, a CI log or
+   * whatever the output was piped into. Now that the value is encrypted at rest,
+   * printing it would also mean decrypting it for no reason.
+   */
+  const report = rows.map(({ dateOfBirth, dateOfBirthEncrypted, ...rest }) => ({
+    ...rest,
+    hasDateOfBirth: !!readDateOfBirth({ dateOfBirth, dateOfBirthEncrypted }),
+  }));
+
   if (asJson) {
-    console.log(JSON.stringify(rows, null, 2));
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
 
@@ -79,12 +98,12 @@ async function main() {
    * fixed by waiting; a missing BVN means the customer never actually completed the
    * step that the tier implies.
    */
-  const buckets = new Map<string, typeof rows>();
-  for (const r of rows) {
+  const buckets = new Map<string, typeof report>();
+  for (const r of report) {
     let blocker: string;
     if (!r.bvnVerified) blocker = "BVN not verified (tier is ahead of the actual check)";
     else if (!r.gender) blocker = "Gender missing — 9PSB open_wallet requires it";
-    else if (!r.dateOfBirth) blocker = "Date of birth missing";
+    else if (!r.hasDateOfBirth) blocker = "Date of birth missing";
     else if (r.provisioningError) blocker = `Provider refused: ${r.provisioningError}`;
     else blocker = "No recorded reason — provisioning appears never to have been attempted";
 

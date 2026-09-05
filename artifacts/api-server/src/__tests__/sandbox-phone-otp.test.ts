@@ -20,7 +20,8 @@ import { describe, it, expect, afterEach } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-const { sandboxPhoneCode, phoneVerificationEnforced } = await import("../contactVerification.js");
+const { sandboxPhoneCode, phoneVerificationEnforced, DEFAULT_SANDBOX_PHONE_CODE } =
+  await import("../contactVerification.js");
 const { computeReadiness } = await import("../readiness.js");
 
 const NO_PROVIDERS = {
@@ -47,7 +48,7 @@ describe("phone verification is unconditional", () => {
 });
 
 describe("sandbox phone code — activation", () => {
-  it("defaults to 1234 when there is no SMS provider", () => {
+  it("defaults to a six-digit code when there is no SMS provider", () => {
     delete process.env.TERMII_API_KEY;
     delete process.env.SANDBOX_PHONE_OTP;
     /*
@@ -58,29 +59,38 @@ describe("sandbox phone code — activation", () => {
      * correctly-configured deployment has, because without a provider a phone
      * cannot be verified by any means.
      */
-    expect(sandboxPhoneCode()).toBe("1234");
+    expect(sandboxPhoneCode()).toBe(DEFAULT_SANDBOX_PHONE_CODE);
+    /*
+     * SIX digits, and that is not cosmetic. The default was "1234", and the web signup
+     * form renders six single-character boxes, auto-submits only when all six are filled
+     * and disables its Verify button on `otp.some((c) => !c)` — so a four-digit code was
+     * IMPOSSIBLE to submit there. Customers were shown "Use code 1234" above a button
+     * that stayed grey. The mobile client accepts a short phone code, which is why the
+     * APK worked and the website did not.
+     */
+    expect(DEFAULT_SANDBOX_PHONE_CODE).toMatch(/^\d{6}$/);
   });
 
-  it("is active only when explicitly set", () => {
+  it("is overridden by an explicitly set six-digit value", () => {
     delete process.env.TERMII_API_KEY;
-    process.env.SANDBOX_PHONE_OTP = "1234";
-    expect(sandboxPhoneCode()).toBe("1234");
+    process.env.SANDBOX_PHONE_OTP = "654321";
+    expect(sandboxPhoneCode()).toBe("654321");
   });
 
   it("DISARMS ITSELF the moment a real SMS provider is configured", () => {
     // The property that makes go-live safe: turning on Termii closes the bypass,
     // even if the sandbox variable is still set and forgotten.
-    process.env.SANDBOX_PHONE_OTP = "1234";
+    process.env.SANDBOX_PHONE_OTP = "123456";
     process.env.TERMII_API_KEY = "live-termii-key";
     expect(sandboxPhoneCode()).toBeNull();
   });
 
   it("treats a blank or whitespace Termii key as unconfigured", () => {
-    process.env.SANDBOX_PHONE_OTP = "1234";
+    process.env.SANDBOX_PHONE_OTP = "123456";
     process.env.TERMII_API_KEY = "   ";
     // An empty variable is not a provider; the sandbox code must still work so a
     // half-set variable does not lock everyone out.
-    expect(sandboxPhoneCode()).toBe("1234");
+    expect(sandboxPhoneCode()).toBe("123456");
   });
 
   it("falls back to the default rather than disabling verification on a bad value", () => {
@@ -89,23 +99,45 @@ describe("sandbox phone code — activation", () => {
       process.env.SANDBOX_PHONE_OTP = bad;
       // Returning null here would make the mandatory step un-completable, which
       // is a worse outcome than using the documented default.
-      expect(sandboxPhoneCode(), `${JSON.stringify(bad)} should fall back`).toBe("1234");
+      expect(sandboxPhoneCode(), `${JSON.stringify(bad)} should fall back`).toBe(
+        DEFAULT_SANDBOX_PHONE_CODE,
+      );
     }
   });
 
-  it("accepts 4-to-6 digit codes only", () => {
+  it("accepts SIX digits only — a shorter code cannot be typed into the web form", () => {
+    /*
+     * This test previously asserted "accepts 4-to-6 digit codes only" and passed while
+     * registration was hard-blocked on the web, because four and five digit codes cannot
+     * be submitted there at all. It was pinning the bug.
+     *
+     * Anything other than six now falls back to a working default rather than being
+     * accepted and producing an un-submittable code.
+     */
     delete process.env.TERMII_API_KEY;
-    for (const ok of ["1234", "12345", "123456"]) {
-      process.env.SANDBOX_PHONE_OTP = ok;
-      expect(sandboxPhoneCode()).toBe(ok);
+
+    process.env.SANDBOX_PHONE_OTP = "123456";
+    expect(sandboxPhoneCode()).toBe("123456");
+
+    for (const tooShort of ["1234", "12345"]) {
+      process.env.SANDBOX_PHONE_OTP = tooShort;
+      expect(sandboxPhoneCode(), `${tooShort} is not enterable in a 6-box form`).toBe(
+        DEFAULT_SANDBOX_PHONE_CODE,
+      );
     }
+  });
+
+  it("is the same length as a real code, so it works wherever a real one does", () => {
+    // `generateCode()` is randomInt(100000, 1000000) — always six digits. The sandbox
+    // code matching that length is what makes it enterable on every client.
+    expect(DEFAULT_SANDBOX_PHONE_CODE).toHaveLength(6);
   });
 });
 
 describe("sandbox phone code — visibility", () => {
   it("is reported by readiness while it is active", () => {
     delete process.env.TERMII_API_KEY;
-    const r = report({ SANDBOX_PHONE_OTP: "1234", TERMII_API_KEY: undefined });
+    const r = report({ SANDBOX_PHONE_OTP: "123456", TERMII_API_KEY: undefined });
     // A bypass nobody can see from outside is one nobody remembers to remove.
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(true);
     /*
@@ -118,7 +150,7 @@ describe("sandbox phone code — visibility", () => {
   });
 
   it("stops being reported once Termii is configured", () => {
-    const r = report({ SANDBOX_PHONE_OTP: "1234", TERMII_API_KEY: "live-termii-key" });
+    const r = report({ SANDBOX_PHONE_OTP: "123456", TERMII_API_KEY: "live-termii-key" });
     expect(r.fabricatedDataSwitches.sandboxPhoneOtpActive).toBe(false);
   });
 

@@ -199,6 +199,18 @@ export function statusPresentation(status: string): {
         detail: "We are checking this. Nothing has changed on your account yet.",
         tone: "pending",
       };
+    case "PROCESSING":
+      /*
+       * Approved by a reviewer, and the platform is now checking its own preconditions
+       * before anything is written. Deliberately NOT called "Approved": nothing has changed
+       * yet and the request can still be declined, so borrowing the approved wording would
+       * be a claim the customer might later see contradicted.
+       */
+      return {
+        label: "Being processed",
+        detail: "Your correction has been approved and is being applied. Nothing has changed yet.",
+        tone: "pending",
+      };
     case "APPROVED":
       /*
        * "Approved", not "applied". A name change is armed on approval and becomes visible
@@ -226,9 +238,59 @@ export function statusPresentation(status: string): {
 export function pendingRequest(
   requests: readonly ChangeRequestSummary[] | undefined,
 ): ChangeRequestSummary | null {
-  return requests?.find((r) => r.status === "PENDING") ?? null;
+  /*
+   * PROCESSING counts, and that is what keeps the form locked at the right moment.
+   *
+   * A request that has been approved and is being verified is still in flight — the server's
+   * one-in-flight index says so too. If this only matched PENDING, the card would flip back
+   * to the editable form the instant a reviewer clicked approve, inviting the customer to
+   * submit a second correction against a name that is already mid-change.
+   */
+  return requests?.find((r) => r.status === "PENDING" || r.status === "PROCESSING") ?? null;
 }
 
+
+/**
+ * The sentence shown on the locked form while a request is in flight.
+ *
+ * Carries the submission date because "under review" on its own gives a customer no way to
+ * judge whether to wait or to chase it — a request submitted this morning and one submitted
+ * three weeks ago look identical otherwise.
+ *
+ * PROCESSING gets its own sentence rather than reusing the review wording. By then a reviewer
+ * HAS looked at it, and repeating "under review by our compliance team" would be telling the
+ * customer something that had stopped being true.
+ *
+ * Formats via `toLocaleDateString` rather than the app's `formatDate` helper to keep this
+ * module free of UI imports — the same reason `describeNameChangeTime` above uses
+ * `toLocaleTimeString`.
+ */
+export function pendingReviewNotice(request: {
+  status: string;
+  createdAt: string;
+}): string {
+  const submitted = new Date(request.createdAt);
+  const tail =
+    request.status === "PROCESSING"
+      ? "and has been approved. We are applying it to your account now."
+      : "and is currently under review by our compliance team.";
+  /*
+   * A missing or unparseable timestamp drops the date clause rather than rendering
+   * "submitted on Invalid Date". The status is the part the customer needs; the date is
+   * the part that is nice to have.
+   */
+  if (Number.isNaN(submitted.getTime())) {
+    return request.status === "PROCESSING"
+      ? "Your request has been approved. We are applying it to your account now."
+      : "Your request is currently under review by our compliance team.";
+  }
+  const date = submitted.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+  return `Your request was submitted on ${date} ${tail}`;
+}
 
 /**
  * An approved change whose new values are NOT what the app is currently showing.
@@ -435,4 +497,101 @@ export function outcomeStillRelevant(
   const decidedAt = new Date(request.reviewedAt);
   if (Number.isNaN(decidedAt.getTime())) return true;
   return now.getTime() - decidedAt.getTime() < window;
+}
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The supporting document
+ *
+ * A reviewer is being asked to change the name on a bank account. Until now the only
+ * evidence was the sentence in `reason`, which is a decision nobody should have to make.
+ *
+ * These limits MIRROR the server's — `kycUpload` accepts .jpg/.jpeg/.png/.pdf/.webp up to
+ * 5 MB — and they are here only so the customer is told before a 5 MB upload fails rather
+ * than after. The server remains the authority: the API also sends this contract on
+ * `GET /api/profile/change-requests` under `supportingDocument`, so a client that wants to
+ * render the picker from live values can, and this copy exists for the offline default.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+export const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Extensions, not MIME types — the server's multer filter validates on extension. */
+export const DOCUMENT_ACCEPTED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".pdf"] as const;
+
+/** The `accept` attribute for a file input, derived so the two cannot disagree. */
+export const DOCUMENT_ACCEPT_ATTRIBUTE = DOCUMENT_ACCEPTED_EXTENSIONS.join(",");
+
+export const DOCUMENT_TYPE_OPTIONS = [
+  { value: "NIN_SLIP", label: "NIN slip" },
+  { value: "VOTERS_CARD", label: "Voter's card" },
+  { value: "PASSPORT", label: "International passport" },
+  { value: "DRIVERS_LICENCE", label: "Driver's licence" },
+  { value: "COURT_AFFIDAVIT", label: "Court affidavit" },
+  { value: "OTHER", label: "Other supporting document" },
+] as const;
+
+export type DocumentTypeValue = (typeof DOCUMENT_TYPE_OPTIONS)[number]["value"];
+
+/**
+ * Whether an attached file is acceptable, or why not.
+ *
+ * Separate from `validateDraft` because a `File` is not part of the serialisable draft and
+ * should not become part of it — the draft is compared against `current` field by field, and
+ * a binary blob in that shape would have no meaning.
+ *
+ * Returns the FIRST problem, matching `validateDraft`, so the form shows one thing to fix.
+ */
+export function validateDocument(
+  file: { name: string; size: number } | null,
+  documentType: string,
+): { message: string } | null {
+  if (!file) {
+    return {
+      message:
+        "Attach proof of the correction — a photo of your NIN slip, voter's card, passport or court affidavit.",
+    };
+  }
+
+  const lowered = file.name.toLowerCase();
+  const extension = lowered.slice(lowered.lastIndexOf("."));
+  if (!lowered.includes(".") || !DOCUMENT_ACCEPTED_EXTENSIONS.includes(extension as any)) {
+    return { message: "That file type is not accepted. Use a PNG, JPG or PDF." };
+  }
+
+  /*
+   * Checked before the upload starts. A 5 MB ceiling enforced only by the server means a
+   * customer on Nigerian mobile data uploads a 12 MB photo, waits, and is then told no.
+   */
+  if (file.size > DOCUMENT_MAX_BYTES) {
+    return { message: "That file is larger than 5 MB. Try a smaller photo, or a PDF." };
+  }
+
+  if (!DOCUMENT_TYPE_OPTIONS.some((o) => o.value === documentType)) {
+    return { message: "Choose what kind of document you are attaching." };
+  }
+
+  return null;
+}
+
+/**
+ * The multipart body for a correction request.
+ *
+ * `changes` goes in as a JSON string because every multipart field is a string; the server
+ * parses it back, and its own comment explains why that parsing does not live in the pure
+ * validator. Built here rather than in the component so the shape is testable without a DOM.
+ */
+export function requestFormData(
+  draft: ChangeRequestDraft,
+  current: CurrentDetails,
+  document: File,
+  documentType: string,
+): FormData {
+  const { changes, reason } = requestPayload(draft, current);
+  const form = new FormData();
+  form.append("changes", JSON.stringify(changes));
+  form.append("reason", reason);
+  form.append("documentType", documentType);
+  // Last, and named `document`, matching `kycUpload.single("document")` on the server.
+  form.append("document", document);
+  return form;
 }

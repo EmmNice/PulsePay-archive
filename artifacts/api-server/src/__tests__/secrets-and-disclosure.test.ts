@@ -210,3 +210,127 @@ describe("the health check does not describe the database", () => {
     expect(body).toContain("console.error");
   });
 });
+
+
+describe("no provider payload or auth body is echoed into a log", () => {
+  // Reuses this file's `read`, whose comment-stripping is deliberately anchored to
+  // line starts — see the note above it about routes.ts's "/api/admin/invites/*".
+  const source = read;
+
+  it("the Allawee webhook logs field shapes, not the payload", () => {
+    /*
+     * `console.log(..., JSON.stringify(data).slice(0, 200))` was the only place in the
+     * codebase where a whole provider object reached a log unscrubbed — and the first
+     * 200 characters of a JSON object are exactly its top-level fields, values
+     * included. Allawee's `customer.kyc.*` and `card.*` events carry customer identity
+     * and card fields, so a routine delivery wrote PII into the log, where it inherits
+     * the log's retention rather than the database's.
+     */
+    const routes = source("routes/routes.ts");
+    const at = routes.indexOf("[Allawee Webhook] event=");
+    expect(at, "the Allawee webhook log line could not be found").toBeGreaterThan(-1);
+
+    const line = routes.slice(at, routes.indexOf("\n", at));
+    expect(line).toContain("describePayloadShape(data)");
+    expect(line).not.toContain("JSON.stringify(data)");
+  });
+
+  it("no webhook or provider handler stringifies a whole body into a log", () => {
+    /*
+     * The general form of the same mistake, swept across the codebase. Scoped to
+     * `console.*` because `JSON.stringify` of a payload into a DATABASE column is a
+     * different decision — `webhook_logs` deliberately retains deliveries for
+     * reconciliation, under the database's access controls and retention.
+     */
+    const offenders: string[] = [];
+    for (const rel of ["routes/routes.ts", "psb-waas.ts", "webhooks/swervWebhook.ts"]) {
+      const text = source(rel);
+      const pattern = /console\.(log|error|warn|info)\([^;]*JSON\.stringify\(\s*(data|req\.body|body|payload)\b/g;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(text))) {
+        offenders.push(`${rel}: ${match[0].slice(0, 90)}`);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it("the 9PSB auth path describes its response body instead of slicing it", () => {
+    /*
+     * Three diagnostics on the authenticate path interpolated `text.slice(0, 300)`.
+     * That is the response to a request whose body carried username, password,
+     * clientId and clientSecret — and one of them fires on a 2xx whose only fault is a
+     * MISSING accessToken, i.e. on a body that plausibly holds token material under a
+     * key we did not expect. Providers echo request fields in error envelopes as a
+     * matter of course, so "it would have to be chatty" is a bet rather than a control.
+     */
+    const waas = source("psb-waas.ts");
+    const authStart = waas.indexOf("async function getToken()");
+    expect(authStart).toBeGreaterThan(-1);
+    // The auth function ends where the next top-level declaration begins.
+    const authEnd = waas.indexOf("\nexport ", authStart);
+    const auth = waas.slice(authStart, authEnd > authStart ? authEnd : authStart + 4000);
+
+    expect(auth).not.toMatch(/text\.slice\(/);
+    expect(auth).toMatch(/describeAuthBody\(text\)/);
+  });
+
+  it("the credential-rejection message still names env vars, never values", () => {
+    // Pre-existing property worth keeping pinned: a 401/403 from the auth endpoint
+    // answers with the NAMES of the variables to check, so the sanitised branch cannot
+    // regress into echoing whatever the provider said about the credentials.
+    const waas = source("psb-waas.ts");
+    expect(waas).toContain("Invalid credentials — check PSB_WAAS_USERNAME/PASSWORD/CLIENT_ID/CLIENT_SECRET");
+  });
+
+  it("describePayloadShape reveals names and shapes but no string values", async () => {
+    const { describePayloadShape } = await import("../piiMask");
+
+    const described = describePayloadShape({
+      customerId: "cus_9f2b1c",
+      bvn: "22222222222",
+      firstName: "Adaeze",
+      email: "adaeze@example.com",
+      active: true,
+      amount: 5000,
+      card: { last4: "4321", pan: "4111111111111111" },
+      note: null,
+    });
+
+    // Field names survive — that is the diagnostic value.
+    expect(described).toContain("customerId=");
+    expect(described).toContain("bvn=");
+    expect(described).toContain("card={");
+
+    // Values do not.
+    expect(described).not.toContain("22222222222");
+    expect(described).not.toContain("Adaeze");
+    expect(described).not.toContain("adaeze@example.com");
+    expect(described).not.toContain("4111111111111111");
+    expect(described).not.toContain("4321");
+
+    // Digit LENGTH is reported, because an 11-digit BVN against a 10-digit account
+    // number is often the actual thing being diagnosed.
+    expect(described).toContain("bvn=<11 digits>");
+    // Booleans and numbers are printed: neither identifies anyone, and both are
+    // usually why the line is being read.
+    expect(described).toContain("active=true");
+    expect(described).toContain("amount=5000");
+    expect(described).toContain("note=<null>");
+  });
+
+  it("describePayloadShape does not recurse without bound", () => {
+    /*
+     * A webhook body is attacker-influenced in shape even when its delivery is
+     * signature-gated, so unbounded recursion here would be a log-flooding primitive.
+     * One level of nesting is described; below that, `<object>`.
+     */
+    return import("../piiMask").then(({ describePayloadShape }) => {
+      const deep = { a: { b: { c: { d: "secret-value" } } } };
+      const described = describePayloadShape(deep);
+
+      expect(described).not.toContain("secret-value");
+      expect(described).toContain("<object>");
+    });
+  });
+});

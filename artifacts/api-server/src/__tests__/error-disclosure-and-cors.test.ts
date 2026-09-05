@@ -227,11 +227,32 @@ describe("the raw body is captured for every parser a provider might use", () =>
     // undefined, which turns HMAC verification into a 500 rather than a 401 — and
     // would fail OPEN for any verifier that read a missing body as "nothing to
     // check".
-    const jsonAt = app.indexOf("express.json(");
-    const urlencodedAt = app.indexOf("express.urlencoded(");
-    expect(jsonAt).toBeGreaterThan(-1);
-    expect(urlencodedAt).toBeGreaterThan(-1);
-    expect(app.slice(jsonAt, jsonAt + 200)).toContain("req.rawBody = buf");
-    expect(app.slice(urlencodedAt, urlencodedAt + 260)).toContain("req.rawBody = buf");
+    /*
+     * The capture moved into a shared `captureRawBody` helper when the JSON body limit was
+     * split (small by default, large only for the base64-selfie route) — there are now THREE
+     * parsers, and repeating the assignment three times is how one of them ends up without it.
+     *
+     * So the property is checked in two halves rather than by looking for the literal
+     * assignment inside each parser: the helper really does assign `req.rawBody`, and every
+     * parser really does use the helper. That is strictly stronger than the previous
+     * substring-within-200-characters check, which would also have passed if a fourth parser
+     * were added with no verify hook at all.
+     */
+    expect(app, "captureRawBody must assign the raw buffer").toMatch(
+      /const captureRawBody[\s\S]{0,160}req\.rawBody = buf/,
+    );
+
+    const parsers = [...app.matchAll(/express\.(json|urlencoded)\(/g)];
+    expect(parsers.length, "expected the json + urlencoded parsers").toBeGreaterThanOrEqual(3);
+
+    for (const m of parsers) {
+      const slice = app.slice(m.index!, m.index! + 320);
+      expect(
+        slice,
+        `the ${m[1]} parser at offset ${m.index} does not capture the raw body — a provider that ` +
+          `signs the exact bytes cannot be verified, and a verifier reading a missing body as ` +
+          `"nothing to check" would fail OPEN`,
+      ).toMatch(/verify:\s*captureRawBody|req\.rawBody = buf/);
+    }
   });
 });

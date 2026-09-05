@@ -242,8 +242,17 @@ describe('what the reorder must not have broken', () => {
     expect(DATA).toContain("catalogueQ.data?.available");
   });
 
-  it('the data screen still groups plans by duration', () => {
-    expect(DATA).toContain('How long do you need?');
-    expect(DATA).toContain('buckets.map(');
+  it('the data screen still groups plans by duration — now as a filter inside the sheet', () => {
+    /*
+     * The duration groups moved from chips on the FORM to a filter inside the bundle sheet, so
+     * choosing a length is no longer a step you must complete before any price is visible (and
+     * "All" became possible, which the old one-bucket-at-a-time screen could not offer).
+     * The server still owns the grouping; only where it is rendered changed.
+     */
+    const sheet = read('components/DataBundleSheet.tsx');
+    expect(DATA).toContain('buckets={buckets}');
+    expect(sheet).toContain('buckets');
+    expect(sheet).toMatch(/label:\s*'All'/);
+    expect(sheet).toMatch(/p\.bucket === filter/);
   });
 });

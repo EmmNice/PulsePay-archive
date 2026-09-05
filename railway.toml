@@ -29,6 +29,31 @@ cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 [deploy]
 startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"
 healthcheckPath = "/api/health"
+
+# NODE_ENV is set EXPLICITLY, and this is a security control rather than tidiness.
+#
+# Railway does not set NODE_ENV for you. The codebase already compensates with a
+# normalised `isProduction` in src/env.ts that infers production from platform markers
+# (RAILWAY_*), and app.ts logs loudly when production had to be INFERRED rather than
+# declared — see `productionInferredFromPlatform`. But several modules deliberately key
+# off the LITERAL value instead, and they are right to:
+#
+#   • startup-validation.ts:34 — documents that inferring it would turn an unrelated
+#     NODE_ENV tidy-up into an immediate crash-loop on a live service, so fail-fast is
+#     keyed to the operator's deliberate, observable action.
+#   • dbConfig.ts:352 — a PURE function over injected env; with NODE_ENV unset,
+#     `sslmode=disable` would be OBEYED rather than overridden, i.e. an unencrypted
+#     database connection.
+#   • readiness.ts / audit-suite.ts — production-only checks simply would not fire.
+#
+# Setting it here makes the literal and the inferred value agree, so every one of those
+# is correct by construction. That is strictly better than rewriting five call sites to
+# use the inferred value, which would defeat the reasons each chose the literal.
+#
+# `env` here is a floor, not a ceiling: a value set in the Railway dashboard still wins,
+# so this cannot fight an operator who needs to override it.
+[deploy.env]
+NODE_ENV = "production"
 # 300s, up from 30.
 #
 # /api/health now answers 503 during boot and 200 only once every migration has run and

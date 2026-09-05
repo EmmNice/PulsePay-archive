@@ -4,7 +4,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { ApiError, apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,7 +14,7 @@ import { Logo } from "@/components/Logo";
 import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
-import { toUserMessage } from "@/lib/errors";
+import { reportError } from "@/lib/errors";
 
 const signupSchema = z.object({
   lastName: z.string().min(1, "Surname is required").max(50),
@@ -220,26 +220,38 @@ function OtpSection({
     setIsVerifying(true);
     setVerifyError("");
     try {
-      const res = await apiRequest(
+      /*
+       * `apiRequest` THROWS on a non-2xx — it calls `throwIfResNotOk` before returning.
+       *
+       * This used to be written as `const res = await apiRequest(...)` followed by
+       * `if (!res.ok) { ... }`, which cannot run: a 400 never reaches it. Every
+       * verification failure therefore fell into the catch below and was reported as
+       * "Network error. Please try again." A wrong code, an expired code, an exhausted
+       * code and a genuinely dropped connection were indistinguishable — and the one
+       * message shown was the only one of the four that was not true, which sent the
+       * customer (and us) looking at their signal instead of their code.
+       */
+      await apiRequest(
         "POST",
         isEmail ? "/api/auth/verify-otp" : "/api/auth/verify-phone",
         { email, code },
       );
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === "OTP_EXPIRED") {
-          setIsExpired(true);
-          setVerifyError("Code expired. Please request a new one.");
-        } else {
-          setVerifyError(data.message || "Invalid code. Please try again.");
-        }
-        setOtp(["", "", "", "", "", ""]);
-        inputRefs.current[0]?.focus();
-        return;
-      }
       onVerified();
-    } catch {
-      setVerifyError("Network error. Please try again.");
+    } catch (err) {
+      const apiCode = err instanceof ApiError ? err.code : undefined;
+      if (apiCode === "OTP_EXPIRED") {
+        setIsExpired(true);
+        setVerifyError("Code expired. Please request a new one.");
+      } else if (!(err instanceof ApiError)) {
+        // No response at all — the only case that really is the network.
+        setVerifyError("Network error. Please try again.");
+      } else {
+        // The server's own wording, via the shared mapper: it says "Incorrect code" and
+        // carries the remaining-attempts count, which is the thing a customer can act on.
+        setVerifyError(reportError(err, "auth", "Signup.submitOtp"));
+      }
+      setOtp(["", "", "", "", "", ""]);
+      inputRefs.current[0]?.focus();
     } finally {
       setIsVerifying(false);
     }
@@ -249,25 +261,27 @@ function OtpSection({
     if (!isExpired || isResending) return;
     setIsResending(true);
     try {
-      const res = await apiRequest("POST", "/api/auth/resend-otp", { email, channel });
-      if (res.ok) {
-        setTimeLeft(10 * 60);
-        setIsExpired(false);
-        setOtp(["", "", "", "", "", ""]);
-        setVerifyError("");
-        inputRefs.current[0]?.focus();
-        toast({
-          title: "Code resent",
-          description: isEmail
-            ? "A new 6-digit code has been sent to your email."
-            : `A new 6-digit code was sent to ${destination}.`,
-        });
-      } else {
-        const d = await res.json();
-        toast({ title: "Could not resend", description: toUserMessage(d, "auth"), variant: "destructive" });
-      }
-    } catch {
-      toast({ title: "Network error", description: "Please check your connection.", variant: "destructive" });
+      // Same dead-`else` bug as submitOtp: `apiRequest` throws on non-2xx, so the
+      // "Could not resend" branch was unreachable and a throttled resend (the OTP
+      // limiter answers 429) was reported as a connection problem.
+      await apiRequest("POST", "/api/auth/resend-otp", { email, channel });
+      setTimeLeft(10 * 60);
+      setIsExpired(false);
+      setOtp(["", "", "", "", "", ""]);
+      setVerifyError("");
+      inputRefs.current[0]?.focus();
+      toast({
+        title: "Code resent",
+        description: isEmail
+          ? "A new 6-digit code has been sent to your email."
+          : `A new 6-digit code was sent to ${destination}.`,
+      });
+    } catch (err) {
+      toast({
+        title: err instanceof ApiError ? "Could not resend" : "Network error",
+        description: reportError(err, "auth", "Signup.handleResend"),
+        variant: "destructive",
+      });
     } finally {
       setIsResending(false);
     }

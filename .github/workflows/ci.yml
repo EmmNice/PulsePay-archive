@@ -69,6 +69,37 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # ── Gate 0: dependency vulnerabilities (SCA) ──────────────────────────────
+      #
+      # There was no dependency scanning anywhere — not here, not in verify.sh — so a
+      # known-vulnerable transitive package could reach production with every gate green.
+      # For a platform holding customer funds that is the cheapest possible gap to close.
+      #
+      # The gate is `--prod --audit-level critical`, and the scoping is the whole point:
+      #
+      #   • `--prod` excludes devDependencies. A vulnerability in a build tool is real but
+      #     it is not in the deployed artifact, and a gate that fails on the CLI used to
+      #     compile the app teaches everyone to bypass the gate. Measured at the time this
+      #     was added: 58 advisories in total (11 critical) but 0 CRITICAL once dev
+      #     dependencies are excluded — every critical was dev-only tooling.
+      #   • `critical` blocks; `high` is reported below but does not block. There are 28
+      #     high advisories in the production tree today, essentially all transitive
+      #     through `expo → @expo/cli`, which cannot be resolved by this repository alone.
+      #     Starting at "fail on critical" is a gate that passes today and genuinely stops
+      #     the next critical; starting at "fail on high" is a gate somebody disables on
+      #     day one.
+      #
+      # Policy, remediation windows and the exception process: docs/security/dependency-policy.md
+      - name: Dependency audit — production, critical (BLOCKING)
+        run: pnpm audit --prod --audit-level critical
+
+      # Visibility, deliberately non-blocking. `|| true` is load-bearing: this step exists
+      # to print the full picture (dev included) into the run log so highs are tracked
+      # rather than invisible, without turning pre-existing upstream advisories into a red
+      # pipeline that gets ignored.
+      - name: Dependency audit — full report (non-blocking)
+        run: pnpm audit || true
+
       # Runs typecheck:libs first, which builds the lib/* project references. Without
       # that, api-server fails with TS6305 ("output file has not been built from source
       # file") — a confusing error that has nothing to do with the change under test.

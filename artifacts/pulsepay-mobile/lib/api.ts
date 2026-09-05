@@ -543,6 +543,23 @@ export const api = {
     }
     return apiRequest<T>(path, { method: 'POST', body: form });
   },
+
+  /**
+   * Multipart POST of a form the caller has already built.
+   *
+   * `upload` above covers the common case — one file plus some string fields — by assembling
+   * the form itself. This exists for the case where the field names ARE the contract and are
+   * asserted against the server elsewhere: the profile change request builds its body in
+   * `changeRequestLogic.requestFormData`, which both clients share and a parity test pins.
+   * Routing that through `upload` would mean the field names lived in two places, and the
+   * one this helper is called from is the one under test.
+   *
+   * Everything `upload` relies on still applies: `apiFetch` leaves Content-Type unset for a
+   * FormData body so the platform adds the boundary, and HMAC signing skips non-string
+   * bodies.
+   */
+  uploadForm: <T>(path: string, form: FormData) =>
+    apiRequest<T>(path, { method: 'POST', body: form }),
 };
 
 /*

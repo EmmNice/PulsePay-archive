@@ -58,6 +58,7 @@ import { and, asc, eq, lte, sql } from "drizzle-orm";
 import { db } from "../db";
 import { users } from "@workspace/db";
 import { decryptPii } from "../kyc";
+import { describeDateOfBirthProblem, resolveDateOfBirth } from "../userDateOfBirth.js";
 import { cardIssuerFor, cardIssuerName, cardIssuingConfigured, type CardCurrency } from "./issuer";
 import { getProviderCustomer, saveProviderCustomer } from "../payment/providerCustomers";
 import type { ProviderName } from "../payment/types/IPaymentProvider";
@@ -244,6 +245,9 @@ export async function buildVerifiedProfile(
       email: users.email,
       phone: users.phone,
       dateOfBirth: users.dateOfBirth,
+      // Both columns, always together: the plaintext one is legacy-only and a
+      // projection carrying just it reads as "no date of birth on file".
+      dateOfBirthEncrypted: users.dateOfBirthEncrypted,
       gender: users.gender,
       placeOfBirth: users.placeOfBirth,
       bvnEncrypted: users.bvnEncrypted,
@@ -303,6 +307,24 @@ export async function buildVerifiedProfile(
     return { ok: false, refusal: "missing_name", detail: "first or last name is empty" };
   }
 
+  /*
+   * The date of birth, with a failure to READ it kept distinct from an absence.
+   *
+   * The issuer decides for itself whether it can accept a customer without one, so an
+   * absent date is passed through as `undefined` exactly as before. But a date that
+   * exists and could not be decrypted — a rotated KYC_ENCRYPTION_KEY — would otherwise
+   * be submitted to the card issuer as "this customer has no date of birth", which is
+   * a false statement to a regulated counterparty about a customer whose data is
+   * actually intact. Same reasoning, and same `console.error` convention, as
+   * `safeDecrypt` below.
+   */
+  const dobResolution = resolveDateOfBirth(user);
+  if (dobResolution.status !== "resolved" && dobResolution.status !== "absent") {
+    console.error(
+      `[CardKycSync] ${describeDateOfBirthProblem(dobResolution, `buildVerifiedKycProfile(${userId})`)}`,
+    );
+  }
+
   const profile: VerifiedKycProfile = {
     tier,
     firstName,
@@ -310,7 +332,7 @@ export async function buildVerifiedProfile(
     middleName: user.middleName?.trim() || undefined,
     email: (user.email ?? "").trim(),
     phone: (user.phone ?? "").trim(),
-    dateOfBirth: user.dateOfBirth ?? undefined,
+    dateOfBirth: dobResolution.status === "resolved" ? dobResolution.value : undefined,
     gender: user.gender ?? undefined,
     placeOfBirth: user.placeOfBirth ?? undefined,
     country: "NG",

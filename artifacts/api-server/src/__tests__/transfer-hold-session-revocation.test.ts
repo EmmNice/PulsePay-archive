@@ -51,6 +51,7 @@ vi.mock("../biometricPin.js", () => ({ revokeTxnBiometricToken: async () => {} }
 
 const {
   applyTransferHold,
+  revokeSessionsForSecurityAction,
   TRANSFER_HOLD_REASON,
 } = await import("../transferHold.js");
 
@@ -216,5 +217,88 @@ describe("every route that reaches a credential-change reason passes the right c
      */
     const routes = read("routes/routes.ts");
     expect(routes).not.toMatch(/DELETE FROM sessions WHERE sess->>'userId' = \$\{userId\}/);
+  });
+});
+
+
+describe("revokeSessionsForSecurityAction — an administrative action, with no transfer hold", () => {
+  /**
+   * ## The gap this closes
+   *
+   * `PATCH /api/admin/users/:userId/suspend` wrote `isSuspended: true` and stopped
+   * there, so every live cookie for a suspended account kept working. That was mostly
+   * covered by the `checkSuspension` middleware, which re-reads the row on every
+   * request — real protection, but only on the routes that remember to attach it, so
+   * enforcement was per-route rather than absolute. Suspension is normally applied
+   * because something is wrong *right now*, which is exactly the case where waiting
+   * for the customer's next request to land on a guarded route is the wrong answer.
+   *
+   * ## Why it is not `applyTransferHold`
+   *
+   * That would also stamp a twelve-hour outgoing-transfer cool-off and a
+   * `transferHoldReason` naming a credential change that never happened. A suspended
+   * customer is stopped from everything already, and the hold would quietly expire
+   * while the suspension continued — leaving a misleading reason on the row. The
+   * absence of a hold is therefore a property worth asserting, not an omission.
+   */
+  beforeEach(seedSessions);
+
+  it("destroys every session for the account, including the acting one", async () => {
+    await revokeSessionsForSecurityAction(USER, { details: "suspended" });
+
+    expect(await remainingSessionSids()).toEqual(["unrelated"]);
+    expect(await remainingActiveSessionTokens()).toEqual(["unrelated"]);
+  });
+
+  it("never touches another customer's sessions", async () => {
+    await revokeSessionsForSecurityAction(USER, { details: "suspended" });
+
+    const r = await client.query<{ sid: string }>(
+      `SELECT sid FROM sessions WHERE sess->>'userId' = $1`,
+      [OTHER_USER],
+    );
+    expect(r.rows.map((row) => row.sid)).toEqual(["unrelated"]);
+  });
+
+  it("applies NO transfer hold — that is what distinguishes it from a credential change", async () => {
+    await revokeSessionsForSecurityAction(USER, { details: "suspended" });
+
+    const r = await client.query<{ transfer_hold_until: string | null; transfer_hold_reason: string | null }>(
+      `SELECT transfer_hold_until, transfer_hold_reason FROM users WHERE id = $1`,
+      [USER],
+    );
+    expect(r.rows[0].transfer_hold_until).toBeNull();
+    expect(r.rows[0].transfer_hold_reason).toBeNull();
+  });
+
+  it("is idempotent, so a repeated suspension is harmless", async () => {
+    await revokeSessionsForSecurityAction(USER, { details: "suspended" });
+    await revokeSessionsForSecurityAction(USER, { details: "suspended again" });
+
+    expect(await remainingSessionSids()).toEqual(["unrelated"]);
+  });
+
+  it("the suspend route revokes on suspend and NOT on un-suspend", () => {
+    /*
+     * Un-suspending is a restoration. Signing a customer out of their devices as a
+     * consequence of having their access returned would be a pointless second penalty,
+     * so the call has to sit behind the `suspend` branch rather than run unconditionally.
+     */
+    const SRC = path.resolve(__dirname, "..");
+    const routes = require("fs")
+      .readFileSync(path.join(SRC, "routes/routes.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+    const at = routes.indexOf('app.patch("/api/admin/users/:userId/suspend"');
+    expect(at).toBeGreaterThan(-1);
+    const handler = routes.slice(at, at + 2500);
+
+    expect(handler).toContain("revokeSessionsForSecurityAction(userId");
+    // Guarded by the branch, not run for both directions.
+    const callAt = handler.indexOf("revokeSessionsForSecurityAction(userId");
+    expect(handler.slice(0, callAt)).toMatch(/if \(suspend\) \{\s*$/m);
+    // And it must not have been routed through the credential-change helper.
+    expect(handler).not.toContain("applyTransferHold");
   });
 });

@@ -146,6 +146,21 @@ const OPS_ONLY: Record<string, string> = {
    * that nothing could act on until a page existed to show it.
    */
 
+  /*
+   * Self-introspection for the permission model: "what does MY account actually hold?"
+   *
+   * Recorded here rather than wired, deliberately and temporarily. The endpoint exists so an
+   * operator can answer "why was I refused?" in one request instead of by reading route
+   * middleware, and so the console can eventually render only the controls the caller's
+   * permissions allow. That second use IS the intended consumer — a permissions panel is the
+   * natural follow-up build, and when it lands this entry must be deleted or the staleness
+   * check below will fail, which is the point of that check.
+   *
+   * It discloses only the caller's own roles and permissions, so an unwired endpoint carries no
+   * disclosure risk in the meantime.
+   */
+  "/api/admin/me/authority": "operator introspection; permissions panel is the next admin build",
+
   // ── Diagnostics: run by hand during an incident, against a specific hypothesis. A screen
   // for each would be a wall of buttons nobody reads. `diag/*` is a deliberate family.
   "/api/admin/diag/ai-health": "diagnostic, run by hand",

@@ -38,8 +38,15 @@ const {
   waitingDays,
   dobIsProviderOwned,
   isRequestableField,
+  verifyNameCorrection,
+  isDocumentType,
   REQUESTABLE_FIELDS,
   REASON_MIN_LENGTH,
+  DOCUMENT_TYPES,
+  CHANGE_REQUEST_STATUSES,
+  IN_FLIGHT_STATUSES,
+  VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+  VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
 } = await import("../profileChangeRequests");
 
 function read(rel: string): string {
@@ -393,11 +400,22 @@ describe("waitingDays", () => {
 });
 
 describe("the endpoints", () => {
-  it("the customer's submit route grants nothing but a PENDING row", () => {
-    const handler = ROUTES.slice(
-      ROUTES.indexOf('app.post("/api/profile/change-requests"'),
+  /*
+   * The registration is multi-line now that the route carries multer for the supporting
+   * document, so the anchor includes the newline — the same form the admin review slice
+   * below already uses. An anchor that no longer matches yields an EMPTY slice, and every
+   * `.not.toContain` assertion in these blocks would then pass vacuously, so each slice is
+   * asserted non-empty first.
+   */
+  const submitHandler = () =>
+    ROUTES.slice(
+      ROUTES.indexOf('app.post(\n    "/api/profile/change-requests"'),
       ROUTES.indexOf('app.post("/api/profile/change-requests/:id/withdraw"'),
     );
+
+  it("the customer's submit route grants nothing but a PENDING row", () => {
+    const handler = submitHandler();
+    expect(handler, "the submit route could not be located").not.toBe("");
     expect(handler).toContain('status: "PENDING"');
     expect(handler).toContain("validateChangeRequest");
     // It must never touch the users row — that is what approval is for.
@@ -406,14 +424,37 @@ describe("the endpoints", () => {
   });
 
   it("answers 409 on the one-pending constraint rather than 500", () => {
-    const handler = ROUTES.slice(
-      ROUTES.indexOf('app.post("/api/profile/change-requests"'),
-      ROUTES.indexOf('app.post("/api/profile/change-requests/:id/withdraw"'),
-    );
+    const handler = submitHandler();
+    expect(handler, "the submit route could not be located").not.toBe("");
     // 23505 is unique_violation. A double tap is two concurrent transactions, so a pre-flight
     // SELECT cannot prevent it and the index is what actually holds.
     expect(handler).toContain('"23505"');
     expect(handler).toContain("REQUEST_ALREADY_PENDING");
+  });
+
+  it("requires a supporting document, and stores it before the row exists", () => {
+    /*
+     * A reviewer is being asked to change the name on a bank account and the only evidence
+     * used to be a sentence the customer typed.
+     *
+     * The ordering matters as much as the requirement: storage is a network call that can
+     * fail, and a row in the review queue whose document was never stored can only be
+     * resolved by rejecting a customer who did nothing wrong. So the upload happens first
+     * and a storage failure records nothing.
+     */
+    const handler = submitHandler();
+    expect(handler, "the submit route could not be located").not.toBe("");
+
+    expect(handler).toContain('kycUpload.single("document")');
+    expect(handler).toContain("SUPPORTING_DOCUMENT_REQUIRED_CODE");
+    expect(handler).toContain("StorageService.putKycDocument");
+    expect(handler).toContain("documentKey");
+    expect(handler).toContain("documentType");
+
+    // Stored BEFORE the insert, not after.
+    expect(handler.indexOf("StorageService.putKycDocument")).toBeLessThan(
+      handler.indexOf(".insert(profileChangeRequests)"),
+    );
   });
 
   it("scopes withdrawal by owner inside the predicate", () => {
@@ -510,15 +551,411 @@ describe("the table is migrated, not just declared", () => {
     expect(MIGRATION).toContain("CREATE TABLE IF NOT EXISTS profile_change_requests");
   });
 
-  it("enforces one pending request per customer in the database", () => {
+  it("enforces one IN-FLIGHT request per customer in the database", () => {
+    /*
+     * The predicate covers PROCESSING as well as PENDING.
+     *
+     * `PENDING` alone was complete while it was the only undecided state. Now that an
+     * approval parks a request in PROCESSING while its preconditions are re-checked, a
+     * PENDING-only predicate stops blocking at exactly the wrong moment: the customer could
+     * submit a second request against a name that is already mid-change, and the two would
+     * race to arm different values.
+     *
+     * The index is dropped first because a partial index's WHERE clause cannot be altered
+     * in place — without the DROP, an existing deployment would keep the old predicate and
+     * `CREATE ... IF NOT EXISTS` would silently do nothing.
+     */
     expect(MIGRATION).toContain("profile_change_requests_one_pending_idx");
+    expect(MIGRATION).toContain("DROP INDEX IF EXISTS profile_change_requests_one_pending_idx");
     expect(MIGRATION).toMatch(
-      /profile_change_requests_one_pending_idx[\s\S]{0,160}WHERE status = 'PENDING'/,
+      /profile_change_requests_one_pending_idx[\s\S]{0,200}WHERE status IN \('PENDING', 'PROCESSING'\)/,
     );
+    // And the DROP must come before the CREATE, or the new predicate never lands.
+    expect(MIGRATION.indexOf("DROP INDEX IF EXISTS profile_change_requests_one_pending_idx"))
+      .toBeLessThan(MIGRATION.lastIndexOf("profile_change_requests_one_pending_idx"));
+  });
+
+  it("adds the supporting-document columns additively", () => {
+    // Nullable and IF NOT EXISTS, so rows submitted before the document became mandatory
+    // remain readable and reviewable rather than failing to load.
+    expect(MIGRATION).toContain("ADD COLUMN IF NOT EXISTS document_key text");
+    expect(MIGRATION).toContain("ADD COLUMN IF NOT EXISTS document_type text");
+    expect(MIGRATION).toContain("ADD COLUMN IF NOT EXISTS internal_failure_reason text");
   });
 
   it("indexes the queue's two access paths", () => {
     expect(MIGRATION).toContain("profile_change_requests_user_idx");
     expect(MIGRATION).toContain("profile_change_requests_status_idx");
+  });
+});
+
+
+describe("the supporting document", () => {
+  it("offers a closed list of provenances, with an escape hatch", () => {
+    /*
+     * The value is shown to a reviewer as the claimed provenance and lands in the compliance
+     * record, so free text would let "NIN", "nin slip" and "National ID" all mean one thing
+     * while sorting three ways.
+     *
+     * `OTHER` is deliberate rather than lazy: Nigerian corrections arrive with documents no
+     * list anticipates — a newspaper notice, a sworn declaration on a state form, a registry
+     * marriage certificate with its own layout — and a customer holding valid evidence must
+     * not be blocked because the enum is short. The reviewer reads the file either way.
+     */
+    expect([...DOCUMENT_TYPES]).toEqual([
+      "NIN_SLIP",
+      "VOTERS_CARD",
+      "PASSPORT",
+      "DRIVERS_LICENCE",
+      "COURT_AFFIDAVIT",
+      "OTHER",
+    ]);
+    expect(DOCUMENT_TYPES).toContain("OTHER");
+  });
+
+  it("refuses anything not on the list", () => {
+    expect(isDocumentType("NIN_SLIP")).toBe(true);
+    expect(isDocumentType("nin_slip")).toBe(false);
+    expect(isDocumentType("BANK_STATEMENT")).toBe(false);
+    expect(isDocumentType(null)).toBe(false);
+    expect(isDocumentType(undefined)).toBe(false);
+    expect(isDocumentType(42)).toBe(false);
+  });
+});
+
+describe("PROCESSING is a real state, not a label", () => {
+  it("sits between the decision and the change taking effect", () => {
+    expect([...CHANGE_REQUEST_STATUSES]).toEqual([
+      "PENDING",
+      "PROCESSING",
+      "APPROVED",
+      "REJECTED",
+      "WITHDRAWN",
+    ]);
+  });
+
+  it("counts as in flight, so a second request is refused while one is verifying", () => {
+    /*
+     * The partial unique index uses the same notion. If PROCESSING were not in flight, a
+     * customer could submit a second correction against a name that is already mid-change
+     * and the two would race to arm different values.
+     */
+    expect([...IN_FLIGHT_STATUSES]).toEqual(["PENDING", "PROCESSING"]);
+  });
+});
+
+describe("verifyNameCorrection — the gate between approval and effect", () => {
+  const CHANGES = [
+    { field: "lastName" as const, label: "Last name", from: "Adeyemo", to: "Adeyemi" },
+  ];
+  const LIVE = {
+    firstName: "Ada",
+    middleName: null,
+    lastName: "Adeyemo",
+    dateOfBirth: "1994-04-12",
+    dateOfBirthSource: "SELF",
+  };
+  const HEALTHY = { current: LIVE, documentPresent: true, identityOnFile: true };
+
+  it("passes when the evidence is there, the identity is verified and nothing moved", () => {
+    expect(verifyNameCorrection(CHANGES, HEALTHY)).toEqual({ ok: true });
+  });
+
+  it("refuses when the supporting document can no longer be retrieved", () => {
+    /*
+     * A request approved on evidence that has since gone — a bucket lifecycle rule, a botched
+     * migration, a failed upload — has nothing behind it, and the compliance record would
+     * assert a reviewer saw something that cannot now be produced.
+     */
+    const outcome = verifyNameCorrection(CHANGES, { ...HEALTHY, documentPresent: false });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.ok === false && outcome.internalReason).toMatch(/could not be retrieved/i);
+  });
+
+  it("refuses when there is no verified identity to align the name to", () => {
+    // We are asserting a VERIFIED name; without a BVN or NIN on file this is an unverified
+    // customer editing their own name through a queue that implies verification.
+    const outcome = verifyNameCorrection(CHANGES, { ...HEALTHY, identityOnFile: false });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.ok === false && outcome.internalReason).toMatch(/No BVN or NIN/i);
+  });
+
+  it("refuses a stale diff — the check the whole gate exists for", () => {
+    /*
+     * Submitted Monday, approved Thursday. `changes` stores the `from` value as it was on
+     * Monday, deliberately, because deriving it live would silently rewrite what the reviewer
+     * approved. So if the surname moved by another route in between, applying the stored diff
+     * writes a name nobody reviewed.
+     */
+    const moved = { ...LIVE, lastName: "Something-Else" };
+    const outcome = verifyNameCorrection(CHANGES, { ...HEALTHY, current: moved });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.ok === false && outcome.internalReason).toMatch(/changed by another route/i);
+    // The operator gets both values, because "it moved" without saying to what is not
+    // actionable.
+    expect(outcome.ok === false && outcome.internalReason).toContain("Adeyemo");
+    expect(outcome.ok === false && outcome.internalReason).toContain("Something-Else");
+  });
+
+  it("tolerates whitespace differences rather than calling them a conflict", () => {
+    // Compared with the same normalisation the diff was built with, so a double space or a
+    // trailing space is not a false conflict that strands a legitimate request.
+    const spaced = { ...LIVE, lastName: "  Adeyemo  " };
+    expect(verifyNameCorrection(CHANGES, { ...HEALTHY, current: spaced })).toEqual({ ok: true });
+  });
+
+  it("refuses a date of birth that became BVN-sourced after submission", () => {
+    /*
+     * Refused at submission too, but state can move in between: a customer who verifies their
+     * BVN after submitting would otherwise have the verified date replaced by the one they
+     * typed beforehand, and every later provider call would stop matching.
+     */
+    const dobChange = [
+      { field: "dateOfBirth" as const, label: "Date of birth", from: "1994-04-12", to: "1994-04-21" },
+    ];
+    const nowVerified = { ...LIVE, dateOfBirthSource: "BVN" };
+    const outcome = verifyNameCorrection(dobChange, { ...HEALTHY, current: nowVerified });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.ok === false && outcome.internalReason).toMatch(/provider-owned/i);
+  });
+
+  it("refuses a request whose stored changes could not be read", () => {
+    const outcome = verifyNameCorrection([], HEALTHY);
+    expect(outcome.ok).toBe(false);
+  });
+
+  it("clears a middle name without treating the absence as a conflict", () => {
+    // A cleared middle name is a real request, and `null` vs `""` must not read as movement.
+    const clearing = [
+      { field: "middleName" as const, label: "Middle name", from: null, to: null },
+    ];
+    expect(verifyNameCorrection(clearing, HEALTHY)).toEqual({ ok: true });
+  });
+});
+
+describe("what the customer is told, and what they are not", () => {
+  it("the failure message names no cause, no partner and no code", () => {
+    /*
+     * The brief is explicit: nothing about partners, vendors, providers, banks or technical
+     * codes reaches the client. The internal reasons differ — a missing document, a stale
+     * diff, an unreadable identity record — and none is something the customer could act on
+     * differently, so they all collapse to one sentence.
+     */
+    const forbidden = [
+      "partner", "vendor", "third-party", "third party", "provider", "9psb", "swerv",
+      "allawee", "flutterwave", "bank provider", "upstream", "error code", "s3", "bucket",
+    ];
+    const lowered = VERIFICATION_FAILED_CUSTOMER_MESSAGE.toLowerCase();
+    for (const word of forbidden) {
+      expect(lowered, `"${word}" must not appear in the customer message`).not.toContain(word);
+    }
+    // It does say the one thing they can act on.
+    expect(lowered).toContain("bvn");
+    expect(lowered).toContain("document");
+  });
+
+  it("the success message is past tense, which is why it is not sent at approval time", () => {
+    /*
+     * "has been successfully updated" is only true once the name is LIVE, and an approved
+     * name is armed for an hour first (nameChangeSchedule.ts). So this constant is consumed
+     * by the promoter's `notify` hook — documented there as "told after the name is live, so
+     * the copy can be past tense truthfully" — and not by the approval handler.
+     */
+    expect(VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE).toMatch(/has been successfully updated/i);
+
+    const app = codeOnly(read("app.ts"));
+    expect(app).toContain("VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE");
+    // Consumed inside the promoter's notify hook, not in the review route.
+    const promoteAt = app.indexOf('scheduleCronJob("name-change-promote"');
+    expect(promoteAt).toBeGreaterThan(-1);
+    expect(app.indexOf("VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE")).toBeGreaterThan(promoteAt);
+  });
+});
+
+describe("the approval route gates on verification before touching the profile", () => {
+  const handler = ROUTES.slice(
+    ROUTES.indexOf('app.post(\n    "/api/admin/profile-change-requests/:id/review"'),
+    ROUTES.indexOf('app.post("/api/webhooks/swerv"'),
+  );
+
+  it("was located in the source", () => {
+    expect(handler).not.toBe("");
+  });
+
+  it("claims the request into PROCESSING with a conditional UPDATE", () => {
+    /*
+     * Two reviewers opening the queue at once is the ordinary case, not the exotic one. A
+     * read-then-write would let both pass; only one may claim the row, and the loser is told
+     * it has just been picked up.
+     */
+    expect(handler).toContain('status: "PROCESSING"');
+    expect(handler).toMatch(/eq\(profileChangeRequests\.status,\s*"PENDING"\)/);
+    expect(handler).toContain("ALREADY_REVIEWED");
+  });
+
+  it("verifies BEFORE it writes anything to the users row", () => {
+    // The ordering IS the feature: the customer's existing name must survive a failed
+    // verification untouched.
+    const verifyAt = handler.indexOf("verifyNameCorrection(");
+    const usersWriteAt = handler.indexOf(".update(users)");
+    expect(verifyAt).toBeGreaterThan(-1);
+    expect(usersWriteAt).toBeGreaterThan(-1);
+    expect(verifyAt).toBeLessThan(usersWriteAt);
+  });
+
+  it("checks the document is still retrievable at approval time", () => {
+    expect(handler).toContain("StorageService.getDocument");
+    expect(handler).toContain("documentPresent");
+  });
+
+  it("records the internal reason separately from what the customer is shown", () => {
+    /*
+     * Two columns, because one field cannot be both the operator's diagnosis and the
+     * customer's message. This is what makes "never show a technical reason" structural.
+     */
+    expect(handler).toContain("internalFailureReason: verification.internalReason");
+    expect(handler).toContain("reviewNote: VERIFICATION_FAILED_CUSTOMER_MESSAGE");
+  });
+
+  it("lands a failed verification on REJECTED, not on APPROVED or PROCESSING", () => {
+    const failureAt = handler.indexOf("if (!verification.ok)");
+    expect(failureAt).toBeGreaterThan(-1);
+    const branch = handler.slice(failureAt, failureAt + 2500);
+    expect(branch).toContain('status: "REJECTED"');
+    expect(branch).not.toContain('status: "APPROVED"');
+    // And it must not fall through into the apply path.
+    expect(branch).toContain("return;");
+  });
+
+  it("answers the admin 200 on a verification failure, not a 4xx", () => {
+    /*
+     * The reviewer's action succeeded — they approved, and the platform then refused on its
+     * own preconditions. A 4xx would tell them they had made a mistake and invite a retry of
+     * something already recorded that will fail again identically.
+     */
+    const failureAt = handler.indexOf("if (!verification.ok)");
+    const branch = handler.slice(failureAt, failureAt + 2500);
+    expect(branch).toMatch(/res\.json\(\{[\s\S]{0,200}verified: false/);
+  });
+});
+
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The admin queue
+ *
+ * Nothing covered this handler before. The two things that can go wrong here are both
+ * quiet: leaking the durable storage key of somebody's ID document, and filtering the
+ * list so tightly that a stuck row becomes invisible while it still blocks the customer.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("the admin queue", () => {
+  const queue = ROUTES.slice(
+    ROUTES.indexOf('app.get(\n    "/api/admin/profile-change-requests"'),
+    ROUTES.indexOf('/api/admin/profile-change-requests/:id/review'),
+  );
+
+  it("was located, so the assertions below are not vacuous", () => {
+    expect(queue.length).toBeGreaterThan(400);
+  });
+
+  it("is gated on the compliance role, not merely on being an admin", () => {
+    expect(queue).toContain("isComplianceAdminMiddleware");
+  });
+
+  it("shows everything still in flight by default, not only PENDING", () => {
+    /*
+     * A request is claimed into PROCESSING before it is verified. If that verification
+     * crashes, an `eq(status, "PENDING")` filter hides the row from every reviewer while
+     * the one-in-flight index goes on refusing the customer a replacement.
+     */
+    expect(queue).toContain("inArray(profileChangeRequests.status, [...IN_FLIGHT_STATUSES])");
+  });
+
+  it("selects the document key, because it needs it to mint a link", () => {
+    expect(queue).toContain("documentKey: profileChangeRequests.documentKey");
+    expect(queue).toContain("documentType: profileChangeRequests.documentType");
+  });
+
+  it("never returns the storage key itself", () => {
+    /*
+     * The key is durable. A link built from it keeps working after the reviewer closes the
+     * tab, leaves the team, or pastes it into a ticket — a standing disclosure of somebody's
+     * identity document. It is destructured out of the row so it cannot escape by accident
+     * through the `...rest` spread.
+     */
+    expect(queue).toContain("const { documentKey, ...rest } = row;");
+    // The spread must be of the narrowed object, never the whole row.
+    expect(queue).toContain("...rest,");
+    expect(queue).not.toContain("...row,");
+  });
+
+  it("mints a short-lived token per listing instead", () => {
+    expect(queue).toContain("generateDocToken(row.userId, documentKey)");
+    expect(queue).toContain("/api/profile-change-requests/docs/");
+  });
+
+  it("reports no document as null rather than a dead link", () => {
+    // Requests predating the requirement have none, and the reviewer needs to tell that
+    // apart from a document that is missing.
+    expect(queue).toMatch(/documentKey\s*\?[\s\S]{0,200}:\s*null/);
+  });
+
+  it("passes the internal failure reason to this surface only", () => {
+    expect(queue).toContain("internalFailureReason: profileChangeRequests.internalFailureReason");
+  });
+});
+
+describe("the change-request document route", () => {
+  const doc = ROUTES.slice(
+    ROUTES.indexOf('app.get("/api/profile-change-requests/docs/:token"'),
+    ROUTES.indexOf('app.get("/api/kyc/docs/:token"'),
+  );
+
+  it("was located, so the assertions below are not vacuous", () => {
+    expect(doc.length).toBeGreaterThan(400);
+  });
+
+  it("refuses a token that does not verify", () => {
+    expect(doc).toContain("verifyDocToken(req.params.token)");
+    expect(doc).toContain("Invalid or expired document token");
+  });
+
+  it("checks the document belongs to a request of that customer's", () => {
+    /*
+     * A valid signature proves we minted the token, not that it names this customer's
+     * document. The lookup is what makes the ownership guarantee real rather than incidental.
+     */
+    expect(doc).toContain("eq(profileChangeRequests.userId, claim.userId)");
+    expect(doc).toContain("eq(profileChangeRequests.documentKey, claim.docPath)");
+    expect(doc).toContain("idor_attempt");
+  });
+
+  it("reads with the database value, never the key off the token", () => {
+    expect(doc).toContain("StorageService.getDocument(owned.documentKey)");
+    expect(doc).not.toContain("StorageService.getDocument(claim.docPath)");
+  });
+
+  it("distinguishes a storage outage from a missing document", () => {
+    // A reviewer told "not found" declines a request whose proof was there all along.
+    expect(doc).toContain("503");
+    expect(doc).toContain("this is not a missing document");
+    expect(doc).toContain("Document not found");
+  });
+
+  it("forbids caching an identity document", () => {
+    expect(doc).toContain('"private, no-store"');
+    expect(doc).toContain("nosniff");
+  });
+
+  it("does not resolve the claim against users.kycDocPath", () => {
+    /*
+     * Kept a separate route from the KYC one on purpose. If this handler resolved against
+     * `users.kycDocPath` too, a token minted for one store could be redeemed against the
+     * other. Two narrow lookups cannot be confused; one branching lookup eventually is.
+     */
+    expect(doc).not.toContain("users.kycDocPath");
   });
 });

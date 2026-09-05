@@ -104,6 +104,16 @@ fi
 step "Typecheck (libraries, then every app)"
 pnpm run typecheck || fail "typecheck"
 
+# ── 2b. Dependency vulnerabilities (SCA) ─────────────────────────────────────
+# Scoped to PRODUCTION dependencies at CRITICAL, matching the CI gate exactly so the
+# local and remote answers cannot disagree. `--prod` excludes build tooling because a
+# vulnerability in the mobile CLI is not in the deployed artifact, and `critical` rather
+# than `high` because the ~28 highs in the production tree today are transitive through
+# expo → @expo/cli and cannot be fixed here — a gate that is red on the day it ships is a
+# gate people learn to ignore. Policy: docs/security/dependency-policy.md
+step "Dependency audit (production, critical)"
+pnpm audit --prod --audit-level critical || fail "dependency audit: a CRITICAL advisory affects a production dependency"
+
 # ── 3. Behaviour ─────────────────────────────────────────────────────────────
 step "Tests (api-server, web, mobile)"
 pnpm -r --if-present run test || fail "tests"
