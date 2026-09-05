@@ -89,8 +89,23 @@ beforeEach(async () => {
   await client.query(`INSERT INTO users (id) VALUES ($1)`, [USER]);
 });
 
+/**
+ * Sign the way a real client does: keyed on the 32 bytes the secret hex-ENCODES.
+ *
+ * This helper used to be `createHmac("sha256", secret)` — keyed on the 64 hex CHARACTERS —
+ * which is what the implementation did too, so every assertion below passed while no real
+ * signature ever verified. The mobile suite made the mirror-image mistake with the decoded
+ * key. Two self-consistent suites, zero working signatures, and the customer-visible result
+ * was "We could not verify this device" on every transfer and card funding.
+ *
+ * A local helper can only ever prove this file agrees with itself, so the cross-implementation
+ * guarantee lives in `requestSigningVectors.test.ts`, against fixed digests in
+ * `lib/api-spec/request-signing-vectors.json` that the mobile suite reads too.
+ */
 function sign(secret: string, opts: { method: string; path: string; timestamp: string; bodyHash: string }): string {
-  return createHmac("sha256", secret).update(canonicalSigningString(opts), "utf8").digest("hex");
+  return createHmac("sha256", Buffer.from(secret, "hex"))
+    .update(canonicalSigningString(opts), "utf8")
+    .digest("hex");
 }
 
 describe("canonicalSigningString", () => {

@@ -22,7 +22,7 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
-import { useBillerCatalogue } from '@/hooks/useBillerCatalogue';
+import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
@@ -173,7 +173,9 @@ export default function CableScreen() {
   const createAutoRenew = async () => {
     const payload = buildAutoRenewPayload({
       billerKind: 'cable',
-      name: `${providerLabel} ${planName}`.trim(),
+      // The subscription's NAME is read by a human in Subscriptions, so it gets the display
+      // name. `params.planName` below stays the slug — that is what the purchase route needs.
+      name: `${providerLabel} ${planLabel}`.trim(),
       amount: planAmount,
       frequency: autoRenewFrequency,
       params: { provider: provider ?? '', planName, smartcardNumber },
@@ -202,7 +204,7 @@ export default function CableScreen() {
       });
       const purchaseOutcome = describePurchaseOutcome(
         res,
-        `${providerLabel} ${planName} for smartcard ${smartcardNumber.trim()}`,
+        `${providerLabel} ${planLabel} for smartcard ${smartcardNumber.trim()}`,
       );
       if (shouldCelebrate(purchaseOutcome)) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -254,6 +256,24 @@ export default function CableScreen() {
   }
 
   const packages = catalogue.packagesFor(provider);
+
+  /*
+   * The chosen package, resolved from the catalogue rather than mirrored into state.
+   *
+   * `planName` and `planAmount` are already held as state because they are what the purchase
+   * request needs. Copying the display name into a third piece of state would give it its own
+   * chance to go stale — a provider refresh between selection and confirmation would leave the
+   * sheet naming a package whose price had moved.
+   */
+  const selectedPackage = packages.find((p) => p.planName === planName) ?? null;
+  /**
+   * What the customer sees. Never `planName` — that is a slug.
+   *
+   * Falls back to `planName` rather than to empty when the catalogue has not yet produced the
+   * chosen package (a refetch in flight, say). An ugly name beats a receipt that reads
+   * "DStv  for smartcard 02589657458" with the product silently missing.
+   */
+  const planLabel = selectedPackage ? packageName(selectedPackage) : planName;
 
   if (unconfirmed) {
     return <UnconfirmedDebit what={`${providerLabel} for ${smartcardNumber}`} />;
@@ -424,7 +444,7 @@ export default function CableScreen() {
                   ]}
                   numberOfLines={1}
                 >
-                  {p.label}
+                  {packageName(p)}
                 </Text>
                 <Text
                   style={[styles.packagePrice, { color: colors.mutedForeground }]}
@@ -447,7 +467,7 @@ export default function CableScreen() {
           frequency={autoRenewFrequency}
           onFrequencyChange={setAutoRenewFrequency}
           amount={planAmount}
-          summary={planName && smartcardNumber ? `${providerLabel} ${planName} on ${smartcardNumber}` : null}
+          summary={planName && smartcardNumber ? `${providerLabel} ${planLabel} on ${smartcardNumber}` : null}
           unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
         />
 
@@ -507,7 +527,11 @@ export default function CableScreen() {
         processing={loading}
         error={pinError}
         amount={planAmount}
-        productName={`${providerLabel} · ${planName}`}
+        /*
+         * `planLabel`, not `planName`. This line read "DStv · dstv-compact-showmax-n20-750"
+         * — the slug — on the last screen before a debit.
+         */
+        productName={planLabel ? `${providerLabel} · ${planLabel}` : providerLabel}
         brandId={provider ?? undefined}
         brandKind="cable"
         /*
@@ -519,7 +543,7 @@ export default function CableScreen() {
         utilityFeeUnavailable={utilityFee.unavailable}
         onRetryUtilityFee={utilityFee.refetch}
         rows={[
-          { label: 'Package', value: planName || '—' },
+          { label: 'Package', value: planLabel || '—' },
           { label: 'Smartcard / IUC', value: smartcardNumber },
           ...(verifiedName ? [{ label: 'Account name', value: verifiedName }] : []),
         ]}

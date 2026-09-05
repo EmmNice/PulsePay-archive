@@ -139,8 +139,53 @@ export function canonicalSigningString(input: {
   return `${input.method.toUpperCase()}\n${input.path}\n${input.timestamp}\n${input.bodyHash}`;
 }
 
-function computeSignature(secret: string, canonical: string): string {
-  return createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
+/**
+ * The HMAC key derived from a stored secret.
+ *
+ * `issueSigningSecret` mints the secret as `randomBytes(32).toString("hex")` — a hex
+ * TRANSPORT ENCODING of 32 random bytes. The key is those 32 bytes, decoded; not the 64
+ * ASCII characters that carry them.
+ *
+ * ## The bug this fixes
+ *
+ * This was `createHmac("sha256", secret)` — keying on the hex string itself — while the
+ * mobile client keys on `hexToBytes(secret)` (pulsepay-mobile/lib/requestSigningLogic.ts).
+ * Same canonical string, different key bytes, so the two digests never matched.
+ *
+ * Because the middleware only enforces for accounts that HAVE enrolled a secret,
+ * **enrolling was the thing that broke you**. Every account that had logged in since
+ * request signing shipped was refused on all four signed routes — internal transfer,
+ * external transfer, card fund, card withdraw — with "We could not verify this device.
+ * Please sign out and sign in again to re-secure it." That advice re-issues a secret and
+ * reproduces the failure exactly, so there was no way out of it from the app.
+ *
+ * ## Why the SERVER moved and not the client
+ *
+ * Both derivations are equally strong — the hex string carries the same 256 bits — so this
+ * was not a security choice, it was a reachability one:
+ *
+ *   - No enrolled device works today, so there is no working population to preserve and
+ *     either side could move.
+ *   - Every client binary already installed signs with the decoded bytes. Changing the
+ *     server repairs all of them at once, with no app update, including store builds that
+ *     will never take an OTA. Changing the client would have left those broken permanently.
+ *   - Decoded bytes is also the conventional reading of a hex-encoded key.
+ *
+ * Returns `null` for a secret that is not 32 hex-encoded bytes. That cannot happen for a
+ * secret this server issued, so it means a corrupted row or a `decryptPii` that returned
+ * something unexpected — reported as a verification failure rather than silently HMAC-ing
+ * whatever bytes arrived, which would produce a digest that fails anyway but says nothing
+ * about why.
+ */
+export function signingKeyFromSecret(secret: string): Buffer | null {
+  if (typeof secret !== "string" || !/^[0-9a-f]{64}$/i.test(secret)) return null;
+  return Buffer.from(secret, "hex");
+}
+
+function computeSignature(secret: string, canonical: string): string | null {
+  const key = signingKeyFromSecret(secret);
+  if (!key) return null;
+  return createHmac("sha256", key).update(canonical, "utf8").digest("hex");
 }
 
 /** Constant-time comparison of two hex signatures. */
@@ -161,7 +206,22 @@ export type SignatureVerification =
    * caller decides how to answer the CLIENT — see `verifyRequestSignature`'s
    * doc for why the HTTP response does not distinguish them.
    */
-  | { ok: false; reason: "not_enrolled" | "device_mismatch" | "stale_timestamp" | "invalid_signature" };
+  | {
+      ok: false;
+      reason:
+        | "not_enrolled"
+        | "device_mismatch"
+        | "stale_timestamp"
+        | "invalid_signature"
+        /**
+         * The stored secret is not 32 hex-encoded bytes, so no key can be derived from it.
+         * Distinct from `invalid_signature` because the cause is ours, not the caller's:
+         * a corrupted row or a decryption that returned something unexpected. Kept
+         * separate so it is visible in telemetry instead of hiding inside the ordinary
+         * mismatch count.
+         */
+        | "malformed_secret";
+    };
 
 /**
  * Verify a presented signature against the account's stored secret.
@@ -217,6 +277,18 @@ export async function verifySignedRequest(input: {
     bodyHash: input.bodyHash,
   });
   const expected = computeSignature(secret, canonical);
+  if (expected === null) {
+    /*
+     * Loud, because this is a server-side data problem and not something the customer did.
+     * The secret is never logged — only the fact that it did not have the expected shape.
+     */
+    console.error(
+      `[RequestSigning] the stored signing secret for user ${input.userId} is not 32 ` +
+        `hex-encoded bytes, so no HMAC key can be derived from it. The account cannot ` +
+        `sign requests until its next login re-issues one.`,
+    );
+    return { ok: false, reason: "malformed_secret" };
+  }
 
   if (!signaturesMatch(expected, input.signature)) {
     return { ok: false, reason: "invalid_signature" };
@@ -337,7 +409,14 @@ function logRequestSigningFailure(req: any, userId: string, reason: string): voi
       userId,
       ipAddress: getClientIp(req),
       endpoint: req.path,
-      severity: reason === "device_mismatch" ? "high" : "low",
+      /*
+       * `malformed_secret` is ours to fix, not an attack, but it silently blocks a
+       * customer from every signed route — so it is worth more than the `low` that an
+       * ordinary mismatch gets, and less than the `high` reserved for a request arriving
+       * from a device the secret was not issued to.
+       */
+      severity:
+        reason === "device_mismatch" ? "high" : reason === "malformed_secret" ? "medium" : "low",
       details: `Signed request rejected (${reason})`,
     }).catch(() => {});
   });
