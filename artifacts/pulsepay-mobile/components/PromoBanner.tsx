@@ -36,7 +36,19 @@ interface AppBanner {
 
 const ROTATE_MS = 4000;
 
-export function PromoBanner({
+/*
+ * Memoised.
+ *
+ * `babel-plugin-react-compiler` is a devDependency but is NOT enabled in `babel.config.js`
+ * (the preset list is just `babel-preset-expo`), so nothing memoises automatically and the
+ * whole app had zero `React.memo` in it. This component holds a 4-second rotation interval and
+ * an `expo-image`; re-rendering it on every dashboard state change — of which there are now
+ * several per second while queries settle — restarts nothing but does real reconciliation work
+ * during the launch animation.
+ *
+ * Its props are a single optional string, so the default shallow comparison is exactly right.
+ */
+export const PromoBanner = React.memo(function PromoBanner({
   /**
    * Which surface's banners to show. Defaults to `home` so every existing call
    * site — the dashboard — behaves exactly as it did before placements existed.
@@ -56,7 +68,7 @@ export function PromoBanner({
    * simply does not render — it must never show an error or a spinner where a
    * promo would be, and must never block the rest of the dashboard.
    */
-  const { data } = useQuery({
+  const { data, isPending } = useQuery({
     // Keyed on the placement, so the support notice and the home carousel do not
     // share a cache entry and overwrite each other's payload.
     queryKey: ['active-banners', placement],
@@ -82,7 +94,31 @@ export function PromoBanner({
   // Guard the index as well as the count: a banner being deactivated in admin
   // shrinks the list under us, and `current` could otherwise point past the end.
   const banner = count > 0 ? banners[current % count] : undefined;
-  if (!banner) return null;
+
+  /*
+   * ── The worst layout shift on the dashboard ────────────────────────────────
+   *
+   * This was a bare `if (!banner) return null`, which conflated two states:
+   *
+   *   - "there is no campaign"  → zero height is exactly right
+   *   - "we do not know yet"    → zero height, and then 150px appears
+   *
+   * The second case took a settled dashboard and shoved the quick actions and the whole
+   * recent-activity list down by a banner's height, a second or so after the balance had
+   * already landed. Reserving the slot while the answer is outstanding is what removes it.
+   *
+   * `isPending` and not `isLoading`: this query is `retry: false`, and after a failure
+   * `isLoading` goes false while `data` stays undefined — so keying on `isLoading` would leave
+   * a permanent 150px hole on any account whose banner request failed. `isPending` is false
+   * once the query has settled either way.
+   *
+   * The placeholder is a plain reserved box, not a shimmer. A skeleton implies something is
+   * coming, and most accounts have no active campaign at all — so this is space being held
+   * open for a beat, then given back.
+   */
+  if (!banner) {
+    return isPending ? <View style={styles.reserved} /> : null;
+  }
 
   const openCta = () => {
     if (banner.ctaUrl) void Linking.openURL(banner.ctaUrl).catch(() => {});
@@ -134,11 +170,21 @@ export function PromoBanner({
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   frame: { borderRadius: 18, overflow: 'hidden', position: 'relative' },
   image: { width: '100%', height: 150 },
+  /*
+   * The slot held open while we do not yet know whether there is a campaign. Exactly
+   * `image.height`, so the banner arriving replaces the reserved space rather than adding to
+   * it. Transparent and unstyled: it is absence of an answer, not a placeholder for one.
+   *
+   * `dashboardSkeletonGeometry.test.ts` asserts this stays equal to the image height and to
+   * `SKELETON_BANNER_HEIGHT`, because three numbers that must agree in three files is how the
+   * shift comes back.
+   */
+  reserved: { width: '100%', height: 150 },
   scrim: {
     position: 'absolute',
     left: 0,

@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -24,7 +24,14 @@ import {
   type VirtualAccountInfo,
 } from '@/hooks/useAccountNumber';
 import { BalanceCard } from '@/components/BalanceCard';
+import { DashboardSkeleton } from '@/components/DashboardSkeleton';
 import { PromoBanner } from '@/components/PromoBanner';
+import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
+import {
+  describeCacheAge,
+  resolveBalance,
+  shouldShowDashboardSkeleton,
+} from '@/lib/dashboardState';
 import { Avatar } from '@/components/Avatar';
 import { TransactionItem } from '@/components/TransactionItem';
 import { unreadCount, type InboxNotification } from '@/lib/notificationsLogic';
@@ -59,7 +66,7 @@ import type { Transaction, Wallet } from '@/lib/types';
 export default function HomeScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
-  const { user } = useAuth();
+  const { user, hydratedCacheAgeMs } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
   /*
    * Collapsed on every visit, deliberately not remembered.
@@ -70,10 +77,42 @@ export default function HomeScreen() {
    */
   const [actionsExpanded, setActionsExpanded] = useState(false);
 
-  const walletQ = useQuery({
-    queryKey: ['wallet'],
-    queryFn: () => api.get<Wallet>('/api/wallet'),
-    retry: 1,
+  /*
+   * ── One aggregated read, from the declared spec ────────────────────────────
+   *
+   * `useQueries` over `DASHBOARD_QUERIES` rather than three hand-written `useQuery` calls.
+   *
+   * The concurrency was never the problem — none of these carried an `enabled` gate, so React
+   * Query already fired them together. What WAS a problem is that the keys and endpoints lived
+   * here, in a screen, while `prefetchDashboard` needed the identical keys to warm the cache
+   * during the launch reveal. Two lists that must match exactly, in two files, is a drift
+   * waiting to happen: a prefetch against `['wallet']` warms nothing if the screen later asks
+   * for `['wallet', userId]`.
+   *
+   * Reading both from `lib/dashboardQueries.ts` makes that impossible, and
+   * `dashboardPrefetchParity.test.ts` asserts it.
+   */
+  const [walletQ, txQ, notifQ] = useQueries({
+    queries: [
+      {
+        queryKey: [...DASHBOARD_QUERIES.wallet.key],
+        queryFn: () => api.get<Wallet>(DASHBOARD_QUERIES.wallet.path),
+        staleTime: DASHBOARD_QUERIES.wallet.staleTime,
+        retry: 1,
+      },
+      {
+        queryKey: [...DASHBOARD_QUERIES.transactions.key],
+        queryFn: () => api.get<Transaction[]>(DASHBOARD_QUERIES.transactions.path),
+        staleTime: DASHBOARD_QUERIES.transactions.staleTime,
+        retry: 1,
+      },
+      {
+        queryKey: [...DASHBOARD_QUERIES.unreadCount.key],
+        queryFn: () => api.get<{ count: number }>(DASHBOARD_QUERIES.unreadCount.path),
+        staleTime: DASHBOARD_QUERIES.unreadCount.staleTime,
+        retry: 1,
+      },
+    ],
   });
 
   /*
@@ -119,30 +158,47 @@ export default function HomeScreen() {
     },
   });
 
-  const txQ = useQuery({
-    queryKey: ['transactions'],
-    queryFn: () => api.get<Transaction[]>('/api/transactions'),
-    retry: 1,
+  /*
+   * The bell badge count comes from `notifQ` above — a dedicated count endpoint, not the
+   * fifty-row notification list this used to page through purely to count the unread ones.
+   * It is also more correct than counting a page was: past fifty unread the old badge
+   * silently capped at the page size.
+   */
+  const unread = notifQ.data?.count ?? 0;
+
+  /*
+   * ── One paint decision for the whole screen ────────────────────────────────
+   *
+   * Replaces four independently-timed reveals — a grey box on `walletQ.isLoading`, five bars
+   * on `txQ.isLoading`, a banner that rendered null then injected 150px, and an account number
+   * that appeared inside an already-drawn card two round trips later. Each landed at a
+   * different moment and the ones with no placeholder moved everything below them.
+   *
+   * See lib/dashboardState.ts for why this is not simply `isPending || isPending`.
+   */
+  const showSkeleton = shouldShowDashboardSkeleton({
+    wallet: { hasData: walletQ.data !== undefined, isPending: walletQ.isPending, isError: walletQ.isError },
+    transactions: { hasData: txQ.data !== undefined, isPending: txQ.isPending, isError: txQ.isError },
   });
 
   /*
-   * Drives the unread badge on the bell — and nothing else on this screen.
+   * A figure the card can state honestly.
    *
-   * This used to fetch the full notification list (fifty rows, every body) purely to count
-   * the unread ones, because the backend had no count endpoint. It does now. That is fifty
-   * rows of JSON off the cold-launch path, on a screen that renders the result as a single
-   * digit.
+   * This was `balance={walletQ.data?.balance ?? 0}` — so a failed wallet request rendered
+   * **₦0.00 as a fact**, which to a customer with money on a bad connection is
+   * indistinguishable from having been emptied. "We could not load this" and "you have
+   * nothing" are opposite claims and the screen had no way to say the first.
    *
-   * The count is also more CORRECT than counting the page was: with more than fifty unread
-   * items the old badge silently capped at the page size.
+   * `hydratedFromDisk` is true when the value on screen predates this session, which is what
+   * lets the card show a remembered balance immediately AND admit it is confirming it.
    */
-  const notifQ = useQuery({
-    queryKey: ['notifications-unread-count'],
-    queryFn: () => api.get<{ count: number }>('/api/notifications/unread-count'),
-    retry: 1,
-    staleTime: 30_000,
+  const balance = resolveBalance({
+    balance: walletQ.data?.balance,
+    isPending: walletQ.isPending,
+    isError: walletQ.isError,
+    hydratedFromDisk: hydratedCacheAgeMs !== null,
+    revalidating: walletQ.isFetching,
   });
-  const unread = notifQ.data?.count ?? 0;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -239,23 +295,42 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {/* Balance card */}
-      {walletQ.isLoading ? (
-        <View style={[styles.balanceSkeleton, { backgroundColor: colors.muted, borderRadius: 20 }]} />
+      {showSkeleton ? (
+        /*
+         * Everything below the header, at once, with the real geometry. One transition
+         * instead of four, and nothing moves when the data lands — see
+         * components/DashboardSkeleton.tsx.
+         *
+         * The header itself is deliberately outside this: `user` is already populated by the
+         * time the screen mounts (the redirect required it), so the greeting and avatar are
+         * real content on the very first frame and skeletoning them would be a downgrade.
+         */
+        <DashboardSkeleton />
       ) : (
-        <BalanceCard
-          balance={walletQ.data?.balance ?? 0}
-          accountNumber={account.accountNumber}
-          bankName={account.bankName}
-          nextAction={account.nextAction}
-          onResolveAccount={() => resolveAccount.mutate()}
-          resolvingAccount={resolveAccount.isPending}
-        />
-      )}
+        <>
+          <BalanceCard
+            balance={balance}
+            accountNumber={account.accountNumber}
+            bankName={account.bankName}
+            nextAction={account.nextAction}
+            onResolveAccount={() => resolveAccount.mutate()}
+            resolvingAccount={resolveAccount.isPending}
+            onRetryBalance={() => void walletQ.refetch()}
+            lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
+          />
 
-      {/* Admin-posted promo banners. Renders nothing when there are none, so
-          this adds no empty space on a dashboard with no active campaign. */}
-      <PromoBanner />
+          {/*
+            Admin-posted promo banners.
+            
+            `PromoBanner` renders nothing when there is no campaign, which is correct — but it
+            also rendered nothing WHILE LOADING and then injected 150px into a laid-out screen.
+            That was the single worst layout shift on this dashboard: the balance card settled,
+            then everything below it jumped down a banner's height.
+            
+            It now reserves its own slot while it does not yet know, and collapses to zero only
+            once it knows there is nothing to show. See components/PromoBanner.tsx.
+          */}
+          <PromoBanner />
 
       {/* Quick actions — one row of four, expanding to all eight on request. */}
       <View style={styles.actions}>
@@ -377,11 +452,20 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
 
-        {txQ.isLoading ? (
-          Array.from({ length: HOME_RECENT_TX_COUNT }).map((_, i) => (
-            <View key={i} style={[styles.txSkeleton, { backgroundColor: colors.muted, borderRadius: 8 }]} />
-          ))
-        ) : txQ.data?.length === 0 ? (
+        {/*
+          No per-section loading branch any more.
+          
+          `txQ.isLoading` used to draw five grey bars here on its own schedule, which is one of
+          the four independent reveals that made the screen assemble in pieces. Reaching this
+          code at all now means `shouldShowDashboardSkeleton` was false — so either the
+          transactions are here, or the wallet is and these are moments behind it.
+          
+          The remaining case is "wallet arrived first, transactions still in flight": rendering
+          nothing for a moment is right there, because the section heading above already holds
+          the space and a second skeleton appearing under a real balance card is precisely the
+          piecemeal effect being removed.
+        */}
+        {txQ.data === undefined ? null : txQ.data.length === 0 ? (
           <View style={styles.empty}>
             <Feather name="inbox" size={36} color={colors.mutedForeground} />
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
@@ -401,6 +485,9 @@ export default function HomeScreen() {
           ))
         )}
       </View>
+
+        </>
+      )}
 
       <View style={{ height: tabBarClearance }} />
     </ScrollView>
