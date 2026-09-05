@@ -242,11 +242,39 @@ Three properties of this leg drive `SwervClient`:
 Supported currency/issuer/type combinations, validated locally before the call so an
 unsupported pairing produces a clear error naming the alternatives:
 
-| Currency | Issuer | Types |
-|---|---|---|
-| USD | VISA | DEFAULT, LITE, COOPERATE |
-| USD | MASTERCARD | LITE only |
-| NGN | VERVE | DEFAULT |
+| Currency | Issuer | Types | In PulsePay's scope? |
+|---|---|---|---|
+| USD | VISA | DEFAULT, LITE, COOPERATE | ✅ Yes |
+| USD | MASTERCARD | LITE only | ✅ Yes |
+| NGN | VERVE | DEFAULT | ❌ **No — refused, see below** |
+
+#### USD only: PulsePay has not contracted Swerv's naira card
+
+**PulsePay's Swerv integration covers the USD card programme and nothing else.** NGN/VERVE is
+a real Swerv product and stays in the table above because that is a fact about *their* API —
+but `createVirtualCard` **refuses any non-USD currency** before it touches the provider.
+
+The two facts are modelled separately in the adapter: `SUPPORTED_COMBINATIONS` is what Swerv
+offers, `CONTRACTED_CURRENCIES` is what we sell. Anyone who deletes the NGN row to "tidy up"
+removes the record that this is a scope decision and starts implying Swerv cannot issue naira
+cards, which is not true.
+
+**Why a hard refusal and not simply "we won't point NGN at Swerv":** `PROVIDER_CARD_ISSUING_NGN`
+accepts any known provider name, `swerv` is one, and its credentials are configured the moment
+the USD programme goes live. So a single mistyped or copy-pasted env var was the entire distance
+between "naira cards go to their own issuer" and "we just issued a Verve card with no agreement
+behind it, and charged a customer for it". An error is recoverable; a live card on an
+uncontracted product has to be terminated and refunded, and Swerv's NGN issuance fee is charged
+to us either way.
+
+The refusal message says explicitly that Swerv's API *does* offer NGN and names
+`PROVIDER_CARD_ISSUING_NGN`, so an operator is not left concluding the provider is incapable
+when the real problem is one variable pointing at the wrong place.
+
+Re-enabling, if the naira programme is ever contracted: add `"NGN"` to `CONTRACTED_CURRENCIES`
+and drop the NGN short-circuit in `resolveCardProduct`. Note that Swerv charges **₦1,000 to
+issue a Verve card, on top of the initial balance**, plus **₦500 per declined transaction** —
+neither of which the USD pricing path accounts for.
 
 Defaults are `VISA` / `DEFAULT`, the only USD combination needing no extra identity
 payload. `LITE` additionally requires `phone_number` and a document; `COOPERATE` requires
