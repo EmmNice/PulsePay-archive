@@ -1,5 +1,7 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
+import { useUtilityFee, utilityTotal } from "@/hooks/use-utility-fee";
+import { checkAffordability } from "@/lib/affordability";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";
@@ -118,7 +120,34 @@ export default function CableTV() {
     catalogueQ.data?.billers.find((b: BillerCatalogue["billers"][number]) => b.id.toLowerCase() === selectedProvider.toLowerCase())
       ?.packages ?? ([] as CataloguePackage[]);
   const chosenPlan = plans.find((p: CataloguePackage) => p.planName === selectedPlanName);
-  const insufficient = chosenPlan ? chosenPlan.amount > balance : false;
+
+  /*
+   * ── The convenience fee, which this page never showed ──────────────────────
+   *
+   * The server adds a per-biller fee and debits `base + fee` atomically. Mobile has displayed it
+   * since the per-biller work shipped; web did not — so a customer chose a ₦6,000 package, saw
+   * "₦6,000", and was debited ₦6,200. The figure on the button was not the figure on the receipt,
+   * and the direction favoured us, which makes it worse.
+   *
+   * `null` while unknown, never collapsed to 0. See hooks/use-utility-fee.ts.
+   */
+  const utilityFee = useUtilityFee("cable", selectedProvider);
+  const payable = chosenPlan ? utilityTotal(chosenPlan.amount, utilityFee.fee) : null;
+
+  /*
+   * ── Affordability against the PAYABLE, not the package price ────────────────
+   *
+   * This was `chosenPlan.amount > balance`, which excluded the fee — so a ₦20,750 package with a
+   * ₦200 fee passed the check on a ₦20,800 balance and was then refused by the ledger, with the
+   * fee invisible anywhere on screen.
+   *
+   * It also read a missing balance as zero (`parseFloat(wallet?.balance ?? "0")`), which happened
+   * to fail safe here but is one comparison away from refusing every purchase from a funded
+   * wallet on a slow connection. `checkAffordability` makes "unknown" an explicit third state
+   * that never blocks.
+   */
+  const affordability = checkAffordability(payable, wallet?.balance);
+  const insufficient = !affordability.affordable;
   const catalogueUnavailable = !catalogueQ.isPending && (catalogueQ.isError || plans.length === 0);
 
   const mutation = useMutation({
@@ -401,14 +430,74 @@ export default function CableTV() {
               </div>
             </div>
 
-            {/* Summary */}
+            {/*
+              Summary — itemised, so the fee is visible rather than a surprise on the receipt.
+              
+              Package price, service fee, total payable: always all three, even when the fee is
+              zero. A row that is always present and always true teaches the customer where the
+              fee appears, so its absence means something. Mobile's CheckoutSheet uses the same
+              three rows for the same reason.
+            */}
             {chosenPlan && (
-              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-1.5">
                 <div className="flex justify-between">
                   <span className="text-sm text-muted-foreground">{packageName(chosenPlan)}</span>
-                  <span className="font-bold text-primary text-lg">₦{chosenPlan.amount.toLocaleString()}</span>
+                  <span className="text-sm font-medium text-foreground" data-testid="cable-package-price">
+                    ₦{chosenPlan.amount.toLocaleString()}
+                  </span>
                 </div>
-                {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
+
+                {utilityFee.unavailable ? (
+                  /*
+                    A total we cannot state is a payment we must not take. The server adds the fee
+                    whether or not this request succeeded, so quoting the base as the total would
+                    understate the debit — the very defect being fixed.
+                  */
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-medium text-destructive" data-testid="cable-fee-error">
+                      We couldn't load the service fee, so we can't show your total yet.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => utilityFee.refetch()}
+                      className="text-xs font-bold text-primary underline shrink-0"
+                      data-testid="cable-fee-retry"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : utilityFee.loading ? (
+                  <div className="flex justify-between">
+                    <span className="text-sm text-muted-foreground">Service fee</span>
+                    <span className="text-sm text-muted-foreground">Checking…</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-sm text-muted-foreground">Service fee</span>
+                      <span className="text-sm font-medium text-foreground" data-testid="cable-service-fee">
+                        {utilityFee.fee === 0 ? "Free" : `₦${(utilityFee.fee ?? 0).toLocaleString()}`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-border/50 pt-1.5">
+                      <span className="text-sm font-semibold text-foreground">Total payable</span>
+                      <span className="font-bold text-primary text-lg" data-testid="cable-total">
+                        ₦{(payable ?? chosenPlan.amount).toLocaleString()}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {/*
+                  The shortfall is named. "Insufficient balance" asks the customer to work the
+                  difference out themselves; the figure is what they need for the top-up screen.
+                */}
+                {insufficient && (
+                  <p className="text-xs text-destructive font-medium pt-1" data-testid="cable-insufficient">
+                    Insufficient balance. You need ₦
+                    {affordability.shortfall.toLocaleString("en-NG", { minimumFractionDigits: 2 })} more.
+                  </p>
+                )}
               </div>
             )}
 
@@ -419,7 +508,19 @@ export default function CableTV() {
                 found. NOT blocked when verification is simply unavailable — see
                 verifyBlocksPayment for why a biller outage must not stop all cable payments.
               */
-              disabled={insufficient || !selectedPlanName || smartcardNumber.length < 10 || verifyBlocksPayment(verifyState)}
+              /*
+                `utilityFee.unavailable` joins the list: without a fee we cannot state a total,
+                and a payment whose price we cannot state must not be taken. `loading` is NOT a
+                blocker — it resolves in a moment and blocking on it would make the button flicker
+                disabled on every provider change.
+              */
+              disabled={
+                insufficient ||
+                utilityFee.unavailable ||
+                !selectedPlanName ||
+                smartcardNumber.length < 10 ||
+                verifyBlocksPayment(verifyState)
+              }
               onClick={() => {
                 if (smartcardNumber.length < 10) {
                   setValidationError("Smartcard number must be at least 10 digits");

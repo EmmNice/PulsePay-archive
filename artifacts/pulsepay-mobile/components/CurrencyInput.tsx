@@ -64,8 +64,19 @@ export interface CurrencyInputProps
    * muted line — see the note on `words` below for the one case where it is worth turning off.
    */
   showWords?: boolean;
-  /** Render the ₦ prefix inside the field. On by default. */
+  /** Render the currency prefix inside the field. On by default. */
   showSymbol?: boolean;
+  /**
+   * Which currency the field is denominated in. Naira by default.
+   *
+   * This exists because two screens are genuinely not in naira — withdrawing from a USD card,
+   * and setting a USD card's spending limit — and the rollout stalled on them rather than
+   * mislabel a dollar figure. `amountToWords` spells naira and kobo specifically ("Twenty
+   * thousand naira"), so `USD` suppresses the words preview instead of printing a sentence
+   * that names the wrong currency. The grouping, the single-dot sanitiser and the tabular
+   * figures — which are the reasons this component exists — apply either way.
+   */
+  currency?: 'NGN' | 'USD';
   /** Visual weight. `hero` is the large single-purpose amount field on a transfer screen. */
   size?: 'default' | 'hero';
   /** A message to show in place of the words preview. */
@@ -78,6 +89,7 @@ export const CurrencyInput = memo(function CurrencyInput({
   onChangeNumber,
   showWords = true,
   showSymbol = true,
+  currency = 'NGN',
   size = 'default',
   error,
   style,
@@ -110,7 +122,13 @@ export const CurrencyInput = memo(function CurrencyInput({
    * to spell — and null renders NOTHING rather than a placeholder, because a preview reading
    * "Zero naira" under a field being typed into looks like a stuck control.
    */
-  const words = showWords ? amountToWords(parseAmountInput(value)) : null;
+  /*
+   * Naira only. `amountToWords` names naira and kobo in the sentence it builds, so spelling a
+   * dollar amount with it would read "Twenty thousand naira" under a field the customer is
+   * typing dollars into — worse than no preview, because it is a confident wrong answer about
+   * which currency is leaving.
+   */
+  const words = showWords && currency === 'NGN' ? amountToWords(parseAmountInput(value)) : null;
 
   const hero = size === 'hero';
 
@@ -132,7 +150,7 @@ export const CurrencyInput = memo(function CurrencyInput({
               { color: value ? colors.foreground : colors.mutedForeground },
             ]}
           >
-            ₦
+            {currency === 'USD' ? '$' : '₦'}
           </Text>
         ) : null}
         <TextInput

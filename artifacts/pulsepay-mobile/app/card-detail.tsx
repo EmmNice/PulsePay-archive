@@ -22,7 +22,7 @@ import { Banner } from '@/components/StateViews';
 import { CardItem } from '@/components/CardItem';
 import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
 import { PinStepUp } from '@/components/PinStepUp';
-import { FormInput } from '@/components/FormInput';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
 import {
   computeFundPreview,
@@ -1036,16 +1036,28 @@ export default function CardDetailScreen() {
                 <Text style={[styles.h2, { color: colors.foreground }]}>Fund Card</Text>
                 <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
 
-                <FormInput
-                  label="Amount"
-                  placeholder="e.g. 5,000"
-                  value={fundAmount}
-                  onChangeText={(t) => { setFundAmount(t.replace(/[^0-9.]/g, '')); setActionError(''); }}
-                  keyboardType="decimal-pad"
-                  leftIcon={
-                    <Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>
-                  }
-                />
+                {/*
+                  The shared amount field. See components/CurrencyInput.tsx.
+
+                  What was here: a `FormInput` with `t.replace(/[^0-9.]/g, '')`. Two problems on a
+                  screen that moves money onto a card:
+
+                    · No grouping. The customer typed `20000` and read `20000`, while the balance
+                      immediately above it read "₦20,000.00". Same number, two formats, one screen
+                      — and `20000` differs from `200000` by one character in the middle of a run
+                      of zeros, which is exactly where the eye does not count.
+                    · `[^0-9.]` keeps EVERY dot, so "1.2.3" survived the field and `parseFloat`
+                      quietly read it as 1.2. `sanitiseAmountInput` allows at most one.
+                */}
+                <View style={styles.field}>
+                  <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>Amount</Text>
+                  <CurrencyInput
+                    placeholder="e.g. 5,000"
+                    value={fundAmount}
+                    onChangeValue={(v) => { setFundAmount(v); setActionError(''); }}
+                    testID="card-fund-amount"
+                  />
+                </View>
 
                 {/* Quick amounts, as on web. */}
                 <View style={styles.chips}>
@@ -1187,13 +1199,24 @@ export default function CardDetailScreen() {
                   Available: {formatCardAmount(balance, card.currency)}
                 </Text>
 
-                <FormInput
-                  label={isUsd ? 'Amount ($)' : 'Amount (₦)'}
-                  placeholder="0.00"
-                  value={withdrawAmount}
-                  onChangeText={(t) => { setWithdrawAmount(t.replace(/[^0-9.]/g, '')); setActionError(''); }}
-                  keyboardType="decimal-pad"
-                />
+                {/*
+                  `currency` is passed through, so a USD card gets a `$` prefix and NO words
+                  preview — `amountToWords` spells naira, and "Twenty thousand naira" under a
+                  field holding dollars is a confident wrong answer about what is leaving.
+                  Grouping and the single-dot sanitiser still apply in both currencies.
+                */}
+                <View style={styles.field}>
+                  <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+                    {isUsd ? 'Amount ($)' : 'Amount (₦)'}
+                  </Text>
+                  <CurrencyInput
+                    placeholder="0.00"
+                    value={withdrawAmount}
+                    onChangeValue={(v) => { setWithdrawAmount(v); setActionError(''); }}
+                    currency={isUsd ? 'USD' : 'NGN'}
+                    testID="card-withdraw-amount"
+                  />
+                </View>
 
                 {/*
                   The real quote, from the server.
@@ -1588,15 +1611,18 @@ export default function CardDetailScreen() {
                   <Text style={[styles.limitHint, { color: colors.mutedForeground }]}>
                     Max spend per transaction (USD). Leave empty for no limit.
                   </Text>
-                  <FormInput
-                    label=""
+                  {/*
+                    A dollar limit, so `currency="USD"`: `$` prefix, no naira words. The label is
+                    already carried by the two lines above, which is why `FormInput` was being
+                    passed `label=""` — the empty string still reserved its line.
+                  */}
+                  <CurrencyInput
                     placeholder="e.g. 100"
                     value={limitInput}
-                    onChangeText={(t) => setLimitInput(t.replace(/[^0-9.]/g, ''))}
-                    keyboardType="decimal-pad"
-                    leftIcon={
-                      <Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>$</Text>
-                    }
+                    onChangeValue={setLimitInput}
+                    currency="USD"
+                    accessibilityLabel="Per-transaction limit in dollars"
+                    testID="card-limit-amount"
                   />
                   <View style={styles.actionRow}>
                     <Button
@@ -2110,6 +2136,13 @@ const styles = StyleSheet.create({
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 14 },
   h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
+  /*
+   * The label that `FormInput` used to draw for the amount fields. `CurrencyInput` owns the
+   * field and its words preview but not a label, because the two screens that use its `hero`
+   * size want the label styled differently — so it stays with the caller.
+   */
+  field: { gap: 6 },
+  fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   subtle: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: -8 },
   notFound: { textAlign: 'center', marginTop: 40, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
 

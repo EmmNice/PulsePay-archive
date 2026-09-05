@@ -17,6 +17,7 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { Button } from '@/components/Button';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { SelectField } from '@/components/SelectField';
 import { api, ApiError, formatDate, formatNaira, newIdempotencyKey } from '@/lib/api';
 import {
@@ -338,17 +339,21 @@ function CreateSubscriptionModal({ visible, onClose }: { visible: boolean; onClo
 
           <View style={styles.field}>
             <Text style={[styles.label, { color: colors.mutedForeground }]}>Amount</Text>
-            <View style={[styles.amountRow, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.naira, { color: colors.mutedForeground }]}>₦</Text>
-              <TextInput
-                value={amount}
-                onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ''))}
-                placeholder="0.00"
-                placeholderTextColor={colors.mutedForeground}
-                keyboardType="decimal-pad"
-                style={[styles.amountInput, { color: colors.foreground }]}
-              />
-            </View>
+            {/*
+              The shared amount field — see components/CurrencyInput.tsx. This screen had
+              hand-rolled the whole thing: its own bordered row, its own `₦` glyph, its own
+              `TextInput` and `t.replace(/[^0-9.]/g, '')`.
+
+              A recurring amount is the worst place to get a digit wrong, because the mistake
+              repeats every month without anyone re-reading it. It now groups as the customer
+              types and spells the figure out underneath.
+            */}
+            <CurrencyInput
+              value={amount}
+              onChangeValue={setAmount}
+              showSymbol
+              testID="subscription-amount"
+            />
           </View>
 
           <View style={styles.field}>
@@ -452,17 +457,11 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 15,
   },
-  amountRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    height: 50,
-    gap: 8,
-  },
-  naira: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  amountInput: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
+  /*
+   * `amountRow`, `naira` and `amountInput` were removed with the hand-rolled field they
+   * styled. Left behind they would be the template the next amount field on this screen gets
+   * copied from, which is how there came to be one per screen in the first place.
+   */
   chargeNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
 });

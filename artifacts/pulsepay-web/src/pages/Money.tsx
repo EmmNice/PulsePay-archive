@@ -5,6 +5,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Brain,
+  ChevronLeft,
   ChevronRight,
   Receipt,
   Smartphone,
@@ -31,44 +32,123 @@ import {
   Tooltip,
 } from "recharts";
 
+import {
+  currentLagosMonth,
+  formatMonthKey,
+  shiftMonth,
+  type MonthKey,
+} from "@workspace/statement-period";
+
 import { Layout } from "@/components/Layout";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState, Money as Amount, SectionHeader } from "@/components/ds";
 import { useAuth } from "@/hooks/use-auth";
-import {
-  classifyTransaction,
-  spendByCategory,
-  summariseMoney,
-  type RawTransaction,
-  type TxCategory,
-} from "@/lib/transactions";
+import { classifyTransaction, type RawTransaction } from "@/lib/transactions";
 import { formatNaira } from "@/lib/format";
 
 /**
  * Money — where the customer's money went.
  *
- * Every figure on this screen is derived from the real `/api/transactions`
- * rows. There is no synthetic analytics data anywhere in here.
+ * ## Every figure here is now computed server-side, over the whole ledger
  *
- * Two exclusions are applied so the totals reconcile with what a customer
- * would count themselves, and both are disclosed on screen rather than being
- * silently applied:
+ * What was here: `GET /api/transactions` with NO parameters, then `summariseMoney`,
+ * `spendByCategory`, `computeTrends` and `computePreviousPeriodSpend` over whatever rows came
+ * back. Three things were wrong with that, and the last is the worst.
+ *
+ *  1. **"Whatever came back" is 50 rows.** `/api/transactions` is paged
+ *     (`TRANSACTION_PAGE_DEFAULT = 50`) and this page sent no `limit` and never paged. So
+ *     Money in / Money out / Net / Daily average / Where it went were computed from the
+ *     newest 50 transactions — an arbitrary window that silently shrinks in calendar terms
+ *     the more the customer transacts. Two customers with identical Septembers saw different
+ *     Septembers, and a heavy user's "This month" was really "the last week or so".
+ *
+ *  2. **"All time" was a straight untruth.** The chip said all time; the arithmetic saw 50
+ *     rows.
+ *
+ *  3. **The 6-month chart fabricated history.** 50 rows cannot span 6 months for any active
+ *     account, so the older bars were not "unknown" — they rendered as confident ₦0.00. The
+ *     page told a customer who had spent every month that they had spent nothing in five of
+ *     them. A missing chart would have been honest; that was not.
+ *
+ * `/api/money/summary` and `/api/money/trends` already computed all of this correctly, over
+ * the entire ledger, in Lagos time — and this page simply never called them, while Fin in the
+ * same app did. So the same account reported different spending on two routes. Now there is
+ * one answer, computed once, in one place, and mobile's Money tab calls the same endpoints.
+ *
+ * Two exclusions are applied so the totals reconcile with what a customer would count
+ * themselves, and both are still DISCLOSED on screen rather than silently applied:
  *
  *   1. Unsettled rows (pending, processing, failed) are not money that moved.
- *   2. Internal moves between the customer's own pots - wallet to card, wallet
- *      to Pulse Vault - are not income or spending. Counting them would
- *      inflate both sides of the cash flow.
+ *   2. Internal moves between the customer's own pots — wallet to card, wallet to Pulse
+ *      Vault — are not income or spending. Counting them would inflate both sides.
+ *
+ * The counts behind that disclosure now come from `summary.excluded` rather than from local
+ * tallies, because moving the arithmetic to the server without moving the disclosure would
+ * have left a total that disagrees with the list beside it and no longer says why.
  */
 
-type Period = "this-month" | "last-month" | "3-months" | "all";
+/**
+ * How the window is chosen.
+ *
+ * `month` is the primary view and replaces the old "This month" / "Last month" chips: a
+ * navigator that steps one Lagos calendar month at a time strictly supersedes both, and adds
+ * the unlimited history they never had. The two genuinely multi-month ranges are kept as
+ * chips, because a month navigator cannot express them.
+ *
+ * These map 1:1 onto what `/api/money/summary` already accepts, so no new server surface was
+ * needed for any of it.
+ */
+type RangeId = "3-months" | "all";
 
-const PERIODS: { id: Period; label: string }[] = [
-  { id: "this-month", label: "This month" },
-  { id: "last-month", label: "Last month" },
-  { id: "3-months", label: "3 months" },
+const RANGES: { id: RangeId; label: string }[] = [
+  { id: "3-months", label: "Last 3 months" },
   { id: "all", label: "All time" },
 ];
+
+type View = { kind: "month"; key: MonthKey } | { kind: "range"; id: RangeId };
+
+/** The month summary, as `/api/money/summary` returns it. */
+interface MoneySummaryResponse {
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+  periodLabel: string;
+  /** `"2026-09"`, or null when the window is not a single calendar month. */
+  month: string | null;
+  canGoForward: boolean;
+  transactionCount: number;
+  dailyAverage: number;
+  categoryBreakdown: Array<{
+    category: string;
+    label: string;
+    total: number;
+    count: number;
+    percentage: number;
+  }>;
+  /** What the totals leave out, so the screen can say so rather than quietly disagree. */
+  excluded?: { unsettled: number; internal: number };
+  periodComparison?: {
+    previousPeriodOut: number;
+    changePercent: number;
+    direction: "up" | "down" | "same";
+    /**
+     * Whether a prior period with spending actually existed. Without this the page cannot
+     * tell "no history to compare yet" from "spent exactly the same as last period" — both
+     * otherwise collapse to changePercent 0.
+     */
+    hasPrevious: boolean;
+  };
+}
+
+/** One bar pair, as `/api/money/trends` returns it. */
+interface TrendPoint {
+  month: string;
+  year: number;
+  moneyIn: number;
+  moneyOut: number;
+  net: number;
+}
 
 // Swatches for the spending breakdown. Arbitrary categories cycle through the
 // five data-visualisation tokens; categories that carry a real financial
@@ -102,34 +182,6 @@ const CATEGORY_ICONS: Record<string, typeof Smartphone> = {
   refund: RefreshCw,
   other: Receipt,
 };
-
-function periodRange(period: Period): { start: Date | null; end: Date | null; label: string } {
-  const now = new Date();
-  switch (period) {
-    case "this-month":
-      return {
-        start: new Date(now.getFullYear(), now.getMonth(), 1),
-        end: null,
-        label: now.toLocaleDateString("en-NG", { month: "long", year: "numeric" }),
-      };
-    case "last-month": {
-      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      return {
-        start,
-        end: new Date(now.getFullYear(), now.getMonth(), 1),
-        label: start.toLocaleDateString("en-NG", { month: "long", year: "numeric" }),
-      };
-    }
-    case "3-months":
-      return {
-        start: new Date(now.getFullYear(), now.getMonth() - 2, 1),
-        end: null,
-        label: "Last 3 months",
-      };
-    case "all":
-      return { start: null, end: null, label: "All time" };
-  }
-}
 
 function FlowCard({
   label,
@@ -168,186 +220,218 @@ function FlowCard({
   );
 }
 
-/** Compute monthly trends from transaction data for charting */
-function computeTrends(txs: RawTransaction[], walletId: number | null) {
-  const now = new Date();
-  const months = 6;
-  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/**
+ * "September 2026" from a month key, for the ONE frame before the server answers.
+ *
+ * Local, but only ever a placeholder: once `summary.periodLabel` exists it wins, because a
+ * label formatted here and figures computed there could disagree about which month it is for
+ * an hour after Lagos midnight on the 1st — which is the exact class of bug this change fixes.
+ */
+const MONTH_NAMES_LONG = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+] as const;
 
-  const monthMap: Record<string, { moneyIn: number; moneyOut: number }> = {};
-  for (let i = 0; i < months; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - months + 1 + i, 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    monthMap[key] = { moneyIn: 0, moneyOut: 0 };
-  }
-
-  const start = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
-
-  for (const tx of txs) {
-    if (!tx.createdAt) continue;
-    const d = new Date(tx.createdAt);
-    if (isNaN(d.getTime()) || d < start) continue;
-    const status = String((tx as any).status ?? "").toLowerCase();
-    if (!["completed", "success", "successful", "delivered"].includes(status)) continue;
-
-    const meta = classifyTransaction(tx, walletId);
-    if (meta.internal) continue;
-
-    const amount = Math.abs(Number(tx.amount ?? 0));
-    if (!Number.isFinite(amount)) continue;
-
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    if (!monthMap[key]) continue;
-
-    if (meta.direction === "in") {
-      monthMap[key].moneyIn += amount;
-    } else {
-      monthMap[key].moneyOut += amount;
-    }
-  }
-
-  return Object.entries(monthMap)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([key, v]) => {
-      const mo = parseInt(key.split("-")[1]);
-      return {
-        month: MONTH_NAMES[mo - 1],
-        "Money In": Math.round(v.moneyIn),
-        "Money Out": Math.round(v.moneyOut),
-      };
-    });
-}
-
-/** Compute previous period spending for comparison */
-function computePreviousPeriodSpend(
-  txs: RawTransaction[],
-  walletId: number | null,
-  period: Period,
-): number {
-  const now = new Date();
-  let prevStart: Date;
-  let prevEnd: Date;
-
-  switch (period) {
-    case "this-month":
-      prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      prevEnd = new Date(now.getFullYear(), now.getMonth(), 1);
-      break;
-    case "last-month":
-      prevStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-      prevEnd = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      break;
-    case "3-months":
-      prevStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
-      prevEnd = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-      break;
-    default:
-      return 0;
-  }
-
-  let total = 0;
-  for (const tx of txs) {
-    if (!tx.createdAt) continue;
-    const d = new Date(tx.createdAt);
-    if (isNaN(d.getTime())) continue;
-    if (d < prevStart || d >= prevEnd) continue;
-    const status = String((tx as any).status ?? "").toLowerCase();
-    if (!["completed", "success", "successful", "delivered"].includes(status)) continue;
-
-    const meta = classifyTransaction(tx, walletId);
-    if (meta.internal || meta.direction !== "out") continue;
-
-    const amount = Math.abs(Number(tx.amount ?? 0));
-    if (!Number.isFinite(amount)) continue;
-    total += amount;
-  }
-  return total;
+function monthNameFor(key: MonthKey): string {
+  return `${MONTH_NAMES_LONG[key.month - 1]} ${key.year}`;
 }
 
 export default function MoneyPage() {
   const { user } = useAuth();
-  const [period, setPeriod] = useState<Period>("this-month");
+
+  /*
+   * The window being viewed.
+   *
+   * A month is held as a Lagos month KEY rather than a `Date`, so stepping between months is
+   * integer arithmetic that cannot land on 31 February. `shiftMonth` owns the rollover.
+   */
+  const [view, setView] = useState<View>(() => ({ kind: "month", key: currentLagosMonth() }));
+
+  /*
+   * One server-computed summary, replacing four client-side passes over 50 rows.
+   *
+   * The query string travels in the key, which is how this codebase parameterises the default
+   * fetcher (`queryKey.join("/")` — see `getQueryFn`), so each window is cached separately and
+   * stepping back to a month already viewed is instant.
+   */
+  const summaryUrl =
+    view.kind === "month"
+      ? `/api/money/summary?month=${formatMonthKey(view.key)}`
+      : `/api/money/summary?period=${view.id}`;
 
   const {
-    data: transactions,
+    data: summary,
     isLoading,
     isError,
     refetch,
-  } = useQuery<RawTransaction[]>({
-    queryKey: ["/api/transactions"],
+  } = useQuery<MoneySummaryResponse>({
+    queryKey: [summaryUrl],
+    enabled: !!user,
+    staleTime: 60_000,
+    /*
+     * Keeps the previous window's numbers on screen while the next one loads, so stepping
+     * between months does not blank the cards and reflow the page on every click.
+     */
+    placeholderData: (prev) => prev,
+  });
+
+  /*
+   * The chart, from the server rather than from 50 rows.
+   *
+   * Deliberately NOT re-fetched per window: it is a fixed "last 6 months" context strip, and
+   * its own axis says so. Tying it to the navigator would make it re-render on every step
+   * while showing the same six months.
+   */
+  const { data: trendData } = useQuery<{ trends: TrendPoint[] }>({
+    queryKey: ["/api/money/trends?months=6"],
+    enabled: !!user,
+    staleTime: 5 * 60_000,
+  });
+
+  /*
+   * Recharts wants the series names it renders in the legend as the data keys, and the server
+   * speaks `moneyIn`/`moneyOut`. Mapped here rather than renaming the API, which mobile and
+   * Fin also read.
+   */
+  const trends = useMemo(
+    () =>
+      (trendData?.trends ?? []).map((t) => ({
+        month: t.month,
+        "Money In": Math.round(t.moneyIn),
+        "Money Out": Math.round(t.moneyOut),
+      })),
+    [trendData],
+  );
+
+  /*
+   * The activity preview still needs real rows, and it is the ONLY thing on this page that
+   * does — so it asks for the five it shows instead of the fifty it used to pull.
+   *
+   * It is deliberately NOT scoped to the window above, and is labelled "Latest activity"
+   * rather than "Recent activity" to say so. `/api/transactions` has no date filter (it takes
+   * `limit` and a keyset cursor only), so scoping a past month client-side would mean
+   * filtering the newest five rows down to — almost always — none, and rendering an empty
+   * list under a month that certainly had activity. "See all" goes to the full ledger.
+   */
+  const { data: latest } = useQuery<RawTransaction[]>({
+    queryKey: ["/api/transactions?limit=5"],
     enabled: !!user,
   });
 
   const { data: wallet } = useQuery<any>({ queryKey: ["/api/wallet"], enabled: !!user });
   const walletId = wallet?.id ?? null;
 
-  const range = periodRange(period);
-
-  const scoped = useMemo(() => {
-    const rows = transactions ?? [];
-    if (!range.start && !range.end) return rows;
-    return rows.filter((tx) => {
-      if (!tx.createdAt) return false;
-      const t = new Date(tx.createdAt).getTime();
-      if (Number.isNaN(t)) return false;
-      if (range.start && t < range.start.getTime()) return false;
-      if (range.end && t >= range.end.getTime()) return false;
-      return true;
-    });
-  }, [transactions, range.start?.getTime(), range.end?.getTime()]);
-
-  const summary = useMemo(() => summariseMoney(scoped, walletId), [scoped, walletId]);
-  const categories = useMemo(() => spendByCategory(scoped, walletId), [scoped, walletId]);
+  const categories = summary?.categoryBreakdown ?? [];
   const topCategoryTotal = categories[0]?.total ?? 0;
+  const excludedUnsettled = summary?.excluded?.unsettled ?? 0;
+  const excludedInternal = summary?.excluded?.internal ?? 0;
 
-  const trends = useMemo(() => computeTrends(transactions ?? [], walletId), [transactions, walletId]);
+  /*
+   * `hasPrevious` distinguishes "no history to compare yet" (a new account) from "spent
+   * exactly the same as last period". Both otherwise collapse to changePercent 0, and the
+   * comparison used to render as a bare "0%" for an account that had no previous month at all.
+   */
+  const comparison = summary?.periodComparison;
+  const changePercent =
+    comparison && comparison.hasPrevious && view.kind !== "range" ? comparison.changePercent : null;
 
-  const previousPeriodOut = useMemo(
-    () => computePreviousPeriodSpend(transactions ?? [], walletId, period),
-    [transactions, walletId, period],
-  );
+  /*
+   * The label the server windowed, not the one this page asked for. Falls back to a locally
+   * formatted month for the single frame before the first response — see `monthNameFor`.
+   */
+  const periodLabel =
+    summary?.periodLabel ??
+    (view.kind === "month"
+      ? monthNameFor(view.key)
+      : (RANGES.find((r) => r.id === view.id)?.label ?? ""));
 
-  const changePercent = useMemo(() => {
-    if (previousPeriodOut <= 0 || period === "all") return null;
-    return Math.round(((summary.moneyOut - previousPeriodOut) / previousPeriodOut) * 100);
-  }, [summary.moneyOut, previousPeriodOut, period]);
-
-  // Daily average
-  const dailyAverage = useMemo(() => {
-    if (!range.start) return 0;
-    const now = new Date();
-    const days = Math.max(1, Math.ceil((now.getTime() - range.start.getTime()) / (1000 * 60 * 60 * 24)));
-    return Math.round((summary.moneyOut / days) * 100) / 100;
-  }, [summary.moneyOut, range.start]);
-
-  const recent = useMemo(() => scoped.slice(0, 5), [scoped]);
+  /*
+   * The navigator shows itself only when the server confirms the window IS one calendar
+   * month. `summary.month` is null for "Last 3 months" and "All time", and a navigator
+   * displaying a month it is not reporting on would be worse than no navigator.
+   */
+  const navigatorMonth = view.kind === "month" ? view.key : null;
+  const canGoForward = summary?.canGoForward ?? false;
 
   return (
     <Layout title="Money">
       <div className="mx-auto w-full max-w-lg space-y-5">
-        {/* Period */}
+        {/* Window: monthly (navigator) or one of the two multi-month ranges */}
         <div
           className="flex gap-2 overflow-x-auto scrollbar-hide"
           role="tablist"
           aria-label="Time period"
         >
-          {PERIODS.map((p) => (
+          <button
+            role="tab"
+            aria-selected={view.kind === "month"}
+            onClick={() =>
+              setView((v) => (v.kind === "month" ? v : { kind: "month", key: currentLagosMonth() }))
+            }
+            className={`min-h-9 shrink-0 rounded-full px-3.5 text-label font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              view.kind === "month"
+                ? "bg-primary-fill text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:text-foreground"
+            }`}
+            data-testid="money-period-monthly"
+          >
+            Monthly
+          </button>
+          {RANGES.map((r) => (
             <button
-              key={p.id}
+              key={r.id}
               role="tab"
-              aria-selected={period === p.id}
-              onClick={() => setPeriod(p.id)}
+              aria-selected={view.kind === "range" && view.id === r.id}
+              onClick={() => setView({ kind: "range", id: r.id })}
               className={`min-h-9 shrink-0 rounded-full px-3.5 text-label font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                period === p.id
+                view.kind === "range" && view.id === r.id
                   ? "bg-primary-fill text-primary-foreground"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               }`}
-              data-testid={`money-period-${p.id}`}
+              data-testid={`money-period-${r.id}`}
             >
-              {p.label}
+              {r.label}
             </button>
           ))}
         </div>
+
+        {/*
+         * The month navigator. There is deliberately no backward limit: an account opened
+         * this year has no data before it, and an empty month is a truthful answer that the
+         * empty state already words properly. `canGoForward` is answered by the SERVER,
+         * because "is there a later month" depends on the Lagos clock and a browser in
+         * another timezone would get it wrong on the 1st.
+         */}
+        {navigatorMonth && (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setView({ kind: "month", key: shiftMonth(navigatorMonth, -1) })}
+              aria-label="Previous month"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="money-month-prev"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span
+              className="text-body-strong text-foreground"
+              aria-live="polite"
+              data-testid="money-month-label"
+            >
+              {periodLabel}
+            </span>
+            <button
+              type="button"
+              disabled={!canGoForward}
+              onClick={() => setView({ kind: "month", key: shiftMonth(navigatorMonth, 1) })}
+              aria-label="Next month"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 disabled:hover:text-muted-foreground"
+              data-testid="money-month-next"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {isError ? (
           <Card>
@@ -366,11 +450,11 @@ export default function MoneyPage() {
             <Skeleton className="h-20 rounded-lg" />
             <Skeleton className="h-48 rounded-lg" />
           </div>
-        ) : summary.countedRows === 0 ? (
+        ) : !summary || summary.transactionCount === 0 ? (
           <Card>
             <EmptyState
               icon={Wallet}
-              title={`No money movement in ${range.label.toLowerCase()}`}
+              title={`No money movement in ${periodLabel.toLowerCase()}`}
               description="Once you send, receive or spend money, your cash flow and spending breakdown will appear here."
               action={
                 <Link href="/payments">
@@ -403,7 +487,7 @@ export default function MoneyPage() {
 
             {/* Net + Daily Average + Period Comparison */}
             <Card className="px-card py-4">
-              <p className="text-label text-muted-foreground">Net cash flow · {range.label}</p>
+              <p className="text-label text-muted-foreground">Net cash flow · {periodLabel}</p>
               <Amount
                 value={summary.net}
                 direction={summary.net >= 0 ? "in" : "out"}
@@ -417,7 +501,9 @@ export default function MoneyPage() {
                 {/* Daily average */}
                 <div className="flex-1">
                   <p className="text-caption text-muted-foreground">Daily avg spend</p>
-                  <p className="text-body-strong text-foreground">{formatNaira(dailyAverage)}</p>
+                  <p className="text-body-strong text-foreground" data-testid="money-daily-average">
+                    {formatNaira(summary.dailyAverage)}
+                  </p>
                 </div>
 
                 {/* Period comparison */}
@@ -541,7 +627,9 @@ export default function MoneyPage() {
                     {categories.map((c) => {
                       const colorClass = CATEGORY_COLORS[c.category] ?? "bg-muted-foreground";
                       const CatIcon = CATEGORY_ICONS[c.category] ?? Receipt;
-                      const percentage = summary.moneyOut > 0 ? Math.round((c.total / summary.moneyOut) * 100) : 0;
+                      // Server-computed, so the share shown here and the total it is a share
+                      // of cannot be derived from two different row sets.
+                      const percentage = c.percentage;
                       return (
                         <li key={c.category} className="py-3">
                           <div className="flex items-center gap-3">
@@ -583,27 +671,24 @@ export default function MoneyPage() {
             </section>
 
             {/* How these numbers were produced */}
-            {(summary.internalRows > 0 || summary.unsettledRows > 0) && (
+            {(excludedInternal > 0 || excludedUnsettled > 0) && (
               <Card variant="subtle" className="px-card py-3">
-                <p className="text-caption text-muted-foreground">
-                  Based on {summary.countedRows}{" "}
-                  {summary.countedRows === 1 ? "transaction" : "transactions"}.
-                  {summary.internalRows > 0 && (
+                <p className="text-caption text-muted-foreground" data-testid="money-disclosure">
+                  Based on {summary.transactionCount}{" "}
+                  {summary.transactionCount === 1 ? "transaction" : "transactions"}.
+                  {excludedInternal > 0 && (
                     <>
                       {" "}
-                      {summary.internalRows}{" "}
-                      {summary.internalRows === 1 ? "transfer" : "transfers"} between your own
-                      wallet, card and Vault{" "}
-                      {summary.internalRows === 1 ? "was" : "were"} excluded, because moving your
-                      own money is not income or spending.
+                      {excludedInternal} {excludedInternal === 1 ? "transfer" : "transfers"} between
+                      your own wallet, card and Vault {excludedInternal === 1 ? "was" : "were"}{" "}
+                      excluded, because moving your own money is not income or spending.
                     </>
                   )}
-                  {summary.unsettledRows > 0 && (
+                  {excludedUnsettled > 0 && (
                     <>
                       {" "}
-                      {summary.unsettledRows} pending or failed{" "}
-                      {summary.unsettledRows === 1 ? "transaction was" : "transactions were"}{" "}
-                      excluded.
+                      {excludedUnsettled} pending or failed{" "}
+                      {excludedUnsettled === 1 ? "transaction was" : "transactions were"} excluded.
                     </>
                   )}
                 </p>
@@ -636,7 +721,8 @@ export default function MoneyPage() {
             <section aria-labelledby="money-recent">
               <SectionHeader
                 id="money-recent"
-                title="Recent activity"
+                title="Latest activity"
+                description="Your most recent transactions, across all time"
                 className="mb-2 px-1"
                 action={
                   <Link href="/transactions">
@@ -649,7 +735,7 @@ export default function MoneyPage() {
               />
               <Card className="overflow-hidden p-0">
                 <ul className="divide-y divide-border">
-                  {recent.map((tx, i) => {
+                  {(latest ?? []).slice(0, 5).map((tx, i) => {
                     const meta = classifyTransaction(tx, walletId);
                     const Icon = meta.icon;
                     return (
