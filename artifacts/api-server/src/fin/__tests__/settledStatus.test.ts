@@ -65,13 +65,24 @@ function stripComments(text: string): string {
 const routesSource = stripComments(read("routes/routes.ts"));
 const watchSource = stripComments(read("fin/watch.ts"));
 
-/** Slice from an anchor to the next top-level `app.` registration, or a cap. */
-function windowFrom(source: string, anchor: string, cap = 4000): string {
+/**
+ * Slice from an anchor to the next top-level `app.` registration.
+ *
+ * The `cap` used to WIN over the real boundary: `next - start < cap ? next : start + cap`
+ * truncated to 4,000 characters whenever the handler was longer than that — which is exactly
+ * when a handler most needs covering. `/api/money/summary` outgrew it, and these assertions
+ * then failed because `categorise(tx)` had fallen off the end of the window, not because
+ * anything about the classification had changed.
+ *
+ * A window that silently shrinks its own coverage is worse than one that is merely wrong: it
+ * can also stop covering an assertion without failing. So the next registration wins when it
+ * exists, and the cap is only the fallback for the last handler in the file.
+ */
+function windowFrom(source: string, anchor: string, cap = 12_000): string {
   const start = source.indexOf(anchor);
   if (start === -1) throw new Error(`Anchor not found: ${anchor}`);
   const next = source.indexOf("\n  app.", start + anchor.length);
-  const end = next !== -1 && next - start < cap ? next : start + cap;
-  return source.slice(start, end);
+  return source.slice(start, next !== -1 ? next : start + cap);
 }
 
 describe("isSettled", () => {

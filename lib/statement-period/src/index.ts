@@ -362,3 +362,144 @@ export function presetRange(
 export function lagosToday(now: Date = new Date()): Ymd {
   return lagosParts(now);
 }
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Calendar-month windows, for the money analytics
+ *
+ * ## Why these exist alongside `lagosMonthRange`
+ *
+ * `lagosMonthRange` is built for STATEMENTS: it returns a closed range ending at
+ * 23:59:59.999 so a customer can export Jan–Jun and Jul–Dec, add them together, and get
+ * the year with nothing double-counted. That is exactly right for a document.
+ *
+ * It is the wrong shape for a SQL predicate. `createdAt <= 23:59:59.999` silently drops any
+ * row written in the final millisecond of the month, and the fix people reach for —
+ * `<= nextMonthStart` — counts the first instant of the next month twice. A half-open
+ * window `[from, until)` has neither failure and is the form every date predicate in the
+ * money analytics should use.
+ *
+ * ## And why the analytics could not just use `new Date(y, m, 1)`
+ *
+ * That is what they did, and it is a local-timezone constructor. On a UTC host — which is
+ * the default for a container — "start of month" is `00:00 UTC on the 1st`, which is
+ * **01:00 WAT**. So a Lagos customer's month reset an hour late: money spent between
+ * midnight and 1am on the 1st landed in the previous month's totals, and the month LABEL
+ * could name the wrong month for that hour. Nigeria is permanently UTC+1, so the boundary
+ * is knowable exactly; there was simply no shared helper that did it, and these are it.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** A Lagos calendar month, identified the way a customer names it. */
+export interface MonthKey {
+  year: number;
+  /** 1–12. One-based, matching `lagosParts` and every other function here. */
+  month: number;
+}
+
+/** A half-open instant range covering one Lagos calendar month. */
+export interface MonthWindow extends MonthKey {
+  /** Inclusive: the first instant of the 1st, in Lagos. */
+  from: Date;
+  /** EXCLUSIVE: the first instant of the following month. See the note above. */
+  until: Date;
+  /** "September 2026" — what the customer calls it. */
+  label: string;
+}
+
+/**
+ * The half-open window for one Lagos calendar month.
+ *
+ * `month` is 1-based and is NOT normalised — pass 13 and you get a nonsense window rather
+ * than January of the next year. Use `shiftMonth` to move between months, which does
+ * normalise, so the rollover arithmetic lives in exactly one place.
+ */
+export function lagosMonthWindow(year: number, month: number): MonthWindow {
+  const from = lagosDayStart(year, month, 1);
+  // Day 1 of the next month, via shiftMonth so December → January is not special-cased here.
+  const next = shiftMonth({ year, month }, 1);
+  return {
+    year,
+    month,
+    from,
+    until: lagosDayStart(next.year, next.month, 1),
+    label: `${MONTH_NAMES[month - 1]} ${year}`,
+  };
+}
+
+/** Which Lagos calendar month an instant falls in. Defaults to now. */
+export function currentLagosMonth(now: Date = new Date()): MonthKey {
+  const { year, month } = lagosParts(now);
+  return { year, month };
+}
+
+/**
+ * Move a month key by `delta` months, rolling the year over.
+ *
+ * Implemented in absolute months rather than by adjusting a `Date`, because
+ * `date.setMonth(date.getMonth() - 1)` on the 31st lands in the wrong month — the classic
+ * bug that makes "previous month" skip February. There is no day here to overflow.
+ */
+export function shiftMonth(key: MonthKey, delta: number): MonthKey {
+  const absolute = key.year * 12 + (key.month - 1) + delta;
+  return {
+    year: Math.floor(absolute / 12),
+    month: (((absolute % 12) + 12) % 12) + 1,
+  };
+}
+
+/** `{ year: 2026, month: 9 }` → `"2026-09"`. The form the clients put on the wire. */
+export function formatMonthKey(key: MonthKey): string {
+  return `${key.year}-${pad2(key.month)}`;
+}
+
+/**
+ * Parse `"2026-09"`, or null.
+ *
+ * Strict: a four-digit year, a two-digit 01–12 month, nothing else. Anything looser and a
+ * typo becomes a window over a month that does not exist, which the caller would then
+ * report totals for. Null means "fall back to the current month" — never "show everything",
+ * because an unbounded total is the bug this whole change removes.
+ */
+export function parseMonthKey(value: unknown): MonthKey | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  /*
+   * A sanity floor and ceiling on the year. PulsePay did not exist before 2020 and a
+   * four-digit year in the 9000s is a corrupted request, not a customer browsing ahead.
+   */
+  if (year < 2020 || year > 2100) return null;
+  return { year, month };
+}
+
+/** Compare two month keys: negative if `a` is earlier. */
+export function compareMonths(a: MonthKey, b: MonthKey): number {
+  return a.year * 12 + a.month - (b.year * 12 + b.month);
+}
+
+/**
+ * Is this month later than the one we are in?
+ *
+ * The month navigator uses this to refuse to move forward past the present. A future month
+ * is not an error to report — it is a window with no transactions in it, which would render
+ * as a confident ₦0.00 for a month that has not happened. Disabling the control says the
+ * same thing more honestly.
+ */
+export function isFutureMonth(key: MonthKey, now: Date = new Date()): boolean {
+  return compareMonths(key, currentLagosMonth(now)) > 0;
+}
+
+/**
+ * Clamp a month to the range a customer may look at.
+ *
+ * Future months clamp to the current one. There is deliberately no lower clamp: an account
+ * opened this year has no transactions in 2021, and an empty month is a true answer that
+ * the screen can state ("no transactions in March 2021"). Only the future is a question the
+ * data cannot answer.
+ */
+export function clampMonth(key: MonthKey, now: Date = new Date()): MonthKey {
+  return isFutureMonth(key, now) ? currentLagosMonth(now) : key;
+}

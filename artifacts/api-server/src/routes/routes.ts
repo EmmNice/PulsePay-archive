@@ -7,6 +7,20 @@ import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../stor
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
+/*
+ * Lagos calendar months for the money analytics. See the long note in the
+ * /api/money/summary handler for why every boundary here has to be a Lagos boundary and not
+ * a `new Date(y, m, 1)` in the server's timezone.
+ */
+import {
+  clampMonth,
+  currentLagosMonth,
+  formatMonthKey,
+  isFutureMonth,
+  lagosMonthWindow,
+  parseMonthKey,
+  shiftMonth,
+} from "@workspace/statement-period";
 import {
   normalizeProviderCardStatus,
   canTransition,
@@ -16977,46 +16991,114 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
       if (!wallet) { res.status(404).json({ message: "Wallet not found" }); return; }
 
-      const period = String(req.query.period || "this-month");
+      /*
+       * ── Every boundary is now a LAGOS calendar boundary ──────────────────────
+       *
+       * What was here: `new Date(now.getFullYear(), now.getMonth(), 1)` for each period, a
+       * LOCAL-timezone constructor. On a UTC host — the default for a container, and what
+       * this deployment runs — that is `00:00 UTC on the 1st`, which is **01:00 WAT**.
+       *
+       * So a Lagos customer's month reset an hour late. Money spent between midnight and 1am
+       * on the 1st was counted in the previous month, and `periodLabel` — built from
+       * `now.toLocaleDateString("en-NG", …)`, which also reads the SERVER's timezone — could
+       * name the wrong month for that hour. Nigeria is permanently UTC+1 with no DST, so the
+       * boundary is exactly knowable; there was simply no shared helper doing it.
+       *
+       * The windows are also HALF-OPEN now: `[from, until)`. The previous code had no upper
+       * bound on the current window at all (a future-dated row was counted) and used a
+       * closed–closed range for the previous one (`lte(createdAt, prevEnd)` where
+       * `prevEnd === start`), so a row landing exactly on the boundary instant was counted in
+       * BOTH periods — inflating last month's spend and the comparison built on it.
+       *
+       * ── `month=YYYY-MM` ─────────────────────────────────────────────────────
+       *
+       * The new, primary parameter, so a customer can walk back through their history one
+       * calendar month at a time. `period` is still honoured for the two callers that send
+       * it (mobile Fin and web MoneyAI both hard-code `?period=this-month`), so nothing has
+       * to be released in lockstep.
+       *
+       * A malformed or future month falls back to the current one rather than erroring:
+       * `clampMonth` refuses the future because a month that has not happened would render
+       * as a confident ₦0.00.
+       */
       const now = new Date();
+      const period = String(req.query.period || "this-month");
+      const requestedMonth = parseMonthKey(req.query.month);
+
       let start: Date;
+      let until: Date;
       let periodLabel: string;
       let prevStart: Date;
-      let prevEnd: Date;
+      let prevUntil: Date;
+      /** The month being reported, when the window IS one calendar month. */
+      let monthKey: { year: number; month: number } | null = null;
 
-      switch (period) {
-        case "last-month": {
-          start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-          const end = new Date(now.getFullYear(), now.getMonth(), 1);
-          periodLabel = start.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
-          prevStart = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-          prevEnd = start;
-          break;
+      if (requestedMonth) {
+        monthKey = clampMonth(requestedMonth, now);
+        const w = lagosMonthWindow(monthKey.year, monthKey.month);
+        const prev = shiftMonth(monthKey, -1);
+        const pw = lagosMonthWindow(prev.year, prev.month);
+        start = w.from;
+        until = w.until;
+        periodLabel = w.label;
+        prevStart = pw.from;
+        prevUntil = pw.until;
+      } else {
+        const current = currentLagosMonth(now);
+        switch (period) {
+          case "last-month": {
+            monthKey = shiftMonth(current, -1);
+            const w = lagosMonthWindow(monthKey.year, monthKey.month);
+            const prev = shiftMonth(monthKey, -1);
+            const pw = lagosMonthWindow(prev.year, prev.month);
+            start = w.from; until = w.until; periodLabel = w.label;
+            prevStart = pw.from; prevUntil = pw.until;
+            break;
+          }
+          case "3-months": {
+            const first = shiftMonth(current, -2);
+            start = lagosMonthWindow(first.year, first.month).from;
+            until = lagosMonthWindow(current.year, current.month).until;
+            periodLabel = "Last 3 months";
+            const prevFirst = shiftMonth(current, -5);
+            prevStart = lagosMonthWindow(prevFirst.year, prevFirst.month).from;
+            prevUntil = start;
+            break;
+          }
+          case "6-months": {
+            const first = shiftMonth(current, -5);
+            start = lagosMonthWindow(first.year, first.month).from;
+            until = lagosMonthWindow(current.year, current.month).until;
+            periodLabel = "Last 6 months";
+            const prevFirst = shiftMonth(current, -11);
+            prevStart = lagosMonthWindow(prevFirst.year, prevFirst.month).from;
+            prevUntil = start;
+            break;
+          }
+          case "all": {
+            start = lagosMonthWindow(2020, 1).from;
+            /*
+             * Still open-ended in effect, but now with a real upper bound at the end of the
+             * current month rather than none at all. `all` is the one period that is
+             * legitimately unbounded below, and it is not the default.
+             */
+            until = lagosMonthWindow(current.year, current.month).until;
+            periodLabel = "All time";
+            prevStart = start;
+            prevUntil = start;
+            break;
+          }
+          default: {
+            // this-month — the default, and the one the brief is about.
+            monthKey = current;
+            const w = lagosMonthWindow(current.year, current.month);
+            const prev = shiftMonth(current, -1);
+            const pw = lagosMonthWindow(prev.year, prev.month);
+            start = w.from; until = w.until; periodLabel = w.label;
+            prevStart = pw.from; prevUntil = pw.until;
+            break;
+          }
         }
-        case "3-months":
-          start = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-          periodLabel = "Last 3 months";
-          prevStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
-          prevEnd = start;
-          break;
-        case "6-months":
-          start = new Date(now.getFullYear(), now.getMonth() - 5, 1);
-          periodLabel = "Last 6 months";
-          prevStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
-          prevEnd = start;
-          break;
-        case "all":
-          start = new Date(2020, 0, 1);
-          periodLabel = "All time";
-          prevStart = new Date(2020, 0, 1);
-          prevEnd = new Date(2020, 0, 1);
-          break;
-        default: // this-month
-          start = new Date(now.getFullYear(), now.getMonth(), 1);
-          periodLabel = now.toLocaleDateString("en-NG", { month: "long", year: "numeric" });
-          prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-          prevEnd = start;
-          break;
       }
 
       /*
@@ -17072,19 +17154,33 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         db.select(summaryColumns).from(transactions).where(
           and(
             storage.walletStatementScope(wallet.id),
-            gte(transactions.createdAt, start)
+            gte(transactions.createdAt, start),
+            /*
+             * The upper bound that was missing entirely. Without it the "current month"
+             * window ran to the end of time, so a future-dated row — a clock skew on an
+             * inbound webhook, a backfill — was counted in whichever month you were viewing.
+             * `lt`, not `lte`: the window is half-open, so the next month's first instant
+             * belongs to the next month and to nothing else.
+             */
+            lt(transactions.createdAt, until)
           )
         ),
         /*
          * "all" has no meaningful previous period — prevStart and prevEnd are both the
          * 2020 floor — so the query is skipped rather than run to return nothing.
          */
-        period !== "all"
+        period !== "all" || requestedMonth
           ? db.select(summaryColumns).from(transactions).where(
               and(
                 storage.walletStatementScope(wallet.id),
                 gte(transactions.createdAt, prevStart),
-                lte(transactions.createdAt, prevEnd)
+                /*
+                 * `lt`, where this was `lte(createdAt, prevEnd)` with `prevEnd === start`.
+                 * Closed–closed meant a row landing exactly on the boundary instant was
+                 * counted in BOTH the current and the previous window — inflating last
+                 * month's spend and the month-on-month comparison built from it.
+                 */
+                lt(transactions.createdAt, prevUntil)
               )
             )
           : Promise.resolve<SummaryRow[]>([]),
@@ -17093,15 +17189,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       // Compute totals
       let moneyIn = 0;
       let moneyOut = 0;
+      /*
+       * Counted, not just skipped, so the client can say what the totals leave out. See the
+       * `excluded` key on the response.
+       */
+      let excludedUnsettled = 0;
+      let excludedInternal = 0;
       const categoryMap: Record<string, { total: number; count: number }> = {};
 
       for (const tx of allTxs) {
-        if (!isSettled(tx)) continue;
+        if (!isSettled(tx)) { excludedUnsettled++; continue; }
         const amount = Math.abs(Number(tx.amount) || 0);
         const cat = categorise(tx);
         // Internal: funding a card or a vault moves the customer's money between their own
         // pockets. Counting it as spending tells them they spent money that is still theirs.
-        if (cat.flow === "internal") continue;
+        if (cat.flow === "internal") { excludedInternal++; continue; }
 
         if (cat.flow === "in") {
           moneyIn += amount;
@@ -17140,8 +17242,16 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         : 0;
       const direction = changePercent > 0 ? "up" : changePercent < 0 ? "down" : "same";
 
-      // Daily average
-      const daysDiff = Math.max(1, Math.ceil((now.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+      /*
+       * Daily average, over the days ELAPSED in the window rather than the days in it.
+       *
+       * For a past month that is the whole month; for the current one it is the days so far,
+       * so the average is not diluted by a month that has not finished. `until` caps it, which
+       * is what stops a completed month's average shrinking every day after it ends — the old
+       * `now - start` grew without bound for any window in the past.
+       */
+      const elapsedUntil = Math.min(now.getTime(), until.getTime());
+      const daysDiff = Math.max(1, Math.ceil((elapsedUntil - start.getTime()) / (1000 * 60 * 60 * 24)));
       const dailyAverage = Math.round((moneyOut / daysDiff) * 100) / 100;
 
       res.json({
@@ -17149,7 +17259,32 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         moneyOut: Math.round(moneyOut * 100) / 100,
         net: Math.round((moneyIn - moneyOut) * 100) / 100,
         periodLabel,
+        /*
+         * The month being reported, so the client's navigator is driven by what the server
+         * actually windowed rather than by what it asked for. Null when the window spans more
+         * than one month ("Last 3 months", "All time") — the navigator hides itself then
+         * rather than showing a month it is not displaying.
+         *
+         * `canGoForward` is answered here because "is there a later month" depends on the
+         * LAGOS clock, and a client on a device set to another timezone would get it wrong on
+         * the 1st — the same class of bug this whole change is about.
+         */
+        month: monthKey ? formatMonthKey(monthKey) : null,
+        canGoForward: monthKey ? !isFutureMonth(shiftMonth(monthKey, 1), now) : false,
+        windowStart: start.toISOString(),
+        windowUntil: until.toISOString(),
         transactionCount: allTxs.length,
+        /*
+         * What the totals leave out, so the screen can DISCLOSE it rather than quietly
+         * disagreeing with the transaction list beside it.
+         *
+         * The mobile Money tab already showed this — it computed the figures locally and had
+         * the counts to hand. Moving the arithmetic to the server would have silently dropped
+         * the disclosure, and a total that disagrees with the list without saying why is worse
+         * than no total. Split into the two reasons because they are different claims: an
+         * unsettled row MIGHT still count later, an internal move never will.
+         */
+        excluded: { unsettled: excludedUnsettled, internal: excludedInternal },
         dailyAverage,
         categoryBreakdown,
         periodComparison: {
