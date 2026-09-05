@@ -159,7 +159,12 @@ export function validateDraft(
   return null;
 }
 
-export type RequestStatus = "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN";
+export type RequestStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "APPROVED"
+  | "REJECTED"
+  | "WITHDRAWN";
 
 export interface ChangeRequestSummary {
   id: number;
@@ -168,6 +173,14 @@ export interface ChangeRequestSummary {
   reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  /**
+   * The human label of the attached proof — "NIN slip", never the storage key.
+   *
+   * The server deliberately sends the label rather than a URL: a standing link to somebody's
+   * identity document is a disclosure that cannot be revoked, so admins fetch it through a
+   * short-lived tokenised route instead and the customer's own copy is only ever a name.
+   */
+  documentType?: string | null;
   changes: Array<{ field: string; label: string; from: string | null; to: string | null }>;
 }
 
@@ -188,6 +201,18 @@ export function statusPresentation(status: string): {
       return {
         label: "Under review",
         detail: "We are checking this. Nothing has changed on your account yet.",
+        tone: "pending",
+      };
+    case "PROCESSING":
+      /*
+       * Approved by a reviewer, and the platform is now checking its own preconditions
+       * before anything is written. Deliberately NOT called "Approved": nothing has changed
+       * yet and the request can still be declined, so borrowing the approved wording would
+       * be a claim the customer might later see contradicted.
+       */
+      return {
+        label: "Being processed",
+        detail: "Your correction has been approved and is being applied. Nothing has changed yet.",
         tone: "pending",
       };
     case "APPROVED":
@@ -217,7 +242,50 @@ export function statusPresentation(status: string): {
 export function pendingRequest(
   requests: readonly ChangeRequestSummary[] | undefined,
 ): ChangeRequestSummary | null {
-  return requests?.find((r) => r.status === "PENDING") ?? null;
+  /*
+   * PROCESSING counts, and that is what keeps the form locked at the right moment.
+   *
+   * A request that has been approved and is being verified is still in flight — the server's
+   * one-in-flight index says so too. If this only matched PENDING, the screen would flip back
+   * to the editable form the instant a reviewer clicked approve, inviting the customer to
+   * submit a second correction against a name that is already mid-change.
+   */
+  return requests?.find((r) => r.status === "PENDING" || r.status === "PROCESSING") ?? null;
+}
+
+/**
+ * The sentence shown on the locked form while a request is in flight.
+ *
+ * Carries the submission date because "under review" on its own gives a customer no way to
+ * judge whether to wait or to chase it — a request submitted this morning and one submitted
+ * three weeks ago look identical otherwise.
+ *
+ * PROCESSING gets its own sentence rather than reusing the review wording. By then a reviewer
+ * HAS looked at it, and repeating "under review by our compliance team" would be telling the
+ * customer something that had stopped being true.
+ */
+export function pendingReviewNotice(request: { status: string; createdAt: string }): string {
+  const submitted = new Date(request.createdAt);
+  const tail =
+    request.status === "PROCESSING"
+      ? "and has been approved. We are applying it to your account now."
+      : "and is currently under review by our compliance team.";
+  /*
+   * A missing or unparseable timestamp drops the date clause rather than rendering
+   * "submitted on Invalid Date". The status is the part the customer needs; the date is
+   * the part that is nice to have.
+   */
+  if (Number.isNaN(submitted.getTime())) {
+    return request.status === "PROCESSING"
+      ? "Your request has been approved. We are applying it to your account now."
+      : "Your request is currently under review by our compliance team.";
+  }
+  const date = submitted.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+  return `Your request was submitted on ${date} ${tail}`;
 }
 
 
@@ -426,4 +494,137 @@ export function outcomeStillRelevant(
   const decidedAt = new Date(request.reviewedAt);
   if (Number.isNaN(decidedAt.getTime())) return true;
   return now.getTime() - decidedAt.getTime() < window;
+}
+
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The supporting document
+ *
+ * A reviewer is being asked to change the name on a bank account. Until now the only
+ * evidence was the sentence in `reason`, which is a decision nobody should have to make.
+ *
+ * These limits MIRROR the server's — `kycUpload` accepts .jpg/.jpeg/.png/.pdf/.webp up to
+ * 5 MB — and they are here only so the customer is told before a 5 MB upload fails rather
+ * than after. The server remains the authority, and also sends this contract on
+ * `GET /api/profile/change-requests` under `supportingDocument`.
+ *
+ * ## Why this is not `lib/kycLogic.ts`'s `isAcceptedDocumentName`
+ *
+ * That helper backs the Tier-3 proof-of-address upload and accepts `.webp`. This list does
+ * not, because the copy on both clients promises "PNG, JPG, PDF" and the two rules are
+ * allowed to differ — a correction document is read by a compliance reviewer, an address
+ * document by a different process. Sharing the helper would silently widen one of them the
+ * next time the other changed.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+export const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Extensions, not MIME types — the server's multer filter validates on extension. */
+export const DOCUMENT_ACCEPTED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".pdf"] as const;
+
+export const DOCUMENT_TYPE_OPTIONS = [
+  { value: "NIN_SLIP", label: "NIN slip" },
+  { value: "VOTERS_CARD", label: "Voter's card" },
+  { value: "PASSPORT", label: "International passport" },
+  { value: "DRIVERS_LICENCE", label: "Driver's licence" },
+  { value: "COURT_AFFIDAVIT", label: "Court affidavit" },
+  { value: "OTHER", label: "Other supporting document" },
+] as const;
+
+export type DocumentTypeValue = (typeof DOCUMENT_TYPE_OPTIONS)[number]["value"];
+
+/**
+ * Whether an attached file is acceptable, or why not.
+ *
+ * Takes the structural `{ name, size }` rather than a platform file type, so the same rule
+ * runs against an `expo-image-picker` asset here and a DOM `File` on web. `size` is optional
+ * because `ImagePicker` does not always report `fileSize` — an unknown size is allowed
+ * through to the server rather than refused, since refusing a file we cannot measure would
+ * block a legitimate upload on the basis of a missing field.
+ *
+ * Returns the FIRST problem, matching `validateDraft`, so the form shows one thing to fix.
+ */
+export function validateDocument(
+  file: { name: string; size?: number } | null,
+  documentType: string,
+): { message: string } | null {
+  if (!file) {
+    return {
+      message:
+        "Attach proof of the correction — a photo of your NIN slip, voter's card, passport or court affidavit.",
+    };
+  }
+
+  const lowered = file.name.toLowerCase();
+  const extension = lowered.slice(lowered.lastIndexOf("."));
+  if (!lowered.includes(".") || !DOCUMENT_ACCEPTED_EXTENSIONS.includes(extension as any)) {
+    return { message: "That file type is not accepted. Use a PNG, JPG or PDF." };
+  }
+
+  /*
+   * Checked before the upload starts. A 5 MB ceiling enforced only by the server means a
+   * customer on Nigerian mobile data uploads a 12 MB photo, waits, and is then told no.
+   */
+  if (typeof file.size === "number" && file.size > DOCUMENT_MAX_BYTES) {
+    return { message: "That file is larger than 5 MB. Try a smaller photo, or a PDF." };
+  }
+
+  if (!DOCUMENT_TYPE_OPTIONS.some((o) => o.value === documentType)) {
+    return { message: "Choose what kind of document you are attaching." };
+  }
+
+  return null;
+}
+
+/**
+ * The multipart body for a correction request.
+ *
+ * ## Why the file part looks wrong
+ *
+ * React Native's `FormData` takes `{ uri, name, type }` where the DOM takes a `Blob`, and
+ * streams the file off disk — so a 5 MB document is never held in JS memory. The cast is
+ * the documented shape difference, not a workaround; `lib/api.ts`'s `upload` helper does
+ * the same thing for the Tier-3 address document.
+ *
+ * `changes` goes in as a JSON string because every multipart field is a string; the server
+ * accepts either an object or a JSON string and parses it back. Built here rather than in
+ * the screen so the shape is testable without React Native loaded — vitest cannot parse a
+ * module that imports `react-native`, which is why this file has no RN imports at all.
+ */
+export function requestFormData(
+  draft: ChangeRequestDraft,
+  current: CurrentDetails,
+  document: { uri: string; name: string; type: string },
+  documentType: string,
+): FormData {
+  const { changes, reason } = requestPayload(draft, current);
+  const form = new FormData();
+  form.append("changes", JSON.stringify(changes));
+  form.append("reason", reason);
+  form.append("documentType", documentType);
+  // Named `document`, matching `kycUpload.single("document")` on the server.
+  form.append("document", document as unknown as Blob);
+  return form;
+}
+
+/**
+ * A filename for a picked photo, when the picker did not supply one.
+ *
+ * `ImagePicker` leaves `fileName` null on Android for camera captures, and the server
+ * validates on extension — so a nameless part would be refused as an unaccepted type. Reads
+ * the extension off the URI and falls back to `.jpg`, which is what the camera produces.
+ */
+export function documentFileName(uri: string, fallbackBase = "correction-proof"): string {
+  const match = uri.match(/\.(jpe?g|png|pdf)(\?|$)/i);
+  const extension = match ? match[1]!.toLowerCase() : "jpg";
+  return `${fallbackBase}.${extension}`;
+}
+
+/** The MIME type for a picked file, derived from its name when the picker omits one. */
+export function documentMimeType(name: string): string {
+  const lowered = name.toLowerCase();
+  if (lowered.endsWith(".png")) return "image/png";
+  if (lowered.endsWith(".pdf")) return "application/pdf";
+  return "image/jpeg";
 }
