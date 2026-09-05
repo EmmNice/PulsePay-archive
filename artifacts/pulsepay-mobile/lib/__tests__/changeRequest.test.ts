@@ -18,8 +18,6 @@ import {
   changedFields,
   draftFromCurrent,
   nameChangeCountdown,
-  documentFileName,
-  documentMimeType,
   outcomeStillRelevant,
   pendingRequest,
   pendingReviewNotice,
@@ -130,11 +128,6 @@ describe('the mirror has not drifted', () => {
   const PLATFORM_ONLY: Record<string, 'web' | 'mobile'> = {
     // A file-input `accept` string. There is no file input in React Native.
     DOCUMENT_ACCEPT_ATTRIBUTE: 'web',
-    // ImagePicker leaves `fileName` null for Android camera captures and does not always
-    // report a MIME type; the server validates on extension, so mobile has to derive both.
-    // The browser gives us a `File` with a real name and type, so web needs neither.
-    documentFileName: 'mobile',
-    documentMimeType: 'mobile',
   };
 
   it('keeps the same rule set as the web copy', () => {
@@ -438,35 +431,6 @@ describe('the attached document', () => {
   });
 });
 
-describe('naming a picked file', () => {
-  it('reads the extension off the URI', () => {
-    expect(documentFileName('file:///tmp/abc.png')).toBe('correction-proof.png');
-    expect(documentFileName('file:///tmp/abc.PDF')).toBe('correction-proof.pdf');
-    expect(documentFileName('file:///tmp/abc.jpeg')).toBe('correction-proof.jpeg');
-  });
-
-  it('falls back to .jpg, which is what the camera produces', () => {
-    // An Android camera capture URI often carries no extension at all. A nameless part
-    // would be refused by the server's extension filter, so the fallback has to be one the
-    // filter accepts.
-    expect(documentFileName('file:///tmp/no-extension-here')).toBe('correction-proof.jpg');
-  });
-
-  it('produces a name the shared validator accepts', () => {
-    for (const uri of ['file:///a.png', 'file:///a.jpg', 'file:///a', 'content://media/42']) {
-      const name = documentFileName(uri);
-      expect(validateDocument({ name, size: 1000 }, 'NIN_SLIP')).toBeNull();
-    }
-  });
-
-  it('maps a name to the MIME type the server expects', () => {
-    expect(documentMimeType('a.png')).toBe('image/png');
-    expect(documentMimeType('a.pdf')).toBe('application/pdf');
-    expect(documentMimeType('a.jpg')).toBe('image/jpeg');
-    expect(documentMimeType('A.JPEG')).toBe('image/jpeg');
-  });
-});
-
 describe('the multipart body', () => {
   const CURRENT_FOR_FORM = {
     firstName: 'Adaeze',
@@ -590,9 +554,12 @@ describe('the correction form on the mobile screen', () => {
 
   it('titles the upload exactly as the compliance copy requires', () => {
     expect(raw).toContain('Proof of Name Correction / Legal ID');
-    expect(raw).toContain(
-      "Upload a photo of your NIN slip, Voter's Card, Passport, or Court Affidavit.",
-    );
+    /*
+     * The subtext is derived rather than literal: it names the documents either way, but says
+     * "upload" only on a build that can accept a file and "take or choose a photo" otherwise.
+     * The wording itself is asserted in proofPicker.test.ts, against both module lists.
+     */
+    expect(screen).toContain('proofSourcesNote()');
   });
 
   it('warns, under the last name, that the spelling must match BVN/NIN', () => {
@@ -676,17 +643,26 @@ describe('the correction form on the mobile screen', () => {
     expect(picker.indexOf('permission.granted')).toBeLessThan(picker.indexOf('launchCameraAsync'));
   });
 
-  it('promises only the formats its two buttons can actually produce', () => {
+  it('never hardcodes the accepted formats', () => {
     /*
-     * Mobile has no document browser — adding `expo-document-picker` would mean a new
-     * native binary and force every existing installation to update before a correction
-     * could be requested at all. So the copy here says photos, where web says PDF too.
-     * If this screen ever gains a PDF path, this assertion is the reminder to fix the copy.
+     * Picking a PDF needs `expo-document-picker`, a NATIVE module — so it cannot exist on an
+     * installed binary until a new build, and code importing it cannot run over the air. The
+     * formats line is therefore derived from MODULES_IN_BINARY rather than written here, so
+     * the build that adds the module turns the promise on by itself.
+     *
+     * A hardcoded string is the failure this guards: either it says PDF on a build that
+     * cannot produce one (a dead end for the customer), or it keeps saying photos-only after
+     * the capability lands (a feature nobody discovers).
      */
-    expect(raw).toContain('PNG or JPG (Max 5MB)');
+    expect(screen).toContain('proofFormatsNote()');
+    expect(raw).not.toContain('PNG or JPG (Max 5MB)');
     expect(raw).not.toContain('PNG, JPG, PDF (Max 5MB)');
-    const pkg = JSON.parse(read('artifacts/pulsepay-mobile/package.json'));
-    expect(Object.keys(pkg.dependencies)).not.toContain('expo-document-picker');
+  });
+
+  it('renders its sources from the binary contract, not a fixed list', () => {
+    expect(screen).toContain('availableProofSources().map');
+    // No hand-written camera/library buttons left to drift from the contract.
+    expect(screen).not.toContain('button-attach-proof-camera"');
   });
 
   it('shows the submitted date and the review state on the locked card', () => {

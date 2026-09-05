@@ -78,11 +78,13 @@ import {
   DOCUMENT_TYPES,
   DOCUMENT_TYPE_LABELS,
   IN_FLIGHT_STATUSES,
+  // documentBytes is imported separately below — it is not change-request specific.
   SUPPORTING_DOCUMENT_REQUIRED_CODE,
   VERIFICATION_FAILED_CUSTOMER_MESSAGE,
   VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
 } from "../profileChangeRequests";
+import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
@@ -4192,6 +4194,27 @@ export async function registerRoutes(
       }
 
       const documentType = isDocumentType(req.body?.documentType) ? req.body.documentType : "OTHER";
+
+      /*
+       * Is the file the document it claims to be?
+       *
+       * `kycUpload` validated the EXTENSION, which is not evidence. A `.pdf` holding a
+       * truncated upload, a renamed JPEG, or a password-protected document all pass that
+       * filter, get stored, and reach the review queue — where the reviewer cannot open them
+       * and declines a correction from somebody whose only mistake was a dropped connection.
+       * Checked before storage so a bad upload leaves nothing behind.
+       *
+       * See documentBytes.ts: this is an integrity check, NOT a malware boundary, and the
+       * headers on the document-serving route remain the containment.
+       */
+      const byteProblem = validateDocumentBytes(
+        req.file.buffer,
+        req.file.originalname ?? "correction-document",
+      );
+      if (byteProblem) {
+        res.status(400).json({ code: byteProblem.code, message: byteProblem.message });
+        return;
+      }
 
       /*
        * Store the document BEFORE the row exists, for the same reason the Tier-3 upload

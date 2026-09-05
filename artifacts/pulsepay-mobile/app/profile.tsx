@@ -34,11 +34,16 @@ import {
   validateNameDraft,
 } from '@/lib/profileLogic';
 import {
+  availableProofSources,
+  proofFormatsNote,
+  proofFromAsset,
+  proofSourcesNote,
+  type ProofSourceId,
+} from '@/lib/proofPicker';
+import {
   approvedChangeNotYetVisible,
   changedFields,
   describeNameChangeTime,
-  documentFileName,
-  documentMimeType,
   draftFromCurrent,
   nameChangeCountdown,
   outcomeStillRelevant,
@@ -406,8 +411,29 @@ export default function ProfileScreen() {
    * The size and extension checks are `validateDocument`'s, shared with web, so a file this
    * screen accepts is one the server will accept.
    */
-  const attachProof = async (source: 'camera' | 'library') => {
+  const attachProof = async (source: ProofSourceId) => {
     setRequestError(null);
+
+    /*
+     * ── The PDF source ───────────────────────────────────────────────────────
+     * `availableProofSources()` only offers this once `expo-document-picker` is in
+     * MODULES_IN_BINARY, so on a build that has it this branch is replaced by the picker
+     * call — see DEFERRED_UNTIL_NATIVE_BUILD in lib/nativeBinaryContract.ts, which explains
+     * why a lazy require in a try/catch is NOT an acceptable substitute. Everything after the
+     * picker returns is already wired: `proofFromAsset` normalises a document asset exactly
+     * as it normalises a photo.
+     *
+     * Unreachable on the current binary, and kept as a courtesy rather than a dead end in
+     * case a build lands the module without this call being written.
+     */
+    if (source === 'files') {
+      Alert.alert(
+        'Attach a photo instead',
+        'Choosing a PDF needs the next app update. For now, take or choose a photo of the document.',
+      );
+      return;
+    }
+
     const permission =
       source === 'camera'
         ? await ImagePicker.requestCameraPermissionsAsync()
@@ -430,18 +456,14 @@ export default function ProfileScreen() {
             allowsMultipleSelection: false,
           });
     if (result.canceled || !result.assets?.length) return;
-    const asset = result.assets[0]!;
+
     /*
-     * ImagePicker leaves `fileName` null for Android camera captures, and the server
-     * validates on extension — so a nameless part would be refused as an unaccepted type.
+     * One normaliser for every source. It settles the filename against the reported MIME
+     * type, which matters more than it did: the server now verifies magic bytes, so a name
+     * whose extension contradicts the content is refused as a format mismatch — a refusal
+     * caused by our own naming rather than by anything the customer did.
      */
-    const name = asset.fileName ?? documentFileName(asset.uri);
-    const picked = {
-      uri: asset.uri,
-      name,
-      type: asset.mimeType ?? documentMimeType(name),
-      size: asset.fileSize,
-    };
+    const picked = proofFromAsset(result.assets[0]!);
     const problem = validateDocument(picked, requestDocType);
     if (problem) {
       setRequestError(problem.message);
@@ -698,7 +720,7 @@ export default function ProfileScreen() {
                     </Text>
                   </View>
                   <Text style={[styles.requestHint, { color: colors.mutedForeground }]}>
-                    Upload a photo of your NIN slip, Voter's Card, Passport, or Court Affidavit.
+                    {proofSourcesNote()}
                   </Text>
 
                   <Text style={[styles.proofLabel, { color: colors.mutedForeground }]}>
@@ -738,27 +760,27 @@ export default function ProfileScreen() {
                     })}
                   </View>
 
+                  {/*
+                    Rendered from `availableProofSources()`, which consults MODULES_IN_BINARY.
+                    The PDF source appears by itself in the build that ships
+                    expo-document-picker — there is no second place to remember to update, so
+                    the buttons and the formats line below cannot get out of step and promise
+                    a format nothing on this build can produce.
+                  */}
                   <View style={styles.proofActions}>
-                    <TouchableOpacity
-                      onPress={() => attachProof('camera')}
-                      style={[styles.proofButton, { borderColor: colors.border }]}
-                      testID="button-attach-proof-camera"
-                    >
-                      <Feather name="camera" size={15} color={colors.primary} />
-                      <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
-                        Take a photo
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => attachProof('library')}
-                      style={[styles.proofButton, { borderColor: colors.border }]}
-                      testID="button-attach-proof-library"
-                    >
-                      <Feather name="image" size={15} color={colors.primary} />
-                      <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
-                        Choose a photo
-                      </Text>
-                    </TouchableOpacity>
+                    {availableProofSources().map((source) => (
+                      <TouchableOpacity
+                        key={source.id}
+                        onPress={() => attachProof(source.id)}
+                        style={[styles.proofButton, { borderColor: colors.border }]}
+                        testID={`button-attach-proof-${source.id}`}
+                      >
+                        <Feather name={source.icon} size={15} color={colors.primary} />
+                        <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
+                          {source.label}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
 
                   {requestDoc ? (
@@ -783,7 +805,7 @@ export default function ProfileScreen() {
                       style={[styles.requestHint, { color: colors.mutedForeground }]}
                       testID="document-limits-note"
                     >
-                      PNG or JPG (Max 5MB)
+                      {proofFormatsNote()}
                     </Text>
                   )}
                 </View>

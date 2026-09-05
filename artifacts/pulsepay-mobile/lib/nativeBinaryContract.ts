@@ -131,10 +131,27 @@ export const DEFERRED_UNTIL_NATIVE_BUILD: ReadonlyArray<{
   why: string;
   restoreIn: string;
 }> = [
+  {
+    needs: ["expo-document-picker"],
+    what:
+      "Attaching a PDF as proof of a name correction — the 'Choose a file' source in " +
+      "lib/proofPicker.ts. Everything except the import and the launch call is written and " +
+      "tested: availableProofSources() already filters the source out by consulting " +
+      "MODULES_IN_BINARY, and proofFormatsNote() already downgrades the copy from " +
+      "'PNG, JPG, PDF (Max 5MB)' to 'PNG or JPG (Max 5MB)' while it is absent. Adding the " +
+      "package to package.json AND to MODULES_IN_BINARY turns the option and the copy on by " +
+      "itself; the only code to write is the DocumentPicker.getDocumentAsync call in " +
+      "attachProof, which hands its result to the existing proofFromAsset().",
+    why:
+      "Without it the mobile app can only attach photographs. A court affidavit or a NIN slip " +
+      "that a customer holds as a PDF — which is how they arrive by email — cannot be " +
+      "submitted from the phone at all, so those customers have to find a computer to correct " +
+      "the spelling of their own name. The server already accepts PDFs and verifies them by " +
+      "magic bytes (api-server/src/documentBytes.ts), and the web client already offers them.",
+    restoreIn: "lib/proofPicker.ts",
+  },
   /*
-   * EMPTY, and correctly so, as of the v22 build.
-   *
-   * Both entries that lived here were satisfied by v22:
+   * Both entries that lived here before were satisfied by v22:
    *   • expo-application — the hardware-derived device id (Android SSAID / iOS IDFV, hashed),
    *     restored in `lib/api.ts` → `deriveHardwareDeviceId()`. This ends the reinstall →
    *     false "new device" → CBN ₦20,000 / 24-hour incident: the same phone now derives the

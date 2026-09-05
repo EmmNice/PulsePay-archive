@@ -607,24 +607,3 @@ export function requestFormData(
   form.append("document", document as unknown as Blob);
   return form;
 }
-
-/**
- * A filename for a picked photo, when the picker did not supply one.
- *
- * `ImagePicker` leaves `fileName` null on Android for camera captures, and the server
- * validates on extension — so a nameless part would be refused as an unaccepted type. Reads
- * the extension off the URI and falls back to `.jpg`, which is what the camera produces.
- */
-export function documentFileName(uri: string, fallbackBase = "correction-proof"): string {
-  const match = uri.match(/\.(jpe?g|png|pdf)(\?|$)/i);
-  const extension = match ? match[1]!.toLowerCase() : "jpg";
-  return `${fallbackBase}.${extension}`;
-}
-
-/** The MIME type for a picked file, derived from its name when the picker omits one. */
-export function documentMimeType(name: string): string {
-  const lowered = name.toLowerCase();
-  if (lowered.endsWith(".png")) return "image/png";
-  if (lowered.endsWith(".pdf")) return "application/pdf";
-  return "image/jpeg";
-}
