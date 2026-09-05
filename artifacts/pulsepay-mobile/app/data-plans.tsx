@@ -23,6 +23,7 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
+import { DataBundleSheet, describePlan, planPricing } from '@/components/DataBundleSheet';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
@@ -148,7 +149,6 @@ export default function DataPlansScreen() {
   const [showNetworkPicker, setShowNetworkPicker] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [planId, setPlanId] = useState('');
-  const [bucketId, setBucketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
@@ -165,6 +165,8 @@ export default function DataPlansScreen() {
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
+  /** The bundle picker. See components/DataBundleSheet.tsx. */
+  const [sheetOpen, setSheetOpen] = useState(false);
   /*
    * Standing permission to buy this again on a schedule. Off by default and never remembered
    * between visits — a recurring debit must be chosen deliberately each time it is set up.
@@ -235,21 +237,7 @@ export default function DataPlansScreen() {
     }
   }, [providerNetwork, network]);
 
-  /** Default to the first group with plans, and follow the catalogue when it changes. */
-  useEffect(() => {
-    if (!buckets.length) {
-      if (bucketId !== null) setBucketId(null);
-      return;
-    }
-    if (!bucketId || !buckets.some((b) => b.id === bucketId)) {
-      setBucketId(buckets[0]!.id);
-    }
-  }, [buckets, bucketId]);
 
-  const visiblePlans = useMemo(
-    () => plans.filter((p) => p.bucket === bucketId),
-    [plans, bucketId],
-  );
 
   /** Detect from the prefix as the customer types, so the chip is right immediately. */
   const handlePhoneChange = (text: string) => {
@@ -480,155 +468,51 @@ export default function DataPlansScreen() {
             with empty ones removed, so the phone and the browser cannot disagree about
             what "Weekly" means.
           */}
+          {/*
+            ── The bundle picker ──────────────────────────────────────────────
+            A dropdown that opens a sheet, not a grid of every bundle.
+
+            The grid was the reported "nowhere to pay": MTN's monthly bucket is ~30 tiles,
+            so the list ran for screenfuls and pushed the pay button below the fold, and
+            whether the CTA was visible depended on how long the catalogue happened to be.
+            The form is now a fixed height — number, bundle, pay — and the list lives in
+            `components/DataBundleSheet.tsx`, where the duration chips became a filter over
+            one list (which is also what made "All" possible).
+          */}
           {phoneReady && !catalogueQ.isLoading && catalogueQ.data?.available && (
-            <View style={{ gap: 14 }}>
-              <View style={styles.durationRow}>
-                {buckets.map((b) => {
-                  const active = b.id === bucketId;
-                  return (
-                    <TouchableOpacity
-                      key={b.id}
-                      onPress={() => { setBucketId(b.id); setPlanId(''); }}
-                      activeOpacity={0.8}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      style={[
-                        styles.durationChip,
-                        {
-                          borderColor: active ? colors.primary : colors.border,
-                          backgroundColor: active ? `${colors.primary}14` : colors.card,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.durationChipText,
-                          { color: active ? colors.primary : colors.foreground },
-                        ]}
-                      >
-                        {b.label}
-                      </Text>
-                      <Text style={[styles.durationChipCount, { color: colors.mutedForeground }]}>
-                        {b.count}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+            <TouchableOpacity
+              onPress={() => { setSheetOpen(true); void Haptics.selectionAsync(); }}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Select data bundle"
+              testID="data-bundle-dropdown"
+              style={[
+                styles.dropdown,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: chosenPlan ? colors.primary : colors.border,
+                },
+              ]}
+            >
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                {chosenPlan ? (
+                  <>
+                    <Text style={[styles.dropdownValue, { color: colors.foreground }]} numberOfLines={1}>
+                      {describePlan(chosenPlan)}
+                    </Text>
+                    <Text style={[styles.dropdownHint, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {`₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()}`}
+                      {planPricing(chosenPlan).badge ? ` · ${planPricing(chosenPlan).badge}` : ''}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={[styles.dropdownPlaceholder, { color: colors.mutedForeground }]}>
+                    Select data bundle
+                  </Text>
+                )}
               </View>
-
-              {/*
-                Two columns, not one full-width row per plan.
-
-                Rows meant one bundle per screen-width. MTN's monthly bucket has thirty of
-                them, so the list ran for several screens and pushed everything after it —
-                including the button that pays — far below the fold. A tile shows the two
-                figures a bundle is actually chosen on (how much data, how much money) and
-                fits twice as many per screenful, which is also the comparison the customer
-                is making: this size against that price, side by side.
-              */}
-              <View style={styles.planGrid}>
-                {visiblePlans.map((p) => {
-                  const selected = planId === p.planId;
-                  /*
-                    The admin-set discount for THIS plan, as the SERVER priced it — this now
-                    reflects `data_commission_percent` (the percentage the owner sets in admin)
-                    as well as any flat per-plan rule, because GET /api/data/plans applies both.
-                    `payable` is what the wallet is charged; `price` is the struck-through face
-                    value. Older servers omit these, so fall back to the face value.
-                  */
-                  const payable = p.payable ?? p.price;
-                  const saved = p.discount ?? Math.max(0, p.price - payable);
-                  // "Save …" wording, matching lib/discountLogic.ts and the checkout sheet, so a
-                  // customer sees the same phrase for the same number across screens.
-                  const badge =
-                    saved > 0
-                      ? p.discountPercent
-                        ? `Save ${p.discountPercent}%`
-                        : `Save ₦${saved.toLocaleString()}`
-                      : null;
-                  return (
-                    <TouchableOpacity
-                      key={p.planId}
-                      style={[
-                        styles.planTile,
-                        {
-                          borderColor: selected ? colors.primary : colors.border,
-                          backgroundColor: selected ? `${colors.primary}12` : colors.card,
-                          borderRadius: colors.radius,
-                        },
-                      ]}
-                      onPress={() => {
-                        setPlanId(p.planId);
-                        setError('');
-                        void Haptics.selectionAsync();
-                      }}
-                      activeOpacity={0.85}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                      testID={`data-plan-${p.planId}`}
-                    >
-                      <View style={styles.planTileTop}>
-                        <Text
-                          style={[styles.planLabel, { color: selected ? colors.primary : colors.foreground }]}
-                          numberOfLines={1}
-                        >
-                          {p.headline}
-                        </Text>
-                        {selected ? <Feather name="check-circle" size={16} color={colors.primary} /> : null}
-                      </View>
-
-                      <Text style={[styles.planValidity, { color: colors.mutedForeground }]} numberOfLines={1}>
-                        {p.validity}
-                      </Text>
-
-                      {/*
-                        The provider's extra wording, one line inside a tile. Kept because
-                        for some bundles it is the whole product ("+ 1GB YouTube Night");
-                        clipped because for others it is a list of nine apps.
-                      */}
-                      {p.detail ? (
-                        <Text style={[styles.planDesc, { color: colors.mutedForeground }]} numberOfLines={1}>
-                          {p.detail}
-                        </Text>
-                      ) : null}
-
-                      <View style={styles.planTileFoot}>
-                        <View style={{ flexShrink: 1 }}>
-                          {/* The face value, struck through, when a discount applies. */}
-                          {saved > 0 ? (
-                            <Text
-                              style={[styles.planFaceValue, { color: colors.mutedForeground }]}
-                              numberOfLines={1}
-                            >
-                              ₦{p.price.toLocaleString()}
-                            </Text>
-                          ) : null}
-                          <Text
-                            style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}
-                            numberOfLines={1}
-                          >
-                            ₦{payable.toLocaleString()}
-                          </Text>
-                        </View>
-                        {/*
-                          Solid fill, not a 10%-alpha tint. At that opacity the saving was
-                          the faintest thing on the tile, which is backwards: it is the one
-                          detail that earns a second look, and the only one a customer
-                          cannot work out for themselves from the size and the price.
-                        */}
-                        {badge ? (
-                          <View style={[styles.planBadge, { backgroundColor: colors.success }]}>
-                            <Text style={[styles.planBadgeText, { color: colors.successForeground }]}>
-                              {badge}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
+              <Feather name="chevron-down" size={20} color={colors.mutedForeground} />
+            </TouchableOpacity>
           )}
         </View>
 
@@ -636,31 +520,29 @@ export default function DataPlansScreen() {
       </ScrollView>
 
       {/*
-        A sticky action bar, pinned to the bottom of the screen — NOT the last child of
-        the scroll list.
+        ── The pay bar, ALWAYS mounted ────────────────────────────────────────
+        Pinned outside the scroll list, and no longer conditional.
 
-        This is the fix for the reported "selecting a plan does nothing" bug. The button
-        was the final row inside the ScrollView, so with a full bucket of plans above it
-        (MTN's monthly bucket alone is ~30 tiles) it sat a screen or two below the fold:
-        tapping a tile highlighted it and revealed a CTA the customer never saw. Lifting
-        it out of the scroll area means the price appears the instant a plan is chosen,
-        in the same place every time, over the top of the list.
+        It used to mount only once a plan was chosen. Combined with a grid tall enough to
+        push everything below the fold, that is the owner's report: "look at data, nowhere
+        to pay" — the button genuinely was not on the screen. A commit control whose
+        EXISTENCE depends on form state cannot be found by someone who has not yet
+        satisfied that state, which is exactly when they are looking for it.
 
-        It only mounts once a plan is chosen, so an empty screen carries no dead button —
-        the earlier version was always visible but disabled, which reads as "broken"
-        rather than "not yet".
+        So it is always here and simply disabled until there is something to pay for, with
+        the reason on the button itself. That is also what the bank app the owner pointed at
+        does. `insets.bottom` keeps it clear of the Android navigation bar.
       */}
-      {chosenPlan ? (
-        <View
-          style={[
-            styles.ctaBar,
-            {
-              backgroundColor: colors.background,
-              borderTopColor: colors.border,
-              paddingBottom: insets.bottom + 14,
-            },
-          ]}
-        >
+      <View
+        style={[
+          styles.ctaBar,
+          {
+            backgroundColor: colors.background,
+            borderTopColor: colors.border,
+            paddingBottom: insets.bottom + 14,
+          },
+        ]}
+      >
           <AutoRenewToggle
             enabled={autoRenew}
             onToggle={setAutoRenew}
@@ -671,17 +553,42 @@ export default function DataPlansScreen() {
             unavailableReason={!network || !chosenPlan || phoneNumber.replace(/\D/g, '').length !== 11 ? 'incomplete' : null}
           />
 
+          {/*
+            The button states the charge when there is one, and why it is unavailable when
+            there is not — never a bare "Buy Data" that gives no reason for being inert.
+          */}
           <Button
-            title={`Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`}
-            onPress={handleBuy}
+            title={
+              chosenPlan
+                ? `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`
+                : !phoneReady
+                  ? 'Enter phone number'
+                  : 'Select data bundle'
+            }
+            onPress={chosenPlan ? handleBuy : () => setSheetOpen(true)}
             loading={loading}
             size="lg"
+            disabled={!phoneReady}
           />
-          <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
-            {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
-          </Text>
+          {chosenPlan ? (
+            <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
+              {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
+            </Text>
+          ) : null}
         </View>
-      ) : null}
+
+        {/*
+          The bundle list. Mounted here, outside the ScrollView, so it overlays the whole
+          screen rather than being clipped by the scroll container.
+        */}
+        <DataBundleSheet
+          visible={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          plans={plans}
+          buckets={buckets}
+          selectedPlanId={planId}
+          onSelect={(id) => { setPlanId(id); setError(''); }}
+        />
       <CheckoutSheet
         visible={reviewOpen}
         onClose={() => { setReviewOpen(false); setPinError(''); }}
@@ -737,6 +644,20 @@ const styles = StyleSheet.create({
   },
   durationChipText: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
   durationChipCount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
+  /* The closed bundle dropdown — one fixed-height row, whatever the catalogue size. */
+  dropdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 58,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderWidth: 1.5,
+    borderRadius: 14,
+  },
+  dropdownPlaceholder: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
+  dropdownValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
+  dropdownHint: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   /*
    * A two-column grid of plan tiles.
    *

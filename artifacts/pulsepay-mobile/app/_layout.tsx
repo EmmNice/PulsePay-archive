@@ -35,6 +35,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
+import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
@@ -57,6 +58,8 @@ SplashScreen.preventAutoHideAsync();
  */
 
 function RootLayoutNav() {
+  // The navigator's own container colour — see `contentStyle` below for why this matters.
+  const colors = useColors();
   /*
    * Inside the navigator and inside AuthProvider, because it needs both the current
    * route and the signed-in user to decide when following a tap is safe. See
@@ -84,7 +87,34 @@ function RootLayoutNav() {
    * reintroduce it merely by being forgotten.
    */
   return (
-    <Stack screenOptions={{ headerShown: false, headerBackTitle: 'Back' }}>
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        headerBackTitle: 'Back',
+        /*
+         * ── THE WHITE BAR AT THE BOTTOM OF EVERY SCREEN ────────────────────────
+         *
+         * This is what it was. React Navigation paints the container BEHIND each screen
+         * with its own theme's `colors.background`, and this app never gives it a theme:
+         * the `ThemeProvider` above is PulsePay's own (`@/context/ThemeContext`), not
+         * react-navigation's, so the navigator fell through to its built-in DEFAULT
+         * (light) theme — a near-white `rgb(242,242,242)`. Every pixel a screen did not
+         * itself paint showed that, which under `edgeToEdgeEnabled` is the strip along
+         * the bottom between the content and the system navigation bar.
+         *
+         * It was NOT the Android navigation bar, and that is why the previous attempt
+         * failed: v22 added `expo-navigation-bar` calls, but every one of its setters is
+         * documented "supported only when edge-to-edge is disabled" and this app has
+         * edge-to-edge ON — so those calls are no-ops and the strip survived a whole
+         * native build. Painting the navigator's own container is the actual fix, and it
+         * ships over the air because it is ordinary JavaScript.
+         *
+         * Taken from the live theme rather than a literal so it follows light mode too,
+         * where the correct colour is `#FFF6F5` and not white either.
+         */
+        contentStyle: { backgroundColor: colors.background },
+      }}
+    >
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="(auth)" options={{ headerShown: false }} />

@@ -80,6 +80,34 @@ describe('1. the canvas never shows a white system artifact', () => {
     expect(appJson.androidNavigationBar.barStyle).toBe('light-content');
   });
 
+  it('paints the NAVIGATOR container, which is what the white bar actually was', () => {
+    /*
+     * ── The white strip along the bottom of every screen. ──────────────────────
+     *
+     * React Navigation paints the container behind each screen from its OWN theme, and this
+     * app never gives it one — the `ThemeProvider` in `_layout.tsx` is PulsePay's
+     * (`@/context/ThemeContext`), not react-navigation's — so the navigator fell through to
+     * its built-in DEFAULT light theme (a near-white `rgb(242,242,242)`). Under
+     * `edgeToEdgeEnabled` that showed as a light strip between the content and the Android
+     * navigation bar, on every screen.
+     *
+     * Why this test exists rather than trusting the earlier fix: v22 shipped
+     * `expo-navigation-bar` calls for this symptom, and every setter in that module is
+     * documented "supported only when edge-to-edge is disabled" — which this app has ON. So
+     * those calls are no-ops and the strip survived a whole native build. The real fix is to
+     * paint the navigator's own container, and it must not regress into the nav-bar approach
+     * again.
+     */
+    const layout = read('app/_layout.tsx');
+    const tabs = read('app/(tabs)/_layout.tsx');
+    // Root stack: every modal/card screen sits on the app's own background.
+    expect(layout).toMatch(/contentStyle:\s*\{\s*backgroundColor:\s*colors\.background\s*\}/);
+    // Tab scenes: the same container, a different navigator.
+    expect(tabs).toMatch(/sceneStyle:\s*\{\s*backgroundColor:\s*colors\.background\s*\}/);
+    // Taken from the live theme, not a hardcoded black — light mode is #FFF6F5, not white.
+    expect(strip(layout)).not.toMatch(/contentStyle:\s*\{\s*backgroundColor:\s*['"]#/);
+  });
+
   it.each(SCREENS)('%s lifts its CTA clear of the system bars from real insets', (_name, src) => {
     /*
      * Deviation 1 in the header. `insets.bottom` from `useSafeAreaInsets`, not a nested
@@ -210,30 +238,59 @@ describe('2. bank transfer is ordered so the amount is reachable', () => {
 // 3. BUY DATA
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('3. buy data is a grid, priced, with a CTA that appears on selection', () => {
-  it('lays bundles out in two columns', () => {
-    /*
-     * `flexBasis` with wrap rather than `FlatList numColumns`, because the grid sits inside the
-     * screen's ScrollView and nesting a virtualised list inside a scroll view of the same axis
-     * is the thing React Native warns about. `47%` with `gap: 10` leaves the gutter; `48%`
-     * plus the gap overflows and drops every second tile onto its own row.
-     */
-    expect(DATA).toMatch(/planGrid:\s*\{[^}]*flexDirection:\s*'row'[^}]*flexWrap:\s*'wrap'/);
-    expect(DATA).toMatch(/planTile:\s*\{[^}]*flexBasis:\s*'4[78]%'/);
+describe('3. buy data is a dropdown + sheet, priced, with a CTA that is always reachable', () => {
+  /*
+   * ── REWRITTEN: the grid became a dropdown. ─────────────────────────────────
+   *
+   * The two-column grid these assertions used to pin was itself the bug the owner reported as
+   * "look at data, nowhere to pay": MTN's monthly bucket is ~30 tiles, so the list ran for
+   * screenfuls and pushed the pay button below the fold. The bundle list now lives in
+   * `components/DataBundleSheet.tsx` behind a dropdown, so the form is a fixed height and the
+   * CTA cannot be pushed anywhere. The PROPERTIES are unchanged — server-priced saving, "Save …"
+   * wording, a reachable commit control — so they are re-pinned at their new home rather than
+   * deleted.
+   */
+  const SHEET = read('components/DataBundleSheet.tsx');
+
+  it('opens the bundle list from a dropdown rather than rendering every tile inline', () => {
+    expect(DATA).toMatch(/testID="data-bundle-dropdown"/);
+    expect(DATA).toMatch(/<DataBundleSheet/);
+    expect(DATA).toMatch(/setSheetOpen\(true\)/);
+    // The old inline grid must be gone, or the fold problem comes back with it.
+    expect(strip(DATA)).not.toMatch(/styles\.planGrid/);
   });
 
   it('shows a saving pill on eligible bundles, from the server-priced discount', () => {
     /*
-     * The saving now comes from the SERVER: GET /api/data/plans decorates each plan with
+     * The saving comes from the SERVER: GET /api/data/plans decorates each plan with
      * `payable` / `discount` / `discountPercent` using the same `quoteDataPurchase` the debit
      * uses. So the pill reflects `data_commission_percent` (the admin percentage that was
      * previously invisible in the app) as well as any flat per-plan rule, and can never promise
      * a discount the charge does not give — the display and the debit are the same arithmetic.
      */
-    expect(DATA).toMatch(/p\.payable/);
-    expect(DATA).toMatch(/p\.discount\b/);
-    expect(DATA).toMatch(/p\.discountPercent/);
-    expect(DATA).toMatch(/styles\.planBadge/);
+    expect(SHEET).toMatch(/p\.payable/);
+    expect(SHEET).toMatch(/p\.discount\b/);
+    expect(SHEET).toMatch(/p\.discountPercent/);
+    expect(SHEET).toMatch(/styles\.rowBadge/);
+    // And the struck-through face value beside it, so the discount is legible as a discount.
+    expect(SHEET).toMatch(/textDecorationLine:\s*'line-through'/);
+  });
+
+  it('keeps the pay button mounted even before a bundle is chosen', () => {
+    /*
+     * THE fix for "nowhere to pay". The bar used to be wrapped in `{chosenPlan ? (…) : null}`,
+     * so the control a customer goes looking for did not exist until they had already done the
+     * thing they were looking for it to do.
+     */
+    const body = strip(DATA);
+    const barAt = body.indexOf('styles.ctaBar');
+    expect(barAt).toBeGreaterThan(-1);
+    // No conditional mount immediately before the bar.
+    const before = body.slice(Math.max(0, barAt - 200), barAt);
+    expect(before).not.toMatch(/\{chosenPlan \? \(/);
+    // It says why it is inert instead of being a dead button.
+    expect(DATA).toMatch(/'Select data bundle'/);
+    expect(DATA).toMatch(/'Enter phone number'/);
   });
 
   it('the pill reads "Save …", matching the wording used in the sheet', () => {

@@ -105,11 +105,39 @@ describe("the duration groups come from the server", () => {
     }
   });
 
-  it("both clients show one group at a time", () => {
-    for (const file of [join(WEB, "pages", "DataTopup.tsx"), join(MOBILE, "app", "data-plans.tsx")]) {
-      const src = read(file);
-      expect(src, file).toContain("bucketId");
-      expect(src, file).toContain("visiblePlans");
+  it("both clients filter the catalogue by the server's groups, each in its own shell", () => {
+    /*
+     * ── A DELIBERATE DIVERGENCE, recorded rather than asserted away. ───────────
+     *
+     * This used to require BOTH clients to carry `bucketId` + `visiblePlans`, i.e. to show one
+     * duration group at a time. Mobile no longer does, and that is the fix rather than a
+     * regression: rendering a whole bucket inline (MTN monthly is ~30 plans) pushed the pay
+     * button below the fold, which the owner reported as "look at data, nowhere to pay". Mobile
+     * moved the list into `components/DataBundleSheet.tsx` behind a dropdown, where the groups
+     * became a FILTER over one list (and gained "All", which one-bucket-at-a-time cannot offer).
+     *
+     * What must stay true of both is the property this test actually cares about: the grouping
+     * is the SERVER's (`catalogue.buckets`), so the two clients can never disagree about what
+     * "Weekly" means. That is asserted for both below.
+     *
+     * Web keeps the inline one-group-at-a-time layout for now — a browser has the vertical room
+     * a phone does not. Bringing the dropdown to web is a follow-up, not a correctness issue.
+     */
+    const web = read(join(WEB, "pages", "DataTopup.tsx"));
+    const mobile = read(join(MOBILE, "app", "data-plans.tsx"));
+    const sheet = read(join(MOBILE, "components", "DataBundleSheet.tsx"));
+
+    // Web: still one group at a time, driven by the server's buckets.
+    expect(web).toContain("bucketId");
+    expect(web).toContain("visiblePlans");
+
+    // Mobile: the same server buckets, handed to the sheet, which filters on them.
+    expect(mobile).toContain("buckets={buckets}");
+    expect(sheet).toContain("p.bucket === filter");
+
+    // Neither client invents its own group list.
+    for (const [name, src] of [["web", web], ["mobile", mobile]] as const) {
+      expect(src, name).not.toMatch(/const CADENCE_SECTIONS/);
     }
   });
 
