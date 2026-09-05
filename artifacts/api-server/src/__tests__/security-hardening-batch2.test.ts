@@ -180,3 +180,80 @@ describe("4. dependency vulnerabilities are actually gated", () => {
     expect(policy).toMatch(/Exceptions/i);
   });
 });
+
+
+describe("5. Allawee is retired: unusable for new work, still able to service what it holds", () => {
+  /*
+   * Behavioural, not source-matching: these call the real functions, because the property that
+   * matters is what the routing layer ANSWERS, not what the file says.
+   */
+  it("is registered as retired", async () => {
+    const { RETIRED_PROVIDERS, isRetiredProvider } = await import("../payment/config/ProviderCapabilities");
+    expect(RETIRED_PROVIDERS).toContain("allawee");
+    expect(isRetiredProvider("allawee")).toBe(true);
+    expect(isRetiredProvider("psb")).toBe(false);
+    expect(isRetiredProvider("swerv")).toBe(false);
+  });
+
+  it("can never be selected for new work, even with credentials present", async () => {
+    /*
+     * THE enforcement point. `cards/issuer.ts` asks
+     * `providerConfigured(cardProviderNameFor(currency))` before issuing, so a retired
+     * provider makes the capability report itself unavailable through the path that already
+     * exists — fail-closed, and never a late failure inside a payment call.
+     *
+     * Asserted with the API key SET, because the whole point is that retirement outranks
+     * configuration: leaving stale credentials in the environment must not resurrect a vendor
+     * PulsePay no longer does business with.
+     */
+    const prev = process.env.ALLAWEE_API_KEY;
+    process.env.ALLAWEE_API_KEY = "sk_live_pretend_this_is_still_set";
+    try {
+      const { providerConfigured } = await import("../payment/config/ProviderCapabilities");
+      expect(providerConfigured("allawee")).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.ALLAWEE_API_KEY;
+      else process.env.ALLAWEE_API_KEY = prev;
+    }
+  });
+
+  it("keeps the name resolvable, so historical records and legacy cards are not stranded", async () => {
+    /*
+     * Deleting the name would strand two things: customers who still HOLD Allawee-issued cards
+     * (freeze/terminate/lookup route by `virtual_cards.provider`, not by the currency default —
+     * see migrate_swerv.ts and currency-provider-routing.test.ts), and every historical
+     * transaction/card row that names the provider. Retirement must not become deletion.
+     */
+    const { KNOWN_PROVIDER_NAMES } = await import("../payment/config/ProviderCapabilities");
+    expect(KNOWN_PROVIDER_NAMES).toContain("allawee");
+
+    // The adapter is still present and registered, or a legacy card could not be serviced.
+    const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory");
+    expect(typeof PaymentProviderFactory.getProvider).toBe("function");
+    expect(() => PaymentProviderFactory.getProvider("allawee")).not.toThrow();
+  });
+
+  it("does not silently repoint NGN card issuing at an unverified vendor", async () => {
+    /*
+     * There is no replacement NGN issuer: Swerv is the USD issuer and every card method on
+     * PsbAdapter throws UnsupportedOperationError because 9PSB publishes no card API. Choosing
+     * the next one is a commercial decision, so the honest state is "unavailable" rather than
+     * a quiet reroute to a vendor nobody verified. This pins that we did not guess.
+     */
+    const caps = await import("../payment/config/ProviderCapabilities");
+    const ngn = caps.providersFor("card_issuing_ngn");
+    // Whatever it resolves to, it must not have become a live provider by accident.
+    const anyLive = ngn.some((p) => caps.providerConfigured(p));
+    expect(
+      anyLive,
+      `card_issuing_ngn resolved to [${ngn.join(", ")}] and reports itself LIVE. If an NGN card ` +
+        `issuer was genuinely chosen and its adapter verified, update this test deliberately.`,
+    ).toBe(false);
+  });
+
+  it("says so loudly at boot rather than failing quietly later", async () => {
+    const src = readFileSync(join(SRC, "payment", "config", "ProviderCapabilities.ts"), "utf8");
+    expect(src).toMatch(/RETIRED provider\(s\)/);
+    expect(src).toMatch(/logCapabilityRouting/);
+  });
+});

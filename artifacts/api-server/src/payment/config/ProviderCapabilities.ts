@@ -116,6 +116,53 @@ function isKnownProvider(value: string): value is ProviderName {
 }
 
 /**
+ * Providers PulsePay no longer does new business with.
+ *
+ * ## Why retirement is a state rather than a deletion
+ *
+ * Allawee is no longer a PulsePay provider. The obvious move — delete the adapter and drop
+ * the name from `ProviderName` — would be wrong twice over:
+ *
+ *  1. **Customers still hold Allawee-issued cards.** Freeze, unfreeze, terminate and lookup
+ *     on those cards must keep working, and they route by the card's OWN stored issuer
+ *     (`virtual_cards.provider`), not by the currency default — that is exactly what
+ *     `migrate_swerv.ts` backfilled the column for, and what
+ *     `currency-provider-routing.test.ts` pins ("freezes a legacy Allawee card at Allawee
+ *     even though USD now routes to Swerv"). Removing the adapter would strand real cards.
+ *  2. **Historical financial records must stay queryable.** Transactions, card events and
+ *     reconciliation rows name the provider; a name the code can no longer resolve turns
+ *     the audit trail into orphaned strings.
+ *
+ * So the adapter stays and the NAME stays. What changes is that the provider can no longer
+ * be chosen for anything NEW.
+ *
+ * ## How it is enforced
+ *
+ * `providerConfigured()` returns false for a retired provider regardless of whether its
+ * credentials are still present. That is the single gate core code already asks before
+ * calling a vendor — `cards/issuer.ts` uses
+ * `providerConfigured(cardProviderNameFor(currency))` to decide whether issuing is available
+ * at all — so retirement surfaces through the existing "this provider is not available"
+ * path, cleanly and fail-closed, rather than as a late failure inside a payment call.
+ *
+ * ## What this deliberately does NOT do
+ *
+ * It does not silently repoint NGN card issuing at a different vendor. There is no
+ * replacement: Swerv is the USD issuer, and every card method on `PsbAdapter` throws
+ * `UnsupportedOperationError` because 9PSB publishes no card-issuance API. Choosing the next
+ * NGN issuer is a commercial decision, and quietly routing customer card creation to a
+ * vendor nobody verified would be worse than reporting the gap. The effect today is that NGN
+ * card issuing reports itself unavailable, which is the honest state of the world.
+ *
+ * Retiring a provider is therefore: add it here. Bringing one back: remove it here.
+ */
+export const RETIRED_PROVIDERS: readonly ProviderName[] = ["allawee"] as const;
+
+export function isRetiredProvider(name: ProviderName): boolean {
+  return RETIRED_PROVIDERS.includes(name);
+}
+
+/**
  * Legacy environment variables, honoured so this refactor breaks no deployment.
  *
  * Each maps an older, provider-specific switch onto the capability it really
@@ -230,6 +277,25 @@ export function logCapabilityRouting(): void {
     const shape = chain.length > 1 ? `${chain[0]} → ${chain.slice(1).join(" → ")}` : chain[0]!;
     console.log(`[ProviderCapabilities] ${c}: ${shape} (${ENV_KEY[c]})`);
   }
+
+  /*
+   * Say plainly when a capability still points at a RETIRED provider.
+   *
+   * `providerConfigured()` already makes this fail closed, so the risk is not a silent
+   * mis-charge — it is a capability that is quietly unavailable and looks like a bug to
+   * whoever fields the support ticket. Naming it at boot, with the variable to set, turns
+   * "NGN cards stopped working" into a one-line diagnosis.
+   */
+  for (const c of caps) {
+    const retired = providersFor(c).filter(isRetiredProvider);
+    if (retired.length === 0) continue;
+    console.error(
+      `[ProviderCapabilities] ⚠ ${c} routes to RETIRED provider(s) [${retired.join(", ")}] — ` +
+        `this capability is UNAVAILABLE for new work and will refuse rather than call them. ` +
+        `Existing objects already held at that provider are unaffected (they route by their own ` +
+        `stored provider). Point ${ENV_KEY[c]} at a live provider to restore it.`,
+    );
+  }
 }
 
 /**
@@ -245,6 +311,10 @@ export function logCapabilityRouting(): void {
  * the main reason the union is worth keeping closed.
  */
 export function providerConfigured(name: ProviderName): boolean {
+  // A retired provider is never available for NEW work, whatever its credentials say.
+  // See RETIRED_PROVIDERS — this is the single gate that enforces the retirement.
+  if (isRetiredProvider(name)) return false;
+
   switch (name) {
     case "psb":
       return paymentConfig.psb.enabled;
