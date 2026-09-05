@@ -18,7 +18,7 @@ import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { toUserMessage } from "@/lib/errors";
 
 import { copyText } from "@/lib/clipboard";
@@ -151,17 +151,28 @@ function PayWithCard({ walletId }: { walletId?: number }) {
       </div>
 
       <div className="space-y-3">
-        <div className="relative">
-          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground font-semibold text-sm">₦</span>
-          <Input
-            type="number"
-            placeholder="Enter amount"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="pl-8 h-12 text-base font-semibold"
-            data-testid="input-card-amount"
-          />
-        </div>
+        {/*
+          The shared amount field — see components/CurrencyInput.tsx.
+
+          What was here: `type="number"` with a hand-positioned `₦` glyph absolutely placed over
+          a `pl-8` input. `type="number"` cannot render thousand separators at all — a browser
+          rejects "20,000" as an invalid value and silently blanks the field — so this deposit
+          amount was the one figure on the screen shown without them, directly above quick-amount
+          buttons that print "₦5k". It also carried a spinner and a scroll-wheel gesture that can
+          change an amount by accident on a trackpad.
+        */}
+        {/*
+          No height or weight classes passed: `text-base font-semibold` is already the
+          component's default for the input, and the field row's height is owned by the
+          component so every amount field on the site is the same size.
+        */}
+        <CurrencyInput
+          value={amount}
+          onChangeValue={setAmount}
+          placeholder="Enter amount"
+          aria-label="Amount to deposit"
+          data-testid="input-card-amount"
+        />
 
         <div className="grid grid-cols-3 gap-2">
           {quickAmounts.map((amt) => (

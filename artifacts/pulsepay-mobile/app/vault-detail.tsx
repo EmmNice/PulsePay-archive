@@ -10,7 +10,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
 import { PinPad } from '@/components/PinPad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
-import { FormInput } from '@/components/FormInput';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
 import { toUserMessage } from '@/lib/errors';
@@ -440,15 +440,19 @@ export default function VaultDetailScreen() {
         */}
         {mode === 'deposit' && step === 'amount' && (
           <>
-            <FormInput
-              label="Amount to deposit (₦)"
-              placeholder="0.00"
-              value={depositAmount}
-              onChangeText={(t) => setDepositAmount(t.replace(/[^0-9.]/g, ''))}
-              keyboardType="decimal-pad"
-              autoFocus
-              leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
-            />
+            {/* The shared amount field — see components/CurrencyInput.tsx. */}
+            <View style={styles.field}>
+              <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+                Amount to deposit (₦)
+              </Text>
+              <CurrencyInput
+                placeholder="0.00"
+                value={depositAmount}
+                onChangeValue={setDepositAmount}
+                autoFocus
+                testID="vault-deposit-amount"
+              />
+            </View>
             <Button
               title="Continue"
               onPress={confirmAmount}
@@ -604,6 +608,9 @@ const styles = StyleSheet.create({
   halfBtn: { flex: 1 },
   closedNote: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   amountSummary: { padding: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', gap: 4 },
+  /* `FormInput`'s wrapper and label, reproduced so the field reads identically to before. */
+  field: { gap: 6 },
+  fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   summaryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   summaryValue: { fontFamily: 'Outfit_700Bold', fontSize: 22 },
   summaryFine: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },

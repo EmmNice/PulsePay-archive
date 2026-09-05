@@ -23,7 +23,13 @@
 /** Captured once at module load, so it reflects this process, not the request. */
 const PROCESS_STARTED_AT = new Date().toISOString();
 
-import { isTestModeAllowed, isTestModeRefused, providerUrlWarnings } from "./env";
+import {
+  isTestModeAllowed,
+  isTestModeRefused,
+  mockCardsAllowedIn,
+  mockCardsRefusedIn,
+  providerUrlWarnings,
+} from "./env";
 import { recentProviderFailures } from "./providerDiag";
 
 export type ReadinessCheck =
@@ -254,7 +260,17 @@ export interface ReadinessReport {
   nodeEnvHasStrayWhitespace: boolean;
   /** Switches that make the platform serve fabricated data instead of real. */
   fabricatedDataSwitches: {
+    /**
+     * Card details are being fabricated RIGHT NOW.
+     *
+     * The effective value — `ALLOW_MOCK_CARDS=true` **and** not production — matching the gate
+     * in `PaymentConfig.mockCardsAllowed`. It used to be the raw env var, so a production
+     * deployment with a stray flag reported fabricated cards while the adapter refused to mock
+     * and the cards were entirely real.
+     */
     mockVirtualCards: boolean;
+    /** ALLOW_MOCK_CARDS is set, but this is production so mocking is refused. */
+    mockVirtualCardsRequestedButRefused: boolean;
     testModeWalletFunding: boolean;
     /** ALLOW_TEST_MODE is set, but this is production so the shortcuts are refused. */
     testModeRequestedButRefused: boolean;
@@ -443,7 +459,20 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     // is refused. Both facts are now reported separately: an operator needs to
     // know the shortcuts are off, AND that their flag is doing nothing.
     fabricatedDataSwitches: {
-      mockVirtualCards: env.ALLOW_MOCK_CARDS === "true",
+      /*
+       * The EFFECTIVE value, not the raw flag.
+       *
+       * This read `env.ALLOW_MOCK_CARDS === "true"`, but the adapter's gate is
+       * `ALLOW_MOCK_CARDS === "true" && !isProduction`. So a production deployment with a stray
+       * flag reported fabricated card details while the cards were entirely real — an
+       * investigation into a problem that did not exist, and a report that cries wolf about one
+       * switch is a report you stop trusting about the others.
+       *
+       * Reported as a pair, exactly as `ALLOW_TEST_MODE` is directly below: what is actually
+       * happening, and separately whether the operator's flag is doing nothing.
+       */
+      mockVirtualCards: mockCardsAllowedIn(env),
+      mockVirtualCardsRequestedButRefused: mockCardsRefusedIn(env),
       testModeWalletFunding: isTestModeAllowed(env),
       testModeRequestedButRefused: isTestModeRefused(env),
       sandboxPhoneOtpActive: sandboxPhoneOtpIsActive(env),
@@ -457,7 +486,8 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
        * deployment where nothing about the money is fake, and the flag would stop
        * meaning anything. It is reported on its own field above instead.
        */
-      anyActive: env.ALLOW_MOCK_CARDS === "true" || isTestModeAllowed(env),
+      // Effective values on both sides. A flag the environment refuses is not "active".
+      anyActive: mockCardsAllowedIn(env) || isTestModeAllowed(env),
     },
 
     /*
@@ -613,10 +643,24 @@ export function computeSecurityConfig(
   // mock card issuance previously activated silently on any non-`live_` Allawee
   // key, so the entire virtual-card product was fake while diagnostics reported
   // the provider as healthy.
-  if (env.ALLOW_MOCK_CARDS === "true") {
+  if (mockCardsAllowedIn(env)) {
     warnings.push(
       "ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED. The PAN and CVV shown to " +
       "customers belong to no real card and cannot transact. Remove before production.",
+    );
+  }
+  /*
+   * The flag is set and the environment is refusing it.
+   *
+   * Still worth a warning, for the same reason `ALLOW_TEST_MODE` gets one: nothing is being
+   * fabricated, so this is not an incident — but the operator believes something about this
+   * deployment that is not true, and a flag left lying around is one `NODE_ENV` change away
+   * from mattering.
+   */
+  if (mockCardsRefusedIn(env)) {
+    warnings.push(
+      "ALLOW_MOCK_CARDS=true but NODE_ENV=production, so it is being REFUSED — cards are " +
+      "real. Nothing is fabricated. Remove the flag: it is inert here but not in staging.",
     );
   }
   /*
@@ -664,7 +708,10 @@ export function computeSecurityConfig(
     sessionSecretSet: !!sessionSecret,
     kycEncryptionKeySet: !!kycKey,
     flutterwaveMode: flutterwave.enabled ? (flutterwave.isLive ? "live" : "test") : "unconfigured",
-    allaweeMode: env.ALLOW_MOCK_CARDS === "true"
+    // Effective, like every other mock-cards read in this file: a flag production refuses does
+    // not make the issuing mode "fabricated", and reporting it as such sends an operator
+    // hunting for fake cards that are in fact real.
+    allaweeMode: mockCardsAllowedIn(env)
       ? "fabricated"
       : !allawee.enabled
         ? "disabled"

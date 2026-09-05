@@ -45,8 +45,18 @@ export interface CurrencyInputProps
   onChangeNumber?: (amount: number | null) => void;
   /** Show the spelled-out amount under the field. On by default. */
   showWords?: boolean;
-  /** Render the ₦ prefix inside the field. On by default. */
+  /** Render the currency prefix inside the field. On by default. */
   showSymbol?: boolean;
+  /**
+   * Which currency the field is denominated in. Naira by default.
+   *
+   * Mirrors the mobile component's prop of the same name. Two card screens are genuinely not
+   * in naira — withdrawing from a USD card, and setting a USD card's per-transaction limit —
+   * and `amountToWords` spells naira and kobo specifically ("Twenty thousand naira"), so `USD`
+   * suppresses the words preview rather than printing a sentence naming the wrong currency.
+   * The grouping, the single-dot sanitiser and the caret handling apply either way.
+   */
+  currency?: "NGN" | "USD";
   /** A message shown in place of the words preview. */
   error?: string;
   /** Extra classes for the wrapper, not the input. */
@@ -61,6 +71,7 @@ export const CurrencyInput = forwardRef<HTMLInputElement, CurrencyInputProps>(
       onChangeNumber,
       showWords = true,
       showSymbol = true,
+      currency = "NGN",
       error,
       className,
       wrapperClassName,
@@ -134,7 +145,8 @@ export const CurrencyInput = forwardRef<HTMLInputElement, CurrencyInputProps>(
      * same. Null renders NOTHING — a preview saying "Zero naira" under a field being typed into
      * looks like a stuck control.
      */
-    const words = showWords ? amountToWords(parseAmountInput(value)) : null;
+    const words =
+      showWords && currency === "NGN" ? amountToWords(parseAmountInput(value)) : null;
     const describedBy = id ? `${id}-hint` : undefined;
 
     return (
@@ -154,7 +166,7 @@ export const CurrencyInput = forwardRef<HTMLInputElement, CurrencyInputProps>(
               )}
               aria-hidden="true"
             >
-              ₦
+              {currency === "USD" ? "$" : "₦"}
             </span>
           ) : null}
           <input

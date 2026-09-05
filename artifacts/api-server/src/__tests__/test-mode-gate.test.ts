@@ -114,14 +114,81 @@ describe("the readiness report tells the truth about fabricated data", () => {
     expect(r.fabricatedDataSwitches.testModeRequestedButRefused).toBe(false);
   });
 
-  it("still flags mock cards independently", () => {
-    // Two separate switches; one being off must not mask the other.
+  /*
+   * ── Rewritten, because this test asserted the defect ──────────────────────────
+   *
+   * It was:
+   *
+   *     const r = computeReadiness(
+   *       env({ ALLOW_MOCK_CARDS: "true", ALLOW_TEST_MODE: "true", NODE_ENV: "production" }),
+   *       NO_PROVIDERS,
+   *     );
+   *     expect(r.fabricatedDataSwitches.mockVirtualCards).toBe(true);
+   *     expect(r.fabricatedDataSwitches.anyActive).toBe(true);
+   *
+   * `mockVirtualCards` now reports the EFFECTIVE value — `ALLOW_MOCK_CARDS=true` AND not
+   * production — which is the same gate `PaymentConfig.mockCardsAllowed` applies. In
+   * production, mocking is refused, so the old expectation asked the report to claim card
+   * details were being fabricated while the adapter was issuing entirely real cards.
+   *
+   * Three pieces of evidence that the old assertion was wrong rather than the new behaviour:
+   *
+   *   1. The first test in this same describe block establishes the opposite convention for
+   *      the sibling switch: in production, `testModeWalletFunding` is false,
+   *      `testModeRequestedButRefused` is true, and `anyActive` is false. Mock cards were
+   *      simply never brought in line.
+   *   2. The very next describe block — "mock virtual cards are also environment-gated" —
+   *      says in its own comment that ALLOW_MOCK_CARDS is off in production and the adapter
+   *      "refuses to fabricate cards in production even with ALLOW_MOCK_CARDS set".
+   *   3. A readiness report that cries wolf about one switch is a report an operator stops
+   *      trusting about the others. Pointing an investigation at fabricated card data that
+   *      does not exist is worse than saying nothing.
+   *
+   * The test's INTENT — the two switches are independent, and one being off must not mask
+   * the other — is real and worth keeping. It just cannot be demonstrated in production,
+   * where both are refused. So it is now demonstrated where they genuinely differ.
+   */
+  it("still flags mock cards independently of the test-mode switch", () => {
+    // Development: mock cards ON, test mode OFF. If one masked the other this would be false.
+    const r = computeReadiness(
+      env({ ALLOW_MOCK_CARDS: "true", ALLOW_TEST_MODE: "false", NODE_ENV: "development" }),
+      NO_PROVIDERS,
+    );
+    expect(r.fabricatedDataSwitches.mockVirtualCards).toBe(true);
+    expect(r.fabricatedDataSwitches.testModeWalletFunding).toBe(false);
+    expect(r.fabricatedDataSwitches.anyActive).toBe(true);
+  });
+
+  it("and independently in the other direction", () => {
+    // The mirror: test mode ON, mock cards OFF.
+    const r = computeReadiness(
+      env({ ALLOW_MOCK_CARDS: "false", ALLOW_TEST_MODE: "true", NODE_ENV: "development" }),
+      NO_PROVIDERS,
+    );
+    expect(r.fabricatedDataSwitches.mockVirtualCards).toBe(false);
+    expect(r.fabricatedDataSwitches.testModeWalletFunding).toBe(true);
+    expect(r.fabricatedDataSwitches.anyActive).toBe(true);
+  });
+
+  it("reports mock cards as refused, not active, when production rejects the flag", () => {
+    /*
+     * The behaviour the old assertion inverted, and the reason `mockCardsRefusedIn` exists
+     * alongside `mockCardsAllowedIn` — mirroring the `isTestModeAllowed` /
+     * `isTestModeRefused` pair this file already tests above.
+     *
+     * BOTH facts are reported: the shortcut is not active (so no investigation), and the
+     * flag IS set (so the deployment still gets told to remove it).
+     */
     const r = computeReadiness(
       env({ ALLOW_MOCK_CARDS: "true", ALLOW_TEST_MODE: "true", NODE_ENV: "production" }),
       NO_PROVIDERS,
     );
-    expect(r.fabricatedDataSwitches.mockVirtualCards).toBe(true);
-    expect(r.fabricatedDataSwitches.anyActive).toBe(true);
+    expect(r.fabricatedDataSwitches.mockVirtualCards).toBe(false);
+    expect(r.fabricatedDataSwitches.mockVirtualCardsRequestedButRefused).toBe(true);
+    expect(r.fabricatedDataSwitches.testModeWalletFunding).toBe(false);
+    expect(r.fabricatedDataSwitches.testModeRequestedButRefused).toBe(true);
+    // Nothing is being fabricated, so nothing is active.
+    expect(r.fabricatedDataSwitches.anyActive).toBe(false);
   });
 });
 

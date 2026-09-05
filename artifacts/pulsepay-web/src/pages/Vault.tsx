@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
@@ -548,13 +549,24 @@ export default function Vault() {
           <div className="space-y-4">
             <div className="space-y-1">
               <Label>Amount (₦)</Label>
-              <Input
-                type="number"
+              {/*
+                The shared amount field — see components/CurrencyInput.tsx.
+
+                `min="100"` is dropped along with `type="number"`, and it was enforcing nothing:
+                `min` only participates in native form validation, and this field is not inside a
+                form that submits — the button reads the state directly.
+
+                Worth recording that the ₦100 floor it implied does not exist anywhere. The
+                button guards `depositParsed <= 0`, and `POST /api/vault/:id/deposit` guards
+                `!parsed || parsed <= 0`. So a ₦1 deposit was always accepted, and the attribute
+                was advertising a rule the product does not have. Not inventing one here — a
+                minimum is a business decision, not a formatting one — but it should be either
+                enforced on the server or dropped from the UI on purpose.
+              */}
+              <CurrencyInput
                 placeholder="0.00"
-                min="100"
                 value={depositAmt}
-                onChange={(e) => setDepositAmt(e.target.value)}
-                className="h-12 text-base"
+                onChangeValue={setDepositAmt}
                 data-testid="input-deposit-amount"
               />
               {insufficient && (
@@ -774,7 +786,17 @@ export default function Vault() {
             </div>
             <div className="space-y-1">
               <Label>Target Amount (₦)</Label>
-              <Input type="number" placeholder="100,000" value={newTarget} onChange={(e) => setNewTarget(e.target.value)} />
+              {/*
+                The shared amount field. The placeholder here already read "100,000" WITH the
+                separator that `type="number"` made it impossible for the field to produce — so
+                the hint showed a format the input would reject.
+              */}
+              <CurrencyInput
+                placeholder="100,000"
+                value={newTarget}
+                onChangeValue={setNewTarget}
+                data-testid="input-vault-target"
+              />
             </div>
             <div className="space-y-1.5">
               <Label>Lock Period</Label>

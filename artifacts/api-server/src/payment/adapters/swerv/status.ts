@@ -56,6 +56,27 @@ import type { SwervVirtualCard } from "./types.js";
  */
 const IN_PROGRESS = new Set([
   "pending",
+  /*
+   * `approved` is the second rung of Swerv's ladder, confirmed by their technical team:
+   * PENDING → APPROVED → (ACTIVE | FAILED) → (FREEZE | TERMINATE).
+   *
+   * It was missing, and its absence was a real inconsistency rather than a gap in tolerance.
+   * `cards/status.ts`'s `classifyProviderIssuanceStatus("APPROVED")` correctly answers
+   * `"provisioning"`, while this function — the one the adapter and the reconciler actually
+   * use for a card OBJECT — fell through every branch and returned `null`. So the two layers
+   * disagreed about the same provider string, and the docblock below promising "a recognised
+   * in-progress status → pending" was not true of the one status most likely to be seen
+   * mid-issuance.
+   *
+   * `null` fails safe (leave local state alone, log the raw value), which is why nothing broke
+   * loudly — but it also means a card sitting at APPROVED never reached the `pending` state the
+   * UI renders as "Activating…", so the customer saw nothing at all while Swerv worked.
+   *
+   * NOT active, deliberately. `swervStatusVocabulary.test.ts` calls that "the subtlest trap in
+   * the ladder": mapping APPROVED to active would hand the customer a card number that does
+   * not work yet.
+   */
+  "approved",
   "processing",
   "inprogress",
   "initiated",

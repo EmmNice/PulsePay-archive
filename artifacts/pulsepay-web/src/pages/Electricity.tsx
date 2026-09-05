@@ -1,5 +1,7 @@
 import { Layout } from "@/components/Layout";
 import { useWallet } from "@/hooks/use-wallet";
+import { useUtilityFee, utilityTotal } from "@/hooks/use-utility-fee";
+import { checkAffordability } from "@/lib/affordability";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";
@@ -88,7 +90,15 @@ export default function Electricity() {
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
-  const insufficient = numericAmount > 0 && numericAmount > balance;
+  /*
+   * The per-disco convenience fee, which this page never showed, and affordability against the
+   * PAYABLE rather than the amount typed. See pages/CableTV.tsx for the full account — the two
+   * pages had the identical gap because each hand-rolled its own `insufficient` in naira floats.
+   */
+  const utilityFee = useUtilityFee("electricity", selectedDisco || null);
+  const payable = numericAmount > 0 ? utilityTotal(numericAmount, utilityFee.fee) : null;
+  const affordability = checkAffordability(payable, wallet?.balance);
+  const insufficient = numericAmount > 0 && !affordability.affordable;
 
   const mutation = useMutation({
     mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
@@ -390,19 +400,71 @@ export default function Electricity() {
               </div>
             </div>
 
+            {/*
+              Itemised, so the convenience fee is visible rather than a surprise on the receipt.
+              
+              This showed a single "Total" equal to the amount typed, while the server adds a
+              per-disco fee and debits `amount + fee` in one operation — so the figure here was
+              lower than the debit whenever a fee was configured. Same gap as the cable page had.
+            */}
             {numericAmount > 0 && (
-              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
+              <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-1.5">
                 <div className="flex justify-between">
-                  <span className="text-sm text-muted-foreground">Total</span>
-                  <span className="font-bold text-primary text-lg">₦{numericAmount.toLocaleString()}</span>
+                  <span className="text-sm text-muted-foreground">Amount</span>
+                  <span className="text-sm font-medium text-foreground" data-testid="elec-base-amount">
+                    ₦{numericAmount.toLocaleString()}
+                  </span>
                 </div>
-                {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
+
+                {utilityFee.unavailable ? (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-medium text-destructive" data-testid="elec-fee-error">
+                      We couldn't load the service fee, so we can't show your total yet.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => utilityFee.refetch()}
+                      className="text-xs font-bold text-primary underline shrink-0"
+                      data-testid="elec-fee-retry"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : utilityFee.loading ? (
+                  <div className="flex justify-between">
+                    <span className="text-sm text-muted-foreground">Service fee</span>
+                    <span className="text-sm text-muted-foreground">Checking…</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-sm text-muted-foreground">Service fee</span>
+                      <span className="text-sm font-medium text-foreground" data-testid="elec-service-fee">
+                        {utilityFee.fee === 0 ? "Free" : `₦${(utilityFee.fee ?? 0).toLocaleString()}`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-border/50 pt-1.5">
+                      <span className="text-sm font-semibold text-foreground">Total payable</span>
+                      <span className="font-bold text-primary text-lg" data-testid="elec-total">
+                        ₦{(payable ?? numericAmount).toLocaleString()}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {insufficient && (
+                  <p className="text-xs text-destructive font-medium pt-1" data-testid="elec-insufficient">
+                    Insufficient balance. You need ₦
+                    {affordability.shortfall.toLocaleString("en-NG", { minimumFractionDigits: 2 })} more.
+                  </p>
+                )}
               </div>
             )}
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              disabled={insufficient || numericAmount < 500}
+              // A payment whose total we cannot state must not be taken. `loading` is not a blocker.
+              disabled={insufficient || utilityFee.unavailable || numericAmount < 500}
               onClick={() => {
                 if (numericAmount < 500) {
                   setValidationError("Minimum amount is ₦500 for electricity");

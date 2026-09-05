@@ -18,6 +18,7 @@ import {
   formatMonthKey,
   isFutureMonth,
   lagosMonthWindow,
+  lagosParts,
   parseMonthKey,
   shiftMonth,
 } from "@workspace/statement-period";
@@ -7337,7 +7338,25 @@ export async function registerRoutes(
    * requirement asks for on the outbound side — card service → adapter → API — and
    * it applies just as much to the inbound direction.
    */
-  app.post("/api/webhooks/swerv", async (req: any, res) => {
+  /*
+   * `webhookIpAllowlist`, which this route did not have.
+   *
+   * The middleware was wired to exactly one route — the generic
+   * `app.post("/api/webhooks/:provider", webhookIpAllowlist, …)` further down. Swerv and
+   * Allawee are registered ABOVE that handler so it cannot swallow their dispatch (see the note
+   * immediately above), and in gaining their own registration they silently lost the control.
+   *
+   * That is worse than an unprotected endpoint, because `/api/diag/readiness` reported
+   * `webhookIpAllowlist: "Enforced — only WEBHOOK_ALLOWED_IPS accepted"` while these two routes
+   * accepted anything. An operator who set `WEBHOOK_IP_ALLOWLIST_ENABLED=true` believed card
+   * webhooks were IP-filtered and they were not.
+   *
+   * Swerv's own team named IP allowlisting as a control to apply alongside `X-SWERV-SECRET`, so
+   * this is also the provider's recommendation. The secret check remains the primary gate — it
+   * is constant-time and fails closed — and the allowlist is defence in depth, opt-in via the
+   * env var and a no-op until then.
+   */
+  app.post("/api/webhooks/swerv", webhookIpAllowlist, async (req: any, res) => {
     try {
       await handleSwervWebhook(req, res);
     } catch (e: any) {
@@ -7356,7 +7375,8 @@ export async function registerRoutes(
   });
 
   // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
-  app.post("/api/webhooks/allawee", async (req: any, res) => {
+  // Same gap, same fix — see the note on the Swerv route above.
+  app.post("/api/webhooks/allawee", webhookIpAllowlist, async (req: any, res) => {
     try {
       // HMAC-SHA256 signature verification — Allawee sends hex digest in x-allawee-signature
       const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
@@ -17312,21 +17332,67 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
       const months = Math.min(12, Math.max(1, parseInt(String(req.query.months)) || 6));
       const now = new Date();
-      const start = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
 
-      const allTxs = await db.select().from(transactions).where(
+      /*
+       * ── LAGOS month buckets, not the server's ────────────────────────────────
+       *
+       * What was here: `new Date(now.getFullYear(), now.getMonth() - months + 1, 1)` for the
+       * window floor, and `${d.getFullYear()}-${d.getMonth() + 1}` to decide which bucket a
+       * row falls in. Both read the SERVER's timezone. This is the same defect that was fixed
+       * in /api/money/summary and never ported here, so the two endpoints disagreed about
+       * which month a transaction belonged to — on the same screen, for the same account.
+       *
+       * On a UTC host (the default for a container, and what this deployment runs) the bucket
+       * boundary sits at 00:00 UTC, which is 01:00 WAT. A Lagos customer's spend between
+       * midnight and 1am on the 1st was therefore attributed to the PREVIOUS month's bar,
+       * while /api/money/summary — already Lagos-correct — counted it in the current month.
+       * A customer comparing the chart to the totals above it would find them off by that
+       * transaction, with nothing on screen explaining why.
+       *
+       * `lagosParts` gives the Lagos calendar month of an instant, which is the only correct
+       * bucket key here. Nigeria is permanently UTC+1 with no DST, so the boundary is exactly
+       * knowable.
+       */
+      const currentMonth = currentLagosMonth(now);
+      const firstMonth = shiftMonth(currentMonth, -(months - 1));
+      const start = lagosMonthWindow(firstMonth.year, firstMonth.month).from;
+      /*
+       * An upper bound, where there was none. The scan previously ran to the end of time and
+       * relied on `if (!monthMap[key]) continue` to drop anything past the current month. That
+       * is correct but wasteful: a future-dated row (clock skew on an inbound webhook, a
+       * backfill) was fetched from the database and discarded in JavaScript. Bounding the
+       * query means it is never read at all.
+       */
+      const until = lagosMonthWindow(currentMonth.year, currentMonth.month).until;
+
+      /*
+       * Five columns, not fifteen, and no ORDER BY.
+       *
+       * `select()` fetched every column of every transaction in the window — references,
+       * balance snapshots, notes, admin ids — for a loop that reads exactly four of them, and
+       * `orderBy(desc(createdAt))` sorted a result set that is only ever summed. Order cannot
+       * affect a total, so the sort was pure cost. /api/money/summary was already narrowed
+       * this way; /trends was simply left behind.
+       */
+      const allTxs = await db.select({
+        status: transactions.status,
+        direction: transactions.direction,
+        type: transactions.type,
+        amount: transactions.amount,
+        createdAt: transactions.createdAt,
+      }).from(transactions).where(
         and(
           storage.walletStatementScope(wallet.id),
-          gte(transactions.createdAt, start)
+          gte(transactions.createdAt, start),
+          lt(transactions.createdAt, until)
         )
-      ).orderBy(desc(transactions.createdAt));
+      );
 
-      // Group by month
+      // Group by Lagos month, seeding every bucket so a month with no activity renders as a
+      // real zero rather than being absent from the chart.
       const monthMap: Record<string, { moneyIn: number; moneyOut: number }> = {};
       for (let i = 0; i < months; i++) {
-        const d = new Date(now.getFullYear(), now.getMonth() - months + 1 + i, 1);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        monthMap[key] = { moneyIn: 0, moneyOut: 0 };
+        monthMap[formatMonthKey(shiftMonth(firstMonth, i))] = { moneyIn: 0, moneyOut: 0 };
       }
 
       for (const tx of allTxs) {
@@ -17335,7 +17401,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         if (flow === "internal") continue;
         const d = tx.createdAt ? new Date(tx.createdAt) : null;
         if (!d || isNaN(d.getTime())) continue;
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        const parts = lagosParts(d);
+        const key = formatMonthKey({ year: parts.year, month: parts.month });
         if (!monthMap[key]) continue;
 
         const amount = Math.abs(Number(tx.amount) || 0);
@@ -17346,7 +17413,15 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }
       }
 
+      /*
+       * Kept local rather than taken from `@workspace/statement-period`, which abbreviates
+       * September as "Sept" because that is what `en-NG` prints on a PDF statement. This list
+       * feeds a chart axis where "Sep" has always been the label, and three characters is what
+       * the tick spacing is built around. Sharing the statement's list would silently relabel
+       * every September bar, so the duplication is deliberate.
+       */
       const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      // `formatMonthKey` emits zero-padded `YYYY-MM`, so a lexicographic sort is chronological.
       const trends = Object.entries(monthMap)
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([key, v]) => {

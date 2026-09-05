@@ -7,6 +7,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
 import { LOCK_OPTIONS, EARLY_BREAK_RATE_COPY } from '@/lib/vaultLogic';
 
@@ -105,14 +106,25 @@ export default function VaultCreateScreen() {
           autoFocus
           leftIcon={<Feather name="target" size={16} color={colors.mutedForeground} />}
         />
-        <FormInput
-          label="Savings target (₦)"
-          placeholder="50,000"
-          value={target}
-          onChangeText={(t) => { setTarget(t.replace(/[^0-9.]/g, '')); setError(''); }}
-          keyboardType="decimal-pad"
-          leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
-        />
+        {/*
+          The shared amount field — see components/CurrencyInput.tsx.
+
+          A savings target is the one figure on this screen the customer will be held to for the
+          whole lock period, and it was the field most likely to be mistyped: `50000` unGrouped,
+          next to a placeholder that showed `50,000` WITH the separator the field would not
+          produce. The words preview now says "Fifty thousand naira" beneath it.
+        */}
+        <View style={styles.field}>
+          <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+            Savings target (₦)
+          </Text>
+          <CurrencyInput
+            placeholder="50,000"
+            value={target}
+            onChangeValue={(v) => { setTarget(v); setError(''); }}
+            testID="vault-target-amount"
+          />
+        </View>
         <View style={styles.lockBlock}>
           <Text style={[styles.lockLabel, { color: colors.foreground }]}>Lock period</Text>
           <View style={styles.lockRow}>
@@ -173,6 +185,14 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   lockBlock: { gap: 9 },
   lockLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
+  /*
+   * `FormInput`'s own wrapper and label, reproduced exactly — gap 6, the same font and letter
+   * spacing, and `mutedForeground` — so the target field sits flush with the name field
+   * directly above it. Copying the numbers rather than eyeballing them is the point: the two
+   * fields are adjacent, and a 13 vs 13.5 or a foreground vs muted label is visible there.
+   */
+  field: { gap: 6 },
+  fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
   lockRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   lockChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
   lockChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },

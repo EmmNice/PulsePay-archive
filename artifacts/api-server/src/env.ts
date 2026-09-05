@@ -143,6 +143,39 @@ export function isTestModeRefused(env: NodeJS.ProcessEnv): boolean {
   return env.ALLOW_TEST_MODE === "true" && isProductionEnvOf(env);
 }
 
+/**
+ * The same pair for `ALLOW_MOCK_CARDS`, which fabricates a PAN and CVV.
+ *
+ * ## Why these exist
+ *
+ * The effective switch has always been double-gated in
+ * `payment/config/PaymentConfig.ts`: `(ALLOW_MOCK_CARDS ?? "false") === "true" && !isProduction`.
+ * But the readiness report read the RAW env var, so a production deployment with a stray
+ * `ALLOW_MOCK_CARDS=true` announced `mockVirtualCards: true` and warned that card details were
+ * fabricated — when the adapter was refusing to mock and the cards were entirely real.
+ *
+ * That is an error in the alarming direction, which is the safe one, and it still costs an
+ * operator an investigation into a problem that does not exist. Worse, it makes the report's
+ * other fabrication flags less credible: a panel that cries wolf about one switch is a panel
+ * you stop reading.
+ *
+ * Exactly the treatment `ALLOW_TEST_MODE` already gets above, and for the reason stated there:
+ * "Both facts are now reported separately: an operator needs to know the shortcuts are off, AND
+ * that their flag is doing nothing."
+ *
+ * Kept HERE rather than read from `paymentConfig` so `computeReadiness` stays a pure function of
+ * the environment it is handed — which is what makes the whole configuration matrix testable.
+ * `mockCardsAllowedIn` and `PaymentConfig.mockCardsAllowed` must agree, and
+ * `readiness-mock-cards.test.ts` asserts they do.
+ */
+export function mockCardsAllowedIn(env: NodeJS.ProcessEnv): boolean {
+  return (env.ALLOW_MOCK_CARDS ?? "false") === "true" && !isProductionEnvOf(env);
+}
+
+export function mockCardsRefusedIn(env: NodeJS.ProcessEnv): boolean {
+  return (env.ALLOW_MOCK_CARDS ?? "false") === "true" && isProductionEnvOf(env);
+}
+
 /** Trimmed, case-insensitive production check over an injected env. */
 function isProductionEnvOf(env: NodeJS.ProcessEnv): boolean {
   return (env.NODE_ENV ?? "").trim().toLowerCase() === "production";

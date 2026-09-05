@@ -8,6 +8,8 @@ import { api, ApiError } from '@/lib/api';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
+import { CurrencyInput } from '@/components/CurrencyInput';
+import { parseAmountInput } from '@/lib/amountInput';
 import { formatQrAmount, type QrCodeSummary } from '@/lib/qrCode';
 
 /**
@@ -26,8 +28,23 @@ export default function QrRequestScreen() {
   const [customerName, setCustomerName] = useState('');
   const [created, setCreated] = useState<QrCodeSummary | null>(null);
 
-  const parsed = Number(amount.replace(/,/g, ''));
-  const valid = Number.isFinite(parsed) && parsed > 0;
+  /*
+   * ── The amount, parsed by the shared helper ────────────────────────────────
+   *
+   * What was here: `Number(amount.replace(/,/g, ''))` over a field whose `onChangeText` was
+   * the bare `setAmount` — no sanitising of any kind. So the field accepted letters, spaces,
+   * a currency symbol and any number of decimal points, and everything it accepted that
+   * `Number` could not parse became `NaN`, which turned `valid` false and left the button
+   * disabled reading "Create request" with nothing anywhere saying why. A merchant who typed
+   * "₦4,500" — the form the app itself prints everywhere else — got a dead button.
+   *
+   * This is the highest-stakes amount field in the app to get wrong, and it was the only one
+   * with no formatter at all: the figure is baked into the QR payload BY 9PSB and the payer
+   * cannot change it, so a mistyped digit produces a code that demands the wrong money and
+   * cannot be edited afterwards. Only cancelled and re-issued.
+   */
+  const parsed = parseAmountInput(amount);
+  const valid = parsed !== null && parsed > 0;
 
   const create = useMutation({
     mutationFn: () =>
@@ -97,13 +114,21 @@ export default function QrRequestScreen() {
           </View>
         ) : (
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <FormInput
-              label="Amount"
-              value={amount}
-              onChangeText={setAmount}
-              placeholder="0.00"
-              keyboardType="decimal-pad"
-            />
+            {/*
+              The shared amount field — see components/CurrencyInput.tsx. Grouping as the
+              merchant types, and the spelled-out amount underneath, on the one screen where
+              the figure becomes immutable the moment the button is pressed.
+            */}
+            <View style={styles.field}>
+              <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>Amount</Text>
+              <CurrencyInput
+                value={amount}
+                onChangeValue={setAmount}
+                placeholder="0.00"
+                accessibilityLabel="Amount to request"
+                testID="qr-request-amount"
+              />
+            </View>
             <FormInput
               label="Customer name (optional)"
               value={customerName}
@@ -152,4 +177,10 @@ const styles = StyleSheet.create({
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, textAlign: 'center' },
   qrPlate: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 16, marginVertical: 8 },
   footnote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 18 },
+  /*
+   * `FormInput`'s wrapper and label, reproduced so the amount field sits flush with the
+   * customer-name `FormInput` directly beneath it.
+   */
+  field: { gap: 6 },
+  fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
 });
