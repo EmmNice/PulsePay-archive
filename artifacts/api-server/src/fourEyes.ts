@@ -58,12 +58,44 @@ export const DUAL_CONTROL_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type PendingActionState = "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "EXPIRED";
 
+/**
+ * How much a privileged action can cost if it is wrong or malicious.
+ *
+ * The point of grading rather than treating every admin action the same is stated at the top
+ * of this file: dual control on everything is dual control on nothing. The grade decides what
+ * the platform ASKS FOR, and each level is strictly additive:
+ *
+ *   low       — an authorised action. Proceeds. Captured by the standard admin audit trail.
+ *   medium    — proceeds, and emits its own security event beyond the audit row.
+ *   high      — requires EXPLICIT confirmation in the request (`confirm: true`), so a
+ *               destructive action cannot be triggered by a mis-click or a replayed form.
+ *   critical  — requires a second authorised administrator when one exists, and an explicit,
+ *               audited `emergencyOverride` when one does not.
+ *
+ * `critical` is the only level that involves a second person, which is what keeps the control
+ * meaningful; everything below it is about making the actor's intent unambiguous and the record
+ * complete.
+ */
+export type AdminRiskLevel = "low" | "medium" | "high" | "critical";
+
+/** Truthy in the shapes a JSON body and a form post can both produce. */
+function body_isTrue(value: unknown): boolean {
+  return value === true || value === "true" || value === 1 || value === "1";
+}
+
 export interface DualControlAction {
   /** Stable identifier, e.g. USER_BALANCE_ADJUST. */
   key: string;
   /** Shown to the approving admin. Must describe the risk, not the endpoint. */
   label: string;
   targetType?: string;
+  /**
+   * How costly this action is if wrong. Everything in `DUAL_CONTROL_ACTIONS` is `critical` by
+   * definition — it is in this table because it needs a second pair of eyes. The field is
+   * carried so the refusal payload and the audit record can state the grade rather than
+   * leaving the caller to infer it.
+   */
+  risk?: AdminRiskLevel;
   /** Which role may approve. Undefined means any admin other than the requester. */
   approverRole?: "super" | "finance" | "compliance";
   /**
@@ -287,6 +319,17 @@ export interface DualControlDeps {
     actorId: string;
     approverRole?: DualControlAction["approverRole"];
     ip?: string;
+    /**
+     * Whether the administrator actually invoked the emergency override.
+     *
+     * Both outcomes are reported, and the distinction is the whole value of the signal:
+     * `false` is "somebody attempted a critical action with no second approver and was
+     * refused", `true` is "a critical action proceeded on one person's authority". The first
+     * is routine and expected; the second is the one that must be reviewable afterwards.
+     */
+    overridden: boolean;
+    /** Operator-supplied justification, when the request carried one. */
+    reason?: string;
   }): void;
   now?(): Date;
 }
@@ -336,11 +379,61 @@ export function requireDualControl(action: DualControlAction, deps: DualControlD
     if (deps.countEligibleApprovers) {
       const others = await deps.countEligibleApprovers(actor.id, action.approverRole);
       if (others === 0) {
+        /*
+         * ── SOLE ADMINISTRATOR: an EXPLICIT emergency override, not a silent bypass ──
+         *
+         * This used to call `onSoleAdministrator` and then `next()` unconditionally: the
+         * action proceeded, a CRITICAL event was logged, and the administrator was never
+         * told that the second-approver control had just been skipped on their behalf. That
+         * is a silent bypass of dual control, and "never silently bypass dual control" is
+         * the one rule this whole module exists to serve.
+         *
+         * The platform genuinely has one Super Admin, so REFUSING outright would lock the
+         * owner out of balance adjustments, unsuspensions and limit changes — which is why
+         * the bypass existed. The fix is not to remove the escape hatch but to make using it
+         * a deliberate act: the request must carry `emergencyOverride: true`, and doing so
+         * produces its own audit event naming the control that was skipped.
+         *
+         * So the outcomes are now: no override → 428 explaining exactly what to send;
+         * override → proceeds, loudly and attributably. The moment a second eligible
+         * approver exists this branch stops being reached at all and ordinary dual control
+         * resumes with no code change.
+         */
+        const overrideRequested =
+          body_isTrue((req.body as Record<string, unknown> | undefined)?.emergencyOverride);
+
+        if (!overrideRequested) {
+          deps.onSoleAdministrator?.({
+            actionKey: action.key,
+            actorId: actor.id,
+            approverRole: action.approverRole,
+            ip: req.ip,
+            overridden: false,
+          });
+          res.status(428).json({
+            code: "DUAL_CONTROL_SOLE_ADMINISTRATOR",
+            message:
+              `${action.label} normally requires approval from a second administrator, and there ` +
+              `is currently no other eligible approver. To proceed on your own authority, resend ` +
+              `this request with "emergencyOverride": true. The override is recorded against your ` +
+              `account.`,
+            action: action.key,
+            risk: action.risk ?? "critical",
+            requires: { emergencyOverride: true },
+          });
+          return;
+        }
+
         deps.onSoleAdministrator?.({
           actionKey: action.key,
           actorId: actor.id,
           approverRole: action.approverRole,
           ip: req.ip,
+          overridden: true,
+          reason:
+            typeof (req.body as any)?.dualControlReason === "string"
+              ? (req.body as any).dualControlReason
+              : undefined,
         });
         return next();
       }
@@ -452,12 +545,14 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     key: "USER_BALANCE_ADJUST",
     label: "Manual balance adjustment",
     targetType: "user",
+    risk: "critical",
     approverRole: "finance",
   },
   USER_UNSUSPEND: {
     key: "USER_UNSUSPEND",
     label: "Lifting an account suspension",
     targetType: "user",
+    risk: "critical",
     // Suspending stays immediate: it protects the customer. Lifting one is the action
     // an attacker needs, so only that direction is controlled.
     appliesWhen: (req) => (req.body as any)?.suspend === false || (req.body as any)?.suspend === "false",
@@ -466,9 +561,65 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     key: "VELOCITY_LIMITS_UPDATE",
     label: "System transaction limit change",
     targetType: "control",
+    risk: "critical",
     approverRole: "super",
   },
 };
+
+/**
+ * HIGH-risk actions: explicit confirmation, but no second approver.
+ *
+ * These change production financial configuration or provider routing. They are dangerous
+ * enough that a mis-click or a replayed form must not be sufficient, but putting them under
+ * dual control would — on a platform with one Super Admin — mean every one of them needed an
+ * emergency override, which is how an override stops being exceptional and becomes the way
+ * things are done.
+ *
+ * So they sit one level down: the request must say `confirm: true`, which cannot happen by
+ * accident, and the action is recorded with its grade. Promoting any of these to `critical`
+ * later is a one-line move into `DUAL_CONTROL_ACTIONS` — the architecture already supports the
+ * second approver, which is the requirement.
+ */
+export const HIGH_RISK_ACTIONS: Record<string, { label: string; risk: AdminRiskLevel }> = {
+  FEE_CONFIG_UPDATE: { label: "Fee configuration change", risk: "high" },
+  PROVIDER_ROUTING_UPDATE: { label: "Payment provider routing change", risk: "high" },
+  SETTLEMENT_CONFIG_UPDATE: { label: "Settlement configuration change", risk: "high" },
+  SECURITY_CONFIG_UPDATE: { label: "Security configuration change", risk: "high" },
+  ADMIN_ROLE_GRANT: { label: "Granting or revoking administrator roles", risk: "high" },
+  CARD_TERMINATE: { label: "Terminating a customer card", risk: "high" },
+  TRANSACTION_STATUS_OVERRIDE: { label: "Manually changing a transaction status", risk: "high" },
+};
+
+/**
+ * Express middleware: a HIGH-risk action must be confirmed explicitly.
+ *
+ * Refuses with 428 Precondition Required and names what to send, so the client can render a
+ * confirmation step rather than guessing. Deliberately NOT a typed-phrase challenge: a phrase
+ * an operator must retype is copied and pasted within a week, and the value here is that the
+ * intent is unambiguous and recorded, not that it was tedious.
+ */
+export function requireExplicitConfirmation(actionKey: keyof typeof HIGH_RISK_ACTIONS): RequestHandler {
+  return function confirmationMiddleware(req: Request, res: Response, next: NextFunction) {
+    const spec = HIGH_RISK_ACTIONS[actionKey];
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body_isTrue(body.confirm)) return next();
+    res.status(428).json({
+      code: "CONFIRMATION_REQUIRED",
+      message:
+        `${spec?.label ?? actionKey} is a high-risk change. Resend this request with ` +
+        `"confirm": true to proceed.`,
+      action: actionKey,
+      risk: spec?.risk ?? "high",
+      requires: { confirm: true },
+    });
+  };
+}
+
+/** The grade of any registered action, for audit records and refusal payloads. */
+export function riskLevelFor(actionKey: string): AdminRiskLevel {
+  if (DUAL_CONTROL_ACTIONS[actionKey]) return DUAL_CONTROL_ACTIONS[actionKey].risk ?? "critical";
+  return HIGH_RISK_ACTIONS[actionKey]?.risk ?? "low";
+}
 
 /** The role required to approve a stored draft, resolved from the policy above. */
 export function approverRoleFor(actionKey: string): DualControlAction["approverRole"] {

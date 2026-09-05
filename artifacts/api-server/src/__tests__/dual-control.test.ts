@@ -489,12 +489,61 @@ describe("dual control with only one administrator", () => {
     return { req, res, next: () => { nexted = true; }, wasNexted: () => nexted };
   }
 
-  it("lets the action through when there is nobody else to approve it", async () => {
+  it("REFUSES rather than silently passing when there is nobody else to approve it", async () => {
+    /*
+     * ── CHANGED DELIBERATELY: the silent bypass is gone. ───────────────────────
+     *
+     * This used to assert `wasNexted() === true` — the action proceeded, an alert was logged,
+     * and the administrator was never told that the second-approver control had just been
+     * skipped on their behalf. That is a silent bypass of dual control, and "never silently
+     * bypass dual control" is the rule this module exists to serve.
+     *
+     * The escape hatch still exists, because a platform with one Super Admin must not be
+     * locked out of balance adjustments — but using it is now a deliberate, attributable act
+     * (see the emergency-override case below). The refusal names exactly what to send, so the
+     * console can render a confirmation step instead of guessing.
+     */
     const h = soleHarness({ others: 0 });
     const { req, res, next, wasNexted } = call();
     await h.middleware(req as any, res as any, next);
+    expect(wasNexted()).toBe(false);
+    expect(res.statusCode).toBe(428);
+    expect(res.body).toMatchObject({
+      code: "DUAL_CONTROL_SOLE_ADMINISTRATOR",
+      requires: { emergencyOverride: true },
+    });
+  });
+
+  it("proceeds when the sole administrator explicitly invokes the emergency override", async () => {
+    /*
+     * The other half of the same property: the owner must never be locked out. An
+     * acknowledged override runs the action — this is what keeps a single-Super-Admin
+     * deployment usable, and it is why the refusal above is a 428 rather than a 403.
+     */
+    const h = soleHarness({ others: 0 });
+    const { req, res, next, wasNexted } = call();
+    (req as any).body = { ...(req as any).body, emergencyOverride: true };
+    await h.middleware(req as any, res as any, next);
     expect(wasNexted()).toBe(true);
     expect(res.statusCode).toBe(0); // never answered — the route ran
+  });
+
+  it("distinguishes a refused attempt from an executed override in the alert", async () => {
+    /*
+     * The two outcomes must be separable in the security feed. A refusal is routine; an
+     * executed override is the only circumstance in which a balance adjustment has no
+     * witness, and collapsing them into one event would bury the one that matters.
+     */
+    const refused = soleHarness({ others: 0 });
+    const a = call();
+    await refused.middleware(a.req as any, a.res as any, a.next);
+    expect(refused.soleAlerts[0]).toMatchObject({ overridden: false });
+
+    const overridden = soleHarness({ others: 0 });
+    const b = call();
+    (b.req as any).body = { ...(b.req as any).body, emergencyOverride: true };
+    await overridden.middleware(b.req as any, b.res as any, b.next);
+    expect(overridden.soleAlerts[0]).toMatchObject({ overridden: true });
   });
 
   it("does NOT create a draft nobody could ever approve", async () => {
@@ -618,10 +667,20 @@ describe("the sole-administrator wiring", () => {
     expect(fourEyes).not.toMatch(/from\s+"\.\/db"/);
   });
 
-  it("records the bypass at critical severity", () => {
-    // A money-moving admin action that executed unwitnessed is the highest-value
-    // line in the security feed, so it must not be filterable as routine.
+  it("records an EXECUTED override at critical severity, and a refusal below it", () => {
+    /*
+     * A money-moving admin action that executed unwitnessed is the highest-value line in the
+     * security feed, so it must not be filterable as routine — that requirement is unchanged.
+     * What changed is which event carries it.
+     *
+     * `admin_dual_control_sole_administrator` no longer means "it executed": the middleware now
+     * refuses unless the override is explicit, so that event records the REFUSAL and is graded
+     * medium. The executed override has its own event, and that is the critical one. Leaving
+     * both at critical would bury the line that matters underneath the routine one.
+     */
+    expect(telemetry).toContain("admin_emergency_override");
+    expect(telemetry).toContain('admin_emergency_override: "critical"');
     expect(telemetry).toContain("admin_dual_control_sole_administrator");
-    expect(telemetry).toContain('admin_dual_control_sole_administrator: "critical"');
+    expect(telemetry).toContain('admin_dual_control_sole_administrator: "medium"');
   });
 });

@@ -35,6 +35,14 @@ import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, co
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
 import { bootstrapSuperAdminId, isBootstrapSuperAdmin } from "../superAdmin";
+import {
+  hasPermission,
+  assertRoleChangeAllowed,
+  assertNotLastSuperAdmin,
+  PrivilegeEscalationError,
+  describeAdminAuthority,
+  type AdminPermission,
+} from "../adminPermissions";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext } from "../ai/finContext";
@@ -1159,33 +1167,57 @@ export async function registerRoutes(
        */
       countEligibleApprovers: (actorId, approverRole) =>
         countOtherActiveAdmins(actorId, approverRole),
-      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip }) => {
+      onSoleAdministrator: ({ actionKey, actorId, approverRole, ip, overridden, reason }) => {
         /*
-         * The action went through without a second pair of eyes, because nobody else
-         * could have approved it. Recorded at CRITICAL severity — not because something
-         * went wrong, but because this is the one circumstance in which a
-         * balance adjustment has no witness, and that fact belongs in the audit trail
-         * rather than being inferred later from the absence of an approval row.
+         * There is no second administrator who could approve this critical action.
          *
-         * The remedy differs depending on WHY there was no approver, so the event says
-         * which: "no other admin at all" is solved by inviting one, whereas "no admin
-         * holds Finance Admin" is solved by granting that role to an admin who already
-         * exists — and an operator reading only the first message would go looking for
-         * a second account that is already there.
+         * TWO distinct outcomes are reported here, and separating them is the point. The
+         * middleware no longer proceeds silently: without an explicit `emergencyOverride` the
+         * request is REFUSED (428), and only an acknowledged override goes through. So:
+         *
+         *   overridden: false → an attempt was refused. Routine, expected, low signal.
+         *   overridden: true  → a critical action executed on ONE person's authority. This is
+         *                       the only circumstance in which a balance adjustment has no
+         *                       witness, and it belongs in the audit trail explicitly rather
+         *                       than being inferred later from a missing approval row.
+         *
+         * The remedy differs depending on WHY there was no approver, so the event says which:
+         * "no other admin at all" is solved by inviting one, whereas "no admin holds Finance
+         * Admin" is solved by granting that role to an admin who already exists — and an
+         * operator reading only the first message would go looking for a second account that
+         * is already there.
          */
         const remedy = approverRole
           ? `Grant the ${approverRole} admin role to a second administrator to restore ` +
             `dual control on this action.`
           : `Invite a second administrator to restore dual control.`;
-        logSecurityEvent("admin_dual_control_sole_administrator", {
+
+        if (!overridden) {
+          logSecurityEvent("admin_dual_control_sole_administrator", {
+            severity: "medium",
+            userId: actorId,
+            ipAddress: ip ?? null,
+            details:
+              `${actionKey} was REFUSED: it requires a second approver and no other active ` +
+              `administrator account could approve it` +
+              (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
+              `. The administrator was told to resend with emergencyOverride. ${remedy}`,
+          }).catch(() => {});
+          return;
+        }
+
+        logSecurityEvent("admin_emergency_override", {
           severity: "critical",
           userId: actorId,
           ipAddress: ip ?? null,
           details:
-            `${actionKey} was performed without a second approver because no other active ` +
-            `administrator account could approve it` +
+            `EMERGENCY OVERRIDE: ${actionKey} was executed on a single administrator's authority ` +
+            `because no other active account could approve it` +
             (approverRole ? ` (it requires an approver with the ${approverRole} role)` : "") +
-            `. ${remedy} It re-applies automatically, including to super-admins.`,
+            `. This action has NO second witness.` +
+            (reason ? ` Stated reason: ${reason}` : ` No reason was supplied.`) +
+            ` ${remedy} Dual control re-applies automatically, including to super-admins, as ` +
+            `soon as a second eligible approver exists.`,
         }).catch(() => {});
       },
       onRefused: ({ actionKey, actorId, reason, ip }) => {
@@ -2373,6 +2405,36 @@ export async function registerRoutes(
     return res.status(404).json({ message: "Not found" });
   };
 
+  /**
+   * Authorise by PERMISSION rather than by role name.
+   *
+   * Built on `requireAdminRole` on purpose, so it inherits — rather than re-implements — the
+   * admin-session check, the IP/User-Agent binding, the refusal logging and the uniform 404.
+   * Those four are the properties that must hold for EVERY admin gate, and the reason
+   * `requireAdminRole` was consolidated in the first place was that a fix landing in three
+   * copies and not the fourth is the shape of an authorization bug.
+   *
+   * Mounted ADDITIVELY beside the existing role middleware rather than replacing it. Two
+   * reasons, both deliberate:
+   *
+   *  1. A deployment cannot LOSE a control by adopting this. The role gate keeps working; the
+   *     permission gate is a second, narrower question asked after it.
+   *  2. The role→permission table is the reviewable answer to "who can do what", so a route
+   *     naming its permission is self-documenting in a way `isFinanceAdminMiddleware` is not.
+   *
+   * Super Admin and the bootstrap identity satisfy every permission, so a single-Super-Admin
+   * platform is unaffected. See `adminPermissions.ts` for the table and the escalation guards.
+   */
+  const requirePermission = (permission: AdminPermission) =>
+    requireAdminRole(
+      `permission ${permission}`,
+      (u) => hasPermission(u, permission),
+      // The ADMIN_USER_ID recovery identity outranks the database for the super-admin gate;
+      // it must therefore also satisfy a permission check, or recovery would be able to reach
+      // the console and nothing inside it.
+      { allowBootstrap: true },
+    );
+
   // Super Admin: the database flag, or the bootstrap environment identity.
   const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin, { allowBootstrap: true });
   // Finance Admin: revenue, balance adjustments, settlement and reconciliation.
@@ -2801,16 +2863,49 @@ export async function registerRoutes(
       const requesterId = getUserId(req);
       const { id } = req.params;
       const { isAdmin: makeAdmin } = req.body;
-      
-      // Prevent changing super admin
+
       const targetUser = await storage.getUserById(id);
       if (!targetUser) { res.status(404).json({ message: "User not found" }); return; }
-      if (targetUser.isSuperAdmin) { res.status(400).json({ message: "Cannot change super admin role" }); return; }
-      
-      // Prevent removing all admins (ensure at least one super admin exists)
+
+      /*
+       * The escalation guards, from the one place that defines them.
+       *
+       * The hand-rolled checks that used to live here (refuse if the target is a super admin;
+       * refuse if it would remove the last admin) were correct as far as they went, but they
+       * were a local copy of a rule that also has to hold on the RBAC route and on any future
+       * admin-management endpoint. `adminPermissions.ts` owns the rule now, so all of them
+       * agree by construction:
+       *
+       *   • nobody edits their own roles — the self-promotion class, closed outright;
+       *   • only a Super Admin may change roles at all, or touch another Super Admin;
+       *   • the LAST Super Admin cannot lose the flag, because recovering from that needs the
+       *     ADMIN_USER_ID environment identity and a platform whose only way back into its own
+       *     console is an env var is one bad deploy from being locked out.
+       *
+       * Both throw `PrivilegeEscalationError`, which the catch below maps to a 403 — a refusal
+       * a caller can act on, rather than the generic 400 this used to return.
+       */
+      const actorRecord = await storage.getUserById(requesterId);
+      assertRoleChangeAllowed({
+        actor: actorRecord ? { ...actorRecord, id: requesterId } : null,
+        targetUserId: id,
+        target: targetUser,
+        changes: { isAdmin: !!makeAdmin },
+      });
+
+      const allUsers = await storage.getAllUsers();
+      assertNotLastSuperAdmin({
+        target: targetUser,
+        changes: { isAdmin: !!makeAdmin },
+        // Super admins OTHER than the target — the count that decides whether the platform
+        // still has somebody who can grant roles afterwards.
+        remainingSuperAdmins: allUsers.filter((u) => u.isSuperAdmin && u.id !== id).length,
+        action: makeAdmin ? "promote" : "demote",
+      });
+
+      // Preserved from the original: never leave the platform with no administrator at all,
+      // which is a weaker condition than the super-admin rule above but still worth keeping.
       if (!makeAdmin) {
-        // Check if trying to remove admin from the user
-        const allUsers = await storage.getAllUsers();
         const otherAdmins = allUsers.filter(u => u.isSuperAdmin || (u.isAdmin && u.id !== id));
         if (otherAdmins.length === 0) {
           { res.status(400).json({ message: "Cannot remove the last admin" }); return; }
@@ -2822,8 +2917,40 @@ export async function registerRoutes(
       await auditLog(req, action, "user", id, { targetEmail: targetUser.email });
       res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
     } catch (err: any) {
+      // A refused escalation is the caller's answer, not a server fault — and it must say so
+      // rather than being flattened into a 500 by internalError.
+      if (err instanceof PrivilegeEscalationError) {
+        await logSecurityEvent("admin_forbidden", {
+          userId: String(getUserId(req) ?? ""),
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          details: `Role change refused: ${err.message}`,
+        }).catch(() => {});
+        res.status(403).json({ code: err.code, message: err.message });
+        return;
+      }
       console.error("Error updating admin role:", err);
       internalError(res, err, "Failed to update role");
+    }
+  });
+
+  /**
+   * GET /api/admin/me/authority — what does this administrator actually hold?
+   *
+   * The role→permission table is the reviewable answer to "who can do what", and it is worth
+   * nothing if an operator cannot ask it about their own account. The admin console uses this
+   * to decide which controls to render, which stops the UI from offering an action the server
+   * will refuse — and it means "why can't I do X" is answerable in one request instead of by
+   * reading middleware.
+   *
+   * Behind the ordinary admin gate: it discloses only the caller's own authority.
+   */
+  app.get("/api/admin/me/authority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const me = await storage.getUserById(getUserId(req));
+      res.json(describeAdminAuthority(me));
+    } catch (e: any) {
+      internalError(res, e, "Could not resolve your admin authority");
     }
   });
 
@@ -2889,7 +3016,7 @@ export async function registerRoutes(
    * `identityStatus` is therefore resolved alongside the tier, in the direction the
    * new tier implies.
    */
-  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.tier.change"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { kycTier } = req.body;
@@ -3410,7 +3537,7 @@ export async function registerRoutes(
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requireMutableTx(), async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
@@ -6242,7 +6369,7 @@ export async function registerRoutes(
 
   // POST /api/admin/kyc/review — Approve or reject a Tier 3 KYC submission
   // Body: { userId: string, action: "APPROVE" | "REJECT", reason?: string }
-  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.review"), async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;

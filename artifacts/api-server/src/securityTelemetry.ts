@@ -165,6 +165,16 @@ export type SecurityEventType =
    * Stops occurring the moment a second administrator account exists.
    */
   | "admin_dual_control_sole_administrator"
+  /**
+   * A CRITICAL action executed on one administrator's authority because no second approver
+   * existed, and the administrator explicitly acknowledged the override.
+   *
+   * Separate from `admin_dual_control_sole_administrator`, which now records the REFUSAL of
+   * such an attempt. Splitting them matters: a refusal is routine, an executed override is the
+   * only circumstance in which a balance adjustment or a limit change has no witness, and the
+   * two must not share a severity or a coalescing window.
+   */
+  | "admin_emergency_override"
   /*
    * An admin session was used from a different address than it was issued to, and allowed.
    *
@@ -574,7 +584,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_bootstrap_role_use: "medium",
   admin_ip_refused: "high",
   admin_dual_control_refused: "high",
-  admin_dual_control_sole_administrator: "critical",
+  // The REFUSAL of a critical action with no second approver: expected, and actionable only
+  // in that it tells the operator to invite/grant a second admin. Downgraded from critical
+  // because it no longer means the action went through — an executed override now has its own
+  // event below, and leaving both at critical would bury the one that matters.
+  admin_dual_control_sole_administrator: "medium",
+  admin_emergency_override: "critical",
   /*
    * "low" by default, escalated to "high" by the caller when the address moved to a
    * DIFFERENT network.
