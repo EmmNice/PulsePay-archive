@@ -261,7 +261,24 @@ export default function AddMoneyScreen() {
         ))}
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      {/*
+        Explicit flex, real bottom inset, and `flexGrow: 1` on the content — the same three-part
+        fix send-internal needed, for the same reason. See the long note there, and
+        lib/__tests__/transferLayout.test.ts for the rule.
+
+        The nav-bar collision is worst on this screen's card tab, where the last thing in the
+        scroll container is the button that charges a card: `insets.top` was used for the header
+        and nothing at all for the bottom, so on gesture-navigation Android the lower half of
+        "Fund" sat under the system bar.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
         {tab === 'bank' && (
           <View style={styles.section}>
             <Text style={[styles.hint, { color: colors.mutedForeground }]}>
@@ -627,7 +644,8 @@ const styles = StyleSheet.create({
   tabRow: { flexDirection: 'row', margin: 16, borderRadius: 12, padding: 4 },
   tabBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10 },
   tabText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
-  content: { paddingHorizontal: 20, gap: 12 },
+  /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
+  content: { paddingHorizontal: 20, gap: 12, flexGrow: 1 },
   section: { gap: 14 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },

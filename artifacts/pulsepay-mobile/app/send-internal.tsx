@@ -272,7 +272,39 @@ export default function SendInternalScreen() {
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {/*
+        `style={styles.flex}` and a real bottom inset, for the same reason send-external needed
+        them (see lib/__tests__/transferLayout.test.ts).
+
+        This screen was missed when the pinned-bar screens were fixed, and it had BOTH halves of
+        the defect:
+
+         1. **No explicit flex on the container.** How tall the scroll view is came down to
+            React Native's default sizing, which is not something a reader can state — and it
+            decides whether the last CTA is reachable.
+
+         2. **No bottom padding at all.** `insets.top` was used for the header and nothing was
+            used at the bottom, so the scroll content ended flush with the screen edge. Every
+            CTA on this screen is the last child inside the scroll container, so on a gesture-
+            navigation Android device the button sat under the navigation bar: its lower half
+            was untappable and a tap that landed there went Home instead of sending money.
+
+        `flexGrow: 1` on `content` is the third part. Without it a short step — the recipient
+        step is one input — clusters under the header with a band of empty background below,
+        which is the "too much space, and it scrolls" reading of the same layout.
+
+        Clearance IS legitimate here, unlike on the pinned-bar screens: the button really is
+        inside the scroll container, so the content has to reserve its own room. `Math.max(…, 12)`
+        covers a device reporting a zero inset, where flush-to-edge still looks wrong.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
         {step === 'recipient' && (
           <View style={styles.section}>
             <Text style={[styles.label, { color: colors.foreground }]}>Who are you sending to?</Text>
@@ -446,7 +478,12 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 16 },
+  /*
+   * `paddingBottom` is supplied at the call site from the safe-area inset rather than being a
+   * constant here — the value depends on the device, and the two screens that hardcoded it
+   * (120 and 150) are exactly how the dead-air scroll got shipped.
+   */
+  content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   section: { gap: 14 },
   label: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
@@ -457,7 +494,12 @@ const styles = StyleSheet.create({
   recipientInitial: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
   recipientName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   recipientId: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  successContainer: { alignItems: 'center', gap: 12, paddingTop: 40, paddingHorizontal: 24 },
+  /*
+   * Centred rather than pinned 40px from the top. With `flexGrow: 1` on `content` this section
+   * can finally take the full height, and a success screen sitting just under the header with a
+   * screen of blank space beneath it was the most visible instance of the clustering above.
+   */
+  successContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 24 },
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center' },
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },

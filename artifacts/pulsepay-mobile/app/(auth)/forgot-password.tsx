@@ -43,7 +43,19 @@ export default function ForgotPasswordScreen() {
       style={[styles.flex, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]} keyboardShouldPersistTaps="handled">
+      {/*
+        `insets.top` was used and `insets.bottom` was not, so the submit button at the end of
+        this form ran flush into the Android navigation bar. Explicit flex on the container for
+        the same reason as everywhere else — see lib/__tests__/transferLayout.test.ts.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.container,
+          { paddingTop: insets.top + 24, paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
         <TouchableOpacity onPress={() => router.back()} style={styles.back} hitSlop={10} accessibilityLabel="Go back">
           <Feather name="chevron-left" size={24} color={colors.foreground} />
         </TouchableOpacity>

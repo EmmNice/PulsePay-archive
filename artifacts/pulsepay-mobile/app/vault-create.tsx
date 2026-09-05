@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -74,7 +74,29 @@ export default function VaultCreateScreen() {
         <View style={{ width: 32 }} />
       </View>
 
-      <View style={styles.content}>
+      {/*
+        A ScrollView, where this was a plain `View`.
+
+        The first field is `autoFocus`, so the keyboard is up before the customer has done
+        anything — and with no scroll container there was no way to reach "Create Vault" if the
+        panned window put it under the keyboard. That is not a cosmetic complaint like the dead
+        air on the transfer screens: at a large font scale, or on a 5.5" device, the button was
+        simply unreachable and the vault could not be created at all.
+
+        The rest matches every other pushed form: explicit flex so the container's height is
+        stateable, `flexGrow: 1` so a short form fills rather than clusters, and a bottom inset
+        so the button clears the Android navigation bar. See
+        lib/__tests__/transferLayout.test.ts.
+      */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         <FormInput
           label="What are you saving for?"
           placeholder="e.g. New phone, Travel, Emergency"
@@ -136,7 +158,7 @@ export default function VaultCreateScreen() {
         </View>
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
         <Button title="Create Vault" onPress={handleCreate} loading={loading} size="lg" />
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -146,7 +168,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 16 },
+  /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
+  content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   lockBlock: { gap: 9 },
   lockLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
