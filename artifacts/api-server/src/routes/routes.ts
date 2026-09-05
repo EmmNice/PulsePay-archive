@@ -17347,6 +17347,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .select({
           id: activeSessions.id,
           deviceInfo: activeSessions.deviceInfo,
+          /*
+           * The handset's own name for itself, shown ALONGSIDE `deviceInfo` rather than
+           * instead of it — see deviceModel.ts. Null for browsers and for app builds
+           * that do not send the header, which the client already renders correctly.
+           */
+          deviceModel: activeSessions.deviceModel,
           ipAddress: activeSessions.ipAddress,
           lastActive: activeSessions.lastActive,
           createdAt: activeSessions.createdAt,

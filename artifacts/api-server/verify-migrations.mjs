@@ -470,6 +470,19 @@ const EXPECTATIONS = [
      * one object in the bearer-auth migration whose absence is a wrong-account bug rather
      * than a dead feature.
      */
+    /*
+     * The session device label. Not fatal at boot, but its absence is invisible in a
+     * nastier way than most: the inserts that use it live inside `try {} catch (_) {}`
+     * blocks in the login handlers, so a missing column does not break sign-in — it
+     * silently stops recording sessions, and "Where you're signed in" empties out.
+     */
+    what: "active_sessions.device_model",
+    sql: `SELECT count(*)::int AS n FROM information_schema.columns
+           WHERE table_name = 'active_sessions' AND column_name = 'device_model'`,
+    expect: (r) => r.n === 1,
+    detail: () => "column missing",
+  },
+  {
     what: "the refresh_tokens token_hash unique constraint",
     sql: `SELECT count(*)::int AS n FROM pg_indexes
            WHERE tablename = 'refresh_tokens' AND indexdef ILIKE '%UNIQUE%'

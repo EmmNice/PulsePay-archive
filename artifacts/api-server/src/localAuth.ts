@@ -18,6 +18,7 @@ import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } 
 import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, describeSessionDevice } from "./security";
 import { respondUnauthorized } from "./bearerSession";
 import { revokeFamiliesForSession } from "./refreshTokenStore";
+import { deviceModelFromHeaders } from "./deviceModel";
 import {
   biometricEnrolmentStatus,
   issueBiometricToken,
@@ -1578,6 +1579,15 @@ export function registerLocalAuthRoutes(app: Express) {
           userId: user.id,
           sessionToken: req.session.id,
           deviceInfo: describeSessionDevice(req.headers),
+          /*
+           * Pinned HERE and nowhere else — session creation, once.
+           *
+           * Same reasoning `inactivityCheck` applies to `clientKind`: a value re-read
+           * from a header on every request is a value its holder can change later, so a
+           * live session could relabel itself at will. Stamped by the real client's
+           * login and thereafter a property of the session. Nothing updates this column.
+           */
+          deviceModel: deviceModelFromHeaders(req.headers),
           ipAddress: ip,
         });
       } catch (_) {}
@@ -1823,6 +1833,8 @@ export function registerLocalAuthRoutes(app: Express) {
           userId: user.id,
           sessionToken: req.session.id,
           deviceInfo: describeSessionDevice(req.headers),
+          // Pinned once, at session creation. See the note at the password-login insert.
+          deviceModel: deviceModelFromHeaders(req.headers),
           ipAddress: getClientIp(req),
         });
       } catch (_) {}
@@ -2916,6 +2928,15 @@ export function registerLocalAuthRoutes(app: Express) {
           userId: user.id,
           sessionToken: req.session.id,
           deviceInfo: describeSessionDevice(req.headers),
+          /*
+           * Pinned HERE and nowhere else — session creation, once.
+           *
+           * Same reasoning `inactivityCheck` applies to `clientKind`: a value re-read
+           * from a header on every request is a value its holder can change later, so a
+           * live session could relabel itself at will. Stamped by the real client's
+           * login and thereafter a property of the session. Nothing updates this column.
+           */
+          deviceModel: deviceModelFromHeaders(req.headers),
           ipAddress: ip,
         });
       } catch (_) {}
