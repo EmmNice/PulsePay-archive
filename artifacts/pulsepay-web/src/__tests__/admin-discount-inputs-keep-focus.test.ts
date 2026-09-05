@@ -142,9 +142,13 @@ describe("the dead cable and electricity discount inputs are gone", () => {
   });
 
   it("points the operator at the control that actually charges a utility fee", () => {
-    // Removing the inputs without saying where the real knob is would just move the
-    // confusion. This is the sentence that stops the next operator repeating the mistake.
-    expect(panel).toContain("Utility convenience fee");
+    /*
+     * Removing the inputs without saying where the real knob is would just move the confusion.
+     * The pointer now names the per-biller editor (which is what the operator actually wanted
+     * — a fee on DSTV and Startimes but not electricity) AND the master switch's tab.
+     */
+    expect(panel).toContain("Utility fees — per biller");
+    expect(panel).toContain("Charge a utility convenience fee");
     expect(panel).toContain("Kill Switches");
   });
 });

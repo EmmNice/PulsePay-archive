@@ -61,14 +61,99 @@ export function psbDisbursementCost(amount: number): number {
   return 40;
 }
 
+/** The product kinds that can carry a convenience fee. */
+export type FeeKind = "cable" | "electricity";
+
+/** The parsed per-biller fee map. Absent kinds and absent billers both mean "no fee". */
+export type UtilityFeeTable = Partial<Record<FeeKind, Record<string, number>>>;
+
 /**
- * VAS convenience fee for utility bills (electricity/cable).
- * Returns 0 when disabled (the default).
+ * Parse `vas_convenience_fees`, tolerating anything malformed as "no fees".
+ *
+ * Malformed config must never *invent* a charge. A fee that appears because JSON was broken
+ * is money taken from a customer that nobody configured, so every failure path here returns
+ * an empty table rather than a default figure.
+ *
+ * Negatives are dropped rather than clamped to zero, and that distinction matters: a
+ * negative would be a DISCOUNT, and the cable/electricity routes do not discount — that
+ * confusion is precisely what the last pricing bug was. Zero IS kept, because "explicitly
+ * free" is a legitimate thing for an operator to record.
  */
-export async function computeUtilityConvenienceFee(): Promise<number> {
+export function parseUtilityFees(raw: string | null | undefined): UtilityFeeTable {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: UtilityFeeTable = {};
+    for (const kind of ["cable", "electricity"] as const) {
+      const table = (parsed as Record<string, unknown>)[kind];
+      if (!table || typeof table !== "object" || Array.isArray(table)) continue;
+      const clean: Record<string, number> = {};
+      for (const [biller, value] of Object.entries(table as Record<string, unknown>)) {
+        const n = typeof value === "number" ? value : Number.parseFloat(String(value));
+        if (Number.isFinite(n) && n >= 0) clean[biller.trim()] = n;
+      }
+      if (Object.keys(clean).length > 0) out[kind] = clean;
+    }
+    return out;
+  } catch {
+    console.error(
+      "[Fees] vas_convenience_fees is not valid JSON — no convenience fee will be charged " +
+        "until it is fixed. Charging nothing is the safe direction; charging a guess is not.",
+    );
+    return {};
+  }
+}
+
+/**
+ * Look a biller's fee up in a parsed table. Naira. Zero when there is no entry.
+ *
+ * Case-insensitive and separator-insensitive, because the same biller reaches this code as
+ * `DSTV`, `dstv` and `Startimes` from three different directions — the same reason
+ * `lookup` in billerDiscounts.ts normalises.
+ */
+export function feeForBiller(
+  table: UtilityFeeTable,
+  kind: FeeKind,
+  billerId: string | null | undefined,
+): number {
+  const entries = table[kind];
+  if (!entries || !billerId) return 0;
+  const normalise = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const wanted = normalise(billerId);
+  for (const [key, value] of Object.entries(entries)) {
+    if (normalise(key) === wanted) return value;
+  }
+  return 0;
+}
+
+/**
+ * The convenience fee for one biller. Returns 0 when disabled or unconfigured.
+ *
+ * ## Why this takes arguments now
+ *
+ * It used to take none, and both the cable and the electricity route called it identically —
+ * so the fee was all-or-nothing across both products. "Charge ₦200 on DSTV and nothing on
+ * electricity" was not expressible at all, and per-provider amounts (₦200 DSTV, ₦100
+ * Startimes) even less so.
+ *
+ * The rule is deliberately flat: the fee is whatever is recorded for that exact biller, and
+ * no entry means no fee. No flat fallback, no per-kind default, no precedence between them.
+ * A ladder would reproduce the last pricing bug — two settings with an implicit order that
+ * an operator reads as one — in a new costume.
+ *
+ * `vas_convenience_fee_enabled` stays as the master switch, because one place to stop
+ * charging during an incident is worth keeping.
+ */
+export async function computeUtilityConvenienceFee(
+  kind: FeeKind,
+  billerId: string | null | undefined,
+): Promise<number> {
   const enabled = await getControlBool("vas_convenience_fee_enabled");
   if (!enabled) return 0;
-  const fee = await getControlNumber("utility_convenience_fee");
+
+  const table = parseUtilityFees(await getControl("vas_convenience_fees"));
+  const fee = feeForBiller(table, kind, billerId);
   // Normalise through kobo so an admin value like 100.005 cannot become a
   // fractional-kobo fee that later rounds unpredictably.
   return koboToNumber(Math.max(0, toKobo(fee || 0)));

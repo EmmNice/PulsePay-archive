@@ -18,7 +18,9 @@ import { useQuery } from '@tanstack/react-query';
 
 import { api } from '@/lib/api';
 
-export const UTILITY_FEE_KEY = ['utility-fee'] as const;
+/** Per biller, so switching provider refetches rather than reusing another biller's fee. */
+export const utilityFeeKey = (kind: string, biller: string) =>
+  ['utility-fee', kind, biller] as const;
 
 interface UtilityFeeResponse {
   fee?: unknown;
@@ -34,11 +36,27 @@ export interface UtilityFeeState {
   refetch: () => void;
 }
 
-export function useUtilityFee(): UtilityFeeState {
+/**
+ * The fee for ONE biller.
+ *
+ * Takes the biller because the fee is per biller now — DSTV can carry ₦200 while
+ * electricity carries nothing. A hook that fetched "the utility fee" would have to pick
+ * one, and picking wrong means the screen states a total the ledger will not honour.
+ *
+ * `biller` may be null while the customer has not chosen one yet; the query simply does
+ * not run, and `loading` stays true so no total is quoted.
+ */
+export function useUtilityFee(
+  kind: 'cable' | 'electricity',
+  biller: string | null | undefined,
+): UtilityFeeState {
   const query = useQuery({
-    queryKey: UTILITY_FEE_KEY,
+    queryKey: utilityFeeKey(kind, biller ?? ''),
+    enabled: !!biller,
     queryFn: async (): Promise<number | null> => {
-      const res = await api.get<UtilityFeeResponse>('/api/bills/utility-fee');
+      const res = await api.get<UtilityFeeResponse>(
+        `/api/bills/utility-fee?kind=${encodeURIComponent(kind)}&biller=${encodeURIComponent(biller ?? '')}`,
+      );
       const fee = typeof res?.fee === 'number' && Number.isFinite(res.fee) ? res.fee : null;
       /*
        * A malformed body is a failure, not a zero. An older or proxied server answering
@@ -62,6 +80,15 @@ export function useUtilityFee(): UtilityFeeState {
      */
     retry: 2,
   });
+
+  /*
+   * With no biller chosen there is nothing to fetch and nothing to report. `loading`
+   * rather than `unavailable`, so the sheet withholds a total instead of showing an error
+   * for a question that was never asked.
+   */
+  if (!biller) {
+    return { fee: null, loading: true, unavailable: false, refetch: () => {} };
+  }
 
   return {
     fee: query.data ?? null,

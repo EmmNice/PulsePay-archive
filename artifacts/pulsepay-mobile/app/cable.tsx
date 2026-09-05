@@ -83,7 +83,7 @@ export default function CableScreen() {
    * the discount table at all, and the server no longer serves cable rules to a client.
    * See lib/utilityFee.ts.
    */
-  const utilityFee = useUtilityFee();
+  const utilityFee = useUtilityFee('cable', provider);
   /** Billers and packages from the provider. See hooks/useBillerCatalogue.ts. */
   const catalogue = useBillerCatalogue('cable');
   /*

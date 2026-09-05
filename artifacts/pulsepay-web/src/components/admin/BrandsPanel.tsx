@@ -815,12 +815,13 @@ export function DiscountSettings() {
             </h3>
             <p className="text-sm text-muted-foreground">
               These are not discountable: the cable and electricity checkout routes charge the
-              package price <span className="font-medium text-foreground">plus</span> a flat fee, and
-              never subtract. To add a charge to a utility bill, set{" "}
-              <span className="font-medium text-foreground">Utility convenience fee</span> on the{" "}
-              <span className="font-medium text-foreground">Kill Switches</span> tab and switch{" "}
-              <span className="font-medium text-foreground">Charge a utility convenience fee</span> on.
-              Any legacy value saved here is ignored at checkout and is no longer sent to the apps.
+              package price <span className="font-medium text-foreground">plus</span> a fee, and never
+              subtract. Set the amounts in{" "}
+              <span className="font-medium text-foreground">Utility fees — per biller</span> below —
+              each biller can carry its own fee, or none, so DSTV can charge ₦200 while electricity
+              charges nothing. The master on/off switch is{" "}
+              <span className="font-medium text-foreground">Charge a utility convenience fee</span> on
+              the <span className="font-medium text-foreground">Kill Switches</span> tab.
             </p>
           </section>
 
