@@ -70,7 +70,13 @@ describe("every customer-facing parameterised route is enumerated", () => {
   it("finds at least the routes this file exercises below — a drop in count means routes.ts moved and the anchors need revisiting", () => {
     const pattern = /app\.(get|post|patch|put|delete)\("(\/api\/(?!admin|webhooks)[^"]*:[a-zA-Z]+[^"]*)"/g;
     const found = [...routes.matchAll(pattern)].map((m) => `${m[1].toUpperCase()} ${m[2]}`);
-    expect(found.length).toBeGreaterThanOrEqual(28);
+    /*
+     * Raised from 28 to 40 as the surface grew. A FLOOR, not an equality, so adding a
+     * route does not fail the build — but a drop means routes.ts moved and the anchors
+     * below are silently matching nothing, which is the failure mode that would let this
+     * whole file pass while checking almost none of it.
+     */
+    expect(found.length).toBeGreaterThanOrEqual(40);
   });
 });
 
@@ -235,5 +241,197 @@ describe("deliberately excluded routes: confirmed as intentional design, not an 
     const win = handlerWindow('app.get("/api/support/guest/:sessionId"', 700);
     expect(win).toContain("idor_attempt");
     expect(win).toMatch(/length < 24|A-Za-z0-9_-/);
+  });
+});
+
+
+describe("support tickets — a whole route module this audit was not reading", () => {
+  /*
+   * `support/routes.ts` registers six parameterised customer routes and none of them was
+   * covered here, because this file only ever read `routes/routes.ts`. A sweep that misses
+   * an entire module is worse than no sweep: it reports the surface as audited.
+   *
+   * All six go through one gate, which is the only `assertOwnership`-shaped helper in the
+   * repo, so the property to pin is that they ALL use it and that it is scoped.
+   */
+  const support = stripComments(read("support/routes.ts"));
+
+  const TICKET_ROUTES = [
+    'app.get("/api/support/tickets/:reference"',
+    'app.post("/api/support/tickets/:reference/messages"',
+    'app.post("/api/support/tickets/:reference/escalate"',
+    'app.post("/api/support/tickets/:reference/confirm"',
+    'app.post("/api/support/tickets/:reference/reopen"',
+  ];
+
+  it("loadOwnTicket scopes by BOTH reference and userId, and answers 404", () => {
+    const at = support.indexOf("async function loadOwnTicket");
+    expect(at, "loadOwnTicket could not be found").toBeGreaterThan(-1);
+    const fn = support.slice(at, at + 1200);
+
+    expect(fn).toMatch(
+      /and\(\s*eq\(supportTickets\.reference,\s*reference\),\s*eq\(supportTickets\.userId,\s*userId\)\s*\)/,
+    );
+    // 404, not 403 — a 403 confirms the reference is real and belongs to someone else.
+    expect(fn).toContain("res.status(404)");
+    expect(fn).not.toContain("res.status(403)");
+  });
+
+  it.each(TICKET_ROUTES)("%s goes through loadOwnTicket rather than its own lookup", (anchor) => {
+    const at = support.indexOf(anchor);
+    expect(at, `${anchor} could not be found`).toBeGreaterThan(-1);
+    const next = support.indexOf("\n  app.", at + anchor.length);
+    const win = support.slice(at, next === -1 ? at + 2500 : next);
+
+    expect(win).toContain("loadOwnTicket(req, res)");
+    /*
+     * And it must not ALSO fetch the ticket by reference alone. A second unscoped lookup
+     * beside the scoped one is how an ownership check gets bypassed while still appearing
+     * present.
+     */
+    expect(win).not.toMatch(/eq\(supportTickets\.reference,\s*reference\)\s*\)\s*;/);
+  });
+
+  it("the assist route is a hard 410 and never loads a ticket at all", () => {
+    // Excluded from the list above on purpose; pinned so "no loadOwnTicket" here is
+    // recorded as intentional rather than read as a gap by the next person.
+    const anchor = 'app.post("/api/support/tickets/:reference/assist"';
+    const at = support.indexOf(anchor);
+    expect(at).toBeGreaterThan(-1);
+    // Bounded at the NEXT route registration, not a fixed span — a fixed window runs into
+    // the following handler, which does call loadOwnTicket, and the assertion then reads
+    // the neighbour's code as this route's.
+    const next = support.indexOf("\n  app.", at + anchor.length);
+    const win = support.slice(at, next === -1 ? at + 800 : next);
+    expect(win).toContain("410");
+    expect(win).not.toContain("loadOwnTicket");
+  });
+});
+
+describe("routes this audit did not previously anchor", () => {
+  /*
+   * Each of these establishes ownership correctly and none was pinned. Added because an
+   * unpinned correct route is one refactor away from being an unpinned incorrect one.
+   */
+  it("POST /api/profile/change-requests/:id/withdraw puts the owner in the UPDATE predicate", () => {
+    const win = handlerWindow('app.post("/api/profile/change-requests/:id/withdraw"', 2000);
+    // The strongest form in the codebase: ownership in the write itself, so it cannot be
+    // raced into withdrawing somebody else's request.
+    expect(win).toMatch(/eq\(profileChangeRequests\.userId,\s*userId\)/);
+    expect(win).toContain("res.status(404)");
+  });
+
+  it("PATCH /api/qr/codes/:id/status scopes inside the storage helper", () => {
+    const win = handlerWindow('app.patch("/api/qr/codes/:id/status"', 1200);
+    expect(win).toMatch(/setQrCodeStatus\(\s*userId/);
+
+    const storage = stripComments(read("storage.ts"));
+    const at = storage.indexOf("setQrCodeStatus");
+    expect(at).toBeGreaterThan(-1);
+    expect(storage.slice(at, at + 700)).toMatch(/eq\(qrCodes\.userId,\s*userId\)/);
+  });
+
+  it("DELETE /api/wallet/funding-cards/:id scopes the DELETE itself", () => {
+    const win = handlerWindow('app.delete("/api/wallet/funding-cards/:id"', 900);
+    expect(win).toMatch(/forgetFundingCard\(/);
+
+    const fundingCards = stripComments(read("wallet/fundingCards.ts"));
+    const at = fundingCards.indexOf("export async function forgetFundingCard");
+    expect(at).toBeGreaterThan(-1);
+    expect(fundingCards.slice(at, at + 800)).toMatch(/userId/);
+  });
+
+  it("POST /api/vault/payouts/:id/cancel passes the owner into the storage claim", () => {
+    const win = handlerWindow('app.post("/api/vault/payouts/:id/cancel"', 1500);
+    expect(win).toMatch(/cancelVaultPayout\(/);
+    expect(win).toMatch(/userId/);
+  });
+
+  it("GET /api/vault/:id and its deposit both scope by userId", () => {
+    for (const anchor of ['app.get("/api/vault/:id"', 'app.post("/api/vault/:id/deposit"']) {
+      const win = handlerWindow(anchor, 2500);
+      expect(win, anchor).toMatch(/eq\(vaultSavings\.userId,\s*userId\)/);
+    }
+  });
+
+  it("the card fund and withdraw-preview routes scope their lookup", () => {
+    for (const anchor of [
+      'app.post("/api/cards/:cardId/fund"',
+      'app.get("/api/cards/:cardId/withdraw/preview"',
+    ]) {
+      const win = handlerWindow(anchor, 3000);
+      expect(win, anchor).toMatch(/eq\(virtualCards\.userId,\s*userId\)/);
+    }
+  });
+});
+
+describe("filing a dispute cannot reference someone else's transaction", () => {
+  /*
+   * The one genuine object-authorisation gap this sweep found, and it was on a BODY id
+   * rather than a path parameter — which is why a path-param sweep had not caught it.
+   *
+   * `POST /api/disputes` was `insertDisputeSchema.safeParse({ ...req.body, userId })`
+   * inserted straight into the table. `insertDisputeSchema` is
+   * `createInsertSchema(disputes).omit({ id, createdAt, updatedAt })`, so every other
+   * column came from the client:
+   *
+   *   transactionRef — any reference, including another customer's transaction; the row
+   *                    was never looked up, so there was nothing to scope.
+   *   amount         — client-chosen, and it is the figure an operator sees beside the
+   *                    customer's name when deciding a refund.
+   *   status         — client-settable, so a dispute could arrive pre-stamped RESOLVED and
+   *                    never surface in a queue filtered on PENDING.
+   *   adminNotes     — client-settable: forged operator text in the compliance record.
+   */
+  const win = handlerWindow('app.post("/api/disputes"', 4000);
+
+  it("resolves the transaction through the caller's own wallet scope", () => {
+    expect(win).toMatch(/walletStatementScope\(wallet\.id\)/);
+    // Same 404-not-403 convention as every sibling: a reference that is not the caller's
+    // must be indistinguishable from one that does not exist.
+    expect(win).toContain('res.status(404).json({ message: "Transaction not found" })');
+    expect(win).not.toContain("res.status(403)");
+  });
+
+  it("no longer spreads the request body into the insert", () => {
+    expect(win).not.toContain("...req.body");
+    expect(win).not.toContain("insertDisputeSchema");
+    // And the schema import is gone, so it cannot be reached again by accident.
+    expect(routes).not.toContain("insertDisputeSchema");
+  });
+
+  it("derives amount and transactionType from the disputed row, not the request", () => {
+    expect(win).toMatch(/transactionType:\s*tx\.type/);
+    expect(win).toMatch(/amount:\s*tx\.amount/);
+    expect(win).not.toMatch(/amount:\s*(req\.body|parsed)/);
+  });
+
+  it("never accepts a client-supplied status or admin note", () => {
+    /*
+     * Asserted as an absence in the insert rather than a sanitisation step: the columns
+     * have defaults, so omitting them is what makes them unwritable here. `adminNotes`
+     * belongs to PATCH /api/admin/disputes/:id and to nothing else.
+     */
+    const insertAt = win.indexOf(".insert(disputes)");
+    expect(insertAt).toBeGreaterThan(-1);
+    const insert = win.slice(insertAt, insertAt + 900);
+    expect(insert).not.toMatch(/\bstatus:/);
+    expect(insert).not.toMatch(/\badminNotes:/);
+  });
+
+  it("takes the caller from getUserId, not from the session directly", () => {
+    /*
+     * This was the only handler reading `req.session?.userId`. That is set by the
+     * local-session path alone, so an authenticated OIDC caller was answered 401 — a
+     * reachability bug sitting on top of the authorisation one. Both dispute routes now
+     * use the same accessor as the rest of the file.
+     */
+    expect(win).toContain("getUserId(req)");
+    expect(win).not.toContain("req.session?.userId");
+
+    const myWin = handlerWindow('app.get("/api/disputes/my"', 900);
+    expect(myWin).toContain("getUserId(req)");
+    expect(myWin).not.toContain("req.session?.userId");
+    expect(myWin).toMatch(/eq\(disputes\.userId,\s*userId\)/);
   });
 });

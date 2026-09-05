@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { db, pool } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, insertDisputeSchema, adminPricingTiers, referrals } from "@workspace/db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 import {
   normalizeProviderCardStatus,
@@ -18032,16 +18032,108 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // DISPUTE MANAGEMENT ROUTES
   // ═══════════════════════════════════════════════════
 
-  // User: File a dispute
-  app.post("/api/disputes", isAuthenticated, async (req: any, res) => {
+  /*
+   * User: file a dispute about one of THEIR OWN transactions.
+   *
+   * ## What was wrong
+   *
+   * The handler was `insertDisputeSchema.safeParse({ ...req.body, userId })` and inserted
+   * the result. `insertDisputeSchema` is `createInsertSchema(disputes).omit({ id, createdAt,
+   * updatedAt })`, so every other column was client-settable, and nothing checked the
+   * transaction being disputed:
+   *
+   *   transactionRef  — any reference at all, including another customer's transaction.
+   *                     Every sibling route puts the owner in the WHERE clause; this one
+   *                     did not look the transaction up at all.
+   *   amount          — chosen by the client, not read from the transaction. This is the
+   *                     figure an operator sees next to the customer's name when deciding
+   *                     a refund.
+   *   status          — settable, so a dispute could arrive pre-stamped RESOLVED and never
+   *                     appear in a queue filtered on PENDING.
+   *   adminNotes      — settable, i.e. forged operator text in the compliance record.
+   *
+   * The `userId` was safe, but only because the spread put the session value last — one
+   * token's worth of ordering between correct and account-spoofing.
+   *
+   * ## The shape now
+   *
+   * Three fields are accepted and nothing else. The transaction is resolved through the
+   * same `walletStatementScope` predicate `GET /api/transactions/:id` uses, so a reference
+   * that is not the caller's is indistinguishable from one that does not exist — the 404
+   * convention the rest of this file documents at length. Everything an operator relies on
+   * (`amount`, `transactionType`) is derived from the row, and `status`/`adminNotes` are
+   * left to the column defaults so they can only ever be written by the admin route.
+   *
+   * Also switched from `req.session?.userId` to `getUserId(req)`. This was the only handler
+   * reading the session directly, and it answered 401 to a perfectly authenticated OIDC
+   * caller, because `isAuthenticated` resolves that path onto `req.localUser` instead.
+   */
+  app.post("/api/disputes", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
-      const userId = req.session?.userId;
-      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      const userId = getUserId(req);
 
-      const parsed = insertDisputeSchema.safeParse({ ...req.body, userId });
-      if (!parsed.success) { res.status(400).json({ message: "Invalid data", errors: parsed.error.flatten() }); return; }
+      const transactionRef = String(req.body?.transactionRef ?? "").trim();
+      const issueType = String(req.body?.issueType ?? "").trim();
+      const rawComment = req.body?.userComment;
+      const userComment =
+        rawComment === undefined || rawComment === null ? null : String(rawComment).slice(0, 2000);
 
-      const [dispute] = await db.insert(disputes).values(parsed.data).returning();
+      if (!transactionRef || !issueType) {
+        res.status(400).json({ message: "A transaction reference and an issue type are required." });
+        return;
+      }
+      /*
+       * Bounded rather than enumerated. `disputes.issue_type` is free text and no
+       * canonical list exists in the schema, so inventing one here would reject a category
+       * a future client legitimately sends; capping the length stops it being a place to
+       * store arbitrary payloads.
+       */
+      if (issueType.length > 120) {
+        res.status(400).json({ message: "That issue type is not recognised." });
+        return;
+      }
+
+      const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
+      /*
+       * A customer with no wallet gets the same answer as a customer naming a reference
+       * that is not theirs. Distinguishing them would say whether the reference is real.
+       */
+      if (!wallet) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      /*
+       * Matched on either reference a customer could be holding: the internal
+       * `wallet_transaction_reference` (what the app shows) or the provider's
+       * `gateway_transaction_reference` (what a bank statement or receipt shows). Both are
+       * combined with the ownership scope, so neither can reach another wallet's row.
+       */
+      const [tx] = await db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            or(
+              eq(sql`${transactions.walletTransactionReference}::text`, transactionRef),
+              eq(transactions.gatewayTransactionReference, transactionRef),
+            ),
+            storage.walletStatementScope(wallet.id),
+          ),
+        );
+      if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      const [dispute] = await db
+        .insert(disputes)
+        .values({
+          userId,
+          transactionRef,
+          issueType,
+          userComment,
+          // Server-owned: read off the disputed transaction, never taken from the request.
+          transactionType: tx.type,
+          amount: tx.amount,
+          // `status` and `adminNotes` are deliberately omitted so the column defaults
+          // apply — they belong to PATCH /api/admin/disputes/:id and to nobody else.
+        })
+        .returning();
 
       // Notify user: dispute received
       await db.insert(notifications).values({
@@ -18058,8 +18150,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // User: Get their own disputes
   app.get("/api/disputes/my", isAuthenticated, async (req: any, res) => {
     try {
-      const userId = req.session?.userId;
-      if (!userId) { res.status(401).json({ message: "Unauthorized" }); return; }
+      // `getUserId`, not `req.session?.userId`: the latter is set only by the local-session
+      // path, so this answered 401 to an authenticated OIDC caller. Already owner-scoped
+      // below, so this is a reachability fix rather than an authorisation one.
+      const userId = getUserId(req);
       const myDisputes = await db.select().from(disputes)
         .where(eq(disputes.userId, userId))
         .orderBy(desc(disputes.createdAt));
