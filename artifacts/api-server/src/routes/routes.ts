@@ -116,6 +116,7 @@ import {
   quoteDataPurchase,
   setDiscountRules,
 } from "../billerDiscounts.js";
+import { getBillerCatalogue, resolveCataloguePrice } from "../billerCatalogue.js";
 import * as cardMerchantService from "../cards/merchantService";
 import { descriptorFor, parseMerchantDescriptor } from "../cards/merchantDescriptor";
 import * as brandLogo from "../billers/brandLogo";
@@ -3019,7 +3020,50 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const input = api.transactions.cable.input.parse(req.body);
-      const amount = parseFloat(input.amount);
+
+      /*
+       * The PROVIDER's price for this package, not the client's.
+       *
+       * This route used to debit `parseFloat(input.amount)` verbatim. Nothing cross-checked
+       * it against `planName`, and the two clients disagreed about every figure — DSTV
+       * Compact was ₦9,000 on one and ₦12,500 on the other — so the amount charged was
+       * whichever number the client happened to hold. It is the same hole already closed
+       * for `/api/data/topup`, whose schema comment calls `amount` "Optional, and IGNORED
+       * by the server … It was also the pricing hole".
+       */
+      const priced = await resolveCataloguePrice("cable", input.provider, input.planName);
+      const clientAmount = parseFloat(input.amount);
+      /*
+       * When the catalogue cannot price it, the client's amount is still used — a
+       * deliberate, narrow fail-open. The catalogue depends on a third party, and refusing
+       * every cable purchase because 9PSB's catalogue endpoint is slow would turn a pricing
+       * inaccuracy into an outage on a working payment path. Logged loudly, because this is
+       * the one branch where a wrong price can still be charged.
+       */
+      const amount = priced ? priced.amount : clientAmount;
+      if (!priced) {
+        console.warn(
+          `[Cable] catalogue could not price ${input.provider}/${input.planName} — ` +
+            `falling back to the client amount ₦${clientAmount}`,
+        );
+      } else if (Math.round(priced.amount * 100) !== Math.round(clientAmount * 100)) {
+        /*
+         * A mismatch is charged at the CATALOGUE price rather than refused: the customer
+         * chose a package, and the provider's price for that package is the correct one, so
+         * failing here would block a purchase over nothing worse than a stale client build.
+         * Recorded because a persistent mismatch means a client is quoting a price it will
+         * not charge — which the customer would otherwise discover on their receipt.
+         */
+        logSecurityEvent("cable_price_mismatch", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: "/api/cable/pay",
+          severity: "medium",
+          details:
+            `Client quoted ₦${clientAmount} for ${input.provider}/${input.planName}; ` +
+            `catalogue says ₦${priced.amount}. Charged the catalogue price.`,
+        }).catch(() => {});
+      }
 
       const wallet = await getOrCreateWallet(userId);
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
@@ -12698,6 +12742,60 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * and the server adds the fee; a client must never post the total, or the fee would
    * be applied twice — which is why the response names the field `fee` and not `total`.
    */
+  /**
+   * The cable / electricity catalogue: billers, packages and prices, from the provider.
+   *
+   * ## Why this endpoint exists
+   *
+   * Both clients hardcoded their own package lists, and they disagreed about nearly every
+   * figure — DSTV Compact was ₦9,000 on mobile and ₦12,500 on web, Premium ₦24,500 versus
+   * ₦29,500, Startimes Classic ₦2,250 versus ₦4,500. Nothing validated either list against
+   * the provider, and nothing could, because no server-side catalogue existed. Since the
+   * purchase route also trusted the client's `amount`, the wrong price was the debited
+   * price.
+   *
+   * 9PSB has had the real answer all along — `/billspayment/fields/{billerId}` returns the
+   * packages with their prices. It was wired for the admin panel and never read by
+   * anything a customer touches. See billerCatalogue.ts.
+   *
+   * ## 503 rather than a hardcoded fallback
+   *
+   * When the provider is unreachable the last good catalogue is served, labelled
+   * `source: "cache"`. When there is no cache either, this is a 503 and the clients say
+   * "packages unavailable". Deliberate: a committed price list is precisely what was wrong
+   * here, and a "temporary" seed would quietly become the thing everybody trusts again.
+   */
+  app.get("/api/bills/catalogue", isAuthenticated, async (req: any, res) => {
+    const kind = String(req.query?.kind ?? "").toLowerCase();
+    if (kind !== "cable" && kind !== "electricity") {
+      res.status(400).json({ message: "kind must be 'cable' or 'electricity'." });
+      return;
+    }
+    try {
+      const catalogue = await getBillerCatalogue(kind);
+      if (!catalogue) {
+        res.status(503).json({
+          code: "CATALOGUE_UNAVAILABLE",
+          message: "We couldn't load the package list. Please try again shortly.",
+        });
+        return;
+      }
+      /*
+       * Cached briefly at the edge too. The catalogue is identical for every customer and
+       * changes a few times a year; the server already holds a six-hour in-memory copy, and
+       * this keeps a package-list render off the wire entirely on a warm client.
+       */
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.json(catalogue);
+    } catch (e: any) {
+      console.error("[BillerCatalogue] endpoint failed:", e?.message);
+      res.status(503).json({
+        code: "CATALOGUE_UNAVAILABLE",
+        message: "We couldn't load the package list. Please try again shortly.",
+      });
+    }
+  });
+
   app.get("/api/bills/utility-fee", isAuthenticated, async (_req: any, res) => {
     try {
       const fee = await computeUtilityConvenienceFee();

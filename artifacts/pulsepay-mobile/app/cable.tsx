@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -21,6 +22,7 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
+import { useBillerCatalogue } from '@/hooks/useBillerCatalogue';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
@@ -44,28 +46,19 @@ import {
  */
 const PROVIDERS = CABLE_BRANDS;
 
-// planName values sent to backend
-const PACKAGES: Record<string, { planName: string; label: string; amount: number }[]> = {
-  DSTV: [
-    { planName: 'padi', label: 'Padi (₦2,150)', amount: 2150 },
-    { planName: 'yanga', label: 'Yanga (₦2,950)', amount: 2950 },
-    { planName: 'confam', label: 'Confam (₦5,300)', amount: 5300 },
-    { planName: 'compact', label: 'Compact (₦9,000)', amount: 9000 },
-    { planName: 'premium', label: 'Premium (₦24,500)', amount: 24500 },
-  ],
-  GOTV: [
-    { planName: 'smallie', label: 'Smallie (₦1,100)', amount: 1100 },
-    { planName: 'jinja', label: 'Jinja (₦1,900)', amount: 1900 },
-    { planName: 'jolli', label: 'Jolli (₦2,800)', amount: 2800 },
-    { planName: 'max', label: 'Max (₦4,150)', amount: 4150 },
-  ],
-  Startimes: [
-    { planName: 'nova', label: 'Nova (₦1,200)', amount: 1200 },
-    { planName: 'basic', label: 'Basic (₦1,850)', amount: 1850 },
-    { planName: 'smart', label: 'Smart (₦2,600)', amount: 2600 },
-    { planName: 'classic', label: 'Classic (₦2,250)', amount: 2250 },
-  ],
-};
+/*
+ * The package list is FETCHED, not declared here.
+ *
+ * A `PACKAGES` map used to live at this spot with prices written by hand, and web had its
+ * own copy that disagreed about nearly every one — DSTV Compact ₦9,000 here versus ₦12,500
+ * there, Premium ₦24,500 versus ₦29,500. Nothing validated either against the provider, and
+ * because `POST /api/cable/pay` trusted the client's `amount`, whichever wrong number this
+ * file happened to hold was also the number the customer was debited.
+ *
+ * Prices now come from 9PSB through `GET /api/bills/catalogue`, and the purchase route
+ * prices the debit from the same catalogue — so this screen cannot quote a figure the ledger
+ * will not honour. There is deliberately no fallback list: see hooks/useBillerCatalogue.ts.
+ */
 
 export default function CableScreen() {
   const colors = useColors();
@@ -91,6 +84,8 @@ export default function CableScreen() {
    * See lib/utilityFee.ts.
    */
   const utilityFee = useUtilityFee();
+  /** Billers and packages from the provider. See hooks/useBillerCatalogue.ts. */
+  const catalogue = useBillerCatalogue('cable');
   /*
    * The verification state, and what it is allowed to block.
    *
@@ -258,7 +253,7 @@ export default function CableScreen() {
     return <PurchaseResult outcome={outcome} />;
   }
 
-  const packages = PACKAGES[provider] ?? [];
+  const packages = catalogue.packagesFor(provider);
 
   if (unconfirmed) {
     return <UnconfirmedDebit what={`${providerLabel} for ${smartcardNumber}`} />;
@@ -354,6 +349,36 @@ export default function CableScreen() {
 
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
+          {/*
+            No packages is a real state now, and it has to be said out loud.
+            
+            The list used to be a constant, so it was always there — wrong, sometimes, but
+            always there. Now it comes from the provider, and the honest answer when that
+            fails is "we could not load the prices", not a list this file made up. That is the
+            whole point of removing the hardcoded copy.
+          */}
+          {catalogue.loading && packages.length === 0 ? (
+            <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text style={[styles.catalogueStateText, { color: colors.mutedForeground }]}>
+                Loading packages…
+              </Text>
+            </View>
+          ) : packages.length === 0 ? (
+            <View style={[styles.catalogueState, { borderColor: colors.border, backgroundColor: colors.card }]}>
+              <Feather name="alert-circle" size={15} color={colors.mutedForeground} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.catalogueStateText, { color: colors.foreground }]}>
+                  {catalogue.unavailable
+                    ? "We couldn't load the package list."
+                    : `No packages available for ${providerLabel} right now.`}
+                </Text>
+                <TouchableOpacity onPress={catalogue.refetch} accessibilityRole="button">
+                  <Text style={[styles.catalogueRetry, { color: colors.primary }]}>Try again</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
           {packages.map((p) => {
             const active = planName === p.planName;
             /*
@@ -542,6 +567,17 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   packageLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  /* The "loading" / "could not load" panel that stands in for the package list. */
+  catalogueState: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  catalogueStateText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, lineHeight: 18 },
+  catalogueRetry: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 13, marginTop: 4 },
   packagePrice: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
   /* The pinned pay bar, clear of the nav bar AND of Samsung's pop-up Close pill. */
   ctaBar: {

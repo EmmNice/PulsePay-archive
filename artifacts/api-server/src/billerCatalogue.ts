@@ -1,0 +1,393 @@
+/**
+ * The cable and electricity catalogue, from the provider that will actually vend it.
+ *
+ * ## Why this exists
+ *
+ * Cable packages and their prices were hardcoded in each client, and the two clients
+ * disagreed with each other about nearly every figure:
+ *
+ *   | Package        | mobile  | web     |
+ *   |----------------|---------|---------|
+ *   | DSTV Premium   | ₦24,500 | ₦29,500 |
+ *   | DSTV Compact   | ₦9,000  | ₦12,500 |
+ *   | DSTV Yanga     | ₦2,950  | ₦4,200  |
+ *   | Startimes Classic | ₦2,250 | ₦4,500 |
+ *
+ * Nothing validated either list against the provider, and nothing could: there was no
+ * server-side catalogue. So at least one client was quoting a wrong price for every
+ * package, and since the purchase route trusted the client's `amount` verbatim, the wrong
+ * price was also the debited price. A customer paying ₦9,000 for a bouquet that costs
+ * ₦12,500 has an underpaid subscription; the reverse is an overcharge. Both are the same
+ * defect: nobody owned the number.
+ *
+ * ## Where the numbers come from now
+ *
+ * 9PSB's bills-payment API, which was already wired for the admin panel and never read by
+ * anything customer-facing:
+ *
+ *   GET /billspayment/categories            → "Cable TV", "Electricity", …
+ *   GET /billspayment/billers/{categoryId}  → DSTV, GOTV, Startimes
+ *   GET /billspayment/fields/{billerId}     → fields; the select field's `items` carry
+ *                                             `{ itemId, itemName, amount }` — the packages
+ *
+ * That last one is the catalogue. `amount` is optional and absent for products whose price
+ * the customer enters (electricity), which is exactly the distinction the clients need in
+ * order to know whether to render a package list or an amount box — see
+ * `amountIsUserEntered`.
+ *
+ * ## Caching, and why it is persisted rather than only in memory
+ *
+ * A full refresh is `1 + 1 + N` sequential provider calls. That cannot happen per request,
+ * so there is an in-memory TTL. But an in-memory cache is empty after every deploy, and
+ * Railway deploys land while customers are mid-checkout — so a provider blip right after a
+ * restart would leave the app with no packages at all.
+ *
+ * The last good catalogue is therefore also written to `bank_controls`, and read back when
+ * the provider cannot be reached. It is the provider's own data, merely older, which is
+ * strictly better than a hardcoded constant of unknown age.
+ *
+ * ## There is deliberately NO hardcoded fallback
+ *
+ * If the provider is unreachable AND nothing has ever been cached, this returns null and
+ * the endpoint answers 503. That is the point of the change: a committed price list is
+ * exactly what was wrong, and a "temporary" seed would become the thing everybody trusts.
+ * A screen that says "packages unavailable, try again" is honest; a screen quoting ₦9,000
+ * for a ₦12,500 bouquet is not.
+ */
+import { bankControls } from "@workspace/db";
+import { eq } from "drizzle-orm";
+
+import { db } from "./db.js";
+import * as psbVas from "./psb-vas.js";
+
+/** One purchasable package. `amount` is naira, from the provider. */
+export interface CataloguePackage {
+  /** Provider item id, sent back on purchase so the biller resolves the same product. */
+  itemId: string;
+  /** Stable slug, used as `planName` on the wire and as a React key. */
+  planName: string;
+  /** The provider's own display name, e.g. "DSTV Padi". */
+  label: string;
+  /** Naira. */
+  amount: number;
+}
+
+export interface CatalogueBiller {
+  /** Provider biller id, for validation and vending. */
+  billerId: string;
+  /** The id the clients already use — `DSTV`, `GOTV`, `Startimes`, `IKEJA`. */
+  id: string;
+  /** The provider's display name. */
+  name: string;
+  /** Fixed-price packages. Empty when the customer enters the amount. */
+  packages: CataloguePackage[];
+  /**
+   * True when this biller has no fixed prices and the customer types an amount —
+   * electricity, and any cable biller the provider models that way. The clients branch on
+   * this rather than on the product kind, so a provider that starts returning packages for
+   * something needs no client change.
+   */
+  amountIsUserEntered: boolean;
+  /** The provider's field name for the customer identifier — meter or smartcard number. */
+  customerIdField: string | null;
+}
+
+export type CatalogueKind = "cable" | "electricity";
+
+export interface BillerCatalogue {
+  kind: CatalogueKind;
+  billers: CatalogueBiller[];
+  /** Where these figures came from, so a stale answer is visible rather than implied. */
+  source: "provider" | "cache";
+  fetchedAt: string;
+}
+
+/** The `bank_controls` key holding the last good catalogue. */
+export const CATALOGUE_CACHE_KEY = "bills_catalogue_cache";
+
+/**
+ * How long an in-memory catalogue is reused.
+ *
+ * Six hours. Cable bouquet prices change a few times a year, announced in advance; the
+ * cost of being six hours late on a price change is far smaller than the cost of three
+ * provider round trips on every package list render. A price change can be picked up
+ * sooner by restarting or by an admin refresh.
+ */
+const MEMORY_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface CacheEntry {
+  catalogue: BillerCatalogue;
+  expiresAt: number;
+}
+const memory = new Map<CatalogueKind, CacheEntry>();
+
+/** Drop the in-memory cache. For tests and for an admin-triggered refresh. */
+export function resetCatalogueCache(): void {
+  memory.clear();
+}
+
+/**
+ * Match a provider category name to a kind.
+ *
+ * Loose matching on purpose: 9PSB has called the cable category "Cable TV", "CableTv" and
+ * "Pay TV" across environments, and a category we fail to recognise means an empty
+ * catalogue rather than a wrong one — so a generous matcher is the safe direction.
+ */
+function categoryMatches(kind: CatalogueKind, name: string): boolean {
+  const n = name.toLowerCase();
+  if (kind === "cable") return /cable|\btv\b|pay\s?tv|decoder/.test(n);
+  return /electric|power|disco|energy/.test(n);
+}
+
+/** A stable slug for a provider item name. */
+export function slugifyPlanName(itemName: string): string {
+  return itemName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The client-facing biller id for a provider biller name.
+ *
+ * The clients, the `planName`s already in the ledger, and the zod enum on
+ * `POST /api/cable/pay` all speak `DSTV` / `GOTV` / `Startimes`. The provider says things
+ * like "DSTV Subscription". Mapping here keeps that contract stable, so this change needs
+ * no migration of historic transaction descriptions and no client enum change.
+ */
+export function clientBillerId(kind: CatalogueKind, providerName: string): string | null {
+  const n = providerName.toLowerCase();
+  if (kind === "cable") {
+    if (n.includes("dstv") || n.includes("multichoice")) return "DSTV";
+    if (n.includes("gotv")) return "GOTV";
+    if (n.includes("startime") || n.includes("star times")) return "Startimes";
+    return null;
+  }
+  /*
+   * Electricity discos are matched by the client ids already used in `DISCO_ID_TUPLE`.
+   * Returning the provider's own name when nothing matches would put an id on the wire
+   * that the purchase route's zod enum rejects, so an unrecognised disco is dropped
+   * instead — a missing disco is visible, a disco that 400s on payment is not.
+   */
+  const map: Array<[RegExp, string]> = [
+    [/ikeja/, "IKEJA"],
+    [/\beko\b/, "EKO"],
+    [/abuja|aedc/, "AEDC"],
+    [/port\s?harcourt|phed/, "PHED"],
+    [/kano|kedco/, "KANO"],
+    [/enugu|eedc/, "ENUGU"],
+    [/ibadan|ibedc/, "IBEDC"],
+    [/benin|bedc/, "BEDC"],
+    [/jos|jedc/, "JOS"],
+    [/kaduna|kaedco/, "KADUNA"],
+  ];
+  for (const [pattern, id] of map) if (pattern.test(n)) return id;
+  return null;
+}
+
+/**
+ * Turn one biller's field list into packages.
+ *
+ * Exported for tests: this is where a provider response shape becomes a price, and it is
+ * the function most likely to break when 9PSB changes a field name.
+ */
+export function packagesFromFields(fields: psbVas.PsbBillerField[]): {
+  packages: CataloguePackage[];
+  amountIsUserEntered: boolean;
+  customerIdField: string | null;
+} {
+  const selectField = fields.find((f) => f.isSelectData === "Y" && Array.isArray(f.items));
+  const customerIdField =
+    fields.find((f) => /customer|meter|smartcard|iuc|account/i.test(f.fieldName))?.fieldName ??
+    null;
+
+  const packages: CataloguePackage[] = [];
+  for (const item of selectField?.items ?? []) {
+    /*
+     * Items WITHOUT an amount are skipped rather than defaulted to zero.
+     *
+     * A ₦0 package would render as free and debit nothing. 9PSB omits `amount` on
+     * selection fields whose price the customer supplies — prepaid/postpaid meter type,
+     * for instance — so an amount-less item is a category, not a product.
+     */
+    const raw = item.amount;
+    if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+    const amount = Number.parseFloat(String(raw));
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+
+    const label = String(item.itemName ?? "").trim();
+    if (!label) continue;
+
+    packages.push({
+      itemId: String(item.itemId ?? ""),
+      planName: slugifyPlanName(label),
+      label,
+      amount,
+    });
+  }
+
+  /*
+   * Sorted by price. The providers return an arbitrary order, and a price list that is not
+   * monotonic reads as unsorted rather than as a considered arrangement.
+   */
+  packages.sort((a, b) => a.amount - b.amount);
+
+  return { packages, amountIsUserEntered: packages.length === 0, customerIdField };
+}
+
+/** Fetch a live catalogue from the provider. Throws if the provider cannot be reached. */
+async function fetchFromProvider(kind: CatalogueKind): Promise<BillerCatalogue> {
+  const categories = await psbVas.getCategories();
+  const category = categories.find((c) => categoryMatches(kind, c.name ?? ""));
+  if (!category) {
+    throw new Error(`no provider category matched kind=${kind}`);
+  }
+
+  const providerBillers = await psbVas.getCategoryBillers(category.id);
+  const billers: CatalogueBiller[] = [];
+
+  for (const biller of providerBillers) {
+    const id = clientBillerId(kind, biller.name ?? "");
+    // Unrecognised billers are dropped — see `clientBillerId`.
+    if (!id) continue;
+    // Two provider rows mapping to one client id (e.g. "DSTV" and "DSTV Subscription"):
+    // keep the first, so the list cannot contain the same biller twice.
+    if (billers.some((b) => b.id === id)) continue;
+
+    let fields: psbVas.PsbBillerField[] = [];
+    try {
+      fields = await psbVas.getBillerFields(biller.id);
+    } catch (err: any) {
+      /*
+       * One biller failing must not lose the others. A catalogue with DSTV and GOTV is
+       * usable; refusing the whole list because Startimes timed out is not.
+       */
+      console.warn(`[BillerCatalogue] fields failed for ${biller.name}: ${err?.message}`);
+      continue;
+    }
+
+    const { packages, amountIsUserEntered, customerIdField } = packagesFromFields(fields);
+    billers.push({
+      billerId: biller.id,
+      id,
+      name: biller.name ?? id,
+      packages,
+      amountIsUserEntered,
+      customerIdField,
+    });
+  }
+
+  if (billers.length === 0) {
+    // An empty catalogue is not a valid answer to cache — it would poison the fallback.
+    throw new Error(`provider returned no usable billers for kind=${kind}`);
+  }
+
+  return { kind, billers, source: "provider", fetchedAt: new Date().toISOString() };
+}
+
+type PersistedCache = Partial<Record<CatalogueKind, BillerCatalogue>>;
+
+async function readPersisted(): Promise<PersistedCache> {
+  try {
+    const [row] = await db
+      .select({ value: bankControls.value })
+      .from(bankControls)
+      .where(eq(bankControls.key, CATALOGUE_CACHE_KEY));
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as PersistedCache;
+  } catch (err: any) {
+    console.warn(`[BillerCatalogue] could not read ${CATALOGUE_CACHE_KEY}: ${err?.message}`);
+    return {};
+  }
+}
+
+async function writePersisted(kind: CatalogueKind, catalogue: BillerCatalogue): Promise<void> {
+  try {
+    const existing = await readPersisted();
+    const next = { ...existing, [kind]: catalogue };
+    const value = JSON.stringify(next);
+    await db
+      .insert(bankControls)
+      .values({ key: CATALOGUE_CACHE_KEY, value })
+      .onConflictDoUpdate({ target: bankControls.key, set: { value, updatedAt: new Date() } });
+  } catch (err: any) {
+    // Best-effort: a catalogue we could not persist still serves this process.
+    console.warn(`[BillerCatalogue] could not persist ${kind}: ${err?.message}`);
+  }
+}
+
+/**
+ * The catalogue for one kind, or null when it cannot be established at all.
+ *
+ * Null is a real answer and callers must handle it — see the note above about there being
+ * no hardcoded fallback.
+ */
+export async function getBillerCatalogue(
+  kind: CatalogueKind,
+  opts: { force?: boolean } = {},
+): Promise<BillerCatalogue | null> {
+  const cached = memory.get(kind);
+  if (!opts.force && cached && cached.expiresAt > Date.now()) return cached.catalogue;
+
+  try {
+    const fresh = await fetchFromProvider(kind);
+    memory.set(kind, { catalogue: fresh, expiresAt: Date.now() + MEMORY_TTL_MS });
+    void writePersisted(kind, fresh);
+    return fresh;
+  } catch (err: any) {
+    console.warn(`[BillerCatalogue] provider fetch failed for ${kind}: ${err?.message}`);
+  }
+
+  /*
+   * Provider unreachable. Serve the last good catalogue, labelled as cached so a client can
+   * say so if it wants to. Not written back into the memory TTL, so the next request tries
+   * the provider again rather than pinning a stale answer for six hours.
+   */
+  const persisted = await readPersisted();
+  const fallback = persisted[kind];
+  if (fallback && Array.isArray(fallback.billers) && fallback.billers.length > 0) {
+    return { ...fallback, kind, source: "cache" };
+  }
+
+  return null;
+}
+
+/**
+ * The provider's price for one package, for the purchase route to charge.
+ *
+ * ## Why the server resolves the price instead of trusting the client
+ *
+ * `POST /api/cable/pay` took `amount` from the request body and debited it. The zod schema
+ * required the field, nothing cross-checked it against `planName`, and the two clients
+ * disagreed about every price — so the debited amount was whichever number the client
+ * happened to hold. This is the same hole that was already closed for `/api/data/topup`,
+ * whose schema comment says `amount` is "Optional, and IGNORED by the server … It was also
+ * the pricing hole".
+ *
+ * Returns null when the catalogue cannot price the package, and the caller decides. It
+ * deliberately does not throw: an unpriceable package must not take down a purchase path
+ * that worked yesterday, and the caller has more context about what to do.
+ */
+export async function resolveCataloguePrice(
+  kind: CatalogueKind,
+  billerId: string,
+  planName: string,
+): Promise<{ amount: number; label: string; itemId: string } | null> {
+  const catalogue = await getBillerCatalogue(kind);
+  if (!catalogue) return null;
+
+  const biller = catalogue.billers.find((b) => b.id.toLowerCase() === billerId.toLowerCase());
+  if (!biller || biller.packages.length === 0) return null;
+
+  const wanted = slugifyPlanName(planName);
+  const hit =
+    biller.packages.find((p) => p.planName === wanted) ??
+    // Historic ledger entries use short names like `compact`; a provider label of
+    // "DSTV Compact" slugs to `dstv-compact`, so also match on a contained segment.
+    biller.packages.find((p) => p.planName.split("-").includes(wanted));
+  if (!hit) return null;
+
+  return { amount: hit.amount, label: hit.label, itemId: hit.itemId };
+}

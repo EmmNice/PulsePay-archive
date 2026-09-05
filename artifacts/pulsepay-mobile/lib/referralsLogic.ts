@@ -21,6 +21,12 @@
  * be shown a message that reads like a failure — hence `reviewNotice`.
  */
 
+/*
+ * Relative, not `@/lib/apiBase`. This package's Vitest setup has no path-alias resolution,
+ * so a `@/` import here makes the whole module unloadable in a test.
+ */
+import { API_BASE } from './apiBase';
+
 /** Fallbacks used only when the API has not supplied the server-side figures. */
 export const FALLBACK_REWARD_NGN = 500;
 export const FALLBACK_FUNDING_THRESHOLD_NGN = 1000;
@@ -113,11 +119,22 @@ export function formatNgn(amount: number): string {
   })}`;
 }
 
-/** The share link: the server's `shareLink`, else a derived signup URL. */
+/**
+ * The share link: the server's `shareLink`, else one derived from the configured host.
+ *
+ * The fallback used to name `https://pulsepay.com.ng` literally, so a staging build pointed
+ * at a staging backend still handed customers production signup links. `API_BASE` already
+ * honours `EXPO_PUBLIC_API_URL`; deriving from it means there is one answer to "which
+ * deployment is this" rather than two that can disagree.
+ *
+ * Imported from `lib/apiBase.ts` specifically because that module has no react-native
+ * imports and so keeps this one unit-testable — see the note in that file.
+ */
 export function referralShareLink(info: ReferralInfo | undefined | null, code: string): string {
   const provided = (info?.shareLink ?? '').trim();
   if (provided) return provided;
-  return `https://pulsepay.com.ng/signup?ref=${encodeURIComponent(code)}`;
+  const base = API_BASE.replace(/\/$/, '');
+  return `${base}/signup?ref=${encodeURIComponent(code)}`;
 }
 
 /** The message body used by the native share sheet. */

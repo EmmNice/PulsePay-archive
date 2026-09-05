@@ -1,12 +1,20 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { apiRequest } from "@/lib/queryClient";
+import { API_BASE } from "@/lib/apiBase";
 import { startAuthentication } from "@simplewebauthn/browser";
 
-// Always talk directly to Railway — no cross-origin session ambiguity
-const ADMIN_API = typeof window !== "undefined" && window.location.hostname !== "localhost"
-  ? "https://pulsepay.com.ng"
-  : "";
+/*
+ * The API origin comes from `API_BASE`, not from a second copy of the rule.
+ *
+ * This was its own `ADMIN_API` constant carrying the same intent as API_BASE and getting it
+ * wrong in two ways: it carved out only `localhost` — not `127.0.0.1`, not `*.railway.app` —
+ * so a Railway preview build talked to PRODUCTION instead of to itself; and it ignored
+ * `VITE_API_BASE_URL`, so a staging deployment could not be pointed anywhere. Two
+ * implementations of "where is the API" will always drift, and this is the one that decides
+ * where an admin password is sent.
+ */
+const ADMIN_API = API_BASE;
 
 /*
  * `X-Admin-Key` / `VITE_ADMIN_KEY` is gone.

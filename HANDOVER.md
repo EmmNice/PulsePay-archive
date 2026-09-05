@@ -80,12 +80,25 @@ EAS_NO_VCS=1 npx eas-cli@latest build --platform android --profile preview --loc
 `eas update` (OTA) is **free** and does not consume build minutes. Only `eas build` does. So
 publishing the JS work in §1 costs nothing — it just needs someone logged in.
 
-### 🔴 SECURITY: revoke the Expo token
+### 🔴 SECURITY: the Expo token is STILL NOT REVOKED
 
-An Expo access token for the `paypulse-ng` account was pasted into a chat conversation:
-`8IHZ-8kLjggWcdVLwyACKJyGxmANlL2GCvNw3NZA`. **Treat it as compromised and revoke it**
-(expo.dev → Account → Access tokens). It has not been used by any agent. Do not paste a
-replacement into a chat; add it as the `EXPO_TOKEN` GitHub Actions secret instead.
+An Expo access token for the `paypulse-ng` account was pasted into a chat conversation and
+was recorded verbatim in this file. **It has now been redacted from HEAD, which is not a
+fix** — it is in the git history of this repository forever, and history is what an attacker
+clones.
+
+**Status as of 2026-09-05: still live, and now also present in this environment.** It was
+supplied again as an environment variable named `Expo` (not `EXPO_TOKEN`, which is the only
+name the EAS CLI reads — so it would not have worked for `eas update` even if it were safe
+to use). Verified by hash against the value previously committed here: it is the same token.
+
+**The only fix is revocation** — expo.dev → Account → Access tokens → revoke, then mint a
+fresh one. Redaction and renaming do not help; anyone who has ever cloned this repo or seen
+that conversation holds a credential that can publish an over-the-air update to every
+customer handset.
+
+No agent has used it, and that remains true. Do not paste the replacement into a chat or a
+file; supply it as `EXPO_TOKEN` in the environment or as a GitHub Actions secret.
 
 ---
 
@@ -241,7 +254,25 @@ model, and an attacker can send any string that survives sanitisation. What they
 make their row indistinguishable from the customer's own — "This device" is resolved from the
 session id, not from any of this.
 
-### 4c. PDF picker — built, staged, needs one commit at build time
+### 4c. PDF picker — still needs a native build. `ACTION_GET_CONTENT` was checked and cannot help
+
+Checked on request, because the `expo-device` assumption in §4b turned out to be wrong and it
+was worth asking the same question here. This time the answer is no:
+
+- **`Linking.sendIntent(action, extras)` returns `Promise<void>`.** It fires an Intent and
+  cannot receive a result, so `ACTION_GET_CONTENT` — whose entire purpose is to hand back a
+  content URI via `startActivityForResult` — cannot be used through it. Verified against
+  `react-native/Libraries/Linking/Linking.d.ts`, not from memory.
+- **`expo-file-system` does expose `StorageAccessFramework`** (in its `legacy` surface), which
+  IS in `MODULES_IN_BINARY`. But that is `ACTION_OPEN_DOCUMENT_TREE` — a DIRECTORY picker. It
+  would mean asking a customer to grant persistent read access to a whole folder in order to
+  attach one PDF, then listing that folder and having them pick again. Worse UX and a
+  materially worse privacy posture than the thing being avoided, to save one native module.
+
+So `expo-document-picker` at the next native build remains the right answer, and the staged
+work in `lib/proofPicker.ts` is unchanged. Recorded here so nobody re-litigates it.
+
+### 4c (original note). PDF picker — built, staged, needs one commit at build time
 
 `expo-document-picker` is a **native** module, so it cannot ship over the air. Everything except
 the import is written and tested in `artifacts/pulsepay-mobile/lib/proofPicker.ts`.

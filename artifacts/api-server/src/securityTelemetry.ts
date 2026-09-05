@@ -36,6 +36,23 @@ export type SecurityEventType =
    */
   | "card_fraud_decline"
   | "api_abuse"
+  /**
+   * A client quoted one price for a cable package and the provider's catalogue says another.
+   *
+   * Recorded rather than refused. The customer chose a PACKAGE, and the provider's price for
+   * it is the correct one, so the debit uses the catalogue figure and the purchase proceeds —
+   * blocking it would punish a customer for running a stale app build.
+   *
+   * It is a security event rather than a log line because the two readings of a mismatch are
+   * very different. One is benign: an old client build with last season's price list. The
+   * other is a tampered client probing whether the server will accept a price it chose. A
+   * burst across unrelated accounts distinguishes them, and that is only visible if these are
+   * queryable together.
+   *
+   * `warning`, not `critical`: no money moves at the wrong price, because the catalogue value
+   * is what gets debited.
+   */
+  | "cable_price_mismatch"
   | "admin_suspicious"
   | "admin_forbidden"
   /*
@@ -569,6 +586,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // attempted a transaction the issuer considered fraudulent.
   card_fraud_decline: "high",
   api_abuse: "high",
+  /*
+   * `medium`. No money moves at the wrong price — the catalogue figure is what gets debited —
+   * so this is a correctness signal, not an active loss. It earns more than `low` because the
+   * benign reading (a stale client build) and the hostile one (a client probing whether the
+   * server accepts a price it chose) look identical in a single event and are only
+   * distinguishable as a pattern.
+   */
+  cable_price_mismatch: "medium",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
   profile_change_requested: "low",
