@@ -840,3 +840,122 @@ describe("the approval route gates on verification before touching the profile",
     expect(branch).toMatch(/res\.json\(\{[\s\S]{0,200}verified: false/);
   });
 });
+
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The admin queue
+ *
+ * Nothing covered this handler before. The two things that can go wrong here are both
+ * quiet: leaking the durable storage key of somebody's ID document, and filtering the
+ * list so tightly that a stuck row becomes invisible while it still blocks the customer.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("the admin queue", () => {
+  const queue = ROUTES.slice(
+    ROUTES.indexOf('app.get(\n    "/api/admin/profile-change-requests"'),
+    ROUTES.indexOf('/api/admin/profile-change-requests/:id/review'),
+  );
+
+  it("was located, so the assertions below are not vacuous", () => {
+    expect(queue.length).toBeGreaterThan(400);
+  });
+
+  it("is gated on the compliance role, not merely on being an admin", () => {
+    expect(queue).toContain("isComplianceAdminMiddleware");
+  });
+
+  it("shows everything still in flight by default, not only PENDING", () => {
+    /*
+     * A request is claimed into PROCESSING before it is verified. If that verification
+     * crashes, an `eq(status, "PENDING")` filter hides the row from every reviewer while
+     * the one-in-flight index goes on refusing the customer a replacement.
+     */
+    expect(queue).toContain("inArray(profileChangeRequests.status, [...IN_FLIGHT_STATUSES])");
+  });
+
+  it("selects the document key, because it needs it to mint a link", () => {
+    expect(queue).toContain("documentKey: profileChangeRequests.documentKey");
+    expect(queue).toContain("documentType: profileChangeRequests.documentType");
+  });
+
+  it("never returns the storage key itself", () => {
+    /*
+     * The key is durable. A link built from it keeps working after the reviewer closes the
+     * tab, leaves the team, or pastes it into a ticket — a standing disclosure of somebody's
+     * identity document. It is destructured out of the row so it cannot escape by accident
+     * through the `...rest` spread.
+     */
+    expect(queue).toContain("const { documentKey, ...rest } = row;");
+    // The spread must be of the narrowed object, never the whole row.
+    expect(queue).toContain("...rest,");
+    expect(queue).not.toContain("...row,");
+  });
+
+  it("mints a short-lived token per listing instead", () => {
+    expect(queue).toContain("generateDocToken(row.userId, documentKey)");
+    expect(queue).toContain("/api/profile-change-requests/docs/");
+  });
+
+  it("reports no document as null rather than a dead link", () => {
+    // Requests predating the requirement have none, and the reviewer needs to tell that
+    // apart from a document that is missing.
+    expect(queue).toMatch(/documentKey\s*\?[\s\S]{0,200}:\s*null/);
+  });
+
+  it("passes the internal failure reason to this surface only", () => {
+    expect(queue).toContain("internalFailureReason: profileChangeRequests.internalFailureReason");
+  });
+});
+
+describe("the change-request document route", () => {
+  const doc = ROUTES.slice(
+    ROUTES.indexOf('app.get("/api/profile-change-requests/docs/:token"'),
+    ROUTES.indexOf('app.get("/api/kyc/docs/:token"'),
+  );
+
+  it("was located, so the assertions below are not vacuous", () => {
+    expect(doc.length).toBeGreaterThan(400);
+  });
+
+  it("refuses a token that does not verify", () => {
+    expect(doc).toContain("verifyDocToken(req.params.token)");
+    expect(doc).toContain("Invalid or expired document token");
+  });
+
+  it("checks the document belongs to a request of that customer's", () => {
+    /*
+     * A valid signature proves we minted the token, not that it names this customer's
+     * document. The lookup is what makes the ownership guarantee real rather than incidental.
+     */
+    expect(doc).toContain("eq(profileChangeRequests.userId, claim.userId)");
+    expect(doc).toContain("eq(profileChangeRequests.documentKey, claim.docPath)");
+    expect(doc).toContain("idor_attempt");
+  });
+
+  it("reads with the database value, never the key off the token", () => {
+    expect(doc).toContain("StorageService.getDocument(owned.documentKey)");
+    expect(doc).not.toContain("StorageService.getDocument(claim.docPath)");
+  });
+
+  it("distinguishes a storage outage from a missing document", () => {
+    // A reviewer told "not found" declines a request whose proof was there all along.
+    expect(doc).toContain("503");
+    expect(doc).toContain("this is not a missing document");
+    expect(doc).toContain("Document not found");
+  });
+
+  it("forbids caching an identity document", () => {
+    expect(doc).toContain('"private, no-store"');
+    expect(doc).toContain("nosniff");
+  });
+
+  it("does not resolve the claim against users.kycDocPath", () => {
+    /*
+     * Kept a separate route from the KYC one on purpose. If this handler resolved against
+     * `users.kycDocPath` too, a token minted for one store could be redeemed against the
+     * other. Two narrow lookups cannot be confused; one branching lookup eventually is.
+     */
+    expect(doc).not.toContain("users.kycDocPath");
+  });
+});

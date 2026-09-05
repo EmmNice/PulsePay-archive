@@ -601,3 +601,123 @@ describe("the correction form on screen", () => {
     expect(card).toContain("pendingReviewNotice(pending)");
   });
 });
+
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The reviewer's side of the document gate
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("the admin queue and the verification outcome", () => {
+  const raw = read("components/admin/ProfileChangeQueue.tsx");
+  const queue = codeOnly(raw);
+
+  it("does not report a failed verification as a success", () => {
+    /*
+     * ## The bug this exists to catch
+     *
+     * An approval that fails verification comes back HTTP 200 with `verified: false` — the
+     * reviewer's action DID succeed, the platform then declined the request itself. Because
+     * the component only branched on `nameChangeEffectiveAt`, that response fell through to
+     * "Change applied", so a reviewer was told a name had been changed when the request had
+     * just been REJECTED and the customer's name was untouched.
+     */
+    expect(queue).toContain('_result?.verified === false');
+    const branch = queue.slice(
+      queue.indexOf('_result?.verified === false'),
+      queue.indexOf('input.action !== "APPROVE"'),
+    );
+    expect(branch.length).toBeGreaterThan(0);
+    expect(branch).toMatch(/not applied|unchanged/i);
+    expect(branch).toContain('variant: "destructive"');
+    // And it must not fall through to the success toast.
+    expect(branch).toContain("return;");
+  });
+
+  it("checks `verified` before the effective-time branch, not after", () => {
+    expect(queue.indexOf("_result?.verified === false")).toBeLessThan(
+      queue.indexOf("_result?.nameChangeEffectiveAt"),
+    );
+  });
+
+  it("links to the proof through the tokenised path the server minted", () => {
+    expect(queue).toContain("request.documentUrl");
+    expect(queue).toContain("target=\"_blank\"");
+    // It must not try to build a path from a storage key — the server does not send one.
+    expect(queue).not.toContain("documentKey");
+  });
+
+  it("says so plainly when a request has no document", () => {
+    // A reviewer needs to tell "no proof was required" apart from "the proof is missing";
+    // only one of those is a reason to decline.
+    expect(raw).toContain("predates the requirement");
+  });
+
+  it("shows what kind of document was attached", () => {
+    expect(queue).toContain("request.documentType");
+  });
+
+  it("marks a row that is mid-verification and disables acting on it", () => {
+    /*
+     * The review handler claims the row conditionally and returns 409 ALREADY_REVIEWED for
+     * anything no longer PENDING, so a live button here offers an action whose only possible
+     * outcome is an error.
+     */
+    expect(queue).toContain('request.status === "PROCESSING"');
+    expect(queue).toContain('disabled={busyId === request.id || request.status === "PROCESSING"}');
+  });
+
+  it("labels the internal reason as internal where it does show it", () => {
+    expect(queue).toContain("request.internalFailureReason");
+    expect(raw).toMatch(/not shown to the customer/i);
+  });
+});
+
+describe("the internal failure reason stays internal", () => {
+  /*
+   * The reason a verification failed is a diagnostic — it can name a stale diff, a missing
+   * document, a mismatch against the identity record. The customer gets
+   * VERIFICATION_FAILED_CUSTOMER_MESSAGE instead, and the server asserts that sentence
+   * carries no vendor names or codes. This is the client half of the same rule: the field
+   * must not appear in anything a customer renders.
+   */
+  const CUSTOMER_FACING = [
+    "features/profile/ChangeRequestCard.tsx",
+    "features/profile/changeRequestLogic.ts",
+    "pages/Profile.tsx",
+  ];
+
+  it.each(CUSTOMER_FACING)("%s never reads internalFailureReason", (file) => {
+    const source = read(file);
+    expect(source.length).toBeGreaterThan(0);
+    expect(source).not.toContain("internalFailureReason");
+    expect(source).not.toContain("internalReason");
+  });
+
+  it("is only ever read by the admin console", () => {
+    // A sweep, so a new customer-facing screen cannot quietly start rendering it.
+    const SRC = path.join(__dirname, "..", "..", "..");
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "__tests__" || entry.name === "node_modules") continue;
+          walk(full);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const text = fs.readFileSync(full, "utf8");
+          if (text.includes("internalFailureReason") || text.includes("internalReason")) {
+            offenders.push(path.relative(SRC, full).replace(/\\/g, "/"));
+          }
+        }
+      }
+    };
+    walk(SRC);
+
+    // Non-empty, or the sweep is not actually looking at anything.
+    expect(offenders.length).toBeGreaterThan(0);
+    for (const file of offenders) {
+      expect(file, `${file} renders an internal diagnostic`).toMatch(/^components\/admin\//);
+    }
+  });
+});
