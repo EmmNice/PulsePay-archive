@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
@@ -249,14 +248,22 @@ export default function ElectricityScreen() {
    */
 
   return (
-    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.back}><Feather name="x" size={22} color={colors.foreground} /></TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Electricity</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {/*
+        Keyboard-aware: when the meter number or amount field is focused, the field AND the
+        "Verified Name" card just below it are scrolled clear of the numeric keypad rather than
+        hidden behind it. `bottomOffset` reserves room so the confirmed-name card is visible
+        above the keyboard too, not flush against its top edge. Replaces the previous
+        KeyboardAvoidingView, which shrank the container but did not scroll the focused field
+        into view. The nested horizontal DisCo picker stays a plain ScrollView.
+      */}
+      <KeyboardAwareScrollViewCompat contentContainerStyle={styles.content} bottomOffset={140} showsVerticalScrollIndicator={false}>
         {/* Meter type */}
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Meter Type</Text>
@@ -337,7 +344,7 @@ export default function ElectricityScreen() {
           unavailableReason={!disco || !meterNumber || !meterType || !(parseFloat(amount || '0') > 0) ? 'incomplete' : null}
         />
 
-      </ScrollView>
+      </KeyboardAwareScrollViewCompat>
 
       {/*
         ── The pay bar ────────────────────────────────────────────────────────
@@ -405,7 +412,7 @@ export default function ElectricityScreen() {
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

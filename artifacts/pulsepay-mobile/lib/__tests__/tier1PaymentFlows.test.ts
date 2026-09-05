@@ -93,8 +93,21 @@ describe('1. the canvas never shows a white system artifact', () => {
   });
 
   it.each(SCREENS)('%s avoids the keyboard at the root', (_name, src) => {
-    expect(src).toMatch(/<KeyboardAvoidingView/);
-    expect(src).toMatch(/behavior=\{Platform\.OS === 'ios' \? 'padding' : 'height'\}/);
+    /*
+     * Two valid mechanisms in this app, and each screen must use one of them:
+     *
+     *   • `KeyboardAvoidingView` (behavior padding on iOS, height on Android) — the classic
+     *     shell, used by the screens whose input sits at the top (bank transfer, buy data).
+     *   • `KeyboardAwareScrollViewCompat` (react-native-keyboard-controller) — additionally
+     *     scrolls the FOCUSED field above the keyboard, used by electricity and cable where a
+     *     mid-form meter / smartcard input and its "Verified Name" card would otherwise be
+     *     hidden behind the keypad.
+     */
+    const usesKAV =
+      /<KeyboardAvoidingView/.test(src) &&
+      /behavior=\{Platform\.OS === 'ios' \? 'padding' : 'height'\}/.test(src);
+    const usesAware = /<KeyboardAwareScrollViewCompat/.test(src);
+    expect(usesKAV || usesAware, 'screen has no keyboard-avoidance root').toBe(true);
   });
 });
 
@@ -209,12 +222,17 @@ describe('3. buy data is a grid, priced, with a CTA that appears on selection', 
     expect(DATA).toMatch(/planTile:\s*\{[^}]*flexBasis:\s*'4[78]%'/);
   });
 
-  it('shows a saving pill on eligible bundles, from the shared discount rules', () => {
-    // Not a hardcoded label: the value comes from the operator's rules via the same helpers the
-    // checkout sheet prices with, so a pill can never promise a discount the sheet does not give.
-    expect(DATA).toMatch(/useDiscountRules/);
-    expect(DATA).toMatch(/discountBadge\(/);
-    expect(DATA).toMatch(/quoteDiscount\(/);
+  it('shows a saving pill on eligible bundles, from the server-priced discount', () => {
+    /*
+     * The saving now comes from the SERVER: GET /api/data/plans decorates each plan with
+     * `payable` / `discount` / `discountPercent` using the same `quoteDataPurchase` the debit
+     * uses. So the pill reflects `data_commission_percent` (the admin percentage that was
+     * previously invisible in the app) as well as any flat per-plan rule, and can never promise
+     * a discount the charge does not give — the display and the debit are the same arithmetic.
+     */
+    expect(DATA).toMatch(/p\.payable/);
+    expect(DATA).toMatch(/p\.discount\b/);
+    expect(DATA).toMatch(/p\.discountPercent/);
     expect(DATA).toMatch(/styles\.planBadge/);
   });
 
@@ -231,7 +249,9 @@ describe('3. buy data is a grid, priced, with a CTA that appears on selection', 
 
   it('reveals a bottom pay button only once a plan is chosen, naming price and bundle', () => {
     expect(DATA).toMatch(/\{chosenPlan \? \(/);
-    expect(DATA).toMatch(/Pay ₦\$\{chosenPlan\.price\.toLocaleString\(\)\} · \$\{chosenPlan\.size\}/);
+    // The button names the DISCOUNTED price (payable), falling back to face value on an older
+    // server that does not send `payable`.
+    expect(DATA).toMatch(/Pay ₦\$\{\(chosenPlan\.payable \?\? chosenPlan\.price\)\.toLocaleString\(\)\} · \$\{chosenPlan\.size\}/);
     // Pinned outside the ScrollView, or it scrolls with the grid instead of staying reachable.
     const body = strip(DATA);
     expect(body.indexOf('</ScrollView>')).toBeLessThan(body.indexOf('styles.ctaBar'));

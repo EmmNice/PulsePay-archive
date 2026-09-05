@@ -165,6 +165,49 @@ export function quoteDiscount(input: {
   };
 }
 
+/**
+ * The quote for a DATA purchase, in one place, so the price a customer is SHOWN and the price
+ * they are CHARGED come from the same arithmetic and cannot drift.
+ *
+ * Data has two admin knobs and a precedence between them:
+ *
+ *   1. a FLAT per-plan discount (`biller_instant_discounts.data`), which is what a commercial
+ *      team negotiates for a fixed-price bundle ("₦20 off this plan"), and
+ *   2. a blanket PERCENTAGE (`data_commission_percent`, default 0) as the fallback when no flat
+ *      rule covers the plan.
+ *
+ * The flat rule wins when present; otherwise the percentage applies via the airtime branch (the
+ * only percentage path in `quoteDiscount`). This mirrors exactly what `POST /api/data/topup`
+ * did inline — it now calls this, and so does `GET /api/data/plans`, which is the whole point:
+ * the "not applying in the app" bug was that the display path never consulted either control, so
+ * the customer saw the raw provider price while being debited the discounted one.
+ */
+export function quoteDataPurchase(input: {
+  faceValue: number;
+  /** The network, e.g. "MTN". */
+  network: string;
+  /** The provider's plan id, for a plan-specific flat rule. */
+  planId?: string | null;
+  /** `data_commission_percent`, the blanket fallback rate. */
+  dataCommissionPercent: number;
+  rules?: DiscountRules;
+}): DiscountQuote {
+  const flat = quoteDiscount({
+    kind: "data",
+    faceValue: input.faceValue,
+    biller: input.network,
+    planId: input.planId,
+    rules: input.rules,
+  });
+  if (flat.discount > 0) return flat;
+  return quoteDiscount({
+    kind: "airtime", // percentage branch — the blanket fallback rate
+    faceValue: input.faceValue,
+    biller: input.network,
+    rules: { airtime: { [input.network]: input.dataCommissionPercent } },
+  });
+}
+
 /** Parse the stored JSON, tolerating anything malformed as "no discounts". */
 export function parseDiscountRules(raw: string | null | undefined): DiscountRules {
   if (!raw) return EMPTY_RULES;

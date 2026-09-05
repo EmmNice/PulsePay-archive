@@ -58,7 +58,19 @@ interface LivePlan {
   detail: string | null;
   validity: string;
   days: number | null;
+  /** The provider's FACE VALUE. The server prices the debit from this. */
   price: number;
+  /**
+   * What the wallet is actually DEBITED, after the admin discount
+   * (`data_commission_percent` and/or the flat per-plan rule). Added by
+   * GET /api/data/plans so the screen shows the same number the server charges.
+   * Absent on an older server — fall back to `price`.
+   */
+  payable?: number;
+  /** The saving in naira (`price - payable`), for the "Save …" badge. */
+  discount?: number;
+  /** The percentage, when the discount came from `data_commission_percent`. */
+  discountPercent?: number | null;
   cadence: "daily" | "weekly" | "monthly" | "extended";
   bucket: string;
   label: string;
@@ -147,7 +159,8 @@ export default function DataTopup() {
 
   const plans = catalogue?.available ? catalogue.plans : [];
   const chosenPlan = plans.find((p: LivePlan) => p.planId === selectedPlan);
-  const insufficient = chosenPlan ? chosenPlan.price > balance : false;
+  // Checked against what is actually DEBITED (payable), not the struck-through face value.
+  const insufficient = chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) > balance : false;
 
   const buckets = catalogue?.buckets ?? [];
   /** Default to the first group, and follow the catalogue when the number changes. */
@@ -481,7 +494,20 @@ export default function DataTopup() {
                   </div>
 
                   <div className="space-y-2">
-                    {visiblePlans.map((plan: LivePlan) => (
+                    {visiblePlans.map((plan: LivePlan) => {
+                      // The discounted price the server will charge (payable), the face value it
+                      // is struck through against, and a "Save …" badge — reflecting the admin
+                      // data % that used to be invisible here. Falls back to face value on an
+                      // older server that does not send `payable`.
+                      const payable = plan.payable ?? plan.price;
+                      const saved = plan.discount ?? Math.max(0, plan.price - payable);
+                      const badge =
+                        saved > 0
+                          ? plan.discountPercent
+                            ? `Save ${plan.discountPercent}%`
+                            : `Save ₦${saved.toLocaleString()}`
+                          : null;
+                      return (
                       <button
                         key={plan.planId}
                         type="button"
@@ -501,15 +527,26 @@ export default function DataTopup() {
                           )}
                           <span className="block text-micro text-muted-foreground mt-0.5">{plan.validity}</span>
                         </span>
-                        <span
-                          className={`shrink-0 text-sm font-bold ${
-                            selectedPlan === plan.planId ? "text-primary" : "text-foreground"
-                          }`}
-                        >
-                          ₦{plan.price.toLocaleString()}
+                        <span className="shrink-0 flex flex-col items-end">
+                          {saved > 0 && (
+                            <span className="text-micro text-muted-foreground line-through">
+                              ₦{plan.price.toLocaleString()}
+                            </span>
+                          )}
+                          <span
+                            className={`text-sm font-bold ${
+                              selectedPlan === plan.planId ? "text-primary" : "text-foreground"
+                            }`}
+                          >
+                            ₦{payable.toLocaleString()}
+                          </span>
+                          {badge && (
+                            <span className="mt-0.5 text-micro font-bold text-success">{badge}</span>
+                          )}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -520,7 +557,7 @@ export default function DataTopup() {
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">{chosenPlan.size} - {chosenPlan.validity}</span>
-                  <span className="font-bold text-primary">₦{chosenPlan.price.toLocaleString()}</span>
+                  <span className="font-bold text-primary">₦{(chosenPlan.payable ?? chosenPlan.price).toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium">Insufficient balance</p>}
               </div>
@@ -579,7 +616,7 @@ export default function DataTopup() {
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
-                  <span className="text-base font-black text-primary">₦{chosenPlan?.price.toLocaleString()}</span>
+                  <span className="text-base font-black text-primary">₦{(chosenPlan?.payable ?? chosenPlan?.price ?? 0).toLocaleString()}</span>
                 </div>
               </div>
             </div>

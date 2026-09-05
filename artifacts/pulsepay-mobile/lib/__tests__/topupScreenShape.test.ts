@@ -111,7 +111,7 @@ describe('the amount is on the button', () => {
      * highlighted a few rows above, and then a button reading "Buy Data" — so the one moment the
      * customer commits money was the one place the amount was not written.
      */
-    expect(DATA).toContain('`Pay ₦${chosenPlan.price.toLocaleString()}');
+    expect(DATA).toContain('`Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()}');
   });
 
   it('pins the commit action in a sticky bar, not the tail of the scroll list', () => {

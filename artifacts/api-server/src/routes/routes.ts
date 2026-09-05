@@ -92,6 +92,7 @@ import * as billerBrandService from "../billers/brandService";
 import {
   getDiscountRules,
   quoteDiscount,
+  quoteDataPurchase,
   setDiscountRules,
 } from "../billerDiscounts.js";
 import * as cardMerchantService from "../cards/merchantService";
@@ -1568,9 +1569,41 @@ export async function registerRoutes(
       return;
     }
     const catalogue = await getDataPlanCatalogue(phone);
+    /*
+     * Decorate each plan with the price the customer will actually be DEBITED.
+     *
+     * The bug: an admin sets `data_commission_percent` (a discount off face value) and it
+     * changes nothing on the Buy Data screen, because this display path never read the control
+     * — only `POST /api/data/topup` did, and only to reduce the debit. So the customer saw the
+     * raw provider price (₦50/₦60/₦100) while being charged less.
+     *
+     * `payable`/`discount`/`discountPercent` are ADDED for display; `price` is left as the face
+     * value untouched. That separation is deliberate and load-bearing: `resolveDataPlan` (used
+     * by the purchase handler and the fraud pre-check) calls `getDataPlanCatalogue` and reads
+     * `plan.price`, then applies the discount itself via `quoteDataPurchase`. If the discount
+     * were baked into `price` here, the charge would be discounted twice. The plan objects in
+     * the module cache are never mutated — a fresh array of fresh objects is built below.
+     */
+    let payload: unknown = catalogue;
+    if (catalogue.available && catalogue.plans.length && catalogue.network) {
+      const pct = await getControlNumber("data_commission_percent");
+      const rules = await getDiscountRules();
+      const network = catalogue.network;
+      const plans = catalogue.plans.map((p) => {
+        const q = quoteDataPurchase({
+          faceValue: p.price,
+          network,
+          planId: p.planId,
+          dataCommissionPercent: pct,
+          rules,
+        });
+        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+      });
+      payload = { ...catalogue, plans };
+    }
     // 200 even when unavailable: "we could not load the catalogue" is a normal
     // state for the client to render, not a request error.
-    res.json(catalogue);
+    res.json(payload);
   });
 
   app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
@@ -1619,22 +1652,15 @@ export async function registerRoutes(
        */
       const dataCommissionPct = await getControlNumber("data_commission_percent");
       const dataRules = await getDiscountRules();
-      const flatQuote = quoteDiscount({
-        kind: "data",
+      // Same quote the display route (GET /api/data/plans) shows, so the customer is charged
+      // exactly the price they saw. A FLAT per-plan rule wins; otherwise the percentage applies.
+      const dataQuote = quoteDataPurchase({
         faceValue: amount,
-        biller: input.network,
+        network: input.network,
         planId: input.planId,
+        dataCommissionPercent: dataCommissionPct,
         rules: dataRules,
       });
-      const dataQuote =
-        flatQuote.discount > 0
-          ? flatQuote
-          : quoteDiscount({
-              kind: "airtime", // percentage branch — the blanket fallback rate
-              faceValue: amount,
-              biller: input.network,
-              rules: { airtime: { [input.network]: dataCommissionPct } },
-            });
       const dataCommissionKobo = toKobo(dataQuote.discount);
       const dataChargeAmount = dataQuote.payable;
 

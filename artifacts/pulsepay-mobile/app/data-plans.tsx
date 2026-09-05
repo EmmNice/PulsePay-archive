@@ -23,8 +23,6 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
-import { useDiscountRules } from '@/hooks/useDiscountRules';
-import { discountBadge, quoteDiscount } from '@/lib/discountLogic';
 import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
@@ -85,7 +83,18 @@ interface LivePlan {
   detail: string | null;
   validity: string;
   days: number | null;
+  /** The provider's FACE VALUE. Kept as-is; the server prices the debit from this. */
   price: number;
+  /**
+   * What the wallet is actually DEBITED, after the admin discount (`data_commission_percent`
+   * and/or the flat per-plan rule). Added by GET /api/data/plans so the screen shows the same
+   * number the server charges. Absent on older servers — fall back to `price`.
+   */
+  payable?: number;
+  /** The saving in naira (`price - payable`), for the "Save ₦X" pill. */
+  discount?: number;
+  /** The percentage, when the discount came from `data_commission_percent`. */
+  discountPercent?: number | null;
   cadence: 'daily' | 'weekly' | 'monthly' | 'extended';
   bucket: string;
   label: string;
@@ -162,11 +171,6 @@ export default function DataPlansScreen() {
    */
   const [autoRenew, setAutoRenew] = useState(false);
   const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
-  /*
-   * The admin-managed discount rules, for the per-plan badges. Display only — the
-   * server prices the debit from the same rules. Shared cache with the checkout sheet.
-   */
-  const discountRules = useDiscountRules();
   /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
@@ -526,19 +530,22 @@ export default function DataPlansScreen() {
                 {visiblePlans.map((p) => {
                   const selected = planId === p.planId;
                   /*
-                    The admin-set discount for THIS plan, priced from the same rules the
-                    server charges from. Computed here rather than inline in the JSX so the
-                    tile can also dim when there is nothing to show.
+                    The admin-set discount for THIS plan, as the SERVER priced it — this now
+                    reflects `data_commission_percent` (the percentage the owner sets in admin)
+                    as well as any flat per-plan rule, because GET /api/data/plans applies both.
+                    `payable` is what the wallet is charged; `price` is the struck-through face
+                    value. Older servers omit these, so fall back to the face value.
                   */
-                  const badge = discountBadge(
-                    quoteDiscount({
-                      kind: 'data',
-                      faceValue: p.price,
-                      biller: network ?? undefined,
-                      planId: p.planId,
-                      rules: discountRules,
-                    }),
-                  );
+                  const payable = p.payable ?? p.price;
+                  const saved = p.discount ?? Math.max(0, p.price - payable);
+                  // "Save …" wording, matching lib/discountLogic.ts and the checkout sheet, so a
+                  // customer sees the same phrase for the same number across screens.
+                  const badge =
+                    saved > 0
+                      ? p.discountPercent
+                        ? `Save ${p.discountPercent}%`
+                        : `Save ₦${saved.toLocaleString()}`
+                      : null;
                   return (
                     <TouchableOpacity
                       key={p.planId}
@@ -586,12 +593,23 @@ export default function DataPlansScreen() {
                       ) : null}
 
                       <View style={styles.planTileFoot}>
-                        <Text
-                          style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}
-                          numberOfLines={1}
-                        >
-                          ₦{p.price.toLocaleString()}
-                        </Text>
+                        <View style={{ flexShrink: 1 }}>
+                          {/* The face value, struck through, when a discount applies. */}
+                          {saved > 0 ? (
+                            <Text
+                              style={[styles.planFaceValue, { color: colors.mutedForeground }]}
+                              numberOfLines={1}
+                            >
+                              ₦{p.price.toLocaleString()}
+                            </Text>
+                          ) : null}
+                          <Text
+                            style={[styles.planAmount, { color: selected ? colors.primary : colors.foreground }]}
+                            numberOfLines={1}
+                          >
+                            ₦{payable.toLocaleString()}
+                          </Text>
+                        </View>
                         {/*
                           Solid fill, not a 10%-alpha tint. At that opacity the saving was
                           the faintest thing on the tile, which is backwards: it is the one
@@ -648,13 +666,13 @@ export default function DataPlansScreen() {
             onToggle={setAutoRenew}
             frequency={autoRenewFrequency}
             onFrequencyChange={setAutoRenewFrequency}
-            amount={chosenPlan ? chosenPlan.price : 0}
+            amount={chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) : 0}
             summary={chosenPlan && phoneNumber ? `${chosenPlan.size} to ${formatNgPhone(phoneNumber) || phoneNumber}` : null}
             unavailableReason={!network || !chosenPlan || phoneNumber.replace(/\D/g, '').length !== 11 ? 'incomplete' : null}
           />
 
           <Button
-            title={`Pay ₦${chosenPlan.price.toLocaleString()} · ${chosenPlan.size}`}
+            title={`Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`}
             onPress={handleBuy}
             loading={loading}
             size="lg"
@@ -672,13 +690,17 @@ export default function DataPlansScreen() {
         onBiometricAuthorized={(nonce) => void submitPurchase(undefined, nonce)}
         processing={loading}
         error={pinError}
-        amount={chosenPlan ? chosenPlan.price : 0}
+        /*
+         * The already-discounted price, so the sheet's headline and the charge match. The
+         * server (GET /api/data/plans) has applied both the percentage and any flat rule, so
+         * `discountKind` is deliberately NOT passed here — letting the sheet re-derive from the
+         * flat rules alone would miss the percentage and, worse, could double-count a flat one.
+         * The saving is already shown on the plan tile.
+         */
+        amount={chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) : 0}
         productName={chosenPlan ? `${chosenPlan.size} · ${chosenPlan.validity}` : 'Data plan'}
         brandId={network ?? undefined}
         brandKind="network"
-        discountKind="data"
-        discountBiller={network ?? undefined}
-        discountPlanId={chosenPlan?.planId}
         rows={[
           { label: 'Recipient', value: formatNgPhone(phoneNumber) || phoneNumber },
           { label: 'Fee', value: 'Free', muted: true },
@@ -739,6 +761,11 @@ const styles = StyleSheet.create({
   planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 15 },
   planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
   planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  planFaceValue: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11,
+    textDecorationLine: 'line-through',
+  },
   planBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
   planBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5 },
   /*

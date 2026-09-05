@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
@@ -106,40 +108,80 @@ let deviceIdPromise: Promise<string> | null = null;
  * safe one, so it remains the last resort.
  */
 /*
- * ── THE HARDWARE DERIVATION IS DEFERRED TO THE NEXT NATIVE BUILD ──────────────
+ * ── RESTORED IN THE v22 NATIVE BUILD ──────────────────────────────────────────
  *
- * `deriveHardwareDeviceId()` lived here. It read the Android SSAID via `expo-application` and
- * hashed it with `expo-crypto`, behind a lazy `require` in a `try`/`catch` so an over-the-air
- * update could land on a binary without those modules.
+ * `deriveHardwareDeviceId()` was removed while `expo-application` was absent from the
+ * shipped binary, because a reference to a missing native module in the OTA bundle was a
+ * suspected launch-crash cause (see `lib/nativeBinaryContract.ts`). The v22 APK is built
+ * WITH `expo-application` compiled in — `MODULES_IN_BINARY` and `SHIPPED_VERSION_CODE`
+ * were updated in the same change — so the derivation is safe to run again, and the
+ * runtime-version gate guarantees this code can only ever execute on a binary that has
+ * the module (a v20/v21 install has runtime 1.0.0(20)/(21) and will never receive the
+ * runtime 1.0.0(22) update this ships in).
  *
- * The guard was correct and the app still crashed on launch on every OTA. So the reference has
- * been REMOVED rather than guarded: a guard still puts the module in the bundle, and the bundle
- * is what was failing. `lib/nativeBinaryContract.ts` records this, explains the ₦20,000 /
- * reinstall incident the derivation was fixing, and names this function as the place to restore
- * it — and a test fails if the dependencies come back without a new binary to hold them.
- *
- * **Nothing works less well today because of this removal.** On the v20 binary the two modules
- * are absent, so the derivation already returned `null` on every call and the stored random id
- * was already what every device used. Removing dead-on-arrival code is not a regression; it
- * just makes the deferral honest.
+ * The hash uses `@noble/hashes` (pure JS, already a dependency) rather than `expo-crypto`,
+ * so no second native module is needed.
  */
+async function deriveHardwareDeviceId(): Promise<string | null> {
+  try {
+    // Lazy require, guarded: even in a binary that has the module, a call that throws on
+    // some OEM build must degrade to the random fallback rather than take a request down.
+    const Application = require('expo-application') as typeof import('expo-application');
+
+    let raw: string | null | undefined = null;
+    if (Platform.OS === 'android') {
+      // The SSAID. Scoped to (device, user, app signing key); survives uninstall/reinstall
+      // and only changes on a factory reset — which genuinely IS a new device.
+      raw = Application.getAndroidId?.();
+    } else if (Platform.OS === 'ios') {
+      // The IDFV. Stable across reinstalls unless every app from the same vendor is removed,
+      // which is the closest iOS allows.
+      raw = await Application.getIosIdForVendorAsync?.();
+    }
+
+    const trimmed = (raw ?? '').trim();
+    /*
+     * Reject an empty or all-zero id. Some OEM builds and every emulator return null or
+     * "00000000..." — a constant that would hash identically for every such device and
+     * merge unrelated customers into one "known device", a worse failure than the reinstall
+     * bug. A per-install random value (the fallback below) is a poor identifier but a unique
+     * one, so it is the correct last resort here.
+     */
+    if (!trimmed || /^0+$/.test(trimmed.replace(/[-\s]/g, ''))) return null;
+
+    /*
+     * Hashed rather than sent raw, so the value we transmit and persist is not a
+     * device-tracking identifier that could be correlated with anything outside PulsePay.
+     * Namespaced so the same handset yields different ids in unrelated apps.
+     */
+    return bytesToHex(sha256(utf8ToBytes(`pulsepay-device-v1|${Platform.OS}|${trimmed}`)));
+  } catch {
+    // Module missing (should not happen in v22) or a native call threw: fall back.
+    return null;
+  }
+}
+
 export async function getOrCreateDeviceId(): Promise<string> {
   if (deviceIdPromise) return deviceIdPromise;
   deviceIdPromise = (async () => {
     // An id this installation already has always wins. Migrating every existing customer to a
     // new id at once would make them all look like new devices on their next launch, and would
     // trigger for all of them the exact OTP-and-₦20,000-ceiling incident the hardware id was
-    // meant to prevent.
+    // meant to prevent. So existing installs keep their stored (random) id; only fresh installs
+    // and reinstalls — where nothing is stored — get the hardware-derived, reinstall-stable one.
     const stored = await storage.get(DEVICE_ID_KEY);
     if (stored) return stored;
 
     /*
-     * A per-install random value. Worse than a hardware id — it does not survive a reinstall,
-     * which is the open bug in `nativeBinaryContract.ts` — but safe: it is unique per install,
-     * so unrelated customers are never merged into one "known device", which is what an empty
-     * or constant id would do.
+     * Prefer a hardware-anchored id so a reinstall on the SAME phone is recognised as the same
+     * device — the fix for the reinstall → false "new device" → CBN ₦20,000/24h incident. When
+     * the hardware id is unavailable (emulator, OEM returning null/all-zero) fall back to a
+     * per-install random value: worse, because it does not survive a reinstall, but safe,
+     * because it is unique per install and so never merges unrelated customers.
      */
-    const id = Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+    const hardware = await deriveHardwareDeviceId();
+    const id =
+      hardware ?? Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
     await storage.set(DEVICE_ID_KEY, id);
     return id;
   })().catch((err) => {
