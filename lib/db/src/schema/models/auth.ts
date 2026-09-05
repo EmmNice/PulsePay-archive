@@ -46,7 +46,39 @@ export const users = pgTable("users", {
   kycTier: integer("kyc_tier").default(0).notNull(), // 0=Basic 1=BVN 2=NIN 3=Address verified
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
   ninVerified: boolean("nin_verified").default(false).notNull(),
-  dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD, used for BVN matching
+  /**
+   * LEGACY PLAINTEXT. Do not read this column directly and never write it again.
+   *
+   * A date of birth is identity data: combined with a name it is enough to attempt
+   * a BVN match, and it is one of the standard knowledge-based answers used to take
+   * over a bank account over the phone. It sat here in the clear while the BVN and
+   * NIN beside it were AES-256-GCM encrypted, which meant a database dump that
+   * revealed nothing about a customer's BVN still revealed their date of birth.
+   *
+   * The value now lives in `dateOfBirthEncrypted`. This column is retained only so
+   * that rows written before the migration remain readable — `readDateOfBirth()` in
+   * api-server/src/userDateOfBirth.ts falls back to it — and the migration nulls it
+   * as it encrypts. Once no row has a non-null value here the column can be dropped.
+   */
+  dateOfBirth: varchar("date_of_birth"), // YYYY-MM-DD — LEGACY, see dateOfBirthEncrypted
+  /**
+   * The customer's date of birth (YYYY-MM-DD), AES-256-GCM encrypted at rest with
+   * `KYC_ENCRYPTION_KEY` — the same scheme and the same key as `bvnEncrypted` and
+   * `ninEncrypted`, because it is the same category of data.
+   *
+   * ALWAYS read this through `readDateOfBirth()` / `resolveDateOfBirth()` rather
+   * than decrypting inline. Two reasons, both of which have already caused an
+   * outage in this codebase for the neighbouring `gender` column:
+   *
+   *   1. A narrow `db.select({...})` that projects `dateOfBirth` but forgets this
+   *      column reads as "no date of birth on file", which routes every affected
+   *      customer back into onboarding and refuses to open their wallet. The
+   *      resolver reports that case as `unknown` instead of silently as absent, and
+   *      `date-of-birth-encryption.test.ts` fails the build on such a projection.
+   *   2. A decrypt failure (a rotated key) must not be indistinguishable from a
+   *      customer who never supplied a date. The resolver separates them.
+   */
+  dateOfBirthEncrypted: text("date_of_birth_encrypted"),
   // 9PSB open_wallet (§3) requires a gender code (0=Male, 1=Female) and rejects
   // wallet creation outright without one. There was no column for it, so
   // provisionPsbWallet() read `user.gender` as undefined on every single call and

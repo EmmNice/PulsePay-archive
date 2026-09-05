@@ -21,6 +21,7 @@ import {
 } from "./security";
 import { runMigrations } from "./migrate_security";
 import { runCardPciMigration } from "./migrate_card_pci";
+import { runDobEncryptionMigration } from "./migrate_dob_encryption";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
@@ -797,6 +798,28 @@ app.use("/api/", generalApiLimiter);
   } catch (e) {
     logger.error({ err: e }, "Card PCI migration failed — refusing to serve with unprotected card credentials at rest");
     throw e;
+  }
+  try {
+    /*
+     * Moves users.date_of_birth into users.date_of_birth_encrypted.
+     *
+     * Deliberately AFTER the card PCI migration: that one throws when
+     * KYC_ENCRYPTION_KEY is missing or malformed, which is also the only realistic
+     * way this one fails — so by the time it runs the key has been proven, and a
+     * failure here is genuinely exceptional rather than the ordinary misconfiguration.
+     *
+     * Logged rather than fatal, unlike its neighbour. A failure leaves the table as it
+     * was and `readDateOfBirth()` falls back to the plaintext column, so the degraded
+     * mode is "still plaintext, everything works" — whereas refusing to boot would
+     * trade a working bank for a column rename.
+     */
+    await runDobEncryptionMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Date-of-birth encryption migration FAILED — dates of birth remain in plaintext at rest. " +
+        "Reads fall back to the plaintext column so customers are unaffected; chase this.",
+    );
   }
   try {
     // The subscription biller's at-most-once guarantee IS the partial unique index

@@ -33,6 +33,7 @@
  */
 
 import { validateDateOfBirth } from "./onboarding.js";
+import { dateOfBirthWritePatch } from "./userDateOfBirth.js";
 
 /**
  * The fields a customer may ask to change.
@@ -278,6 +279,27 @@ export function approvedPatch(changes: readonly FieldChange[]): Record<string, s
   const patch: Record<string, string | null> = {};
   for (const change of changes) {
     if (!isRequestableField(change.field)) continue;
+    /*
+     * The date of birth is the one requestable field whose COLUMN is not its field
+     * name: it is stored AES-256-GCM encrypted in `date_of_birth_encrypted`, with the
+     * legacy plaintext column nulled (see userDateOfBirth.ts).
+     *
+     * Handled here rather than at the call site because this function's whole
+     * contract is "the `users` patch for an approved request". A caller that had to
+     * remember to re-encrypt one of four fields on the way out would eventually
+     * forget, and the failure would be a plaintext date of birth written by the
+     * admin review path only — the least-exercised of the three write paths, and so
+     * the least likely to be noticed.
+     */
+    if (change.field === "dateOfBirth") {
+      Object.assign(
+        patch,
+        change.to
+          ? dateOfBirthWritePatch(change.to)
+          : { dateOfBirthEncrypted: null, dateOfBirth: null },
+      );
+      continue;
+    }
     patch[change.field] = change.to;
   }
   return patch;

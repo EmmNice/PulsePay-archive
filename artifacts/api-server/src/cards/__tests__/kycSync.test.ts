@@ -39,13 +39,28 @@ vi.mock("../../db", () => ({
 }));
 
 /** Real AES is exercised in kyc's own tests; this proves only that decryption ran. */
-vi.mock("../../kyc", () => ({
+const fakeCrypto = {
   decryptPii: (ciphertext: string) => {
     if (ciphertext === "CORRUPT") throw new Error("bad decrypt");
     return ciphertext.replace(/^enc:/, "");
   },
   encryptPii: (plain: string) => `enc:${plain}`,
-}));
+  /*
+   * Must agree with the fake `encryptPii` above rather than with the real AES format,
+   * or `resolveDateOfBirth` would read "enc:1994-04-12" as legacy plaintext and hand
+   * the issuer the literal string "enc:1994-04-12".
+   */
+  looksLikePiiCiphertext: (value: string) => value.startsWith("enc:") || value === "CORRUPT",
+  assertKycEncryptionConfigured: () => {},
+};
+
+vi.mock("../../kyc", () => fakeCrypto);
+/*
+ * `piiCrypto` is mocked as well as `kyc`, because the AES primitives live in the former
+ * and `kyc` merely re-exports them — so `userDateOfBirth`, which the profile builder uses
+ * to read the encrypted date of birth, does not go through the `kyc` specifier at all.
+ */
+vi.mock("../../piiCrypto", () => fakeCrypto);
 
 /** The issuer, stubbed at the seam `cards/issuer.ts` exposes. */
 const issuer = {
@@ -83,6 +98,7 @@ async function resetDb() {
       bvn_verified boolean NOT NULL DEFAULT false,
       nin_verified boolean NOT NULL DEFAULT false,
       date_of_birth varchar,
+      date_of_birth_encrypted text,
       gender varchar,
       place_of_birth varchar,
       street_address text,
@@ -148,7 +164,10 @@ async function seedUser(over: Record<string, string | number | boolean | null> =
     kyc_tier: 2,
     bvn_verified: true,
     nin_verified: true,
-    date_of_birth: "1994-04-12",
+    // Encrypted, with the plaintext column null: the shape every row has after the
+    // date-of-birth encryption migration has run.
+    date_of_birth: null,
+    date_of_birth_encrypted: "enc:1994-04-12",
     gender: "female",
     identity_status: "VERIFIED",
     bvn_encrypted: "enc:22222222222",

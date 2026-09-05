@@ -176,6 +176,28 @@ export type SecurityEventType =
    */
   | "admin_emergency_override"
   /*
+   * A date of birth was read from a row that projected neither `date_of_birth_encrypted`
+   * nor `date_of_birth`.
+   *
+   * Not an attack — a bug, and specifically the bug that took `users.gender` out for every
+   * customer: an absent PROPERTY read as an absent VALUE, so a fully-onboarded customer was
+   * told to go and add a date of birth they had already given and their wallet was never
+   * opened. It is a security event because the alternative is a silent read of encrypted PII
+   * returning empty, and because it is the failure mode that would tempt someone to "fix" it
+   * by reading the plaintext column again.
+   */
+  | "pii_date_of_birth_not_projected"
+  /*
+   * `date_of_birth_encrypted` was present and did not decrypt.
+   *
+   * Means KYC_ENCRYPTION_KEY has changed since the value was written. High, because it is
+   * indistinguishable to the customer from having no date of birth on file — their wallet
+   * cannot be opened and no provider call will match — while the data itself is intact and
+   * recoverable the moment the correct key is restored. Kept separate from "absent" so that
+   * an operator can tell "restore the key" from "ask the customer".
+   */
+  | "pii_date_of_birth_undecryptable"
+  /*
    * An admin session was used from a different address than it was issued to, and allowed.
    *
    * High, and worth keeping distinct from `admin_suspicious`: under the default binding
@@ -590,6 +612,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // event below, and leaving both at critical would bury the one that matters.
   admin_dual_control_sole_administrator: "medium",
   admin_emergency_override: "critical",
+  // A projection bug, not an intrusion — but it silently blanks encrypted PII for every
+  // customer that call site serves, so it must not sit at "low" where it would never be read.
+  pii_date_of_birth_not_projected: "medium",
+  // The key is wrong. Every affected customer looks like they have no date of birth.
+  pii_date_of_birth_undecryptable: "high",
   /*
    * "low" by default, escalated to "high" by the caller when the address moved to a
    * DIFFERENT network.

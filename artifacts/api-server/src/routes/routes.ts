@@ -290,6 +290,7 @@ import { notifyAllUsers, notifyUser } from "../notifications/notifyUser";
 import { isExpoPushToken, pushConfig } from "../notifications/config";
 import { deepLinkConfig } from "../deepLinks/config";
 import { isProduction as isProductionEnv, testModeAllowed, testModeRequestedButRefused } from "../env";
+import { dateOfBirthWritePatch, readDateOfBirth } from "../userDateOfBirth.js";
 import {
   enforceKycLimits,
   requireKycVerified,
@@ -4019,7 +4020,7 @@ export async function registerRoutes(
           firstName: user.firstName,
           middleName: user.middleName,
           lastName: user.lastName,
-          dateOfBirth: user.dateOfBirth,
+          dateOfBirth: readDateOfBirth(user),
           dateOfBirthSource: (user as any).dateOfBirthSource,
         },
       });
@@ -5227,7 +5228,11 @@ export async function registerRoutes(
           bvnEncrypted: encryptPii(pendingIdentity.bvn),
           kycTier: Math.max(user.kycTier ?? 0, 1),
           identityStatus: "VERIFIED",
-          dateOfBirth: pendingIdentity.dateOfBirth,
+          // Encrypted, with the legacy plaintext column nulled in the same statement.
+          // This is the resumable OTP path, which is the least-travelled of the four
+          // writes and so the one where a plaintext date of birth would have survived
+          // longest unnoticed.
+          ...dateOfBirthWritePatch(pendingIdentity.dateOfBirth),
           // Only ever widen what we know — never overwrite a stored value with null.
           ...(verifiedGender ? { gender: verifiedGender } : {}),
           updatedAt: new Date(),
@@ -5635,7 +5640,10 @@ export async function registerRoutes(
           // SIMULATED, not VERIFIED, when no provider actually checked the BVN, so
           // the row itself records that the verification did not happen.
           identityStatus: simulatedGrant ? "SIMULATED" : "VERIFIED",
-          dateOfBirth,
+          // Encrypted at rest, with the legacy plaintext column nulled in the same
+          // statement. This is the write that stores the BANK's date of birth, so it is
+          // the one most worth protecting: it is known-correct and matches the BVN.
+          ...dateOfBirthWritePatch(dateOfBirth),
           /*
            * Mark the date of birth as bank-sourced — but only when a provider
            * really checked it.
@@ -7354,7 +7362,7 @@ export async function registerRoutes(
             userId,
             user,
             bvn: storedBvn,
-            dateOfBirth: (user as any).dateOfBirth ?? "",
+            dateOfBirth: readDateOfBirth(user as any) ?? "",
             phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
             gender: req.body?.gender,
           });
@@ -7495,7 +7503,7 @@ export async function registerRoutes(
             userId,
             user,
             bvn: storedBvn,
-            dateOfBirth: (user as any).dateOfBirth ?? "",
+            dateOfBirth: readDateOfBirth(user as any) ?? "",
             phone: (user as any).phone ?? (user as any).phoneNumber ?? "",
             // Allow an operator to supply the gender when the BVN record did not
             // carry one — the single most common cause of this failure.
@@ -9289,14 +9297,14 @@ export async function registerRoutes(
        */
       if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
-          const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, phone: users.phone }).from(users).where(eq(users.id, userId));
+          const [fu] = await db.select({ bvnEncrypted: users.bvnEncrypted, dateOfBirth: users.dateOfBirth, dateOfBirthEncrypted: users.dateOfBirthEncrypted, phone: users.phone }).from(users).where(eq(users.id, userId));
           const bvnPlain = fu?.bvnEncrypted ? decryptPii(fu.bvnEncrypted) : "";
           const ensured = await cardIssuer.ensureCardCustomer({
             userId,
             currency: normalizedCurrency,
             profile: {
               firstName: user?.firstName || "", lastName: user?.lastName || "", email: user?.email || "",
-              bvn: bvnPlain, dateOfBirth: fu?.dateOfBirth ?? "", phone: fu?.phone ?? "",
+              bvn: bvnPlain, dateOfBirth: readDateOfBirth(fu) ?? "", phone: fu?.phone ?? "",
             },
           });
           // Keep the in-memory user object consistent for the rest of this request
@@ -14788,7 +14796,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         let dateOfBirth: string | null = null;
         let dateOfBirthError: string | null = null;
         try {
-          dateOfBirth = toPsbDateOfBirth(String((user as any).dateOfBirth ?? ""));
+          dateOfBirth = toPsbDateOfBirth(String(readDateOfBirth(user as any) ?? ""));
         } catch (e: any) {
           dateOfBirthError = String(e?.message ?? e);
         }
