@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { CustomerVerifyField, verifyBlocksPayment, type VerifyStateKind } from "@/components/CustomerVerifyField";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/lib/queryClient";
 import { DuplicateTransactionModal } from "@/components/DuplicateTransactionModal";
@@ -23,28 +23,30 @@ const PROVIDERS = [
   { id: "Startimes", label: "Startimes", color: "#9B1B1B", bg: "#FDEAEA" },
 ];
 
-const CABLE_PLANS: Record<string, { name: string; price: number }[]> = {
-  DSTV: [
-    { name: "Premium", price: 29500 },
-    { name: "Compact Plus", price: 19800 },
-    { name: "Compact", price: 12500 },
-    { name: "Confam", price: 7400 },
-    { name: "Yanga", price: 4200 },
-  ],
-  GOTV: [
-    { name: "Supa+", price: 12500 },
-    { name: "Supa", price: 7600 },
-    { name: "Max", price: 5700 },
-    { name: "Jolli", price: 3950 },
-    { name: "Jinja", price: 2700 },
-  ],
-  Startimes: [
-    { name: "Super", price: 6500 },
-    { name: "Classic", price: 4500 },
-    { name: "Basic", price: 2600 },
-    { name: "Nova", price: 1500 },
-  ],
-};
+/*
+ * The plan list is FETCHED, not declared here.
+ *
+ * A `CABLE_PLANS` map used to sit at this spot, and mobile had its own copy that disagreed
+ * about nearly every price — DSTV Compact ₦12,500 here versus ₦9,000 there, Premium ₦29,500
+ * versus ₦24,500, Startimes Classic ₦4,500 versus ₦2,250. Nothing validated either against
+ * the provider, so at least one client was quoting a wrong price for every package.
+ *
+ * Prices now come from 9PSB via `GET /api/bills/catalogue`, and the purchase route prices the
+ * debit from the same catalogue. There is deliberately no fallback list — a committed price
+ * list is exactly what was wrong. See api-server/src/billerCatalogue.ts.
+ */
+interface CataloguePackage {
+  itemId: string;
+  /** Stable slug. This is what goes on the wire as `planName`. */
+  planName: string;
+  /** The provider's own display name. */
+  label: string;
+  amount: number;
+}
+interface BillerCatalogue {
+  billers: Array<{ id: string; name: string; packages: CataloguePackage[] }>;
+  source: "provider" | "cache";
+}
 
 /*
  * `"pin"` was missing from this union, and that absence WAS the bug.
@@ -87,9 +89,19 @@ export default function CableTV() {
   const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
-  const plans = CABLE_PLANS[selectedProvider] || [];
-  const chosenPlan = plans.find(p => p.name === selectedPlanName);
-  const insufficient = chosenPlan ? chosenPlan.price > balance : false;
+  const catalogueQ = useQuery<BillerCatalogue>({
+    queryKey: ["/api/bills/catalogue?kind=cable"],
+    // Five minutes, matching the endpoint's Cache-Control. The server holds a six-hour copy
+    // behind it, so this is about not refetching between navigations.
+    staleTime: 5 * 60_000,
+    retry: 2,
+  });
+  const plans =
+    catalogueQ.data?.billers.find((b: BillerCatalogue["billers"][number]) => b.id.toLowerCase() === selectedProvider.toLowerCase())
+      ?.packages ?? ([] as CataloguePackage[]);
+  const chosenPlan = plans.find((p: CataloguePackage) => p.planName === selectedPlanName);
+  const insufficient = chosenPlan ? chosenPlan.amount > balance : false;
+  const catalogueUnavailable = !catalogueQ.isPending && (catalogueQ.isError || plans.length === 0);
 
   const mutation = useMutation({
     mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
@@ -97,6 +109,20 @@ export default function CableTV() {
         provider: selectedProvider,
         smartcardNumber,
         planName: selectedPlanName,
+        /*
+         * `amount` — REQUIRED, and its absence was a hard bug.
+         *
+         * The shared zod schema marks it required, so this request was rejected with a 400
+         * before any money moved: web cable payment could not succeed at all. The page then
+         * rendered the validation error as a FAILED RECEIPT, so it looked like a declined
+         * payment rather than a malformed request.
+         *
+         * Sent as the BASE package price. The server adds the convenience fee itself and
+         * re-prices the package from the provider catalogue, so this figure is a cross-check
+         * rather than the source of truth — a mismatch is recorded and the catalogue price is
+         * charged. See resolveCataloguePrice in api-server/src/billerCatalogue.ts.
+         */
+        amount: String(chosenPlan?.amount ?? 0),
         // Sent WITH the debit, never verified separately: one attempt spent per
         // real attempt.
         ...(auth.pin ? { pin: auth.pin } : {}),
@@ -110,7 +136,7 @@ export default function CableTV() {
       setReceiptData({
         status: "success",
         type: "cable",
-        amount: chosenPlan?.price ?? 0,
+        amount: chosenPlan?.amount ?? 0,
         reference: `PP-CABLE-${Date.now()}`,
         timestamp: new Date().toISOString(),
         provider: selectedProvider,
@@ -153,7 +179,7 @@ export default function CableTV() {
       setReceiptData({
         status: "failed",
         type: "cable",
-        amount: chosenPlan?.price ?? 0,
+        amount: chosenPlan?.amount ?? 0,
         reference: `PP-CABLE-${Date.now()}`,
         timestamp: new Date().toISOString(),
         provider: selectedProvider,
@@ -314,21 +340,43 @@ export default function CableTV() {
             <div>
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
               <div className="space-y-2">
-                {plans.map(plan => (
+                {/*
+                  No plans is a real state now. The list used to be a constant, so it was
+                  always present — wrong, sometimes, but present. Saying "we could not load
+                  the prices" is the honest answer; inventing a list is what this change
+                  removed.
+                */}
+                {catalogueQ.isPending && plans.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">Loading plans…</p>
+                ) : catalogueUnavailable ? (
+                  <div className="rounded-2xl border border-border/50 bg-muted/40 p-4">
+                    <p className="text-sm font-medium text-foreground">
+                      We couldn't load the plan list.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void catalogueQ.refetch()}
+                      className="mt-1 text-sm font-bold text-primary"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : null}
+                {plans.map((plan: CataloguePackage) => (
                   <button
-                    key={plan.name}
+                    key={plan.planName}
                     type="button"
-                    onClick={() => setSelectedPlanName(plan.name)}
+                    onClick={() => setSelectedPlanName(plan.planName)}
                     className={`w-full flex items-center justify-between p-4 rounded-2xl border-2 text-left transition-all active:scale-[0.99] ${
-                      selectedPlanName === plan.name ? "border-primary bg-primary/5 shadow-sm" : "border-border/50 bg-card hover:border-primary/30"
+                      selectedPlanName === plan.planName ? "border-primary bg-primary/5 shadow-sm" : "border-border/50 bg-card hover:border-primary/30"
                     }`}
                   >
                     <div>
-                      <p className="font-bold text-sm text-foreground">{selectedProvider} {plan.name}</p>
+                      <p className="font-bold text-sm text-foreground">{plan.label}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">Monthly subscription</p>
                     </div>
-                    <p className={`font-black text-base ${selectedPlanName === plan.name ? "text-primary" : "text-foreground"}`}>
-                      ₦{plan.price.toLocaleString()}
+                    <p className={`font-black text-base ${selectedPlanName === plan.planName ? "text-primary" : "text-foreground"}`}>
+                      ₦{plan.amount.toLocaleString()}
                     </p>
                   </button>
                 ))}
@@ -339,8 +387,8 @@ export default function CableTV() {
             {chosenPlan && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
                 <div className="flex justify-between">
-                  <span className="text-sm text-muted-foreground">{selectedProvider} {chosenPlan.name}</span>
-                  <span className="font-bold text-primary text-lg">₦{chosenPlan.price.toLocaleString()}</span>
+                  <span className="text-sm text-muted-foreground">{chosenPlan.label}</span>
+                  <span className="font-bold text-primary text-lg">₦{chosenPlan.amount.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
               </div>
@@ -398,11 +446,11 @@ export default function CableTV() {
                 </div>
                 <div className="flex items-start justify-between gap-4">
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Plan</span>
-                  <span className="text-sm font-semibold text-right text-foreground">{selectedProvider} {chosenPlan?.name}</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{chosenPlan?.label}</span>
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>
-                  <span className="text-base font-black text-primary">₦{chosenPlan?.price.toLocaleString()}</span>
+                  <span className="text-base font-black text-primary">₦{chosenPlan?.amount.toLocaleString()}</span>
                 </div>
               </div>
             </div>

@@ -1739,7 +1739,16 @@ export default function Admin() {
         // The signed bearer token carries identity across origins. The `?userId=`
         // form this used required no authentication on the server side.
         const adminToken = sessionStorage.getItem("adminToken") || "";
-        const r = await fetch("https://pulsepay.com.ng/api/admin/session", {
+        /*
+         * `${API_BASE}`, not a hardcoded host.
+         *
+         * This named `https://pulsepay.com.ng` outright, which bypasses API_BASE and
+         * therefore bypasses `VITE_API_BASE_URL` — so a staging or preview build pointed at a
+         * staging backend still checked its admin session against PRODUCTION, and answered
+         * "you are signed in" based on a session on a different deployment. API_BASE already
+         * resolves same-origin, cross-origin admin, and the env override in one place.
+         */
+        const r = await fetch(`${API_BASE}/api/admin/session`, {
           credentials: "include",
           headers: adminToken ? { "X-Admin-Token": adminToken } : {},
         });

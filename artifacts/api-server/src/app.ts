@@ -44,6 +44,7 @@ import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from ".
 import { bearerSessionShim } from "./bearerSession";
 import { runRefreshTokensMigration } from "./migrate_refresh_tokens";
 import { runDeviceModelMigration } from "./migrate_device_model";
+import { runPurgeUtilityDiscountsMigration } from "./migrate_purge_utility_discounts";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
@@ -981,6 +982,23 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Device-model migration FAILED — active session records may not be written, so " +
         "'Where you're signed in' will be incomplete",
+    );
+  }
+  try {
+    /*
+     * Remove the cable/electricity entries from `biller_instant_discounts` — see
+     * migrate_purge_utility_discounts.ts.
+     *
+     * Not fatal: nothing reads those keys any more, so a failure leaves the system exactly
+     * where it already is. Logged at error level because a cleanup that silently did
+     * nothing is indistinguishable from one that was not needed.
+     */
+    await runPurgeUtilityDiscountsMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Utility discount purge FAILED — stale cable/electricity discount values remain in " +
+        "biller_instant_discounts. They are inert, but they will still show in the admin editor",
     );
   }
   try {

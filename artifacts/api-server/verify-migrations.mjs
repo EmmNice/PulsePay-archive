@@ -476,6 +476,30 @@ const EXPECTATIONS = [
      * blocks in the login handlers, so a missing column does not break sign-in — it
      * silently stops recording sessions, and "Where you're signed in" empties out.
      */
+    /*
+     * The inert cable/electricity discount purge. Asserted as an ABSENCE, which is unusual
+     * here but is the whole point: those keys were never applied at checkout, and while they
+     * linger they read like configured discounts to anyone opening the admin editor.
+     *
+     * Written so it passes on a database that never had them, since "clean" and "never
+     * configured" should both be acceptable.
+     */
+    what: "no inert cable/electricity discount rules remain",
+    sql: `SELECT COALESCE(value, '{}') AS value FROM bank_controls
+           WHERE key = 'biller_instant_discounts'`,
+    expect: (r) => {
+      if (!r) return true; // never configured
+      try {
+        const parsed = JSON.parse(r.value);
+        return !parsed?.cable && !parsed?.electricity;
+      } catch {
+        // Unparseable is left untouched on purpose — it is inert on every read path.
+        return true;
+      }
+    },
+    detail: (r) => `value = ${r?.value ?? "absent"}`,
+  },
+  {
     what: "active_sessions.device_model",
     sql: `SELECT count(*)::int AS n FROM information_schema.columns
            WHERE table_name = 'active_sessions' AND column_name = 'device_model'`,

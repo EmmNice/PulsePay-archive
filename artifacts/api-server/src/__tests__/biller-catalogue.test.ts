@@ -1,0 +1,298 @@
+/**
+ * The biller catalogue: prices come from the provider, and from nowhere else.
+ *
+ * ## What was wrong
+ *
+ * Cable packages and prices were hardcoded in each client, and the clients disagreed about
+ * nearly every figure:
+ *
+ *   | Package            | mobile  | web     |
+ *   |--------------------|---------|---------|
+ *   | DSTV Premium       | ₦24,500 | ₦29,500 |
+ *   | DSTV Compact       | ₦9,000  | ₦12,500 |
+ *   | DSTV Yanga         | ₦2,950  | ₦4,200  |
+ *   | Startimes Classic  | ₦2,250  | ₦4,500  |
+ *
+ * At least one client was wrong for every package, and since `POST /api/cable/pay` debited
+ * the client's `amount` verbatim, the wrong price was also the charged price.
+ *
+ * These tests pin the parsing of the provider response — the layer most likely to break
+ * when 9PSB changes a field — and the two properties that keep the fix honest: no hardcoded
+ * fallback anywhere, and the server pricing the debit itself.
+ */
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+
+const {
+  clientBillerId,
+  packagesFromFields,
+  resetCatalogueCache,
+  slugifyPlanName,
+} = await import("../billerCatalogue.js");
+
+const SRC = join(import.meta.dirname, "..");
+
+beforeEach(() => resetCatalogueCache());
+
+describe("parsing a provider field list into packages", () => {
+  /** The shape 9PSB actually returns, from its Postman collection. */
+  const cableFields = [
+    { fieldName: "customerId", fieldDescription: "Enter Smartcard number", validation: "Y" as const },
+    {
+      fieldName: "packageId",
+      fieldDescription: "Select package",
+      validation: "Y" as const,
+      isSelectData: "Y" as const,
+      items: [
+        { itemId: "CB101", itemName: "DSTV Compact", amount: "12500" },
+        { itemId: "CB102", itemName: "DSTV Padi", amount: "2150" },
+        { itemId: "CB103", itemName: "DSTV Premium", amount: "29500" },
+      ],
+    },
+  ];
+
+  it("reads the packages and their prices", () => {
+    const { packages } = packagesFromFields(cableFields);
+    expect(packages).toHaveLength(3);
+    expect(packages.map((p) => p.amount)).toEqual([2150, 12500, 29500]);
+  });
+
+  it("sorts by price, because providers return an arbitrary order", () => {
+    // A price list that is not monotonic reads as unsorted rather than as a decision.
+    const { packages } = packagesFromFields(cableFields);
+    expect(packages.map((p) => p.label)).toEqual(["DSTV Padi", "DSTV Compact", "DSTV Premium"]);
+  });
+
+  it("keeps the provider's own label and item id", () => {
+    const { packages } = packagesFromFields(cableFields);
+    // The itemId is what the biller resolves on vend; losing it would mean guessing.
+    expect(packages[0]).toMatchObject({ itemId: "CB102", label: "DSTV Padi", planName: "dstv-padi" });
+  });
+
+  it("finds the customer identifier field", () => {
+    expect(packagesFromFields(cableFields).customerIdField).toBe("customerId");
+  });
+
+  it("treats a biller with no priced items as amount-entered", () => {
+    /*
+     * Electricity: the select field carries meter TYPE (prepaid/postpaid) with no amount,
+     * and the customer types the figure. The clients branch on this rather than on the
+     * product kind, so a provider that starts returning packages needs no client change.
+     */
+    const electricityFields = [
+      { fieldName: "customerId", fieldDescription: "Enter Meter number", validation: "Y" as const },
+      {
+        fieldName: "meterType",
+        fieldDescription: "Select type",
+        validation: "Y" as const,
+        isSelectData: "Y" as const,
+        items: [
+          { itemId: "VT01", itemName: "PREPAID" },
+          { itemId: "VT02", itemName: "POSTPAID" },
+        ],
+      },
+    ];
+    const parsed = packagesFromFields(electricityFields);
+    expect(parsed.packages).toEqual([]);
+    expect(parsed.amountIsUserEntered).toBe(true);
+  });
+
+  it("skips an item with no amount rather than pricing it at zero", () => {
+    /*
+     * A ₦0 package would render as free and debit nothing. 9PSB omits `amount` on selection
+     * fields whose price the customer supplies, so an amount-less item is a category rather
+     * than a product.
+     */
+    const mixed = [
+      {
+        fieldName: "packageId",
+        fieldDescription: "Select",
+        validation: "Y" as const,
+        isSelectData: "Y" as const,
+        items: [
+          { itemId: "A", itemName: "Real package", amount: "1000" },
+          { itemId: "B", itemName: "A category" },
+          { itemId: "C", itemName: "Blank amount", amount: "" },
+          { itemId: "D", itemName: "Zero", amount: "0" },
+          { itemId: "E", itemName: "Nonsense", amount: "not-a-number" },
+        ],
+      },
+    ];
+    const { packages } = packagesFromFields(mixed);
+    expect(packages).toHaveLength(1);
+    expect(packages[0].label).toBe("Real package");
+  });
+
+  it("skips an item with no name", () => {
+    const { packages } = packagesFromFields([
+      {
+        fieldName: "p",
+        fieldDescription: "d",
+        validation: "Y" as const,
+        isSelectData: "Y" as const,
+        items: [{ itemId: "A", itemName: "   ", amount: "500" }],
+      },
+    ]);
+    expect(packages).toEqual([]);
+  });
+
+  it("survives a field list with no select field at all", () => {
+    const parsed = packagesFromFields([
+      { fieldName: "customerId", fieldDescription: "d", validation: "Y" as const },
+    ]);
+    expect(parsed.packages).toEqual([]);
+    expect(parsed.amountIsUserEntered).toBe(true);
+  });
+
+  it("survives an empty field list without throwing", () => {
+    expect(() => packagesFromFields([])).not.toThrow();
+  });
+});
+
+describe("mapping provider biller names to the ids the clients already use", () => {
+  /*
+   * The clients, the `planName`s in the ledger, and the zod enum on `POST /api/cable/pay`
+   * all speak DSTV / GOTV / Startimes. The provider says "DSTV Subscription". Mapping keeps
+   * that contract stable, so this change needs no migration of historic descriptions.
+   */
+  it("recognises the three cable billers however they are spelled", () => {
+    expect(clientBillerId("cable", "DSTV Subscription")).toBe("DSTV");
+    expect(clientBillerId("cable", "dstv")).toBe("DSTV");
+    expect(clientBillerId("cable", "MultiChoice DSTV")).toBe("DSTV");
+    expect(clientBillerId("cable", "GOtv Payment")).toBe("GOTV");
+    expect(clientBillerId("cable", "StarTimes")).toBe("Startimes");
+    expect(clientBillerId("cable", "Star Times Nigeria")).toBe("Startimes");
+  });
+
+  it("recognises discos by name or abbreviation", () => {
+    expect(clientBillerId("electricity", "Ikeja Electric")).toBe("IKEJA");
+    expect(clientBillerId("electricity", "EKEDC - Eko")).toBe("EKO");
+    expect(clientBillerId("electricity", "Abuja Electricity Distribution")).toBe("AEDC");
+    expect(clientBillerId("electricity", "PHED")).toBe("PHED");
+    expect(clientBillerId("electricity", "Ibadan Electricity (IBEDC)")).toBe("IBEDC");
+  });
+
+  it("drops an unrecognised biller rather than inventing an id", () => {
+    /*
+     * Returning the provider's raw name would put an id on the wire that the purchase
+     * route's zod enum rejects. A missing biller is visible; a biller that 400s on payment
+     * is not.
+     */
+    expect(clientBillerId("cable", "Some New TV Service")).toBeNull();
+    expect(clientBillerId("electricity", "Unknown Power Co")).toBeNull();
+  });
+});
+
+describe("plan name slugs", () => {
+  it("are stable and url-safe", () => {
+    expect(slugifyPlanName("DSTV Padi")).toBe("dstv-padi");
+    expect(slugifyPlanName("Compact Plus")).toBe("compact-plus");
+    expect(slugifyPlanName("  Supa+  ")).toBe("supa");
+  });
+
+  it("collapse punctuation rather than leaving separators adrift", () => {
+    expect(slugifyPlanName("Nova // Basic")).toBe("nova-basic");
+    expect(slugifyPlanName("---Max---")).toBe("max");
+  });
+});
+
+describe("there is no hardcoded price list anywhere", () => {
+  /*
+   * The point of the whole change. A "temporary" seed list would quietly become the thing
+   * everybody trusts again, which is how the clients came to disagree in the first place.
+   */
+  it("the catalogue module contains no naira figures", () => {
+    const src = readFileSync(join(SRC, "billerCatalogue.ts"), "utf8");
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    // The old lists were 4-5 digit literals: 2150, 9000, 12500, 29500.
+    expect(code).not.toMatch(/\b(2150|2950|5300|9000|24500|12500|29500|4200|4500|2250)\b/);
+  });
+
+  it("the mobile screen no longer declares a PACKAGES map", () => {
+    const src = readFileSync(
+      join(SRC, "..", "..", "pulsepay-mobile", "app", "cable.tsx"),
+      "utf8",
+    );
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    expect(code).not.toContain("const PACKAGES");
+    expect(code).toContain("catalogue.packagesFor(provider)");
+  });
+
+  it("the web page no longer declares a CABLE_PLANS map", () => {
+    const src = readFileSync(
+      join(SRC, "..", "..", "pulsepay-web", "src", "pages", "CableTV.tsx"),
+      "utf8",
+    );
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    expect(code).not.toContain("const CABLE_PLANS");
+    expect(code).toContain('"/api/bills/catalogue?kind=cable"');
+  });
+
+  it("neither client carries the old price literals any more", () => {
+    for (const rel of [
+      ["..", "..", "pulsepay-mobile", "app", "cable.tsx"],
+      ["..", "..", "pulsepay-web", "src", "pages", "CableTV.tsx"],
+    ]) {
+      const src = readFileSync(join(SRC, ...rel), "utf8");
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+      expect(code, rel.join("/")).not.toMatch(/amount:\s*\d{4,}/);
+      expect(code, rel.join("/")).not.toMatch(/price:\s*\d{4,}/);
+    }
+  });
+});
+
+describe("the server prices the cable debit, not the client", () => {
+  const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
+  const cable = routes.slice(
+    routes.indexOf("api.transactions.cable.path"),
+    routes.indexOf("api.transactions.cable.path") + 6000,
+  );
+
+  it("resolves the price from the catalogue", () => {
+    expect(cable).toContain('resolveCataloguePrice("cable", input.provider, input.planName)');
+  });
+
+  it("prefers the catalogue price over the client's", () => {
+    // The client's figure becomes a cross-check rather than the source of truth.
+    expect(cable).toContain("const amount = priced ? priced.amount : clientAmount");
+  });
+
+  it("records a mismatch rather than silently accepting it", () => {
+    /*
+     * Charged at the catalogue price and logged. A persistent mismatch means a client is
+     * quoting a price it will not charge, which the customer would otherwise discover on
+     * their receipt.
+     */
+    expect(cable).toContain('logSecurityEvent("cable_price_mismatch"');
+  });
+
+  it("still debits base + fee on top of the resolved price", () => {
+    // The catalogue supplies the base. The convenience fee is added by the route, as before.
+    expect(cable).toContain("addKobo(toKobo(amount), toKobo(cableConvFee))");
+  });
+});
+
+describe("the catalogue endpoint", () => {
+  const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
+  const handler = routes.slice(
+    routes.indexOf('app.get("/api/bills/catalogue"'),
+    routes.indexOf('app.get("/api/bills/utility-fee"'),
+  );
+
+  it("requires a known kind", () => {
+    expect(handler).toContain('kind !== "cable" && kind !== "electricity"');
+    expect(handler).toContain("400");
+  });
+
+  it("answers 503 rather than an invented list", () => {
+    expect(handler).toContain("CATALOGUE_UNAVAILABLE");
+    expect(handler).toContain("503");
+  });
+
+  it("is authenticated", () => {
+    expect(handler).toContain("isAuthenticated");
+  });
+});
