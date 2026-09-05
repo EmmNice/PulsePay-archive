@@ -5,6 +5,18 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
+import {
+  clearTokenPair,
+  getAccessToken,
+  getTokenPair,
+  setTokenPair,
+} from '@/lib/tokenStore';
+import {
+  isRefreshTokenExpired,
+  parseTokenPair,
+  shouldAttemptRefresh,
+  shouldRefreshAhead,
+} from '@/lib/tokenPolicy';
 
 /*
  * Re-exported from `apiBase.ts`, which holds no other imports.
@@ -222,6 +234,145 @@ export async function getStoredSession(): Promise<string | null> {
 export async function clearSession(): Promise<void> {
   sessionCache = null;
   await storage.remove(COOKIE_KEY);
+  /*
+   * The bearer pair goes with the cookie.
+   *
+   * Every existing caller of `clearSession` means "forget who we were signed in as" —
+   * `initAuth` on a rejected session, `logout`, the idle-expiry handler. Leaving the
+   * refresh token behind at any of those points would let the next request silently
+   * mint a new access token and sign the customer back in, so the two credentials are
+   * discarded together rather than leaving each call site to remember both.
+   */
+  await clearTokenPair();
+}
+
+/*
+ * The in-flight refresh, if there is one.
+ *
+ * ## Why one shared promise and not one refresh per caller
+ *
+ * A dashboard fires several queries on mount. If the access token has expired, every
+ * one of them gets a 401 at roughly the same moment, and without this they would each
+ * start their own refresh. That is not merely wasteful — refresh tokens ROTATE, and
+ * presenting an already-rotated one is treated by the server as a replay, which
+ * revokes the entire token family (see the api-server's refreshTokenStore.ts). So
+ * five concurrent refreshes would have one succeed and the rest arrive holding a token
+ * that had just been retired, and the app would sign itself out at exactly the moment
+ * it was trying to stay signed in.
+ *
+ * The first caller creates the promise; the rest await the same one and then retry
+ * with whatever it produced. This is the same single-flight shape as `deviceIdPromise`
+ * above, including the reset on settle — a failure must never be cached, or one
+ * offline moment would leave the app permanently unable to refresh.
+ */
+let refreshPromise: Promise<boolean> | null = null;
+
+/**
+ * Exchange the refresh token for a new pair. At most one runs at a time.
+ *
+ * Resolves true when the stored pair has been replaced with a working one. Resolves
+ * false — never throws — when it could not be, because every caller is on a path that
+ * already has a failure to report and a second one thrown from here would mask it.
+ */
+async function refreshBearerTokens(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    const pair = await getTokenPair();
+    if (!pair || isRefreshTokenExpired(pair)) return false;
+
+    let response: Response;
+    try {
+      response = await apiFetch('/api/auth/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: pair.refreshToken }),
+        skipAuthRefresh: true,
+      });
+    } catch {
+      // The request never arrived. The token is untouched and still worth trying
+      // later, so it is deliberately NOT discarded here.
+      return false;
+    }
+
+    if (!response.ok) {
+      /*
+       * 401/403 is the server saying this refresh token is finished — spent, revoked,
+       * or from a family it has killed. That is the one case where discarding it is
+       * right, and the customer will be asked to sign in.
+       *
+       * Anything else (503 while the database is slow, 429, a gateway error) says
+       * nothing about the credential, so it is kept. Throwing away a working refresh
+       * token because of a deploy is the exact bug `lib/authFailure.ts` was written to
+       * stop, and this is the same mistake in a new place.
+       */
+      if (response.status === 401 || response.status === 403) {
+        await clearTokenPair();
+      }
+      return false;
+    }
+
+    const next = parseTokenPair(await readBody(response));
+    if (!next) return false;
+    await setTokenPair(next);
+    return true;
+  })().finally(() => {
+    // Cleared on both paths so the next 401 can start a fresh attempt.
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
+}
+
+/**
+ * Trade the session cookie for a bearer token pair.
+ *
+ * Safe and cheap to call on every cold start: it returns immediately when a live pair
+ * is already held. This is what migrates an existing install — the app is holding a
+ * valid cookie, so the exchange needs no password and the customer sees nothing.
+ *
+ * Returns false when the deployment cannot issue tokens (`503 BEARER_UNAVAILABLE`, e.g.
+ * the migration has not run) or when there is no session to exchange. False is not an
+ * error state: the cookie keeps working exactly as it does today, which is what makes
+ * this rollout reversible.
+ */
+export async function enrolBearerTokens(): Promise<boolean> {
+  const existing = await getTokenPair();
+  if (existing && !isRefreshTokenExpired(existing)) return true;
+
+  try {
+    const response = await apiFetch('/api/auth/token', {
+      method: 'POST',
+      skipAuthRefresh: true,
+    });
+    if (!response.ok) return false;
+    const pair = parseTokenPair(await readBody(response));
+    if (!pair) return false;
+    await setTokenPair(pair);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tell the server to revoke the family before forgetting it locally.
+ *
+ * Best-effort and never throws: a sign-out must complete on the handset whether or not
+ * the network is there. The server also revokes on `POST /api/auth/logout`, so this is
+ * belt and braces for the paths that discard a credential without logging out.
+ */
+export async function revokeBearerTokens(): Promise<void> {
+  const pair = await getTokenPair();
+  if (!pair?.refreshToken) return;
+  try {
+    await apiFetch('/api/auth/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ refreshToken: pair.refreshToken }),
+      skipAuthRefresh: true,
+    });
+  } catch {
+    /* Local clearing is what the customer sees; it happens regardless. */
+  }
 }
 
 async function persistCookieFromResponse(headers: Headers): Promise<void> {
@@ -308,6 +459,14 @@ interface RequestOptions extends RequestInit {
    * moves the moment at which the app has to admit it does not know yet.
    */
   timeoutMs?: number;
+  /**
+   * Do not refresh the access token for this request, before or after.
+   *
+   * Internal. Set on the auth endpoints themselves and on a retry, which is what stops
+   * a refresh from triggering a refresh: `/api/auth/refresh` answering 401 would
+   * otherwise call itself until the stack ran out.
+   */
+  skipAuthRefresh?: boolean;
 }
 
 /**
@@ -324,7 +483,38 @@ export async function apiFetch(
   path: string,
   options: RequestOptions = {},
 ): Promise<Response> {
-  const { idempotencyKey, timeoutMs: _timeoutMs, ...init } = options;
+  const {
+    idempotencyKey,
+    timeoutMs: _timeoutMs,
+    skipAuthRefresh,
+    ...init
+  } = options;
+
+  /*
+   * Replace the access token BEFORE sending, if it is about to expire.
+   *
+   * This is what keeps the 401-and-retry path below rare rather than routine. Without
+   * it, every fifteen minutes one unlucky request pays for two round trips — and on a
+   * slow Nigerian mobile connection that is a visible stall, on whichever screen
+   * happened to ask first. Refreshing a minute early costs one background request that
+   * was going to be needed anyway.
+   *
+   * Skipped for the auth endpoints themselves, or this would recurse.
+   */
+  if (!skipAuthRefresh) {
+    try {
+      if (shouldRefreshAhead(await getTokenPair())) {
+        await refreshBearerTokens();
+      }
+    } catch {
+      /*
+       * A failed pre-emptive refresh must not fail the request. The token may still be
+       * valid for up to another minute, and if it is not, the reactive path in
+       * `apiRequest` will deal with the 401 properly.
+       */
+    }
+  }
+
   const session = await getStoredSession();
   const provided = (init.headers as Record<string, string>) ?? {};
   const isFormData =
@@ -338,6 +528,29 @@ export async function apiFetch(
     headers['Content-Type'] = 'application/json';
   }
   if (session) headers['Cookie'] = session;
+
+  /*
+   * The bearer token, alongside the cookie rather than instead of it.
+   *
+   * Both are sent deliberately. The server prefers the bearer token when it verifies
+   * (`bearerSessionShim` in the api-server) and falls back to the cookie when it does
+   * not, so an install that has not yet enrolled, a deployment that cannot issue
+   * tokens, and a token that has just aged out all keep working with no special case
+   * here. It also means this change can be rolled back server-side without stranding
+   * an app that has already stored a pair.
+   *
+   * Not set for an unauthenticated request, and never overriding a header a caller
+   * passed explicitly.
+   */
+  if (!headers['Authorization']) {
+    try {
+      const accessToken = await getAccessToken();
+      if (accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+    } catch {
+      /* No bearer credential available — the cookie carries the request. */
+    }
+  }
+
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
   /*
@@ -460,6 +673,14 @@ async function readBody(response: Response): Promise<Record<string, unknown>> {
   }
 }
 
+function errorFrom(status: number, body: Record<string, unknown>): ApiError {
+  const message =
+    (typeof body.message === 'string' && body.message) ||
+    (typeof body.error === 'string' && body.error) ||
+    `Request failed (${status})`;
+  return new ApiError(message, status, body);
+}
+
 async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
@@ -468,11 +689,35 @@ async function apiRequest<T>(
   const body = await readBody(response);
 
   if (!response.ok) {
-    const message =
-      (typeof body.message === 'string' && body.message) ||
-      (typeof body.error === 'string' && body.error) ||
-      `Request failed (${response.status})`;
-    throw new ApiError(message, response.status, body);
+    const code = typeof body.code === 'string' ? body.code : null;
+
+    /*
+     * One refresh, then one retry, then give up.
+     *
+     * `shouldAttemptRefresh` is what keeps this from firing on the step-up 401 — the
+     * one 401 that means "confirm your PIN", not "your token is dead". Refreshing
+     * there would loop forever while the customer waited for a prompt that never
+     * came; see lib/tokenPolicy.ts.
+     *
+     * The retry carries the ORIGINAL options, and that includes `idempotencyKey`. It
+     * has to: this path exists to re-send money-moving requests, and re-sending one
+     * with a fresh key is how a customer gets charged twice. `skipAuthRefresh` is set
+     * so a second 401 is reported rather than starting the cycle again.
+     */
+    if (!options.skipAuthRefresh) {
+      const pair = await getTokenPair().catch(() => null);
+      if (shouldAttemptRefresh(response.status, code, !!pair?.refreshToken)) {
+        const refreshed = await refreshBearerTokens();
+        if (refreshed) {
+          const retry = await apiFetch(path, { ...options, skipAuthRefresh: true });
+          const retryBody = await readBody(retry);
+          if (!retry.ok) throw errorFrom(retry.status, retryBody);
+          return retryBody as T;
+        }
+      }
+    }
+
+    throw errorFrom(response.status, body);
   }
 
   return body as T;

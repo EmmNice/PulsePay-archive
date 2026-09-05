@@ -16,6 +16,8 @@ import { storage } from "./storage";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, describeSessionDevice } from "./security";
+import { respondUnauthorized } from "./bearerSession";
+import { revokeFamiliesForSession } from "./refreshTokenStore";
 import {
   biometricEnrolmentStatus,
   issueBiometricToken,
@@ -2097,7 +2099,21 @@ export function registerLocalAuthRoutes(app: Express) {
         return;
       }
 
-      const grant = issueTxnBiometricGrant(req.session, scope, deviceId);
+      /*
+       * Bind the grant to the amount the customer was shown, when the client sends one.
+       *
+       * Read from the authorisation request because that is the request the customer
+       * actually saw a number on. `card_reveal` and `card_terminate` send none — they
+       * move no value — and an older app build sends none either, in which case the
+       * grant is amount-free and behaves exactly as it did before. See
+       * `TxnBiometricGrantRecord.amount`.
+       */
+      const requestedAmount = Number((req.body as { amount?: unknown })?.amount);
+      const boundAmount = Number.isFinite(requestedAmount) && requestedAmount > 0
+        ? requestedAmount
+        : null;
+
+      const grant = issueTxnBiometricGrant(req.session, scope, deviceId, new Date(), boundAmount);
 
       /*
        * The idle step-up stamp, exactly as a typed PIN sets it.
@@ -3092,6 +3108,27 @@ export function registerLocalAuthRoutes(app: Express) {
     if (sessionToken) {
       try { await db.delete(activeSessions).where(eq(activeSessions.sessionToken, sessionToken)); } catch (_) {}
     }
+    /*
+     * Revoke any refresh-token family this session speaks for.
+     *
+     * Without this, signing out on the phone would be cosmetic. Destroying the session
+     * below ends the CURRENT credential, but the refresh token lives in the Keychain
+     * independently of it — so the app's very next request would mint a fresh access
+     * token, rebuild a session and carry on, and the customer who chose "sign out"
+     * would still be signed in. The credential that outlives the session has to be
+     * revoked by the same action that ends it.
+     *
+     * Best-effort, and deliberately before `destroy`, so the session id is still
+     * available to identify the family. A failure here must not stop the logout: the
+     * local session still ends, which is the part the customer can see.
+     */
+    if (sessionToken) {
+      try {
+        await revokeFamiliesForSession(sessionToken, "logout");
+      } catch (err) {
+        console.warn("[BearerAuth] could not revoke refresh families on logout", err);
+      }
+    }
     req.session.destroy(() => {
       /*
        * Clear both cookies, and the legacy name.
@@ -3222,7 +3259,16 @@ export function registerLocalAuthRoutes(app: Express) {
   });
 }
 
-// Middleware: works for BOTH the configured OIDC provider and local session
+/**
+ * Middleware: works for BOTH the configured OIDC provider and local session.
+ *
+ * Bearer tokens need no branch here. `bearerSessionShim` (bearerSession.ts) has
+ * already turned a verified token into a real express-session before this runs, so a
+ * mobile request arrives with `req.session.userId` set exactly as a browser's does.
+ * That is deliberate and is the whole point of the design: there is one authenticated
+ * path, so there is no second path that could drift from it. See bearerSession.ts for
+ * what happens to the step-up gate when a bearer path skips the session.
+ */
 export const isLocalAuthenticated = async (req: any, res: any, next: any) => {
   // Local session auth
   if (req.session?.userId) {
@@ -3232,5 +3278,5 @@ export const isLocalAuthenticated = async (req: any, res: any, next: any) => {
       return next();
     }
   }
-  return res.status(401).json({ message: "Unauthorized" });
+  return respondUnauthorized(req, res);
 };

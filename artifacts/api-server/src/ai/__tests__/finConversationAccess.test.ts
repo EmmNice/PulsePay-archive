@@ -120,9 +120,46 @@ describe("an unauthenticated caller is turned away before ownership is considere
 
   it("has a shared auth middleware whose only rejection is 401", () => {
     expect(authMiddleware.length).toBeGreaterThan(0);
-    expect(authMiddleware).toContain('res.status(401).json({ message: "Unauthorized" })');
+    /*
+     * The rejection is delegated to `respondUnauthorized` (bearerSession.ts) rather
+     * than written inline here.
+     *
+     * It used to be a literal `res.status(401).json({ message: "Unauthorized" })`, and
+     * this assertion matched that string. Mobile bearer authentication needed the
+     * response to be able to carry a `code` — so the app can tell "refresh your access
+     * token" apart from "you have been signed out", a distinction it gets wrong in both
+     * directions without one — and a single helper is the only way to keep the two
+     * near-identical resolvers (`isAuthenticated` here, `isLocalAuthenticated` in
+     * localAuth.ts) answering identically.
+     *
+     * The property this test exists to protect is unchanged and is asserted below:
+     * exactly one status, and that status is 401. `respondUnauthorized` has no other
+     * branch — both of its paths are `res.status(401)` — which the bearer-auth suite
+     * pins directly (bearer-session-hydration.test.ts asserts a bare
+     * `{ message: "Unauthorized" }` for a cookie-only caller, so the web contract is
+     * byte-identical to what it was).
+     */
+    expect(authMiddleware).toContain("respondUnauthorized(req, res)");
     // Not 403, and not a redirect: an API caller with no session gets one answer.
     expect(authMiddleware).not.toContain("res.status(403)");
+    expect(authMiddleware).not.toContain("redirect(");
+  });
+
+  it("delegates that rejection to a helper that cannot answer anything but 401", () => {
+    /*
+     * The assertion above moved from a literal status to a function call, so the status
+     * has to be pinned where it now lives — otherwise "only 401" would be asserted
+     * about a function this test never reads.
+     */
+    const bearerSession = read("bearerSession.ts");
+    const helper = bearerSession.slice(
+      bearerSession.indexOf("export function respondUnauthorized"),
+    );
+    const body = helper.slice(0, helper.indexOf("\n}"));
+
+    const statuses = [...body.matchAll(/res\.status\((\d+)\)/g)].map((m) => m[1]);
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(new Set(statuses)).toEqual(new Set(["401"]));
   });
 
   it("puts that middleware ahead of the handler on every Fin conversation route", () => {

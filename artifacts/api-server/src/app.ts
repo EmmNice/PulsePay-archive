@@ -41,6 +41,8 @@ import { runWalletIntegrityMigration } from "./migrate_wallet_integrity";
 import { runStatementVerificationMigration } from "./migrate_statement_verification";
 import { diagnoseBootFailure } from "./dbConfig";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
+import { bearerSessionShim } from "./bearerSession";
+import { runRefreshTokensMigration } from "./migrate_refresh_tokens";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
@@ -467,6 +469,21 @@ app.use(
  * before any route, limiter or session lookup has considered it.
  */
 app.use(legacySessionCookieShim);
+/*
+ * Mobile bearer tokens, translated into a session cookie for the session middleware.
+ *
+ * Here, and not later, because it MUST run before `getSession()` — which `setupAuth`
+ * installs from `registerRoutes`, inside the boot IIFE below. Mounted after that, it
+ * would do nothing: the session would already have been resolved from whatever cookie
+ * the request did or did not carry.
+ *
+ * Next to `legacySessionCookieShim` because it is the same kind of operation for the
+ * same kind of reason — present an already-verified credential under the name the
+ * session middleware expects. See bearerSession.ts for why a bearer path that skipped
+ * express-session would silently disable the step-up gate and idempotency on every
+ * mobile money route.
+ */
+app.use(bearerSessionShim);
 app.use(adminHostGuard);
 
 app.use(securityHeaders);
@@ -924,6 +941,28 @@ app.use("/api/", generalApiLimiter);
       "Request-signing migration FAILED — HMAC request signing will be unavailable; " +
         "money-moving endpoints remain protected by the transaction PIN, session " +
         "authentication and idempotency as before",
+    );
+  }
+  try {
+    /*
+     * `refresh_tokens` — mobile bearer authentication. See migrate_refresh_tokens.ts.
+     *
+     * Not fatal, and the failure mode is the safe direction: with the table missing,
+     * `POST /api/auth/token` answers 503 `BEARER_UNAVAILABLE` and the app carries on
+     * with the session cookie it uses today. Nothing about money movement depends on
+     * it, and the cookie path does not read this table.
+     *
+     * The dangerous direction — bearer auth appearing to work while the table is
+     * absent, i.e. a refresh token nobody recorded and nobody can revoke — is not
+     * reachable: every mint writes a row, so a missing table makes minting fail rather
+     * than succeed silently.
+     */
+    await runRefreshTokensMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Refresh-token migration FAILED — mobile bearer authentication will be " +
+        "unavailable and the app will continue to authenticate with the session cookie",
     );
   }
   try {

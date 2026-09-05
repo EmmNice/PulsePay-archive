@@ -284,7 +284,22 @@ export function consumeBiometricAuthorization(req: any, scope: TxnBiometricScope
       ? (req.headers["x-device-id"] as string).trim()
       : undefined;
 
-  const result = consumeTxnBiometricGrant(req?.session, nonce, scope, deviceId);
+  /*
+   * The amount this request is actually trying to move.
+   *
+   * Compared against the amount the grant was minted for, so a grant authorised for
+   * one figure cannot be spent on another. Passed straight from the request body: the
+   * comparison is only meaningful if this is the value the route will act on, so
+   * reading it from anywhere else — a re-derived total, a rounded display value —
+   * would make the check pass while ceasing to mean anything.
+   *
+   * When the grant carries no amount, this is ignored. See
+   * `TxnBiometricGrantRecord.amount` in biometricPin.ts.
+   */
+  const rawAmount = Number(req?.body?.amount);
+  const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : null;
+
+  const result = consumeTxnBiometricGrant(req?.session, nonce, scope, deviceId, new Date(), amount);
   return result.ok;
 }
 

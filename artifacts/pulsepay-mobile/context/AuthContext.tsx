@@ -1,5 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, ApiError, apiFetch, clearSession, getOrCreateDeviceId } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  apiFetch,
+  clearSession,
+  enrolBearerTokens,
+  getOrCreateDeviceId,
+} from '@/lib/api';
 import {
   attemptBiometricUnlock,
   checkBiometricAvailability,
@@ -294,6 +301,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await api.get<User>('/api/auth/me');
       setUser(me);
       setSessionCheckFailed(false);
+      /*
+       * Migrate an install that predates bearer auth.
+       *
+       * The app is holding a cookie that just worked, so the exchange needs no
+       * password and the customer sees nothing — which is the whole requirement:
+       * nobody is signed out by this deploy. Returns early and cheaply once a live
+       * pair is held, so this is a no-op on every subsequent launch.
+       */
+      void enrolBearerTokens().catch(() => {});
     } catch (err) {
       if (shouldClearStoredSession(err)) {
         // A real 401: the server has ended this session. Forget the cookie so the
@@ -471,6 +487,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const signingSecret = body?.requestSigningSecret as string | undefined;
     if (signingSecret) await storeSigningSecret(signingSecret);
 
+    /*
+     * Trade the freshly-issued cookie for a bearer token pair.
+     *
+     * Here rather than in `apiFetch`, because this is the moment a session
+     * demonstrably exists. Best-effort and never awaited for its result: a
+     * deployment that cannot issue tokens answers 503 and the app carries on with
+     * the cookie, which is the credential it has always used. Nothing about sign-in
+     * depends on this succeeding.
+     */
+    void enrolBearerTokens().catch(() => {});
+
     if (body?.user) setUser(body.user as User);
     else await refreshUser();
     return { type: 'success' };
@@ -556,6 +583,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // still binds a device, so it still gets one.
     const signingSecret = body?.requestSigningSecret as string | undefined;
     if (signingSecret) await storeSigningSecret(signingSecret);
+
+    /*
+     * Trade the freshly-issued cookie for a bearer token pair.
+     *
+     * Here rather than in `apiFetch`, because this is the moment a session
+     * demonstrably exists. Best-effort and never awaited for its result: a
+     * deployment that cannot issue tokens answers 503 and the app carries on with
+     * the cookie, which is the credential it has always used. Nothing about sign-in
+     * depends on this succeeding.
+     */
+    void enrolBearerTokens().catch(() => {});
 
     setUser(body as unknown as User);
     return { type: 'success' };
@@ -743,6 +781,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // is a device (re)bind exactly like login's, so it gets a fresh one too.
     const signingSecret = result?.requestSigningSecret as string | undefined;
     if (signingSecret) await storeSigningSecret(signingSecret);
+
+    /*
+     * Trade the freshly-issued cookie for a bearer token pair.
+     *
+     * Here rather than in `apiFetch`, because this is the moment a session
+     * demonstrably exists. Best-effort and never awaited for its result: a
+     * deployment that cannot issue tokens answers 503 and the app carries on with
+     * the cookie, which is the credential it has always used. Nothing about sign-in
+     * depends on this succeeding.
+     */
+    void enrolBearerTokens().catch(() => {});
 
     if (result?.user) setUser(result.user as User);
     else await refreshUser();

@@ -75,7 +75,18 @@ export function useTxnBiometricStepUp(
    * prompt on flows that never asked for one. Defaults true, so every existing call
    * site is unchanged.
    */
-  options: { enabled?: boolean } = {},
+  options: {
+    enabled?: boolean;
+    /**
+     * The amount about to be spent, in naira, so the grant is bound to it.
+     *
+     * Optional, and omitting it keeps the previous behaviour exactly — the grant is
+     * then minted without an amount and the server does not compare one. Supply it
+     * from the same value the debit request will send; see
+     * `attemptTxnBiometricAuthorization`.
+     */
+    amount?: number;
+  } = {},
 ): {
   state: TxnBiometricStepUpState;
   /** "Face ID" / "Touch ID" / "fingerprint" — the platform's own term. */
@@ -92,6 +103,8 @@ export function useTxnBiometricStepUp(
   const onAuthorizedRef = useRef(onAuthorized);
   onAuthorizedRef.current = onAuthorized;
 
+  const amount = options.amount;
+
   const attempt = useCallback(async (): Promise<void> => {
     setState('checking');
     try {
@@ -106,7 +119,7 @@ export function useTxnBiometricStepUp(
       setLabel(txnBiometricLabel(avail.kind));
       setState('prompting');
 
-      const result = await attemptTxnBiometricAuthorization(scope, promptMessage);
+      const result = await attemptTxnBiometricAuthorization(scope, promptMessage, amount);
       if (result.ok) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setState('succeeded');
@@ -119,7 +132,7 @@ export function useTxnBiometricStepUp(
       // pad — the fallback must always be reachable.
       setState('failed');
     }
-  }, [scope, promptMessage]);
+  }, [scope, promptMessage, amount]);
 
   const enabled = options.enabled ?? true;
 
