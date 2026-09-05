@@ -26,9 +26,16 @@ import {
   changedFields,
   draftFromCurrent,
   pendingRequest,
+  pendingReviewNotice,
+  requestFormData,
   requestPayload,
   statusPresentation,
+  validateDocument,
   validateDraft,
+  DOCUMENT_ACCEPT_ATTRIBUTE,
+  DOCUMENT_ACCEPTED_EXTENSIONS,
+  DOCUMENT_MAX_BYTES,
+  DOCUMENT_TYPE_OPTIONS,
   NAME_PATTERN,
   REQUESTABLE_FIELDS,
   type ChangeRequestSummary,
@@ -279,5 +286,318 @@ describe("the admin queue", () => {
 
   it("shows how long each request has waited", () => {
     expect(queue).toContain("request.waitingDays");
+  });
+});
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The supporting document
+ *
+ * A reviewer was being asked to change the name on a bank account with nothing to go on
+ * but the customer's own sentence in `reason`. The document is now mandatory, and these
+ * assertions cover the two ways that can go wrong on the client: accepting a file the
+ * server will reject (a wasted upload on mobile data), and letting the form be submitted
+ * without one (a request the server now refuses outright).
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+const A_VALID_FILE = { name: "nin-slip.jpg", size: 900_000 };
+
+describe("the attached document", () => {
+  it("is required — no file is a blocking problem, not a warning", () => {
+    const problem = validateDocument(null, "NIN_SLIP");
+    expect(problem).not.toBeNull();
+    // Names the documents that are acceptable, so the message is actionable on its own.
+    expect(problem!.message).toMatch(/NIN|voter|passport|affidavit/i);
+  });
+
+  it("accepts a well-formed attachment", () => {
+    expect(validateDocument(A_VALID_FILE, "NIN_SLIP")).toBeNull();
+  });
+
+  it.each([".png", ".jpg", ".jpeg", ".pdf"])("accepts %s", (ext) => {
+    expect(validateDocument({ name: `proof${ext}`, size: 1000 }, "PASSPORT")).toBeNull();
+  });
+
+  it("ignores the case of the extension, as the server's filter does", () => {
+    // Phone cameras produce IMG_0001.JPG. Rejecting that would be a bug only some
+    // customers ever hit, which is the worst kind.
+    expect(validateDocument({ name: "IMG_0001.JPG", size: 1000 }, "NIN_SLIP")).toBeNull();
+    expect(validateDocument({ name: "SCAN.PDF", size: 1000 }, "NIN_SLIP")).toBeNull();
+  });
+
+  it.each(["affidavit.docx", "proof.heic", "shell.exe", "archive.zip"])(
+    "refuses %s before the upload starts",
+    (name) => {
+      const problem = validateDocument({ name, size: 1000 }, "NIN_SLIP");
+      expect(problem).not.toBeNull();
+      expect(problem!.message).toMatch(/PNG, JPG or PDF/);
+    },
+  );
+
+  it("refuses a file with no extension at all", () => {
+    expect(validateDocument({ name: "scan", size: 1000 }, "NIN_SLIP")).not.toBeNull();
+  });
+
+  it("refuses a file over 5 MB, so the customer is not told after the upload", () => {
+    /*
+     * Absolute byte counts, not `DOCUMENT_MAX_BYTES ± 1`. Expressing the sizes in terms of
+     * the constant makes the test move with it, so raising the ceiling to 12 MB would keep
+     * this green while the server still refused at 5 — which is exactly the drift the test
+     * is here to catch. A 6 MB photo is a realistic phone camera output.
+     */
+    const problem = validateDocument({ name: "photo.jpg", size: 6 * 1024 * 1024 }, "NIN_SLIP");
+    expect(problem).not.toBeNull();
+    expect(problem!.message).toMatch(/5 MB/);
+  });
+
+  it("allows a file of exactly the limit", () => {
+    // The server's multer limit rejects ABOVE 5 MB, so refusing exactly 5 MB here would
+    // reject a file the server would have taken.
+    expect(validateDocument({ name: "photo.jpg", size: 5 * 1024 * 1024 }, "NIN_SLIP")).toBeNull();
+    expect(validateDocument({ name: "photo.jpg", size: 5 * 1024 * 1024 - 1 }, "NIN_SLIP")).toBeNull();
+  });
+
+  it("refuses a document type the server does not know", () => {
+    const problem = validateDocument(A_VALID_FILE, "SELFIE_WITH_ID");
+    expect(problem).not.toBeNull();
+  });
+
+  it("reports the missing file before quibbling about the type", () => {
+    // Both are wrong here. The file is the thing the customer has to go and fetch, so it
+    // is the one worth naming first.
+    const problem = validateDocument(null, "NOT_A_REAL_TYPE");
+    expect(problem!.message).toMatch(/NIN|voter|passport|affidavit/i);
+  });
+});
+
+describe("the document contract against the server", () => {
+  const server = read("../../api-server/src/profileChangeRequests.ts");
+  const kyc = read("../../api-server/src/kyc.ts");
+
+  it("offers exactly the document types the server accepts", () => {
+    // Parsed out of the server's own DOCUMENT_TYPES literal, so adding a type there
+    // without adding it here fails rather than silently narrowing the picker.
+    const literal = server.slice(
+      server.indexOf("export const DOCUMENT_TYPES = ["),
+      server.indexOf("] as const;", server.indexOf("export const DOCUMENT_TYPES = [")),
+    );
+    const serverTypes = [...literal.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]).sort();
+    expect(serverTypes.length).toBeGreaterThan(0);
+    expect(DOCUMENT_TYPE_OPTIONS.map((o) => o.value).sort()).toEqual(serverTypes);
+  });
+
+  it("labels each type the same way the server does, so the review reads the same", () => {
+    for (const option of DOCUMENT_TYPE_OPTIONS) {
+      expect(server).toContain(`${option.value}: "${option.label}"`);
+    }
+  });
+
+  it("never offers an extension the server's filter would reject", () => {
+    /*
+     * A subset, not an equality. The server also takes `.webp`; the picker deliberately
+     * does not advertise it, because the copy promises "PNG, JPG, PDF". Being narrower
+     * than the server is safe — being wider means a customer uploads and is then refused.
+     */
+    const allowed = kyc.slice(kyc.indexOf("const allowed = ["));
+    const serverExtensions = [...allowed.slice(0, allowed.indexOf("]")).matchAll(/"(\.\w+)"/g)].map(
+      (m) => m[1],
+    );
+    expect(serverExtensions).toContain(".pdf");
+    for (const ext of DOCUMENT_ACCEPTED_EXTENSIONS) {
+      expect(serverExtensions).toContain(ext);
+    }
+  });
+
+  it("uses the same 5 MB ceiling the server enforces", () => {
+    expect(kyc).toContain("fileSize: 5 * 1024 * 1024");
+    expect(DOCUMENT_MAX_BYTES).toBe(5 * 1024 * 1024);
+  });
+
+  it("derives the accept attribute from the validated list, so the two cannot disagree", () => {
+    for (const ext of DOCUMENT_ACCEPTED_EXTENSIONS) {
+      expect(DOCUMENT_ACCEPT_ATTRIBUTE).toContain(ext);
+    }
+  });
+});
+
+describe("the multipart body", () => {
+  const draft = {
+    ...draftFromCurrent(CURRENT),
+    lastName: "Adeyemi",
+    reason: "  My surname   is spelled wrongly.  ",
+  };
+  const file = new File(["x"], "nin.jpg", { type: "image/jpeg" });
+
+  it("sends only the fields that actually changed", () => {
+    const form = requestFormData(draft, CURRENT, file, "NIN_SLIP");
+    expect(JSON.parse(String(form.get("changes")))).toEqual({ lastName: "Adeyemi" });
+  });
+
+  it("sends changes as a JSON string, because multipart fields are strings", () => {
+    const form = requestFormData(draft, CURRENT, file, "NIN_SLIP");
+    expect(typeof form.get("changes")).toBe("string");
+  });
+
+  it("normalises the reason the same way the server will", () => {
+    expect(form_reason()).toBe("My surname is spelled wrongly.");
+    function form_reason() {
+      return requestFormData(draft, CURRENT, file, "NIN_SLIP").get("reason");
+    }
+  });
+
+  it("names the file field `document`, matching kycUpload.single on the server", () => {
+    const form = requestFormData(draft, CURRENT, file, "NIN_SLIP");
+    expect(form.get("document")).toBeInstanceOf(File);
+    const routes = read("../../api-server/src/routes/routes.ts");
+    expect(routes).toContain('kycUpload.single("document")');
+  });
+
+  it("carries the document type", () => {
+    const form = requestFormData(draft, CURRENT, file, "COURT_AFFIDAVIT");
+    expect(form.get("documentType")).toBe("COURT_AFFIDAVIT");
+  });
+});
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * PROCESSING — approved, but nothing written yet
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("a request being processed", () => {
+  const processing: ChangeRequestSummary = {
+    id: 7,
+    status: "PROCESSING",
+    reason: "Surname misspelled",
+    reviewNote: null,
+    reviewedAt: null,
+    createdAt: "2026-03-03T09:00:00.000Z",
+    changes: [{ field: "lastName", label: "Last name", from: "Adeyemo", to: "Adeyemi" }],
+  };
+
+  it("still counts as in flight, so the form stays locked", () => {
+    /*
+     * If this only matched PENDING the card would flip back to the editable form the
+     * instant a reviewer approved, inviting a second correction against a name that is
+     * already mid-change — and the server's one-in-flight index would refuse it.
+     */
+    expect(pendingRequest([processing])?.id).toBe(7);
+  });
+
+  it("is never presented as approved, because nothing has been written yet", () => {
+    const presentation = statusPresentation("PROCESSING");
+    expect(presentation.label).not.toMatch(/approved/i);
+    expect(presentation.tone).toBe("pending");
+    expect(presentation.detail).toMatch(/nothing has changed/i);
+  });
+
+  it("matches the in-flight statuses the server's index covers", () => {
+    const server = read("../../api-server/src/profileChangeRequests.ts");
+    expect(server).toContain("PROCESSING");
+    expect(server).toContain("IN_FLIGHT_STATUSES");
+  });
+});
+
+describe("the notice on a request in flight", () => {
+  const base = { status: "PENDING", createdAt: "2026-03-03T09:00:00.000Z" };
+
+  it("says when it was submitted and that compliance has it", () => {
+    const notice = pendingReviewNotice(base);
+    expect(notice).toContain("Your request was submitted on");
+    expect(notice).toContain("under review by our compliance team");
+    expect(notice).toContain("2026");
+  });
+
+  it("stops claiming it is awaiting review once it has been approved", () => {
+    const notice = pendingReviewNotice({ ...base, status: "PROCESSING" });
+    expect(notice).not.toMatch(/under review/i);
+    expect(notice).toMatch(/approved/i);
+  });
+
+  it("drops the date rather than printing 'Invalid Date'", () => {
+    for (const createdAt of ["", "not-a-date"]) {
+      const notice = pendingReviewNotice({ status: "PENDING", createdAt });
+      expect(notice).not.toMatch(/invalid date/i);
+      expect(notice).toContain("under review by our compliance team");
+    }
+  });
+
+  it("never names a partner, vendor or third party", () => {
+    // The customer-facing rule for this whole feature: our own compliance team owns the
+    // outcome, whatever machinery sits behind it.
+    for (const status of ["PENDING", "PROCESSING"]) {
+      const notice = pendingReviewNotice({ ...base, status });
+      expect(notice).not.toMatch(/partner|vendor|third[- ]party|provider|bank provider/i);
+    }
+  });
+});
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The card itself
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+describe("the correction form on screen", () => {
+  const raw = read("features/profile/ChangeRequestCard.tsx");
+  const card = codeOnly(raw);
+
+  it("titles the upload exactly as the compliance copy requires", () => {
+    expect(raw).toContain("Proof of Name Correction / Legal ID");
+    expect(raw).toContain(
+      "Upload a photo of your NIN slip, Voter's Card, Passport, or Court Affidavit.",
+    );
+  });
+
+  it("states the accepted formats and the size ceiling", () => {
+    expect(raw).toContain("PNG, JPG, PDF (Max 5MB)");
+  });
+
+  it("warns, under the last name, that the spelling must match BVN/NIN", () => {
+    expect(raw).toContain("Ensure spelling matches your BVN/NIN records exactly to avoid rejection.");
+    // Under the surname field specifically — that is the field it is about.
+    expect(card.indexOf("input-change-last-name")).toBeLessThan(card.indexOf("bvn-match-note"));
+  });
+
+  it("calls the button Submit Correction Request", () => {
+    expect(raw).toContain("Submit Correction Request");
+  });
+
+  it("restricts the file picker to the derived accept list", () => {
+    expect(card).toContain("accept={DOCUMENT_ACCEPT_ATTRIBUTE}");
+  });
+
+  it("blocks submission while the document is missing or wrong", () => {
+    // `firstProblem` folds validateDocument into the field validation, and the button is
+    // disabled on it — so a request with no attachment cannot leave the client.
+    expect(card).toContain("validateDocument(documentFile, documentType)");
+    expect(card).toContain("disabled={submit.isPending || !!firstProblem}");
+  });
+
+  it("posts multipart, since a JSON helper cannot carry a file", () => {
+    expect(card).toContain("requestFormData(");
+    expect(card).toContain('credentials: "include"');
+    // The JSON helper must not be what sends this request.
+    const submitBody = card.slice(card.indexOf("const submit = useMutation"), card.indexOf("const withdraw"));
+    expect(submitBody.length).toBeGreaterThan(0);
+    expect(submitBody).not.toContain("apiRequest(");
+  });
+
+  it("clears the attachment after a submit, so it is not silently reused", () => {
+    const onSuccess = card.slice(card.indexOf("const submit = useMutation"), card.indexOf("const withdraw"));
+    expect(onSuccess).toContain("setDocumentFile(null)");
+  });
+
+  it("does not offer the editable fields while a request is in flight", () => {
+    /*
+     * The pending branch returns before the form, which is stronger than disabling the
+     * inputs: there is no code path that renders them. Asserted structurally so that
+     * moving the form above the guard fails here.
+     */
+    const guard = card.indexOf("if (pending) {");
+    const firstInput = card.indexOf("input-change-first-name");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(firstInput);
+    expect(card.slice(guard, firstInput)).toContain("return (");
+  });
+
+  it("shows the submitted date and the review state on the locked card", () => {
+    expect(card).toContain("pendingReviewNotice(pending)");
   });
 });
