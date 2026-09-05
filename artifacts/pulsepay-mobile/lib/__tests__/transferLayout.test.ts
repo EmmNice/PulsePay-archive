@@ -146,3 +146,74 @@ describe('the scroll container is explicitly sized', () => {
     expect(code.slice(at, code.indexOf('}', at) + 1)).toContain('flex: 1');
   });
 });
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The same bug on every screen with a pinned pay bar
+ *
+ * send-external was not special. cable, electricity and data-plans all pin a CTA after their
+ * scroll container closes AND reserved bottom clearance "for" it — 150, 150 and a conditional
+ * 130. None of those bars ever overlaid the content, so all three were carrying dead air.
+ *
+ * The rule this encodes: clearance is for a bar INSIDE the scroll. A bar that pins itself
+ * needs none, and the scroll container must say so with an explicit flex rather than leaving
+ * it to React Native's default sizing.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+const PINNED_BAR_SCREENS = ['send-external', 'cable', 'electricity', 'data-plans'] as const;
+
+function screenCode(name: string): string {
+  const file = path.join(__dirname, '..', '..', 'app', `${name}.tsx`);
+  return fs
+    .readFileSync(file, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+}
+
+describe.each(PINNED_BAR_SCREENS)('%s: a pinned bar needs no clearance', (name) => {
+  const code = screenCode(name);
+
+  it('pins its CTA outside the scroll container', () => {
+    // The premise. If a screen ever moves its bar back inside, clearance becomes legitimate
+    // again and the assertions below must be revisited rather than silently passing.
+    expect(code).toContain('styles.ctaBar');
+    const close = Math.min(
+      ...['</ScrollView>', '</KeyboardAwareScrollViewCompat>']
+        .map((t) => code.indexOf(t))
+        .filter((i) => i !== -1),
+    );
+    expect(Number.isFinite(close)).toBe(true);
+    expect(code.indexOf('styles.ctaBar')).toBeGreaterThan(close);
+  });
+
+  it('gives that bar its own safe-area inset', () => {
+    expect(code).toMatch(/Math\.max\(insets\.bottom/);
+  });
+
+  it('constrains its scroll container explicitly', () => {
+    /*
+     * The ambiguity that caused the padding in the first place: without this, whether the
+     * container stops above the bar depends on a default nobody had stated.
+     */
+    expect(code).toMatch(/<(?:ScrollView|KeyboardAwareScrollViewCompat)\s+style=\{styles\.flex\}/);
+  });
+
+  it('reserves no three-figure bottom padding anywhere', () => {
+    /*
+     * The regression itself, in any form — including the conditional
+     * `chosenPlan ? { paddingBottom: 130 }` that data-plans used, which added the dead air at
+     * exactly the moment the screen had the most to show.
+     */
+    const offenders = [...code.matchAll(/paddingBottom:\s*(\d{3,})/g)].map((m) => m[1]);
+    expect(
+      offenders,
+      `${name} reserves ${offenders.join(', ')}px of bottom padding. Its pay bar pins itself ` +
+        `and supplies its own inset, so that is dead space at the end of the form.`,
+    ).toEqual([]);
+  });
+
+  it('lets short content fill the height', () => {
+    const at = code.indexOf('content: {');
+    expect(at).toBeGreaterThan(-1);
+    expect(code.slice(at, code.indexOf('}', at) + 1)).toContain('flexGrow: 1');
+  });
+});

@@ -384,8 +384,17 @@ export default function DataPlansScreen() {
         <View style={{ width: 32 }} />
       </View>
 
+      {/*
+        `style={styles.flex}`, and no reserved clearance — see app/send-external.tsx.
+
+        The `chosenPlan ? { paddingBottom: 130 }` was clearance for the pay bar that appears
+        once a plan is chosen. That bar is pinned AFTER this container and carries its own
+        `insets.bottom`, so it never overlaid the content; the padding only added dead air at
+        the moment the screen had the most to show. Explicit flex here makes that provable.
+      */}
       <ScrollView
-        contentContainerStyle={[styles.content, chosenPlan ? { paddingBottom: 130 } : null]}
+        style={styles.flex}
+        contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -539,7 +548,14 @@ export default function DataPlansScreen() {
           {
             backgroundColor: colors.background,
             borderTopColor: colors.border,
-            paddingBottom: insets.bottom + 14,
+            /*
+             * `Math.max(insets.bottom, 12)` rather than `insets.bottom` alone, matching
+             * send-external, cable and electricity. An older phone with hardware keys reports a
+             * zero bottom inset, and this was the one pinned pay bar left without a floor for
+             * that — 14px on such a device puts the only commit control flush against the
+             * screen edge.
+             */
+            paddingBottom: Math.max(insets.bottom, 12) + 14,
           },
         ]}
       >
@@ -623,7 +639,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 20 },
+  content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 14, flexGrow: 1 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   networkRow: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
   networkBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1.5 },
