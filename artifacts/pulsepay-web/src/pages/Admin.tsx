@@ -41,6 +41,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, API_BASE } from "@/lib/queryClient";
 import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -3282,7 +3283,29 @@ export default function Admin() {
                                 <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
                               </div>
                               <div className="space-y-2">
-                                <Input type="number" placeholder="Enter amount" value={balanceAmount} onChange={(e) => setBalanceAmount(e.target.value)} className="text-sm" data-testid="admin-balance-input" />
+                                {/*
+                                  The shared amount field — see components/CurrencyInput.tsx.
+
+                                  The highest-consequence amount input in the product: it credits
+                                  or debits a real customer's wallet, and it sat directly beneath
+                                  that customer's balance rendered WITH separators while the field
+                                  itself could not show them, because `type="number"` blanks any
+                                  value containing a comma. An operator reading "₦1,250,000.00"
+                                  above and typing `125000` below had nothing in the field to help
+                                  them notice the missing zero.
+
+                                  The words preview matters more here than anywhere: it is the only
+                                  thing on the panel that states the amount in a form a wrong digit
+                                  cannot hide in.
+                                */}
+                                <CurrencyInput
+                                  placeholder="Enter amount"
+                                  value={balanceAmount}
+                                  onChangeValue={setBalanceAmount}
+                                  className="text-sm"
+                                  aria-label={`Amount to ${balanceMode} in naira`}
+                                  data-testid="admin-balance-input"
+                                />
                                 <div className="flex gap-2">
                                   <Button variant={balanceMode === "credit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("credit")} className="flex-1" data-testid="admin-balance-credit"><PlusCircle className="w-3.5 h-3.5 mr-1" /> Credit</Button>
                                   <Button variant={balanceMode === "debit" ? "default" : "outline"} size="sm" onClick={() => setBalanceMode("debit")} className="flex-1" data-testid="admin-balance-debit"><MinusCircle className="w-3.5 h-3.5 mr-1" /> Debit</Button>

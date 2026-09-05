@@ -584,10 +584,30 @@ export function enforceRecoveryRestriction(getUserId: (req: any) => string | und
     if (!restricted) return next();
     res.status(403).json({
       code: "RECOVERY_RESTRICTED",
+      /*
+       * ── Kept short enough that the amount cannot swallow the message ──────────
+       *
+       * Both clients' `toUserMessage` replace any message longer than 180 characters with a
+       * generic fallback, on the assumption that something that long is a log rather than
+       * copy. This message interpolates an amount, so its length is not fixed — and at
+       * ₦125,000,000.00 the old wording reached 181 characters and was therefore discarded
+       * by the very clients it was written for.
+       *
+       * The failure mode was the worst possible one for this particular code: the customer's
+       * outgoing payments are blocked, and the one message that would have told them how much
+       * is owed and that adding funds clears it automatically got replaced by "something went
+       * wrong". A large outstanding recovery is exactly when the explanation matters most.
+       *
+       * "until it settles" and "it settles automatically" say the same thing as "until it is
+       * settled" / "it will be settled automatically" in 11 fewer characters, which puts the
+       * longest plausible amount comfortably inside the threshold. `security-messaging.test.ts`
+       * holds this to 178 — a margin, not the limit, so the next wording tweak cannot land
+       * back on the boundary.
+       */
       message:
         `A reversed card withdrawal of ₦${outstandingNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} ` +
-        `is being recovered from your account. Outgoing payments are paused until it is settled. ` +
-        `Add funds and it will be settled automatically.`,
+        `is being recovered from your account. Outgoing payments are paused until it settles. ` +
+        `Add funds and it settles automatically.`,
       outstandingNgn,
       // So a client can route the customer straight to the explanation rather than
       // leaving them to guess what they have done wrong.

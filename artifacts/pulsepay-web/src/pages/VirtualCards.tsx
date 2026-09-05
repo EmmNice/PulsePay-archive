@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
@@ -1784,13 +1784,15 @@ export default function VirtualCards() {
           <div className="space-y-4">
             <div className="space-y-1">
               <Label>Amount</Label>
-              <Input
-                type="number"
-                inputMode="decimal"
+              {/*
+                The shared amount field — see components/CurrencyInput.tsx. Funding is debited
+                from the naira wallet even for a USD card (the FX preview below converts), so
+                this one is NGN regardless of the card's currency.
+              */}
+              <CurrencyInput
                 placeholder="e.g. 5,000"
                 value={fundAmt}
-                onChange={(e) => setFundAmt(e.target.value)}
-                className="h-12 text-base"
+                onChangeValue={setFundAmt}
                 data-testid="input-fund-amount"
               />
             </div>
@@ -1968,7 +1970,22 @@ export default function VirtualCards() {
           <div className="space-y-4">
             <div className="space-y-1">
               <Label>Amount {isUsd ? "($)" : "(₦)"}</Label>
-              <Input type="number" placeholder={`Max ${maxStr}`} max={parseFloat(card.balance)} value={withdrawAmt} onChange={(e) => setWithdrawAmt(e.target.value)} className="h-12 text-base" />
+              {/*
+                The shared amount field, in the CARD's currency — so a USD card gets a `$`
+                prefix and no words preview, because `amountToWords` spells naira.
+
+                `max` goes with `type="number"`, and like the `min` it replaced it was enforcing
+                nothing: `max` only participates in native form validation and this field is not
+                in a submitting form. The over-balance guard that does the work is on the button
+                below (`parseFloat(withdrawAmt) > parseFloat(card.balance)`), and it is unchanged.
+              */}
+              <CurrencyInput
+                placeholder={`Max ${maxStr}`}
+                value={withdrawAmt}
+                onChangeValue={setWithdrawAmt}
+                currency={isUsd ? "USD" : "NGN"}
+                data-testid="input-withdraw-amount"
+              />
               {/*
                 The real quote. This said "Converted to ₦ at the current spot rate" — no
                 rate, no fee, no naira figure — so the customer committed a dollar amount
@@ -2305,13 +2322,19 @@ export default function VirtualCards() {
                 </div>
               </div>
               <div className="flex gap-2">
-                <Input
-                  type="number"
+                {/*
+                  A dollar limit, so `currency="USD"`: `$` prefix, no naira words. The wrapper
+                  takes `flex-1` so the field still shares the row with the Save button.
+                */}
+                <CurrencyInput
                   placeholder={spendLimit ? `Current: $${spendLimit}` : "No limit set"}
                   value={spendLimitInput}
-                  onChange={e => setSpendLimitInput(e.target.value)}
-                  className="h-10 text-sm"
-                  min="1"
+                  onChangeValue={setSpendLimitInput}
+                  currency="USD"
+                  wrapperClassName="flex-1"
+                  className="text-sm"
+                  aria-label="Per-transaction limit in dollars"
+                  data-testid="input-spend-limit"
                 />
                 <Button
                   size="sm"

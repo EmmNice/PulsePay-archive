@@ -15,6 +15,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Calendar } from "@/components/ui/calendar";
@@ -121,10 +122,27 @@ export default function Subscriptions() {
                 </div>
                 <div className="space-y-2">
                   <Label>Amount</Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">₦</span>
-                    <Input {...form.register("amount")} className="pl-8" placeholder="0.00" type="number" step="0.01" />
-                  </div>
+                  {/*
+                    The shared amount field — see components/CurrencyInput.tsx.
+
+                    Driven through `watch`/`setValue` rather than `register`, because
+                    `CurrencyInput` owns a clean string and hands it back directly instead of
+                    emitting a DOM change event. `shouldValidate` keeps the zod resolver firing
+                    on every keystroke exactly as `register` did, so the submit button's
+                    error state is unchanged.
+
+                    A recurring amount is the worst one to mistype: the mistake repeats every
+                    month without anyone re-reading it, which is why this field in particular
+                    should not have been the one showing an ungrouped `20000`.
+                  */}
+                  <CurrencyInput
+                    placeholder="0.00"
+                    value={String(form.watch("amount") ?? "")}
+                    onChangeValue={(v) =>
+                      form.setValue("amount", v, { shouldValidate: true, shouldDirty: true })
+                    }
+                    data-testid="input-subscription-amount"
+                  />
                 </div>
                 <div className="space-y-2">
                   <Label>Frequency</Label>

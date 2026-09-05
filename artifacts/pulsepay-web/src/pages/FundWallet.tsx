@@ -6,7 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Copy, Check, Building2, CreditCard, RefreshCw, Landmark, ArrowRight, CheckCircle2, AlertCircle, Loader2, X } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useState } from "react";
-import { Input } from "@/components/ui/input";
+import { CurrencyInput } from "@/components/CurrencyInput";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toUserMessage } from "@/lib/errors";
@@ -316,12 +316,11 @@ export default function FundWallet() {
             <div className="space-y-5 pt-1">
               <div className="space-y-2">
                 <Label>Amount (₦)</Label>
-                <Input
-                  type="number"
-                  placeholder="e.g. 5000"
+                {/* The shared amount field — see components/CurrencyInput.tsx. */}
+                <CurrencyInput
+                  placeholder="e.g. 5,000"
                   value={cardAmount}
-                  onChange={e => { setCardAmount(e.target.value); setCardError(""); }}
-                  className="rounded-xl text-lg font-semibold h-12"
+                  onChangeValue={(v) => { setCardAmount(v); setCardError(""); }}
                   data-testid="input-card-amount"
                   disabled={initMutation.isPending}
                 />

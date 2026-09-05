@@ -53,6 +53,41 @@ const SERVER_MESSAGES: Record<string, string> = {
     "You have reached the maximum of 100 payments in 24 hours. Please try again tomorrow.",
   // loginAttempts.ts — failedPasswordMessage
   INVALID_CREDENTIALS: "Invalid password. 1 attempt remaining before your account is locked for 24 hours.",
+
+  /*
+   * ── The card-withdrawal codes ──────────────────────────────────────────────
+   *
+   * These six were on mobile's DYNAMIC_MESSAGE_CODES and missing from web's, even though web
+   * has the same Withdraw screen and the server returns them to whichever client asked. The
+   * list does nothing at runtime — its stated job is to tell the next person which codes must
+   * NOT be given static copy — so an incomplete list on web meant the next person adding
+   * `CARD_FROZEN` to web's CODE_MESSAGES would have silently replaced the server's specific
+   * sentence with a generic one, and nothing would have objected.
+   *
+   * Verbatim from the server, with the longest substitution where the message interpolates.
+   */
+  /*
+   * cards/obligations.ts — enforceRecoveryRestriction, carries the naira still owed.
+   *
+   * Fixtured with an implausibly LARGE amount on purpose. The previous wording reached 181
+   * characters at ₦125,000,000.00 and was therefore thrown away by `toUserMessage`, replacing
+   * the one message that explains a payment block with a generic fallback. The server wording
+   * was shortened; this fixture is what keeps it short.
+   */
+  RECOVERY_RESTRICTED:
+    "A reversed card withdrawal of ₦125,000,000.00 is being recovered from your account. Outgoing payments are paused until it settles. Add funds and it settles automatically.",
+  // cards/withdrawal.ts — carries which currency the card is actually held in
+  CURRENCY_MISMATCH: "This card is held in USD. Send amountUsd rather than amountNgn.",
+  // cards/withdrawal.ts — the one-pending-per-card rule
+  WITHDRAWAL_ALREADY_PENDING:
+    "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another.",
+  // cards/withdrawal.ts — ISSUER_INDETERMINATE, surfaced as WITHDRAWAL_UNDER_REVIEW by routes.ts
+  WITHDRAWAL_UNDER_REVIEW:
+    "We could not confirm this withdrawal with the card issuer. It is under review and your balance will be corrected automatically — please do not retry.",
+  // cards/withdrawal.ts — the conversion fee would consume the proceeds
+  PROCEEDS_TOO_SMALL: "This amount is too small to withdraw — the conversion fee would consume it.",
+  // cards/withdrawal.ts — the longer of the two branches
+  CARD_FROZEN: "This card is frozen. Unfreeze it before withdrawing.",
   // routes.ts — requireNoLockout
   ACCOUNT_LOCKED_ROUTE:
     "Too many incorrect PIN attempts. Money-out transactions are paused for 24 more hours. You can still sign in, check your balance and view your transaction history.",
