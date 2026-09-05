@@ -5,6 +5,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
+import { isReplayable } from '@/lib/replayPolicy';
 import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
 import { sanitiseDeviceModel } from '@/lib/securityLogic';
 import {
@@ -757,7 +758,25 @@ async function apiRequest<T>(
       const pair = await getTokenPair().catch(() => null);
       if (shouldAttemptRefresh(response.status, code, !!pair?.refreshToken)) {
         const refreshed = await refreshBearerTokens();
-        if (refreshed) {
+        /*
+         * Refresh, then retry — but ONLY if this request is safe to send twice.
+         *
+         * `isReplayable` is the important half. Some endpoints redeem a single-use,
+         * ROTATING credential, and replaying one of those is guaranteed to fail: the
+         * first attempt spends the token and issues its replacement, so the retry
+         * arrives holding a value the server has already retired. The client then reads
+         * that second refusal as "this credential is dead" and deletes the enrolment.
+         *
+         * That is not hypothetical — it is the defect this guard was added for. Biometric
+         * payment authorisation broke on every bill and every transfer: the retry spent
+         * a token that no longer existed, and the failure handler un-enrolled the device,
+         * so the Face ID button then stopped appearing at all.
+         *
+         * A money request is safe to replay because it carries an idempotency key. A
+         * rotating credential cannot be made idempotent by construction, so the only
+         * correct answer is not to replay it.
+         */
+        if (refreshed && isReplayable(path)) {
           const retry = await apiFetch(path, { ...options, skipAuthRefresh: true });
           const retryBody = await readBody(retry);
           if (!retry.ok) throw errorFrom(retry.status, retryBody);
