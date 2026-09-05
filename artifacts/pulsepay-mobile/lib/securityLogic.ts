@@ -14,6 +14,14 @@ export interface SessionRow {
   lastActive: string | null;
   createdAt: string | null;
   isCurrent: boolean;
+  /**
+   * The hardware model, once anything reports one. Absent from every response today.
+   *
+   * Optional rather than added to the server now, because turning it on needs a native
+   * module the shipped binary does not contain AND a security decision that is not
+   * this file's to make — see `sanitiseDeviceModel` below.
+   */
+  deviceModel?: string | null;
 }
 
 /** Coarse device class from the user-agent, for the row icon (Feather name). */
@@ -24,9 +32,72 @@ export function deviceIconName(ua: string | null): string {
   return 'hard-drive';
 }
 
-/** A readable device name. Falls back to "Unknown device", never invents one. */
-export function deviceName(ua: string | null): string {
+/**
+ * The longest device model we will render, and the only characters allowed in one.
+ *
+ * ## Why this is written now, before anything produces a model name
+ *
+ * "Where you're signed in" is the screen whose entire job is "sign out anything you do
+ * not recognise", so the label is the feature. Today an app session reads
+ * "PulsePay app on Android" for every handset a customer owns, which is unusable if
+ * they own two.
+ *
+ * Fixing it properly needs `expo-device` (a native module — see
+ * DEFERRED_UNTIL_NATIVE_BUILD in lib/nativeBinaryContract.ts), and it also needs a
+ * decision that is NOT this file's to make: `describeSessionDevice` in the api-server's
+ * security.ts deliberately refuses to store a client-supplied model name, and says why —
+ * "a client-supplied label would let a stolen session name itself 'iPhone 15 Pro' to
+ * blend into the list". A model name can only come from the client, so shipping real
+ * device names means reversing that refusal.
+ *
+ * So the sanitisation rule lives here, tested, and is applied by `deviceName` below the
+ * moment a model appears in the payload. Whoever turns the feature on inherits a rule
+ * that has already been thought about rather than writing one under deadline:
+ *
+ *   - a length cap, so a label cannot push the row layout around or hide its own tail;
+ *   - letters, digits, spaces, hyphens, plus and full stops only — enough for every real
+ *     model string ("Pixel 8 Pro", "iPhone 15 Pro Max", "SM-A546E") and not enough for
+ *     punctuation that could imitate the separator the row uses;
+ *   - collapsed whitespace, so a run of spaces cannot fake two columns;
+ *   - and no leading/trailing padding, which is the cheapest way to make one label sort
+ *     or read like another.
+ */
+export const MAX_DEVICE_MODEL_LENGTH = 32;
+
+/**
+ * Reduce a claimed device model to something safe to display, or null.
+ *
+ * Null means "do not render a model" rather than "render an empty one" — a caller that
+ * treated a blank string as a name would produce a session row with no label at all,
+ * which is worse than the generic one it replaced.
+ */
+export function sanitiseDeviceModel(claimed: unknown): string | null {
+  if (typeof claimed !== 'string') return null;
+  const cleaned = claimed
+    .replace(/[^A-Za-z0-9 \-+.]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_DEVICE_MODEL_LENGTH)
+    .trim();
+  return cleaned || null;
+}
+
+/**
+ * A readable device name. Falls back to "Unknown device", never invents one.
+ *
+ * `model` is optional and absent today. When it arrives it is rendered ALONGSIDE the
+ * server-derived platform label rather than instead of it — "Pixel 8 Pro · PulsePay app
+ * on Android". That ordering is deliberate: the model is the part a customer recognises,
+ * and the platform is the part the server derived and a client cannot choose, so keeping
+ * both means a spoofed model cannot also misrepresent what kind of session it is.
+ */
+export function deviceName(ua: string | null, model?: string | null): string {
   const s = ua ?? '';
+  const safeModel = sanitiseDeviceModel(model);
+  if (safeModel) {
+    const platform = s ? deviceName(s) : null;
+    return platform && platform !== 'Unknown device' ? `${safeModel} · ${platform}` : safeModel;
+  }
   if (!s) return 'Unknown device';
 
   /*

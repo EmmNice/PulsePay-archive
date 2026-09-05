@@ -242,6 +242,7 @@ export default function SecurityCenterScreen() {
             ever tap.
           */}
           <Row
+            first
             icon="key"
             title="Transaction PIN"
             subtitle={
@@ -338,13 +339,21 @@ export default function SecurityCenterScreen() {
             happened.
           */}
           {txnBioAvailable && !txnBioEnrolledHere && (
-            <View style={[styles.inlineNote, { borderTopColor: colors.border }]}>
-              <Feather name="info" size={12} color={colors.mutedForeground} />
-              <Text style={[styles.inlineNoteText, { color: colors.mutedForeground }]}>
-                Had this on before? Changing your PIN, password or phone number switches it off
-                on purpose, so a new PIN always has to be proven once. Turning it back on takes
-                a single PIN entry.
-              </Text>
+            <View
+              style={[
+                styles.tip,
+                { backgroundColor: `${colors.primary}0E`, borderLeftColor: colors.primary },
+              ]}
+            >
+              <Feather name="info" size={13} color={colors.primary} style={{ marginTop: 1 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.tipTitle, { color: colors.foreground }]}>Security Tip</Text>
+                <Text style={[styles.tipText, { color: colors.mutedForeground }]}>
+                  Had this on before? Changing your PIN, password or phone number switches it off
+                  on purpose, so a new PIN always has to be proven once. Turning it back on takes
+                  a single PIN entry.
+                </Text>
+              </View>
             </View>
           )}
         </View>
@@ -399,17 +408,25 @@ export default function SecurityCenterScreen() {
                     i < arr.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
                   ]}
                 >
-                  <View style={[styles.sessionIcon, { backgroundColor: colors.muted }]}>
+                  {/* Branded tile, matching the rows above and the Settings screen. */}
+                  <View style={[styles.sessionIcon, { backgroundColor: `${colors.primary}18` }]}>
                     <Feather
                       name={deviceIconName(s.deviceInfo) as keyof typeof Feather.glyphMap}
                       size={16}
-                      color={colors.mutedForeground}
+                      color={colors.primary}
                     />
                   </View>
                   <View style={{ flex: 1 }}>
                     <View style={styles.sessionTop}>
+                      {/*
+                        `deviceModel` is absent from every response today, so this reads
+                        exactly as it did before. It is passed now so that the screen
+                        needs no change on the day the server starts sending one — see
+                        `sanitiseDeviceModel` in lib/securityLogic.ts for what is still
+                        blocking that, which is a native module AND a decision.
+                      */}
                       <Text style={[styles.sessionName, { color: colors.foreground }]} numberOfLines={1}>
-                        {deviceName(s.deviceInfo)}
+                        {deviceName(s.deviceInfo, s.deviceModel)}
                       </Text>
                       {s.isCurrent && (
                         <View style={[styles.thisBadge, { backgroundColor: `${colors.success}18` }]}>
@@ -467,6 +484,7 @@ function Row({
   trailing,
   onPress,
   colors,
+  first,
   last,
 }: {
   icon: keyof typeof Feather.glyphMap;
@@ -476,34 +494,70 @@ function Row({
   trailing?: 'chevron-right' | 'x' | 'loading';
   onPress: () => void;
   colors: ReturnType<typeof useColors>;
+  first?: boolean;
   last?: boolean;
 }) {
   return (
     <TouchableOpacity
       style={[
         styles.row,
+        /*
+         * The first row carries the card's own top radius.
+         *
+         * The card is `overflow: 'hidden'` with a 16pt radius, so it clips whatever
+         * renders inside it — including this row's pressed-state background, which
+         * arrives as a square and gets cut by the curve. On the top row of the card
+         * that reads as the corner briefly squaring off under a finger, and
+         * 'Transaction PIN' is the row it happens on because it is the row people
+         * press most. Matching the radius here means the row's own background follows
+         * the curve instead of being trimmed to it.
+         */
+        first && { borderTopLeftRadius: CARD_RADIUS, borderTopRightRadius: CARD_RADIUS },
+        last && { borderBottomLeftRadius: CARD_RADIUS, borderBottomRightRadius: CARD_RADIUS },
         !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
       ]}
       onPress={onPress}
       accessibilityRole="button"
     >
-      <View style={[styles.rowIcon, { backgroundColor: colors.muted }]}>
-        <Feather name={icon} size={16} color={colors.mutedForeground} />
+      {/*
+        Branded tile, not a grey one.
+
+        `colors.muted` made every icon on the screen the same neutral block, so the
+        card read as a list of identical rows and nothing carried the product's
+        colour. At 18/255 alpha the tint sits under the glyph without competing with
+        the row title, and it is the same treatment the Settings screen already uses —
+        two security-adjacent screens should not look like they came from different
+        apps.
+      */}
+      <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+        <Feather name={icon} size={16} color={colors.primary} />
       </View>
       <View style={{ flex: 1 }}>
         <Text style={[styles.rowTitle, { color: colors.foreground }]}>{title}</Text>
         <Text style={[styles.rowSub, { color: colors.mutedForeground }]}>{subtitle}</Text>
       </View>
-      {badge && (
-        <View style={[styles.rowBadge, { backgroundColor: `${badge.tone}18` }]}>
-          <Text style={[styles.rowBadgeText, { color: badge.tone }]}>{badge.label}</Text>
-        </View>
-      )}
-      {trailing === 'loading' ? (
-        <ActivityIndicator size="small" color={colors.mutedForeground} />
-      ) : (
-        <Feather name={trailing === 'x' ? 'x' : 'chevron-right'} size={16} color={colors.mutedForeground} />
-      )}
+      {/*
+        The status pill and the chevron are one group, 8pt apart.
+
+        They were siblings of the row itself, so the row's 12pt gap applied between
+        them and the pill floated the same distance from the chevron as the icon tile
+        does from the title — reading as a third column rather than as a state
+        attached to this row. Grouping them fixes the relationship rather than the
+        spacing: the pill is now positioned relative to the chevron, so it stays 8pt
+        from it whatever the row gap becomes later.
+      */}
+      <View style={styles.rowTrailing}>
+        {badge && (
+          <View style={[styles.rowBadge, { backgroundColor: `${badge.tone}18` }]}>
+            <Text style={[styles.rowBadgeText, { color: badge.tone }]}>{badge.label}</Text>
+          </View>
+        )}
+        {trailing === 'loading' ? (
+          <ActivityIndicator size="small" color={colors.mutedForeground} />
+        ) : (
+          <Feather name={trailing === 'x' ? 'x' : 'chevron-right'} size={16} color={colors.mutedForeground} />
+        )}
+      </View>
     </TouchableOpacity>
   );
 }
@@ -588,32 +642,86 @@ function ChangePasswordForm({ colors, onDone }: { colors: ReturnType<typeof useC
   );
 }
 
+/**
+ * The card radius, named because three separate things have to agree on it.
+ *
+ * The card clips its children, so a row that wants its own background to follow the
+ * card's curve has to use the same number. Leaving it as a literal in four places is
+ * how the top row ends up with a 12 while the card has a 16 and the corner shows a
+ * hairline of card colour under the pressed row.
+ */
+const CARD_RADIUS = 16;
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { paddingHorizontal: 20, paddingTop: 4, gap: 12 },
+  /*
+   * 16 on every edge, and 16 at the top rather than 4.
+   *
+   * The 4 put the posture card almost against the header, so the card's border read as
+   * a continuation of the header's bottom rule instead of as the edge of a card, and
+   * the whole screen started with no breathing room. Horizontal comes down from 20 to
+   * 16 to match the row padding below — a card inset 20 with rows padded 14 has two
+   * different left edges within 6pt of each other, which is the kind of near-miss that
+   * looks like a mistake rather than a decision.
+   */
+  content: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
   posture: { flexDirection: 'row', gap: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16 },
   postureIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   postureTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   postureText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, marginTop: 8 },
   sectionHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
-  inlineNote: {
+  /*
+   * The Security Tip banner.
+   *
+   * This was a row of grey 11.5pt text under a hairline, which is the same treatment as
+   * a disabled caption — so the one piece of copy on the screen that EXPLAINS a setting
+   * switching itself off looked like fine print and got skipped. The reported symptom
+   * ("I set my fingerprint and I don't know why it disappeared") is what happens when
+   * an explanation is present but unreadable.
+   *
+   * A tinted panel with a 3pt left accent reads as "this is telling you something"
+   * rather than "this is a legal footnote". Kept inside the card, below the rows it is
+   * about, so it stays attached to the setting rather than floating off as a general
+   * notice.
+   */
+  tip: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-    paddingHorizontal: 16,
-    paddingTop: 11,
-    paddingBottom: 13,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 10,
+    marginHorizontal: 12,
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 10,
+    /*
+     * The accent is a left BORDER rather than a 3pt View.
+     *
+     * A sibling stripe has to be told the panel's height, and inside a flex row with
+     * wrapping text that height is not known until layout — so it either stretches
+     * (correct, and needs alignItems juggling) or comes out short and leaves a notch.
+     * A border is laid out by the same pass that sizes the panel.
+     */
+    borderLeftWidth: 3,
   },
-  inlineNoteText: {
-    flex: 1,
+  tipTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
+  tipText: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 11.5,
     lineHeight: 16.5,
+    marginTop: 3,
   },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: CARD_RADIUS, overflow: 'hidden' },
+  /*
+   * 16pt on all four sides, uniformly, and the same on `sessionRow` below.
+   *
+   * They were 14/14 here and 14/14 there while the Settings screen used 16/16, so three
+   * lists of the same kind of row had two different heights. 16 is the one that matches
+   * Settings, and matching is the whole point — these rows are the same control and a
+   * customer moving between the two screens should not be able to tell that two people
+   * wrote them.
+   */
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 16 },
+  /** The pill-and-chevron group. 8pt between them, as opposed to the row's 12. */
+  rowTrailing: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   rowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
@@ -624,7 +732,8 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   doneRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   doneText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, lineHeight: 19 },
-  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  // 16pt, uniform with `row` above. See the note there.
+  sessionRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 16 },
   sessionIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   sessionTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   sessionName: { flex: 1, fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
