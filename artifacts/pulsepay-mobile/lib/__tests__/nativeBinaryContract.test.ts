@@ -177,11 +177,14 @@ describe("the OTA bundle does not reference an absent native module", () => {
 describe("deferred work is recorded, not lost", () => {
   it("names what is waiting, what it needs, and where to put it back", () => {
     /*
-     * Two real features were removed to make the OTA path safe. Without a durable record they
-     * become work nobody remembers was outstanding — and one of them is a live bug where a
-     * customer who reinstalls gets capped at ₦20,000 for 24 hours.
+     * The list is allowed to be EMPTY — and is, as of v22, because both entries that lived
+     * here (the hardware device id and the Android nav-bar colour) were satisfied by that
+     * build. What must hold is that any entry which IS present is fully described, so a
+     * future deferral cannot be recorded as a bare "TODO" that nobody can action. When the
+     * list is empty this loop simply asserts nothing, which is correct: there is nothing
+     * waiting.
      */
-    expect(DEFERRED_UNTIL_NATIVE_BUILD.length).toBeGreaterThan(0);
+    expect(DEFERRED_UNTIL_NATIVE_BUILD.length).toBeGreaterThanOrEqual(0);
     for (const item of DEFERRED_UNTIL_NATIVE_BUILD) {
       expect(item.needs.length, "an entry must name the modules it waits on").toBeGreaterThan(0);
       expect(item.what.length).toBeGreaterThan(20);

@@ -111,7 +111,13 @@ export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }:
                   styles.dot,
                   filled
                     ? { backgroundColor: colors.primary, borderColor: colors.primary }
-                    : { backgroundColor: 'transparent', borderColor: colors.border },
+                    : /*
+                       * Clearer inactive state. `colors.border` is nearly invisible on the true-
+                       * black canvas, so an empty slot read as "nothing there". A filled card
+                       * tint plus a mid-tone border makes the four slots legible before any digit
+                       * is typed, while the primary fill still makes "typed" unmistakable.
+                       */
+                      { backgroundColor: colors.card, borderColor: colors.mutedForeground },
                 ]}
               />
             );

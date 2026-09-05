@@ -243,7 +243,10 @@ export function PinStepUp({
 }
 
 const styles = StyleSheet.create({
-  wrap: { gap: 18, paddingBottom: 24 },
+  // 24px between each block, so the "Send ₦x to …" summary card and the PIN dots below it are
+  // clearly separated rather than crowding together at the moment the customer is concentrating
+  // on four digits.
+  wrap: { gap: 24, paddingBottom: 24 },
   biometricRow: {
     flexDirection: 'row',
     alignItems: 'center',

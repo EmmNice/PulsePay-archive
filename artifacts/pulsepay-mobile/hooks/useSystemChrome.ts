@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import * as SystemUI from 'expo-system-ui';
+import * as NavigationBar from 'expo-navigation-bar';
 
 /**
  * Paint the Android system chrome to match the app, so no edge of the window is ever white.
@@ -52,25 +53,34 @@ export function useSystemChrome(background: string, isDark: boolean): void {
       }
 
       /*
-       * ── The navigation-bar BUTTON colour is deferred to the next native build ──
+       * ── The Android navigation bar, restored in the v22 native build ──────────
        *
-       * There was a lazily-`require`d `expo-navigation-bar` call here, guarded by try/catch
-       * because the module is not in the v20 binary. The guard was correct and the app still
-       * crashed on launch on every OTA — so the reference itself has been removed rather than
-       * guarded, because a guard still puts the module in the bundle and the bundle was what
-       * was failing. See `lib/nativeBinaryContract.ts`, which records this and is checked by a
-       * test.
+       * `expo-navigation-bar` is now compiled into the binary (see
+       * `lib/nativeBinaryContract.ts` → `MODULES_IN_BINARY`), so this is safe to call again.
        *
-       * Nothing visible is lost today. The white band on launch — the actual bug — was the
-       * window background, and `SystemUI.setBackgroundColorAsync` above fixes it using
-       * `expo-system-ui`, which IS in the binary. Under edge-to-edge the nav bar is transparent
-       * and only the button tint was ever ours to set.
+       * Why it is needed on top of the window background above: under `edgeToEdgeEnabled`,
+       * Expo IGNORES `app.json`'s `androidNavigationBar.backgroundColor`, and on several
+       * Android versions the system paints an opaque nav-bar scrim in the platform default
+       * (light grey / white) unless an app sets it explicitly. That scrim is the white band
+       * along the bottom of Data / Bank / Utility screens that the window colour alone did
+       * not remove. Setting the nav-bar background to the same colour, and the BUTTON style to
+       * match (light glyphs on the dark canvas), makes the bottom edge continuous with the app.
        *
-       * `isDark` is still a parameter, and still used: it is what the button style would key
-       * off when this is restored, and removing it would make restoring this a signature change
-       * at every call site rather than a few lines here.
+       * No-op on iOS, and each call is guarded on its own: this is decoration, and a theme
+       * that cannot be applied must never stop the app from opening.
        */
-      void isDark;
+      if (Platform.OS === 'android') {
+        try {
+          if (!cancelled) await NavigationBar.setBackgroundColorAsync(background);
+        } catch {
+          // Leave the value from app.json / the window background in place.
+        }
+        try {
+          if (!cancelled) await NavigationBar.setButtonStyleAsync(isDark ? 'light' : 'dark');
+        } catch {
+          // Some Android versions throw here; the background above is the load-bearing part.
+        }
+      }
     })();
 
     return () => {

@@ -21,7 +21,7 @@ const code = (p: string) =>
 describe('the device id survives a reinstall', () => {
   const api = code('lib/api.ts');
 
-  it('derives the id from hardware, not from Math.random alone', () => {
+  it('derives the id from hardware (restored in v22), not from Math.random alone', () => {
     /*
      * THE bug. A random id in SecureStore is destroyed by uninstall, so a reinstall on the same
      * phone looked like a new device — which trips `bindingStepUp` on the server, which applies
@@ -41,13 +41,18 @@ describe('the device id survives a reinstall', () => {
      * `lib/nativeBinaryContract.ts` under DEFERRED_UNTIL_NATIVE_BUILD, to be restored in the
      * same change that ships a new APK.
      */
-    expect(api).not.toMatch(/require\('expo-application'\)/);
+    // RE-INVERTED for v22: the derivation is back. See the note above.
+    expect(api).toMatch(/require\('expo-application'\)/);
+    expect(api).toMatch(/Application\.getAndroidId/);
+    expect(api).toMatch(/getIosIdForVendorAsync/);
+    expect(api).toMatch(/deriveHardwareDeviceId/);
+    // Hashed with @noble/hashes (pure JS), NOT expo-crypto — the fix adds one native module, not two.
+    expect(api).toMatch(/@noble\/hashes/);
     expect(api).not.toMatch(/require\('expo-crypto'\)/);
-    expect(api).not.toMatch(/Application\.getAndroidId/);
-    // The deferral is recorded where somebody shipping a build will see it, not just in a comment.
+    // The module is now shipped, not deferred.
     const contract = code('lib/nativeBinaryContract.ts');
-    expect(contract).toMatch(/deriveHardwareDeviceId/);
-    expect(contract).toMatch(/expo-application/);
+    expect(contract).toMatch(/"expo-application"/);
+    expect(contract).toMatch(/SHIPPED_VERSION_CODE = 22/);
   });
 
   it('still falls back to a per-install random id, and still prefers a stored one', () => {
@@ -80,7 +85,7 @@ describe('the device id survives a reinstall', () => {
     expect(fn).toMatch(/if \(stored\) return stored;/);
   });
 
-  it('the reinstall bug is recorded as OPEN, not quietly dropped', () => {
+  it('the reinstall fix is shipped in v22, not left deferred', () => {
     /*
      * ── INVERTED, and this is the one that matters most. ───────────────────────
      *
@@ -93,11 +98,14 @@ describe('the device id survives a reinstall', () => {
      * these tests would delete the only record that this is outstanding. So they now assert the
      * deferral is written down where somebody shipping a native build will find it.
      */
+    // RE-INVERTED for v22: the fix is SHIPPED, not deferred. The derivation is in api.ts and
+    // expo-application is a shipped module. The empty DEFERRED list is checked in
+    // nativeBinaryContract.test.ts.
+    expect(api).toMatch(/deriveHardwareDeviceId/);
+    expect(api).toMatch(/Application\.getAndroidId/);
     const contract = code('lib/nativeBinaryContract.ts');
-    expect(contract).toMatch(/₦20,000/);
-    expect(contract).toMatch(/reinstall/i);
-    expect(contract).toMatch(/DEFERRED_UNTIL_NATIVE_BUILD/);
-    expect(contract).toMatch(/lib\/api\.ts/);
+    expect(contract).toMatch(/"expo-application"/);
+    expect(contract).toMatch(/SHIPPED_VERSION_CODE = 22/);
   });
 
   it('never lets an empty or constant id merge unrelated customers', () => {
@@ -156,7 +164,7 @@ describe('the Android window is never white', () => {
     expect(appJson.androidNavigationBar.barStyle).toBe('light-content');
   });
 
-  it('actually calls into expo-system-ui at runtime', () => {
+  it('actually calls into expo-system-ui and expo-navigation-bar at runtime', () => {
     /*
      * `expo-system-ui` had been a dependency all along and nothing imported it. Static config
      * covers the first frame; only a runtime call can follow the customer's chosen theme.
@@ -170,13 +178,14 @@ describe('the Android window is never white', () => {
      */
     expect(chrome).toMatch(/SystemUI\.setBackgroundColorAsync/);
     /*
-     * INVERTED, same reasoning as the device id above: the `expo-navigation-bar` reference was
-     * removed from the OTA path, not guarded. Nothing visible is lost — the white band was the
-     * window background and `expo-system-ui` fixes it, and that module IS in the binary. Only
-     * the nav-bar BUTTON tint waits for the next build.
+     * RE-INVERTED for v22: expo-navigation-bar is now in the binary, so the nav-bar background
+     * and button colour ARE set at runtime. This is what removes the white band along the
+     * bottom of Data / Bank / Utility screens that the window background alone left under
+     * edge-to-edge (Expo ignores app.json's androidNavigationBar.backgroundColor there).
      */
-    expect(chrome).not.toMatch(/^import \* as NavigationBar from/m);
-    expect(chrome).not.toMatch(/require\('expo-navigation-bar'\)/);
+    expect(chrome).toMatch(/^import \* as NavigationBar from 'expo-navigation-bar'/m);
+    expect(chrome).toMatch(/NavigationBar\.setBackgroundColorAsync/);
+    expect(chrome).toMatch(/NavigationBar\.setButtonStyleAsync/);
     // And it is mounted.
     expect(code('app/_layout.tsx')).toMatch(/<SystemChrome \/>/);
   });

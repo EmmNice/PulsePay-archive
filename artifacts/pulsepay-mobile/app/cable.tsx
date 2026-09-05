@@ -1,8 +1,5 @@
 import React, { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -13,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
+import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
@@ -264,14 +262,20 @@ export default function CableScreen() {
    */
 
   return (
-    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: colors.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <View style={[styles.flex, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.back}><Feather name="x" size={22} color={colors.foreground} /></TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Cable TV</Text>
         <View style={{ width: 32 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      {/*
+        Keyboard-aware: focusing the smartcard / IUC field scrolls it and the "Verified Name"
+        card clear of the numeric keypad instead of leaving them hidden behind it. `bottomOffset`
+        keeps the confirmed-name card visible above the keyboard. Replaces the previous
+        KeyboardAvoidingView. See electricity.tsx for the full note.
+      */}
+      <KeyboardAwareScrollViewCompat contentContainerStyle={styles.content} bottomOffset={140} showsVerticalScrollIndicator={false}>
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Provider</Text>
           <View style={styles.providerRow}>
@@ -398,7 +402,7 @@ export default function CableScreen() {
           unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
         />
 
-      </ScrollView>
+      </KeyboardAwareScrollViewCompat>
 
       {/*
         ── The pay bar ────────────────────────────────────────────────────────
@@ -467,7 +471,7 @@ export default function CableScreen() {
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

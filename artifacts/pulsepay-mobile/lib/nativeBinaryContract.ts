@@ -51,10 +51,11 @@
  * update silently — no error, no crash, the phone simply never sees it. That is exactly what
  * `#290` did.
  *
- * Latest APK for reference:
- * `https://expo.dev/artifacts/eas/eYKSeTrusoHxU_67LHfCKgcoDqNvXtLjXrv-WcE7zY0.apk`
+ * The v22 APK was built locally with `eas build --local` (the owner's cloud build minutes
+ * are unavailable) and signed with the SAME keystore as v20/v21, so it upgrades in place.
+ * It is the first binary to contain `expo-application` and `expo-navigation-bar`.
  */
-export const SHIPPED_VERSION_CODE = 21;
+export const SHIPPED_VERSION_CODE = 22;
 
 /**
  * Every native-capable package compiled into that binary.
@@ -70,6 +71,7 @@ export const SHIPPED_VERSION_CODE = 21;
 export const MODULES_IN_BINARY: readonly string[] = [
   "@react-native-async-storage/async-storage",
   "expo",
+  "expo-application",
   "expo-blur",
   "expo-build-properties",
   "expo-camera",
@@ -86,6 +88,7 @@ export const MODULES_IN_BINARY: readonly string[] = [
   "expo-linear-gradient",
   "expo-linking",
   "expo-local-authentication",
+  "expo-navigation-bar",
   "expo-notifications",
   "expo-print",
   "expo-router",
@@ -128,26 +131,21 @@ export const DEFERRED_UNTIL_NATIVE_BUILD: ReadonlyArray<{
   why: string;
   restoreIn: string;
 }> = [
-  {
-    needs: ["expo-application", "expo-crypto"],
-    what: "A device id derived from the hardware (Android SSAID / iOS IDFV), hashed, used only when no id is already stored.",
-    why:
-      "Without it the device id is a random value in app-scoped SecureStore, so a customer who " +
-      "reinstalls on the SAME phone is unrecognisable. That trips bindingStepUp at login, which " +
-      "sets cbnCeilingApplies, which caps them at ₦20,000 for 24 hours and forces an email OTP — " +
-      "citing an anti-fraud rule that was never meant to fire for a phone they had been using " +
-      "all along. Note this is NOT a regression introduced by removing the code: on the v20 " +
-      "binary the modules are absent, so the derivation already returned null and the random " +
-      "fallback was already in use. Removing it costs nothing today and defers a real fix.",
-    restoreIn: "lib/api.ts — deriveHardwareDeviceId(), called from getOrCreateDeviceId()",
-  },
-  {
-    needs: ["expo-navigation-bar"],
-    what: "Setting the Android navigation-bar BUTTON colour to match the theme (light buttons on dark, dark on light).",
-    why:
-      "Cosmetic only, and the part that mattered already works: the white band on launch was the " +
-      "window background, fixed by expo-system-ui, which IS in the binary. Under edge-to-edge " +
-      "the nav bar is transparent and only the button tint is ours to set.",
-    restoreIn: "hooks/useSystemChrome.ts — the Android branch of the effect",
-  },
+  /*
+   * EMPTY, and correctly so, as of the v22 build.
+   *
+   * Both entries that lived here were satisfied by v22:
+   *   • expo-application — the hardware-derived device id (Android SSAID / iOS IDFV, hashed),
+   *     restored in `lib/api.ts` → `deriveHardwareDeviceId()`. This ends the reinstall →
+   *     false "new device" → CBN ₦20,000 / 24-hour incident: the same phone now derives the
+   *     same id after a reinstall instead of minting a fresh random one.
+   *   • expo-navigation-bar — the Android nav-bar background + button colour, restored in
+   *     `hooks/useSystemChrome.ts`. This removes the white band along the bottom of the
+   *     Data / Bank / Utility screens that the window background alone left behind under
+   *     edge-to-edge.
+   *
+   * Both modules are now in `MODULES_IN_BINARY` (and `package.json`), and
+   * `nativeBinaryContract.test.ts` cross-checks that nothing listed here is also in the
+   * binary — so an entry re-added for a module that has shipped would fail the suite.
+   */
 ];
