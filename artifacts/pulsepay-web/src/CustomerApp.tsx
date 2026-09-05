@@ -658,7 +658,8 @@ function AppLockScreen({ onUnlocked, user }: Props) {
 // ── End App Lock ──────────────────────────────────────────────────────────────
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
-  const { isAuthenticated, isLoading, user, logout } = useAuth();
+  const { isAuthenticated, isLoading, user, logout, sessionCheckFailed, retrySessionCheck } =
+    useAuth();
   const [, navigate] = useLocation();
   const { isLocked, unlock } = useAppLock();
 
@@ -669,11 +670,18 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
   // along with the hook; backgrounding is handled by useAppLock above.
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
+    /*
+     * `sessionCheckFailed` is not a signed-out state, so it must not redirect.
+     *
+     * Without that condition, a 502 during a deploy or a dropped connection on a cold start
+     * sent a signed-in customer to the login form — telling them their session had ended
+     * when we had simply failed to ask. See `fetchUser` in hooks/use-auth.ts.
+     */
+    if (!isLoading && !isAuthenticated && !sessionCheckFailed) {
       // replace() removes the protected URL from history so back-button cannot return to it
       navigate("/login");
     }
-  }, [isLoading, isAuthenticated, navigate]);
+  }, [isLoading, isAuthenticated, sessionCheckFailed, navigate]);
 
   if (isAuthenticated && isLocked) {
     return <AppLockScreen onUnlocked={unlock} user={user} />;
@@ -710,6 +718,50 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
             data-testid="button-signout-suspended"
           >
             Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  {
+    /*
+     * We could not find out whether they are signed in — so say that, and offer to try
+     * again. This branch sits BEFORE the `!isAuthenticated` one because both are true here
+     * and only this one is honest: it does not claim the session ended, and it does not
+     * claim they are still signed in either.
+     *
+     * No vendor names and no status codes: the customer can act on "try again", not on 502.
+     */
+  }
+  if (sessionCheckFailed) {
+    return (
+      <div
+        className="flex flex-col items-center justify-center min-h-screen gap-4 p-6 text-center"
+        data-testid="session-check-failed"
+      >
+        <div className="w-14 h-14 rounded-full bg-warning-surface flex items-center justify-center text-warning text-2xl">
+          !
+        </div>
+        <h1 className="text-xl font-bold">Can't reach PulsePay</h1>
+        <p className="text-muted-foreground max-w-sm text-sm">
+          We couldn't check your session. You have not been signed out — please check your
+          connection and try again.
+        </p>
+        <div className="flex gap-3 mt-2">
+          <button
+            onClick={() => { retrySessionCheck(); }}
+            className="px-6 py-2.5 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold hover:opacity-90 transition-opacity"
+            data-testid="button-retry-session-check"
+          >
+            Try again
+          </button>
+          <button
+            onClick={() => { navigate("/login"); }}
+            className="px-6 py-2.5 rounded-xl border border-border bg-card text-foreground text-sm font-semibold hover:bg-muted transition-colors"
+            data-testid="button-session-check-login"
+          >
+            Sign in
           </button>
         </div>
       </div>
