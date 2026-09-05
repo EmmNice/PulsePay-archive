@@ -58,6 +58,38 @@
 export const SHIPPED_VERSION_CODE = 22;
 
 /**
+ * The `buildNumber` of the newest iOS binary customers have installed, or null if none exists.
+ *
+ * ## Why this is separate, and why null is a real answer
+ *
+ * Everything above is about Android, because Android is all that has ever shipped. But
+ * `runtimeVersion.policy = "nativeVersion"` resolves per platform — from `android.versionCode`
+ * on Android and from `ios.buildNumber` on iOS — so the moment an iOS binary exists it has its
+ * own runtime and its own OTA contract. `MODULES_IN_BINARY` is shared, which is correct
+ * (`eas build` compiles the same dependency list for both), but the *version* is not.
+ *
+ * Null means iOS has never been built, and that is load-bearing rather than a placeholder:
+ * while it is null there is no iOS device to orphan, so an `ios.buildNumber` of "1" in
+ * app.json is a statement about the FIRST build rather than a claim about an installed one.
+ * The test below therefore does not require the two to agree yet — it requires that they
+ * start agreeing the moment this stops being null, which is the point at which getting it
+ * wrong begins to cost something.
+ *
+ * ## What to do for the first iOS build
+ *
+ *   1. Build it, and note the `buildNumber` EAS used.
+ *   2. Set this to that string.
+ *   3. From then on, treat it exactly like `SHIPPED_VERSION_CODE`: `ios.buildNumber` in
+ *      app.json says what the NEXT build will be, this says what the LAST one was, and an OTA
+ *      only reaches an iOS device when they agree.
+ *
+ * `submit.ios` in eas.json is still `{}` — an iOS build additionally needs an Apple Developer
+ * Program membership and its `appleId` / `appleTeamId` / `ascAppId`. That is an account fact,
+ * not a code one, which is why it is recorded here rather than stubbed.
+ */
+export const SHIPPED_IOS_BUILD_NUMBER: string | null = null;
+
+/**
  * Every native-capable package compiled into that binary.
  *
  * Taken from `package.json` at `3a7e801`, the commit the v20 APK was built from. A package
