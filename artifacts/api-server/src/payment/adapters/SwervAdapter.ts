@@ -139,6 +139,37 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
 };
 
 /**
+ * The currencies PulsePay has actually contracted with Swerv for. **USD only.**
+ *
+ * ## Why this is separate from SUPPORTED_COMBINATIONS above
+ *
+ * Two different facts, and collapsing them loses information. `SUPPORTED_COMBINATIONS`
+ * records what *Swerv's API offers* — sourced from their Create Card page, and NGN/VERVE
+ * genuinely is one of their products. This constant records what *PulsePay has agreed to
+ * sell*, which is the USD card programme and nothing else.
+ *
+ * Keeping both means the next person can see that NGN is available from the provider and
+ * deliberately out of scope for us, rather than concluding Swerv cannot do it.
+ *
+ * ## Why a refusal rather than just "we won't set that env var"
+ *
+ * `PROVIDER_CARD_ISSUING_NGN` accepts any known provider name, and `swerv` is a known
+ * provider whose credentials are configured the moment the USD programme goes live. So a
+ * single mistyped or copy-pasted env var was enough to route naira card issuance here, and
+ * `resolveCardProduct` would have answered `VERVE`/`DEFAULT` without hesitating — issuing a
+ * real Verve card on a product with no commercial agreement behind it, and charging the
+ * customer for it.
+ *
+ * That is worse than an outage. An error is recoverable; a card in a customer's hands on an
+ * uncontracted product is a card we have to terminate and refund, and Swerv's own NGN Verve
+ * issuance fee is charged to us on top of the initial balance either way.
+ *
+ * Re-enabling is one line here plus removing the NGN skip in `resolveCardProduct`, and the
+ * message below names this constant so the path from error to fix is short.
+ */
+const CONTRACTED_CURRENCIES: readonly string[] = ["USD"];
+
+/**
  * Product types that require the cardholder's own identity data on `POST /cards`.
  *
  * `LITE` needs `phone_number` plus a `document` (number + type). PulsePay now holds
@@ -195,6 +226,28 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<VirtualCardDTO> {
     const op = "createVirtualCard";
     const currency = (params.currency ?? "USD").toUpperCase();
+
+    /*
+     * Refused BEFORE the customer lookup, deliberately.
+     *
+     * Everything below this point either reads or creates provider-side state. Refusing an
+     * out-of-scope currency first means a misrouted NGN request cannot leave a Swerv customer
+     * record behind for a card that was never going to be issued — which would then look, to
+     * anyone reading the provider dashboard, like a half-finished naira integration.
+     *
+     * See CONTRACTED_CURRENCIES: this is a commercial scope limit, not a Swerv capability
+     * limit, and the message says so because the two get confused.
+     */
+    if (!CONTRACTED_CURRENCIES.includes(currency)) {
+      throw new ValidationError(
+        PROVIDER,
+        `PulsePay's Swerv integration covers ${CONTRACTED_CURRENCIES.join(", ")} cards only — ` +
+          `refusing to issue a ${currency} card. Swerv's API does offer ${currency === "NGN" ? "NGN/VERVE" : "this currency"}, ` +
+          `but PulsePay has no agreement for it, so issuing one would put an uncontracted card ` +
+          `in a customer's hands. If NGN card issuing was meant to go elsewhere, check ` +
+          `PROVIDER_CARD_ISSUING_NGN — it accepts "swerv" and nothing else stops it.`,
+      );
+    }
 
     try {
       const customerId = await getProviderCustomerId(params.userId, PROVIDER);

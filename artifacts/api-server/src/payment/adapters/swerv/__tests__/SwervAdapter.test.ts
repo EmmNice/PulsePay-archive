@@ -17,6 +17,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createCipheriv } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { SwervAdapter } from "../../SwervAdapter.js";
 import { UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
 import type { SwervVirtualCard } from "../types.js";
@@ -252,14 +254,83 @@ describe("createVirtualCard", () => {
 });
 
 describe("currency / issuer / type validation", () => {
-  it("uses VERVE/DEFAULT for NGN, the only legal NGN combination", async () => {
-    request
-      .mockResolvedValueOnce({ card_id: "card_ngn" })
-      .mockResolvedValueOnce(swervCard({ id: "card_ngn", currency: "NGN", issuer: "VERVE" }));
+  /*
+   * ── Reversed: NGN is now refused, not issued ────────────────────────────────
+   *
+   * This test was:
+   *
+   *     it("uses VERVE/DEFAULT for NGN, the only legal NGN combination", …)
+   *       await adapter.createVirtualCard({ userId: "u", currency: "NGN", … });
+   *       expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
+   *
+   * It was correct about Swerv's API — NGN/VERVE/DEFAULT is a real Swerv product, and
+   * `SUPPORTED_COMBINATIONS` still records that. It was wrong about PulsePay: **we have
+   * contracted the USD card programme only.**
+   *
+   * So what the old test asserted was that a misrouted naira request would be issued
+   * successfully, on a product with no agreement behind it. `PROVIDER_CARD_ISSUING_NGN`
+   * accepts any known provider name and `swerv` is one, with credentials already present
+   * once the USD programme is live — so one mistyped env var was the whole distance between
+   * "NGN cards go to their own provider" and "we just issued a Verve card we cannot support".
+   *
+   * The old assertion would have kept passing through exactly that misconfiguration, which
+   * is the opposite of what a test on this path is for.
+   */
+  it("refuses NGN, because PulsePay contracted the USD programme only", async () => {
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" }),
+    ).rejects.toThrow(/USD cards only/i);
+  });
 
-    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+  it("refuses NGN before touching the provider at all", async () => {
+    /*
+     * The guard sits ahead of the customer lookup on purpose. If it ran later, a misrouted
+     * request could leave a Swerv customer record behind for a card that was never issued —
+     * which reads, on their dashboard, like a half-finished naira integration.
+     */
+    request.mockClear();
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" }),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
 
-    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
+  it("says it is a commercial limit and names the variable to check", async () => {
+    /*
+     * The failure mode this wording prevents: an operator reads "Swerv does not support NGN",
+     * believes the provider is incapable, and goes looking for another naira issuer when the
+     * real problem is one env var pointing here.
+     */
+    const outcome = await adapter
+      .createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+    // Narrowed rather than cast: if the call ever RESOLVES, this fails on the type guard
+    // instead of throwing an unhelpful "cannot read property of null" three lines later.
+    expect(outcome, "createVirtualCard resolved for NGN — it must reject").toBeInstanceOf(Error);
+    const message = (outcome as Error).message;
+
+    expect(message).toMatch(/no agreement/i);
+    expect(message).toContain("PROVIDER_CARD_ISSUING_NGN");
+    // It must NOT claim Swerv is incapable — their API does offer NGN/VERVE.
+    expect(message).toMatch(/Swerv's API does offer/i);
+  });
+
+  it("still records NGN/VERVE as something Swerv itself offers", async () => {
+    /*
+     * Guards the distinction rather than the behaviour. If someone "cleans up" by deleting
+     * the NGN entry from SUPPORTED_COMBINATIONS, the codebase loses the fact that this is a
+     * scope decision and starts implying Swerv cannot issue naira cards.
+     */
+    const src = readFileSync(
+      join(__dirname, "..", "..", "SwervAdapter.ts"),
+      "utf8",
+    );
+    expect(src).toMatch(/NGN:\s*\{\s*VERVE/);
+    expect(src).toContain("CONTRACTED_CURRENCIES");
   });
 
   it("rejects MASTERCARD/DEFAULT, which Swerv does not offer", async () => {
