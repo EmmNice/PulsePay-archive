@@ -1,15 +1,22 @@
 /**
  * Swerv amount units — a single, confirmed conversion point.
  *
- * ## Resolved
+ * ## Resolved, twice
  *
  * Swerv confirmed on 2026-08-31 that card amounts are in the **smallest currency
- * unit**: $10.00 is `1000`. That is now the default, and the ambiguity below is kept
- * only as the record of why this module exists at all.
+ * unit**: $10.00 is `1000`. They confirmed it again on 2026-09-05, when re-asked
+ * specifically because their Create Card page still says the opposite. `minor` is the
+ * default.
  *
- * ## The contradiction it resolves
+ * ## The contradiction it resolves — which is STILL LIVE in their docs
  *
- * Swerv's documentation said both things:
+ * Kept in present tense deliberately. This is not a historical note: anyone who reads
+ * Swerv's Create Card page today will find it contradicting this module, stated as an
+ * explicit correction ("not 1,000 kobo") that reads as deliberate. It is the most
+ * convincing wrong answer in the integration, and the vendor's written confirmation
+ * overrides it. Do not flip the default on the strength of that page.
+ *
+ * Swerv's documentation says both things:
  *
  *   Create Card (`/api-reference/cards/create`):
  *     "amount is expressed in the currency's major unit. For example, 1000 means
@@ -33,10 +40,14 @@
  * so when Swerv confirms the rule there is exactly one file to change and a test
  * that pins the behaviour.
  *
- * The default follows the only *explicit, unambiguous* statement in the docs —
- * the Create Card page's "major unit" — because that page states it as a
- * correction ("not 1,000 kobo"), which reads as deliberate. `SWERV_AMOUNT_UNIT`
- * overrides it without a code change once the answer is known.
+ * The default is `minor`, per the vendor's confirmation, and `SWERV_AMOUNT_UNIT=major`
+ * is the only value that disables the conversion.
+ *
+ * The guard direction was inverted at the same time, and that matters more than the
+ * default itself: it used to be `=== "minor" ? "minor" : "major"`, so a typo in the
+ * variable name or value silently fell back to sending amounts a hundred times too
+ * small. Now a typo is inert and lands on the confirmed behaviour, and only a
+ * deliberate, correctly-spelled `major` can move off it.
  *
  * ## Why this is not just "pick one and move on"
  *
@@ -60,8 +71,8 @@ export type SwervAmountUnit = "major" | "minor";
 /**
  * Which unit Swerv's card amount fields use.
  *
- * **RESOLVED: Swerv confirmed the smallest currency unit (2026-08-31.)** So $10.00 is
- * sent as `1000`, and a balance of `1000` reads back as $10.00.
+ * **RESOLVED: Swerv confirmed the smallest currency unit — 2026-08-31, and again on
+ * 2026-09-05.** So $10.00 is sent as `1000`, and a balance of `1000` reads back as $10.00.
  *
  * `minor` is therefore the default. The override remains because this is a
  * hundred-fold conversion and the ability to correct it without a deploy is worth

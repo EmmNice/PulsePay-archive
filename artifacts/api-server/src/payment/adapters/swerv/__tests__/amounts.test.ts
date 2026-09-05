@@ -10,6 +10,9 @@
  * silently turn it off and start sending amounts a hundred times too small.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import {
   describeAmountUnit,
@@ -110,5 +113,73 @@ describe("defensive behaviour", () => {
   it("falls back to 100 minor units for an unknown currency instead of failing", () => {
     expect(toWireAmount(5, "GBP")).toBe(500);
     expect(fromWireAmount(500, "GBP")).toBe(5);
+  });
+});
+
+
+/**
+ * The integration doc has to agree with the code about which unit is the default.
+ *
+ * ## Why this is worth a test
+ *
+ * It had drifted. `docs/swerv-card-integration.md` §8 listed the `SWERV_AMOUNT_UNIT`
+ * default as `major` and presented the question as unresolved, while the code defaulted
+ * to `minor` and §10 of the SAME document recorded it as resolved. So the env-var table
+ * an operator reads first stated the opposite of what the deployment actually does.
+ *
+ * That is a bad kind of stale for this particular variable. An operator investigating a
+ * hundred-fold discrepancy on a card balance would read "default: major", conclude
+ * amounts leave PulsePay unconverted, and go looking somewhere else entirely — the doc
+ * would actively steer them away from the answer.
+ *
+ * Swerv's own Create Card page STILL says major, stated as an explicit correction
+ * ("not 1,000 kobo"), and they have now confirmed minor twice in writing. So this is a
+ * place where our doc has to actively contradict the vendor's published page, and a
+ * reader who does not know that will "fix" the code in the wrong direction. Hence both
+ * the prose and this test.
+ */
+describe("the integration doc agrees with the code", () => {
+  const DOC = readFileSync(
+    join(__dirname, "..", "..", "..", "..", "..", "..", "..", "docs", "swerv-card-integration.md"),
+    "utf8",
+  );
+
+  it("the doc exists where this test expects it", () => {
+    // Guards the relative path above: a moved doc must fail loudly rather than make every
+    // assertion below vacuous.
+    expect(DOC).toContain("SWERV_AMOUNT_UNIT");
+  });
+
+  it("the env-var table does not advertise `major` as the default", () => {
+    const row = DOC.split("\n").find((l) => l.includes("| `SWERV_AMOUNT_UNIT`"));
+    expect(row, "the SWERV_AMOUNT_UNIT row is missing from the env table").toBeTruthy();
+    expect(row).toContain("`minor`");
+    expect(row).not.toMatch(/\|\s*`major`\s*\|/);
+  });
+
+  it("the table's stated default is the one the code actually applies", () => {
+    const row = DOC.split("\n").find((l) => l.includes("| `SWERV_AMOUNT_UNIT`"))!;
+    // Whichever unit the row names as the default must be what swervAmountUnit() returns
+    // with no override set. This is the assertion that would have caught the drift.
+    delete process.env.SWERV_AMOUNT_UNIT;
+    const documented = row.includes("`minor`") ? "minor" : "major";
+    expect(swervAmountUnit()).toBe(documented);
+  });
+
+  it("warns the reader that Swerv's own page still contradicts it", () => {
+    /*
+     * Not decoration. Without this warning the most likely failure mode is a future
+     * engineer reading the vendor's Create Card page, finding it unambiguous, and
+     * flipping the default — turning off a conversion that is correct.
+     */
+    expect(DOC).toMatch(/still (live|says)/i);
+    expect(DOC).toMatch(/not 1,000 kobo/);
+  });
+
+  it("records that the confirmation happened more than once", () => {
+    // One verbal confirmation against a published page saying otherwise is thin evidence
+    // for a 100× money conversion. Two is what makes overriding the page defensible.
+    expect(DOC).toContain("2026-08-31");
+    expect(DOC).toContain("2026-09-05");
   });
 });

@@ -1021,7 +1021,7 @@ withdrawal).
 | `SWERV_WEBHOOK_SIGNING_KEY` | — | HMAC key for `card.contactless.activation` |
 | `SWERV_USD_CARD_ISSUER` | `VISA` | `VISA` or `MASTERCARD` |
 | `SWERV_USD_CARD_TYPE` | `DEFAULT` | `DEFAULT`, `LITE` or `COOPERATE` |
-| `SWERV_AMOUNT_UNIT` | `major` | See below |
+| `SWERV_AMOUNT_UNIT` | `minor` | Confirmed by Swerv. Only `major` overrides. See below |
 | `SWERV_ALLOW_MONEY_MOVEMENT` | `true` | Kill switch for fund/withdraw. Only an explicit `false` disables. See §9 |
 | `SWERV_REQUEST_TIMEOUT_MS` | `PAYMENT_REQUEST_TIMEOUT_MS` or 30000 | Per-request abort |
 | `PROVIDER_CARD_ISSUING_USD` | `allawee` | Set to `swerv` to route USD cards to Swerv |
@@ -1032,21 +1032,39 @@ without printing any secret.
 
 ### `SWERV_AMOUNT_UNIT`
 
-Swerv's documentation says both things:
+**RESOLVED: the smallest currency unit.** `$10.00` is sent as `1000`, and a balance of
+`1000` reads back as `$10.00`. Swerv confirmed this on 2026-08-31 and again on 2026-09-05.
+`minor` is therefore the default and `SWERV_AMOUNT_UNIT=major` is the only thing that
+disables the conversion.
+
+**Swerv's own documentation still contradicts the answer**, which is why this section stays
+rather than being deleted. If you read the Create Card page and conclude our code is wrong,
+read this first:
 
 - Create Card: *"amount is expressed in the currency's major unit. For example, 1000 means
-  NGN 1,000, not 1,000 kobo."*
-- Card overview, Fund/Withdraw: *"The amount to fund in the smallest currency unit."*
-- Wallet samples annotate balances as *"in the smallest currency unit"*.
+  NGN 1,000, not 1,000 kobo."* — **still live on their docs site, and wrong per the vendor's
+  own written confirmation.**
+- Card overview, Fund/Withdraw: *"The amount to fund in the smallest currency unit."* — correct.
+- Wallet samples annotate balances as *"in the smallest currency unit"* — correct.
 
-Those cannot both be true without a per-endpoint rule, and the spec types every one of
-these fields as a bare number with no unit declared. For USD the difference is 100×.
+Those cannot both be true without a per-endpoint rule, and the spec types every one of these
+fields as a bare number with no unit declared. For USD the difference is 100×, so this is not
+a tidiness question: a $10 card funded as `1000` major units is $1,000.
 
-The contradiction is quarantined in `amounts.ts` — every conversion goes through
-`toWireAmount`/`fromWireAmount`, so confirming the rule is a one-line change with tests
-attached. The default follows the only explicit, unambiguous statement in the docs (the
-Create Card page states it as a correction, which reads as deliberate). Only the exact
-string `minor` switches modes, so a typo cannot silently enable a hundred-fold conversion.
+The conversion is quarantined in `amounts.ts` — every crossing goes through
+`toWireAmount`/`fromWireAmount`, so there is one file to change and one test file pinning it.
+
+Two guards worth knowing about, because the direction of both matters:
+
+- **Only the exact string `major` disables the conversion.** It used to be the inverse (only
+  `minor` enabled it), which meant a typo silently sent amounts a hundred times too small.
+  Now a typo is inert and lands on the confirmed behaviour.
+- **The override is reported at startup, not silent.** `PaymentConfig` calls
+  `describeAmountUnit()` and logs a warning naming the override as *contrary to Swerv's
+  confirmation*, so a deployment running the escape hatch says so out loud. That log had
+  been written and wired into nothing; `swervAmountUnit`, not the raw env var, is what both
+  the log and the conversion read, and `swervAmountUnitLog.test.ts` pins that they cannot
+  drift apart.
 
 ---
 
@@ -1189,9 +1207,16 @@ with a `COMPLETED` response (item 11). Flagging item 11 rather than guessing was
 answer turned out to be the *opposite* of withdrawal's, so the "reuse the withdrawal template"
 inference would have built a pending pipeline the provider does not need.
 
-1. ~~**Amount units.**~~ **RESOLVED** — Swerv confirmed amounts are in the **smallest
-   currency unit**. `toWireAmount`/`fromWireAmount` convert by default; `SWERV_AMOUNT_UNIT=major`
-   remains only as a no-deploy escape hatch, because a wrong answer here is a 100× error.
+1. ~~**Amount units.**~~ **RESOLVED, TWICE** — Swerv confirmed amounts are in the **smallest
+   currency unit** on 2026-08-31, and confirmed it again on 2026-09-05 when re-asked because
+   their Create Card page still said the opposite. `toWireAmount`/`fromWireAmount` convert by
+   default; `SWERV_AMOUNT_UNIT=major` remains only as a no-deploy escape hatch, because a wrong
+   answer here is a 100× error on customer money.
+
+   **Do not "fix" this by reading their docs.** The Create Card page still states the major-unit
+   rule as an explicit correction (*"not 1,000 kobo"*), which reads as deliberate and is the
+   most convincing wrong answer in the whole integration. The vendor's written confirmation
+   overrides it. See §8 for the guards that make a mistaken override loud rather than silent.
 
 2. ~~**`card.transaction` identifiers.**~~ **RESOLVED** — `transaction_id` is the unique
    transaction identifier and `card_id` identifies the card; the sample's duplicated
