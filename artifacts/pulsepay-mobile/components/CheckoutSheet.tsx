@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
@@ -20,6 +21,7 @@ import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 import { useDiscountRules } from '@/hooks/useDiscountRules';
 import { utilityCharge, utilityFeeRows } from '@/lib/utilityFee';
+import { checkAffordability } from '@/lib/affordability';
 import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
 import type { BillerKind } from '@/lib/providerBrands';
 
@@ -208,6 +210,19 @@ export function CheckoutSheet({
   const payable = charge ? charge.total : quote ? quote.payable : amount;
 
   /*
+   * Can this wallet cover it?
+   *
+   * Checked against `payable` — the total, fee included — not `amount`. A ₦20,750 package
+   * with a ₦200 convenience fee needs ₦20,950, and a customer holding ₦20,800 is short even
+   * though the package "fits".
+   *
+   * An unknown balance never blocks. See lib/affordability.ts for why that is a separate
+   * state rather than a zero, and why the comparison is done in kobo.
+   */
+  const affordability = checkAffordability(payable, sourceBalance);
+  const cannotAfford = !affordability.affordable;
+
+  /*
    * With a discount, the money lines are inserted after the caller's own rows so the
    * card reads: what it is, where it goes, then original → discount. The total is the
    * headline and the CTA, not a third row here.
@@ -267,6 +282,25 @@ export function CheckoutSheet({
   useEffect(() => {
     if (error) setPin('');
   }, [error]);
+
+  /*
+   * Leave the keypad if the payment stops being affordable while it is open.
+   *
+   * Guarding the button that opens the keypad covers the reported case, but not this one: the
+   * balance and the fee both arrive from queries that can settle AFTER the sheet has been
+   * confirmed, and a concurrent debit elsewhere can move the balance under a customer who is
+   * mid-PIN. Any of those leaves someone entering digits to authorise a debit that cannot
+   * complete.
+   *
+   * Sending them back to review rather than closing the sheet: the summary is where the
+   * shortfall and the top-up button are, and closing outright would look like a crash.
+   */
+  useEffect(() => {
+    if (cannotAfford && mode === 'pin') {
+      setMode('review');
+      setPin('');
+    }
+  }, [cannotAfford, mode]);
 
   useEffect(() => {
     if (!processing) {
@@ -488,7 +522,18 @@ export function CheckoutSheet({
                       </View>
                     </View>
                     {typeof sourceBalance === 'number' ? (
-                      <Text style={[styles.sourceBalance, { color: colors.mutedForeground }]}>
+                      <Text
+                        style={[
+                          styles.sourceBalance,
+                          /*
+                            Red when it is the reason the payment cannot proceed. The balance
+                            and the total were already both on screen; what was missing was
+                            any indication that they were in conflict.
+                          */
+                          { color: cannotAfford ? colors.destructive : colors.mutedForeground },
+                        ]}
+                        testID="checkout-source-balance"
+                      >
                         {formatNaira(sourceBalance)}
                       </Text>
                     ) : null}
@@ -520,6 +565,51 @@ export function CheckoutSheet({
                       onPress={() => onRetryUtilityFee?.()}
                       size="lg"
                       testID="checkout-fee-retry"
+                    />
+                  </>
+                ) : cannotAfford ? (
+                  /*
+                    Short of the total, and we KNOW it — so the keypad never opens.
+
+                    The old behaviour was to render an ordinary enabled "Confirm & Pay
+                    ₦20,750.00" against a ₦7,310 balance, collect four PIN digits and a
+                    fingerprint, and let the server refuse it. That is not merely a wasted
+                    tap: every attempt spends a PIN entry against the customer's lockout
+                    counter, raises a fraud-control event, and leaves a failed row in their
+                    history — for a debit that was arithmetically impossible before they
+                    were asked to authorise it.
+
+                    Ordered AFTER `utilityFeeUnavailable` on purpose. If the fee could not be
+                    read there is no total, and a shortfall against an unknown total is not a
+                    fact — that branch has to win.
+
+                    The shortfall is named. "Insufficient balance" tells a customer to go
+                    and work out the difference themselves; "You need ₦13,440.00 more" is
+                    the number they are about to type into the top-up screen.
+                  */
+                  <>
+                    <View style={styles.feeErrorRow}>
+                      <Feather name="alert-circle" size={14} color={colors.destructive} />
+                      <Text
+                        style={[styles.feeErrorText, { color: colors.destructive }]}
+                        testID="checkout-insufficient"
+                      >
+                        Insufficient wallet balance. You need{' '}
+                        {formatNaira(affordability.shortfall)} more to complete this payment.
+                      </Text>
+                    </View>
+                    <Button
+                      title="Top up your wallet"
+                      onPress={() => {
+                        /*
+                          Close first, then navigate. Pushing a route from underneath an open
+                          Modal leaves the modal mounted over the destination on Android.
+                        */
+                        onClose();
+                        router.push('/add-money');
+                      }}
+                      size="lg"
+                      testID="checkout-topup"
                     />
                   </>
                 ) : (

@@ -12,11 +12,13 @@ import {
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
+import { api, formatNaira, newIdempotencyKey, parseAmount } from '@/lib/api';
+import { checkAffordability } from '@/lib/affordability';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { PinStepUp } from '@/components/PinStepUp';
@@ -40,6 +42,22 @@ export default function SendInternalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
+
+  /**
+   * Available balance, so "more than you have" is caught on the form rather than after the
+   * customer has authorised with their PIN.
+   *
+   * `parseAmount` rather than a `typeof === 'number'` test: `/api/wallet` serialises `balance`
+   * from a Postgres `numeric`, so it arrives as the STRING "19000.00". A type check falls
+   * through to null every time, which is exactly how the same check on the bank-transfer
+   * screen was silently dead until it was fixed.
+   */
+  const walletQ = useQuery({
+    queryKey: ['wallet'],
+    queryFn: () => api.get<{ balance?: string | number | null }>('/api/wallet'),
+    staleTime: 30 * 1000,
+  });
+  const availableBalance = parseAmount(walletQ.data?.balance);
 
   /**
    * An account number handed over by the bank-transfer screen.
@@ -196,6 +214,30 @@ export default function SendInternalScreen() {
   const handleAmountNext = () => {
     const num = parseFloat(amount.replace(/,/g, ''));
     if (!num || num <= 0) { setError('Enter a valid amount'); return; }
+
+    /*
+     * "More than you have" is caught HERE, not after the PIN.
+     *
+     * This screen had no balance check at all — unlike the bank-transfer screen beside it,
+     * which has had one since the balance-parsing bug was fixed. So a PulsePay-to-PulsePay
+     * transfer for more than the wallet held collected four PIN digits or a fingerprint and
+     * only then failed, spending an attempt against the customer's lockout counter and
+     * leaving a failed row in their history for a debit that could never have completed.
+     *
+     * An unknown balance does NOT block — see lib/affordability.ts. The server is the real
+     * gate; this is only faster, kinder feedback.
+     *
+     * Internal transfers carry no fee, so the amount IS the total. If that ever changes this
+     * must be passed the total instead, which is why `checkAffordability` documents that.
+     */
+    const affordability = checkAffordability(num, availableBalance);
+    if (!affordability.affordable) {
+      setError(
+        `Insufficient wallet balance. You need ${formatNaira(affordability.shortfall)} more to send this.`,
+      );
+      return;
+    }
+
     setError('');
     setIdempotencyKey(newIdempotencyKey());
     setStep('pin');

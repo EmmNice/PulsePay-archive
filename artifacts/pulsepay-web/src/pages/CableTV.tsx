@@ -39,9 +39,27 @@ interface CataloguePackage {
   itemId: string;
   /** Stable slug. This is what goes on the wire as `planName`. */
   planName: string;
-  /** The provider's own display name. */
+  /** The provider's name verbatim, price included: "DStv Yanga - N6,000". */
   label: string;
+  /**
+   * What to SHOW: the label with its redundant trailing price removed, "DStv Yanga".
+   * Computed by the server (`packageDisplayName` in billerCatalogue.ts) so this client and
+   * mobile read identically. Optional — a catalogue cached before the field existed lacks it.
+   */
+  displayName?: string;
   amount: number;
+}
+
+/**
+ * The name to put in front of a customer.
+ *
+ * 9PSB puts the price inside the name, so rendering `label` printed the figure twice: once in
+ * "DStv Yanga - N6,000" and again in the ₦6,000 beside it. Mirrors mobile's `packageName` in
+ * hooks/useBillerCatalogue.ts; both fall back through `displayName → label → planName` so an
+ * older cached catalogue still reads well.
+ */
+function packageName(pkg: Pick<CataloguePackage, "displayName" | "label" | "planName">): string {
+  return pkg.displayName?.trim() || pkg.label?.trim() || pkg.planName;
 }
 interface BillerCatalogue {
   billers: Array<{ id: string; name: string; packages: CataloguePackage[] }>;
@@ -372,7 +390,7 @@ export default function CableTV() {
                     }`}
                   >
                     <div>
-                      <p className="font-bold text-sm text-foreground">{plan.label}</p>
+                      <p className="font-bold text-sm text-foreground">{packageName(plan)}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">Monthly subscription</p>
                     </div>
                     <p className={`font-black text-base ${selectedPlanName === plan.planName ? "text-primary" : "text-foreground"}`}>
@@ -387,7 +405,7 @@ export default function CableTV() {
             {chosenPlan && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4">
                 <div className="flex justify-between">
-                  <span className="text-sm text-muted-foreground">{chosenPlan.label}</span>
+                  <span className="text-sm text-muted-foreground">{packageName(chosenPlan)}</span>
                   <span className="font-bold text-primary text-lg">₦{chosenPlan.amount.toLocaleString()}</span>
                 </div>
                 {insufficient && <p className="text-xs text-destructive font-medium mt-1">Insufficient balance</p>}
@@ -446,7 +464,7 @@ export default function CableTV() {
                 </div>
                 <div className="flex items-start justify-between gap-4">
                   <span className="text-xs text-muted-foreground shrink-0 pt-0.5">Plan</span>
-                  <span className="text-sm font-semibold text-right text-foreground">{chosenPlan?.label}</span>
+                  <span className="text-sm font-semibold text-right text-foreground">{chosenPlan ? packageName(chosenPlan) : ""}</span>
                 </div>
                 <div className="border-t border-border/40 pt-3 flex items-start justify-between gap-4">
                   <span className="text-xs font-bold text-foreground shrink-0">Amount</span>

@@ -66,8 +66,17 @@ export interface CataloguePackage {
   itemId: string;
   /** Stable slug, used as `planName` on the wire and as a React key. */
   planName: string;
-  /** The provider's own display name, e.g. "DSTV Padi". */
+  /** The provider's own display name, verbatim, e.g. "DStv Yanga - N6,000". */
   label: string;
+  /**
+   * The name to SHOW a customer: the provider's label with its redundant trailing price
+   * removed, e.g. "DStv Yanga". See `packageDisplayName` for why the price is stripped only
+   * when it demonstrably is the price.
+   *
+   * Optional on the type because catalogues persisted before this field existed do not carry
+   * it; `getBillerCatalogue` backfills them on read, and clients fall back to `label`.
+   */
+  displayName?: string;
   /** Naira. */
   amount: number;
 }
@@ -137,6 +146,60 @@ function categoryMatches(kind: CatalogueKind, name: string): boolean {
   const n = name.toLowerCase();
   if (kind === "cable") return /cable|\btv\b|pay\s?tv|decoder/.test(n);
   return /electric|power|disco|energy/.test(n);
+}
+
+/**
+ * The customer-facing name for a package.
+ *
+ * ## The problem
+ *
+ * 9PSB's `itemName` carries the price inside the name: `"DStv Compact + Showmax – N20,750"`,
+ * `"DStv Yanga - N6,000"`. Two things went wrong with that.
+ *
+ * The checkout sheet showed `planName` — the SLUG — rather than the label, so a customer
+ * reviewing a ₦20,750 payment read `Product: DStv · dstv-compact-showmax-n20-750` and
+ * `Package: dstv-compact-showmax-n20-...`. A database key, on the last screen before a debit.
+ *
+ * And where the label WAS used, the price appeared twice: the package list showed
+ * "DStv Yanga - N6,000" with "₦6,000" underneath it, and the review sheet would have put the
+ * same figure in the name, in "Package price" and in "Total payable".
+ *
+ * ## Why the price is stripped only when it IS the price
+ *
+ * A regex that removes any trailing number would mangle a bouquet legitimately named with
+ * one — "StarTimes Nova 1", "GOtv Max 2". So the trailing figure is parsed and compared with
+ * the package's actual amount, and removed only when they match. That makes the strip provable
+ * per package rather than a guess about naming conventions across three providers.
+ *
+ * Anything unrecognised is returned unchanged. A name we cannot confidently tidy is still a
+ * name the customer can read; a name we mangle is not.
+ */
+export function packageDisplayName(label: string, amount: number): string {
+  const name = String(label ?? "").trim();
+  if (!name) return name;
+
+  /*
+   * A trailing price: an optional separator, an optional currency marker, then the digits.
+   * `N` covers 9PSB's ASCII spelling, `₦` the real symbol, `NGN` the code.
+   */
+  const match = name.match(/^(.*?)[\s]*[-–—|:,]?[\s]*(?:₦|NGN|N)?\s?([\d][\d,]*(?:\.\d+)?)\s*$/i);
+  if (!match) return name;
+
+  const [, head, digits] = match;
+  const trailing = Number.parseFloat(digits.replace(/,/g, ""));
+  if (!Number.isFinite(trailing)) return name;
+
+  // The decisive test: the number at the end has to be this package's price.
+  if (Math.round(trailing) !== Math.round(amount)) return name;
+
+  /*
+   * Trailing separators left behind by the strip ("DStv Yanga -" → "DStv Yanga"), but NOT a
+   * trailing "+": "DStv Compact + Showmax" keeps its plus because it joins two real products.
+   */
+  const cleaned = head.replace(/[\s]*[-–—|:,]+\s*$/, "").trim();
+
+  // Never return an empty name. A package called only by its price keeps its label.
+  return cleaned || name;
 }
 
 /** A stable slug for a provider item name. */
@@ -220,8 +283,15 @@ export function packagesFromFields(fields: psbVas.PsbBillerField[]): {
 
     packages.push({
       itemId: String(item.itemId ?? ""),
+      /*
+       * The slug is still derived from the VERBATIM label, not from `displayName`. It is the
+       * wire value and the key used to look a package back up in `resolveCataloguePrice`, and
+       * it also appears in historic ledger rows — deriving it from a name we now tidy would
+       * silently stop matching every transaction already recorded.
+       */
       planName: slugifyPlanName(label),
       label,
+      displayName: packageDisplayName(label, amount),
       amount,
     });
   }
@@ -319,6 +389,27 @@ async function writePersisted(kind: CatalogueKind, catalogue: BillerCatalogue): 
 }
 
 /**
+ * Backfill `displayName` on a catalogue read from the persisted cache.
+ *
+ * `bank_controls` holds catalogues serialised before this field existed, and that cache is
+ * only replaced when the provider is reachable — so a deploy during a provider outage would
+ * otherwise serve slug-free labels with the price still doubled up in them. Derived, never
+ * stored-authoritative, so recomputing on read costs nothing and cannot drift.
+ */
+function withDisplayNames(catalogue: BillerCatalogue): BillerCatalogue {
+  return {
+    ...catalogue,
+    billers: catalogue.billers.map((biller) => ({
+      ...biller,
+      packages: (biller.packages ?? []).map((pkg) => ({
+        ...pkg,
+        displayName: pkg.displayName ?? packageDisplayName(pkg.label, pkg.amount),
+      })),
+    })),
+  };
+}
+
+/**
  * The catalogue for one kind, or null when it cannot be established at all.
  *
  * Null is a real answer and callers must handle it — see the note above about there being
@@ -348,7 +439,7 @@ export async function getBillerCatalogue(
   const persisted = await readPersisted();
   const fallback = persisted[kind];
   if (fallback && Array.isArray(fallback.billers) && fallback.billers.length > 0) {
-    return { ...fallback, kind, source: "cache" };
+    return withDisplayNames({ ...fallback, kind, source: "cache" });
   }
 
   return null;

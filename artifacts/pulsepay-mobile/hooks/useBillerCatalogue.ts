@@ -21,9 +21,34 @@ import { api } from '@/lib/api';
 
 export interface CataloguePackage {
   itemId: string;
+  /** The wire value and the React key. A slug — never show this to a customer. */
   planName: string;
+  /** The provider's name verbatim, price included: "DStv Yanga - N6,000". */
   label: string;
+  /**
+   * What to SHOW: the label with its redundant trailing price removed, "DStv Yanga".
+   * Computed by the server (`packageDisplayName`), so both clients read identically.
+   *
+   * Optional because a catalogue persisted before the field existed does not carry it. Use
+   * `packageName()` below rather than reading it directly, so the fallback is in one place.
+   */
+  displayName?: string;
   amount: number;
+}
+
+/**
+ * The name to put in front of a customer.
+ *
+ * Exists because the checkout sheet showed `planName` — so a customer reviewing a ₦20,750
+ * payment read `Product: DStv · dstv-compact-showmax-n20-750`, a database key on the last
+ * screen before a debit. Routing every display through one function is what stops the slug
+ * reappearing somewhere else.
+ *
+ * Falls back through `displayName → label → planName`: an old cached catalogue still reads
+ * well, and even the worst case renders something rather than blank.
+ */
+export function packageName(pkg: Pick<CataloguePackage, 'displayName' | 'label' | 'planName'>): string {
+  return pkg.displayName?.trim() || pkg.label?.trim() || pkg.planName;
 }
 
 export interface CatalogueBiller {

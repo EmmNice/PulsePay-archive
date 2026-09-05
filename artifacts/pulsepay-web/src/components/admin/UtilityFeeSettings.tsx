@@ -14,13 +14,23 @@
  * settings is exactly how the previous pricing bug happened — an operator read two controls
  * as one and typed a fee into a discount table.
  *
- * ## Why it lives here rather than on Kill Switches
+ * ## Why the master switch is ALSO here
  *
- * Kill Switches holds scalar toggles and single numbers. This is a table keyed by biller, and
- * it belongs beside the other per-biller pricing. The master on/off switch stays on Kill
- * Switches, and this panel states plainly when it is off — a fee editor that silently changes
- * nothing because a switch elsewhere is off is the same class of trap as the discount boxes
- * that were removed from this tab.
+ * It is still owned by Kill Switches — that tab is where you go to stop things during an
+ * incident, and it must keep working. But it is mirrored here, operable, because the split cost
+ * a real operator a real afternoon:
+ *
+ *   > "I have set the DStv fee and it's still not appearing."
+ *
+ * They had. ₦200 against DSTV, saved, correct. `vas_convenience_fee_enabled` was still false,
+ * so `computeUtilityConvenienceFee` returned 0 and the checkout sheet said "Service fee: Free" —
+ * which is indistinguishable, from the outside, from a fee that was never configured. Two
+ * settings that must agree, on two different tabs, with only one of them where the work happens.
+ *
+ * A banner pointing at the other tab was the previous mitigation and it was not enough: it
+ * still asks somebody to leave the screen they are working on, find a toggle in a list of
+ * toggles, and come back. The switch is three lines of state. Putting it where the amounts are
+ * turns "why is nothing charged?" into a question the screen answers before it is asked.
  */
 import { memo, useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -34,8 +44,14 @@ import { useToast } from "@/hooks/use-toast";
 
 /** The control this panel owns. */
 export const UTILITY_FEES_KEY = "vas_convenience_fees";
-/** The master switch, which lives on the Kill Switches tab. */
-const MASTER_SWITCH_KEY = "vas_convenience_fee_enabled";
+/**
+ * The master switch. Owned by Kill Switches, mirrored here.
+ *
+ * Both panels PATCH the same control, so whichever one you use, the other reflects it on its
+ * next read. There is no second source of truth — see the note at the top of this file for why
+ * it is worth operating from two places.
+ */
+export const MASTER_SWITCH_KEY = "vas_convenience_fee_enabled";
 
 const CABLE_BILLERS = ["DSTV", "GOTV", "Startimes"] as const;
 const DISCOS = ["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC", "JOS", "KADUNA"] as const;
@@ -61,11 +77,14 @@ const FeeGrid = memo(function FeeGrid({
   billers,
   valueFor,
   setValue,
+  effectiveFor,
 }: {
   kind: "cable" | "electricity";
   billers: readonly string[];
   valueFor: (kind: "cable" | "electricity", biller: string) => string;
   setValue: (kind: "cable" | "electricity", biller: string, value: string) => void;
+  /** What checkout will actually add, master switch included. */
+  effectiveFor: (kind: "cable" | "electricity", biller: string) => number;
 }) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -87,6 +106,27 @@ const FeeGrid = memo(function FeeGrid({
               ₦
             </span>
           </div>
+          {/*
+            Shown only when the box and the checkout disagree — i.e. an amount is typed but the
+            master switch is off. Printing "charging ₦200" under a box that says 200 would be
+            noise; printing "charging ₦0" under one that says 200 is the whole answer.
+          */}
+          {(() => {
+            const typed = valueFor(kind, biller).trim();
+            if (typed === "") return null;
+            const n = Number(typed);
+            if (!Number.isFinite(n) || n <= 0) return null;
+            const effective = effectiveFor(kind, biller);
+            if (effective === n) return null;
+            return (
+              <span
+                className="block text-micro font-medium text-amber-600 dark:text-amber-500"
+                data-testid={`fee-suppressed-${kind}-${biller}`}
+              >
+                charging ₦{effective}
+              </span>
+            );
+          })()}
         </label>
       ))}
     </div>
@@ -186,7 +226,73 @@ export function UtilityFeeSettings() {
     save.mutate(next);
   };
 
+  /**
+   * Flip the master switch from this panel.
+   *
+   * Separate mutation from `save` deliberately: turning charging on is not the same action as
+   * editing an amount, and bundling them would mean a operator who only wanted to correct a
+   * typo could not do so without also deciding whether to start charging.
+   */
+  const toggleMaster = useMutation({
+    mutationFn: async (next: boolean) => {
+      const r = await apiRequest("PATCH", `/api/admin/controls/${MASTER_SWITCH_KEY}`, {
+        value: String(next),
+      });
+      return r.json();
+    },
+    onSuccess: (_data, next) => {
+      toast({
+        title: next ? "Convenience fees are now live" : "Convenience fees switched off",
+        description: next
+          ? "Every amount set below is now added at checkout."
+          : "Nothing is being charged. The amounts below are kept.",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/controls"] });
+    },
+    onError: (e) =>
+      toast({
+        title: "Could not change the switch",
+        description: e instanceof Error ? e.message : "Please try again.",
+        variant: "destructive",
+      }),
+  });
+
   const dirty = draft !== null && Object.keys(draft).length > 0;
+
+  /**
+   * What a customer is actually charged for this biller, right now.
+   *
+   * Deliberately mirrors `computeUtilityConvenienceFee`: the master switch forces zero
+   * regardless of what is stored. This is the number the operator came to the screen to find
+   * out, and computing it here rather than describing it in prose is what makes "I set it and
+   * it's not appearing" answerable at a glance.
+   */
+  const effectiveFor = useCallback(
+    (kind: "cable" | "electricity", biller: string): number => {
+      if (!masterOn) return 0;
+      const raw = valueFor(kind, biller).trim();
+      if (raw === "") return 0;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    },
+    [masterOn, valueFor],
+  );
+
+  /** Billers that have an amount recorded but are charging nothing because the switch is off. */
+  const suppressed = useMemo(() => {
+    if (masterOn) return [];
+    const out: string[] = [];
+    for (const [kind, billers] of [
+      ["cable", CABLE_BILLERS],
+      ["electricity", DISCOS],
+    ] as const) {
+      for (const biller of billers) {
+        const raw = valueFor(kind, biller).trim();
+        if (raw !== "" && Number(raw) > 0) out.push(biller);
+      }
+    }
+    return out;
+  }, [masterOn, valueFor]);
 
   return (
     <div>
@@ -214,20 +320,60 @@ export function UtilityFeeSettings() {
         and wonder why nothing is charged. A fee editor that silently does nothing is the same
         trap as the discount boxes that were removed from this tab.
       */}
-      {!masterOn && (
-        <div
-          className="mb-4 rounded-md border border-border bg-muted/40 p-3"
-          data-testid="utility-fee-master-off"
-        >
-          <p className="text-sm text-muted-foreground">
-            <span className="font-medium text-foreground">Nothing is being charged yet.</span> These
-            fees only apply once{" "}
-            <span className="font-medium text-foreground">Charge a utility convenience fee</span> is
-            switched on, on the <span className="font-medium text-foreground">Kill Switches</span>{" "}
-            tab. You can set the amounts here first.
+      {/*
+        The switch, not a signpost to it.
+        See the note at the top of this file: pointing at another tab is what produced "I have
+        set the DStv fee and it's still not appearing."
+      */}
+      <div
+        className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 ${
+          masterOn ? "border-border bg-muted/30" : "border-amber-500/40 bg-amber-500/10"
+        }`}
+        data-testid={masterOn ? "utility-fee-master-on" : "utility-fee-master-off"}
+      >
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">
+            {masterOn ? "Convenience fees are live" : "Nothing is being charged yet"}
+          </p>
+          <p className="text-caption text-muted-foreground">
+            {masterOn ? (
+              <>
+                Every amount below is added at checkout. Also on the{" "}
+                <span className="font-medium text-foreground">Kill Switches</span> tab as{" "}
+                <span className="font-medium text-foreground">Charge a utility convenience fee</span>.
+              </>
+            ) : suppressed.length > 0 ? (
+              <>
+                {/*
+                  Naming the billers is the point. "A switch is off somewhere" is a puzzle;
+                  "DSTV is set to ₦200 and charging ₦0" is a fact an operator can act on.
+                */}
+                <span className="font-medium text-foreground">
+                  {suppressed.join(", ")}
+                </span>{" "}
+                {suppressed.length === 1 ? "has an amount" : "have amounts"} set below, but{" "}
+                {suppressed.length === 1 ? "it is" : "they are"} charging{" "}
+                <span className="font-medium text-foreground">₦0</span> until this is switched on.
+              </>
+            ) : (
+              <>Set the amounts below, then switch this on.</>
+            )}
           </p>
         </div>
-      )}
+        <Button
+          size="sm"
+          variant={masterOn ? "outline" : "default"}
+          onClick={() => toggleMaster.mutate(!masterOn)}
+          disabled={toggleMaster.isPending}
+          data-testid="button-toggle-utility-fee-master"
+        >
+          {toggleMaster.isPending
+            ? "Saving…"
+            : masterOn
+              ? "Switch off"
+              : "Switch on"}
+        </Button>
+      </div>
 
       {controlsQ.isLoading ? (
         <Skeleton className="h-40 w-full" />
@@ -237,7 +383,13 @@ export function UtilityFeeSettings() {
         <Card className="space-y-6 p-card">
           <section>
             <h3 className="mb-2 text-body-strong text-foreground">Cable TV — flat naira per biller</h3>
-            <FeeGrid kind="cable" billers={CABLE_BILLERS} valueFor={valueFor} setValue={setValue} />
+            <FeeGrid
+              kind="cable"
+              billers={CABLE_BILLERS}
+              valueFor={valueFor}
+              setValue={setValue}
+              effectiveFor={effectiveFor}
+            />
           </section>
 
           <section>
@@ -245,7 +397,13 @@ export function UtilityFeeSettings() {
             <p className="mb-2 text-caption text-muted-foreground">
               Leave every box empty to charge nothing on electricity.
             </p>
-            <FeeGrid kind="electricity" billers={DISCOS} valueFor={valueFor} setValue={setValue} />
+            <FeeGrid
+              kind="electricity"
+              billers={DISCOS}
+              valueFor={valueFor}
+              setValue={setValue}
+              effectiveFor={effectiveFor}
+            />
           </section>
         </Card>
       )}
