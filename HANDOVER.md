@@ -2,6 +2,11 @@
 
 Last updated: 2026-09-05. Written by the agent who did the work below, for whoever picks it up.
 
+> **Update, same day:** §4a (bearer-token authentication) is now **done** — see that section.
+> §4b, §4c and §4d are still open, and §4c/§4d remain blocked on a native build and an Apple
+> account respectively. **§1 is unchanged and still the most important thing in this file:** none
+> of this is on a phone until somebody runs `eas update`.
+
 ---
 
 ## ⚠️ 1. THE MOST IMPORTANT THING: no mobile change has reached a phone
@@ -89,8 +94,7 @@ replacement into a chat; add it as the `EXPO_TOKEN` GitHub Actions secret instea
 - The sandbox-phone-code fix and the "Network error" mislabel fix.
 - iOS added to the OTA safety contract (`SHIPPED_IOS_BUILD_NUMBER`).
 
-**Open in PR #325** (branch `fix/pinned-paybar-dead-clearance`) — mobile only, so it also needs
-an OTA publish after merge:
+**Merged in PR #325** (`8fa0c82f`) — mobile only, so it also needs an OTA publish:
 - Bank Transfer, cable, electricity, data-plans: removed bottom padding reserved for a pay bar
   that pins itself, and pinned each scroll container to `flex: 1` so the relationship is
   provable rather than dependent on React Native's default sizing.
@@ -103,41 +107,71 @@ Gates green at handover: `pnpm verify` in ~103s — **api-server 5564, web 959, 
 
 ## 4. NOT DONE — the next agent's queue
 
-### 4a. Bearer-token authentication for mobile — THE BIG ONE, NOT STARTED
+### 4a. Bearer-token authentication for mobile — ✅ DONE (needs an OTA publish)
 
-Fully specified and every design decision already made by the owner. **No code exists.** It was
-not started because a half-migrated auth path is worse than the cookie it replaces, and the
-owner explicitly required "no partially migrated authentication state".
+Built on `feat/mobile-bearer-authentication`. Every point of the brief is implemented; gates
+green at **api-server 5669, web 959, mobile 1930**, `pnpm verify` in 137s.
 
-Do it on its own branch, as one focused piece of work:
+**Read `artifacts/api-server/src/bearerSession.ts` before you touch any of this.** It documents
+the one decision the whole design rests on, and it is not the obvious one.
 
-- `refresh_tokens` table: token families, rotation, replay detection, family revocation
-  (reuse of an already-rotated token revokes the whole family).
-- `POST /api/auth/token`, `POST /api/auth/refresh`, `POST /api/auth/revoke`.
-- **15-minute** access tokens, **30-day** rotating refresh tokens.
-- **Silently mint from a valid cookie session** — existing users must NOT be forced to log in
-  again.
-- Middleware accepting **cookie (web) or Bearer (mobile)**, with tests proving neither path can
-  weaken the other.
-- **Extend the existing biometric authorization flow** for short-lived, single-use transaction
-  tokens bound to action + amount. Do **not** build a parallel mechanism —
-  `beginAuthorization` / `completeAuthorization` in `artifacts/api-server/src/localAuth.ts`
-  already issues a nonce-based grant. Never rely on biometric success alone for server
-  authorisation.
-- **Preserve** `requireRecentActivity` (`artifacts/api-server/src/security.ts`) and everything
-  in `artifacts/api-server/src/idempotency.ts`. Both are in the blast radius and both are load
-  bearing on money-out routes.
-- Web **stays on secure cookies permanently**.
-- Mobile: **`expo-secure-store`** — already in the shipped binary, so this needs **no new APK**.
-  `react-native-keychain` would need one; don't reach for it. Single-flight refresh with a queue
-  so concurrent 401s trigger one refresh, and recovery to PIN/biometric **without clearing app
-  data**.
-- Tests: refresh, concurrent 401s, revoked tokens, replay, rotation, sensitive-action
-  authorisation, tenant isolation, and regression on the cookie path.
+The obvious implementation — verify the token, set `req.localUser`, `next()` — is a silent
+security regression here. Every control that protects money reads `req.session`, and every one
+of them **fails open** when there is no session: `requireRecentActivity` (the 5-minute
+step-up), `inactivityCheck`, `enforceAbsoluteSessionLifetime`, `idempotent()`, and both grant
+mechanisms, which store the grant *on the session*. A bearer path that skipped express-session
+would therefore have deleted the step-up requirement and idempotency protection from every
+mobile money route — **with the entire existing test suite still green**, because the tests that
+pin those gates assert middleware *order* in the route table, not behaviour under a second auth
+mode.
 
-Useful context already established: there is **no customer bearer/JWT path today** — customer
-auth is entirely session-cookie (`localAuth.ts`). `activeSessions` exists as a table; there is
-no refresh-token table.
+So instead: the access token carries the express-session id in its signed payload, and
+`bearerSessionShim` presents that id to `express-session` as a correctly signed cookie —
+mounted in `app.ts` next to `legacySessionCookieShim`, which does the same thing for the cookie
+rename and is the precedent. express-session then hydrates a genuine session. **There is one
+authenticated path, so no gate needed changing and neither mode can weaken the other
+structurally rather than by convention.**
+
+| Piece | Where |
+|---|---|
+| Token mint/verify (pure, HMAC, no DB) | `artifacts/api-server/src/bearerTokens.ts` |
+| Families, rotation, replay, revocation | `artifacts/api-server/src/refreshTokenStore.ts` |
+| The shim + session hydration | `artifacts/api-server/src/bearerSession.ts` |
+| `/api/auth/token`, `/refresh`, `/revoke` | `artifacts/api-server/src/bearerAuthRoutes.ts` |
+| Table + boot migration | `lib/db/src/schema/schema.ts`, `migrate_refresh_tokens.ts` |
+| Mobile store / policy / transport | `lib/tokenStore.ts`, `lib/tokenPolicy.ts`, `lib/api.ts` |
+
+Things worth knowing before changing it:
+
+- **Nobody is signed out by this deploy.** `POST /api/auth/token` is authenticated by the cookie
+  the app already holds, so an existing install exchanges it silently on next cold start. The
+  app sends **both** credentials; the server prefers the token and falls back to the cookie, so
+  this is reversible server-side without stranding an enrolled app.
+- **Rotation is one conditional `UPDATE`** (`WHERE token_hash = ? AND rotated_at IS NULL`).
+  That is what makes two concurrent refreshes resolve to one winner and one replay. A replay
+  revokes the **whole family** and destroys the session it spoke for — spent tokens are
+  therefore *retained*, because deleting them would make a replay indistinguishable from a token
+  that never existed.
+- **`seedRebuiltSession` is not optional.** A refresh that rebuilt a session with no activity
+  history would let a handset idle overnight refresh in the background and take its next payment
+  straight past the step-up. The family's `last_used_at` is carried into `previousActivityAt`.
+- **Never refresh on `STEP_UP_REQUIRED`.** It is a 401 that means "confirm your PIN", not "token
+  dead". Refreshing loops forever and the PIN prompt never appears. Encoded in
+  `lib/tokenPolicy.ts`, pinned by tests.
+- `expo-secure-store` was already in the shipped binary, so **this needs no new APK** — but it
+  does need an **OTA publish** (§1) before any of it reaches a phone.
+- Web stays on secure cookies permanently. `bearer-session-hydration.test.ts` asserts a
+  cookie-only 401 is still byte-identical to `{ message: "Unauthorized" }`.
+
+Transaction grants are now bound to **action + amount** (`biometricPin.ts`), extending the
+existing session-resident grant rather than adding a parallel one. A grant minted for ₦100 no
+longer authorises ₦500,000. Grants with no amount keep their old behaviour, which is required:
+`card_reveal`/`card_terminate` move no value, and a shipped app build that sends no amount must
+not lose biometric payments to a server deploy.
+
+One pre-existing flake to be aware of: `statement-format.test.ts` > "column widths do not exceed
+the content width" takes ~1.2s and can time out under full-suite parallel load. It is unrelated
+to this work and passes in isolation and on re-run.
 
 ### 4b. Security screen refactor — NOT STARTED
 

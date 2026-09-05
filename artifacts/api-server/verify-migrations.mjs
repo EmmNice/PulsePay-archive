@@ -448,6 +448,35 @@ const EXPECTATIONS = [
     expect: (r) => r.n === 1,
     detail: (r) => `found ${r.n} of 1`,
   },
+  {
+    /*
+     * Mobile bearer authentication. Not fatal at boot — the app falls back to the
+     * session cookie — but a missing table means `POST /api/auth/token` answers 503
+     * forever, and the only evidence is one `error` line in the boot log.
+     */
+    what: "refresh_tokens table",
+    sql: `SELECT count(*)::int AS n FROM information_schema.tables
+           WHERE table_name = 'refresh_tokens'`,
+    expect: (r) => r.n === 1,
+    detail: () => "table missing",
+  },
+  {
+    /*
+     * UNIQUE on the token digest, and it has to be checked rather than assumed.
+     *
+     * Rotation finds a token BY ITS HASH and takes the first row. A non-unique index of
+     * this name would pass a presence test while enforcing nothing, and two rows sharing
+     * a digest would refresh into whichever account Postgres returned first. This is the
+     * one object in the bearer-auth migration whose absence is a wrong-account bug rather
+     * than a dead feature.
+     */
+    what: "the refresh_tokens token_hash unique constraint",
+    sql: `SELECT count(*)::int AS n FROM pg_indexes
+           WHERE tablename = 'refresh_tokens' AND indexdef ILIKE '%UNIQUE%'
+             AND indexdef ILIKE '%token_hash%'`,
+    expect: (r) => r.n >= 1,
+    detail: (r) => `found ${r.n} unique index(es) on token_hash`,
+  },
 ];
 
 const child = spawn(process.execPath, [entry], {

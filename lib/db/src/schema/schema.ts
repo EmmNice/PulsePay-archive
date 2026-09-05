@@ -1698,6 +1698,83 @@ export const activeSessions = pgTable("active_sessions", {
 }));
 export type ActiveSession = typeof activeSessions.$inferSelect;
 
+// ── Refresh Tokens (mobile bearer authentication) ─────────────────────────────
+/**
+ * Rotating refresh tokens for the native app, organised into families.
+ *
+ * ## Why a table, when `sessions` already exists
+ *
+ * The browser keeps its credential in a `Secure; HttpOnly; SameSite=None` cookie,
+ * which the platform will not let JavaScript read and will not let another origin
+ * send. A native app has no such envelope: whatever it holds, it holds as a plain
+ * string in the Keychain/Keystore, and it must hold it for weeks rather than
+ * minutes because retyping a password on a phone is the thing customers complain
+ * about. Those two facts together are why the mobile credential is split in half —
+ * a 15-minute access token that is presented on every request, and a 30-day
+ * refresh token that is presented only to mint the next access token.
+ *
+ * That split only buys anything if the long-lived half is REVOCABLE and its use is
+ * OBSERVABLE, and a stateless token is neither. Hence a row per token.
+ *
+ * ## Families, and what they are for
+ *
+ * Every refresh mints a new token and retires the one that was used, so a stolen
+ * copy is only useful until the legitimate app next refreshes. The hard part is
+ * noticing the theft. All tokens descended from one sign-in share a `family_id`,
+ * and a retired token is kept rather than deleted — so if a token that has already
+ * been rotated is presented a second time, exactly one of two things happened: the
+ * app retried a refresh whose response it never received, or somebody is replaying
+ * a copy. Both are answered the same way, by revoking the whole family: the honest
+ * client recovers by signing in again, and the thief's lineage dies with it.
+ *
+ * This is why `rotated_at` and `replaced_by_hash` exist. Deleting a spent token
+ * would make a replay indistinguishable from a token that was never issued.
+ *
+ * ## What is stored
+ *
+ * Only SHA-256 digests, never a token. A dump of this table authenticates nobody.
+ * `session_id` is the express-session row the family currently backs, so revoking a
+ * family can also destroy the session it speaks for — without it, revocation would
+ * leave a live 15-minute access token with nothing to invalidate it.
+ *
+ * `last_used_at` is load bearing beyond audit: it seeds the step-up idle clock when
+ * a refresh has to rebuild a session that has since been evicted. See
+ * `requireRecentActivity` in the api-server's security.ts, and refreshTokenStore.ts.
+ */
+export const refreshTokens = pgTable("refresh_tokens", {
+  id: serial("id").primaryKey(),
+  /** Rotation lineage. Shared by every token descended from one sign-in. */
+  familyId: text("family_id").notNull(),
+  /** SHA-256 hex of the token. The token itself is never stored. */
+  tokenHash: text("token_hash").notNull().unique(),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** The handset this family was minted for. Re-checked on every rotation. */
+  deviceId: text("device_id"),
+  /** The express-session id this family currently speaks for. */
+  sessionId: text("session_id"),
+  clientKind: text("client_kind"),
+  deviceInfo: text("device_info"),
+  ipAddress: text("ip_address"),
+  issuedAt: timestamp("issued_at").defaultNow(),
+  expiresAt: timestamp("expires_at").notNull(),
+  /** When this token was spent by a rotation. NULL means it is still current. */
+  rotatedAt: timestamp("rotated_at"),
+  /** The token that replaced this one, for tracing a replayed lineage. */
+  replacedByHash: text("replaced_by_hash"),
+  /** Set on every token in the family when the family is revoked. */
+  revokedAt: timestamp("revoked_at"),
+  revokedReason: text("revoked_reason"),
+  lastUsedAt: timestamp("last_used_at"),
+}, (t) => ({
+  /** Revocation and replay detection both work family-wide. */
+  byFamily: index("refresh_tokens_family_idx").on(t.familyId),
+  /** "Sign out everywhere", and the per-user cap. */
+  byUser: index("refresh_tokens_user_idx").on(t.userId),
+  /** Retention sweeps. */
+  byExpiry: index("refresh_tokens_expires_idx").on(t.expiresAt),
+}));
+export type RefreshToken = typeof refreshTokens.$inferSelect;
+
 // ── User Notifications ────────────────────────────────────────────────────────
 export const notifications = pgTable("notifications", {
   id: serial("id").primaryKey(),

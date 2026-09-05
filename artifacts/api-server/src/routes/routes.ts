@@ -30,6 +30,8 @@ import { z } from "zod/v4";
 import { setupAuth } from "../integrations/auth";
 import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
+import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
+import { respondUnauthorized } from "../bearerSession";
 import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
@@ -398,7 +400,15 @@ function formatAmount(amount: number): string {
   return `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-// Unified auth middleware — works for both local session and the configured OIDC provider
+/**
+ * Unified auth middleware — works for both local session and the configured OIDC provider.
+ *
+ * Bearer tokens need no branch here. `bearerSessionShim` (bearerSession.ts) has already
+ * turned a verified token into a real express-session before this runs, so branch 1
+ * resolves a mobile request exactly as it resolves a browser's. Keeping it to one path
+ * is what makes "neither auth mode can weaken the other" a structural property rather
+ * than something to be maintained by hand in two places.
+ */
 const isAuthenticated = async (req: any, res: any, next: any) => {
   // 1. Local session auth
   if (req.session?.userId) {
@@ -419,7 +429,7 @@ const isAuthenticated = async (req: any, res: any, next: any) => {
       }
     }
   }
-  return res.status(401).json({ message: "Unauthorized" });
+  return respondUnauthorized(req, res);
 };
 
 // Get the resolved user ID from either auth method
@@ -976,6 +986,16 @@ export async function registerRoutes(
 
   // Register local email/password auth routes
   registerLocalAuthRoutes(app);
+  /*
+   * Mobile bearer auth: mint, refresh, revoke.
+   *
+   * After `registerLocalAuthRoutes` so that all `/api/auth/*` routes are registered
+   * together, and after `inactivityCheck` above so that `POST /api/auth/token` — which
+   * authenticates with the cookie — is subject to the same idle rules as any other
+   * authenticated route. A dead session must not be exchangeable for a fresh 30-day
+   * credential.
+   */
+  registerBearerAuthRoutes(app);
 
   /*
    * The live support assistant is served by the authenticated

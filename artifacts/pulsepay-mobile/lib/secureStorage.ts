@@ -58,6 +58,22 @@ export const SECURE_KEYS = {
    * security benefit — the same reasoning `deviceId`'s survival above uses.
    */
   requestSigningSecret: "pulsepay_req_signing_secret",
+  /**
+   * The bearer token pair — a 15-minute access token and a 30-day rotating refresh
+   * token. See `lib/tokenStore.ts` and the api-server's bearerTokens.ts.
+   *
+   * Stored as ONE value holding both, not two keys. A half-written pair is a real
+   * failure mode on a phone: the process can be killed between two writes, and an
+   * access token persisted without its refresh token works for fifteen minutes and
+   * then signs the customer out with nothing to recover from. One key makes that
+   * impossible rather than unlikely.
+   *
+   * Unlike `requestSigningSecret` and `deviceId` above, this does NOT survive logout.
+   * Those two are useless without a session; this one IS a session, and a refresh
+   * token left behind after "sign out" would let the next launch silently sign the
+   * customer back in.
+   */
+  bearerTokens: "pulsepay_bearer_tokens",
 } as const;
 
 /** Keys held in ordinary storage. Disclosure of these is harmless. */
@@ -161,5 +177,14 @@ export const preferenceStore = {
 export async function clearCustomerSession(): Promise<void> {
   const opts = { allowInsecureWebFallback: isWeb };
   await secureStore.remove(SECURE_KEYS.session, opts).catch(() => {});
+  /*
+   * The bearer pair goes with the cookie, always.
+   *
+   * Leaving it would make "sign out" cosmetic: the refresh token is independent of
+   * the session cookie, so the next request would mint a new access token, rebuild a
+   * session server-side and carry on. The server revokes the family on logout too —
+   * both halves, because either one alone leaves a way back in.
+   */
+  await secureStore.remove(SECURE_KEYS.bearerTokens, opts).catch(() => {});
   await preferenceStore.remove(PREFERENCE_KEYS.backgroundedAt).catch(() => {});
 }

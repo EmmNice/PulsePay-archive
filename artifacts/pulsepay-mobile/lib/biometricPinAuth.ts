@@ -223,6 +223,20 @@ export type TxnBiometricAuthorizeResult =
 export async function attemptTxnBiometricAuthorization(
   scope: TxnBiometricScope,
   promptMessage = "Confirm with Face ID to continue",
+  /**
+   * The amount about to be spent, in naira.
+   *
+   * Sent so the server can bind the grant to it: a grant authorised for ₦100 then
+   * only authorises a ₦100 debit, not any debit of that kind. Face ID proves the
+   * customer is present; it does not prove they agreed to a figure they were never
+   * shown, and without this the amount was the one thing the authorisation did not
+   * cover. See `TxnBiometricGrantRecord.amount` in the api-server's biometricPin.ts.
+   *
+   * Omitted for `card_reveal` and `card_terminate`, which move no value. Pass the
+   * SAME number the debit request will carry — a rounded or re-derived figure would
+   * make the comparison fail on a payment that was perfectly legitimate.
+   */
+  amount?: number,
 ): Promise<TxnBiometricAuthorizeResult> {
   const enrolledHere = await isTxnBiometricEnrolledHere();
   if (!enrolledHere) return { ok: false, reason: "unavailable" };
@@ -237,7 +251,14 @@ export async function attemptTxnBiometricAuthorization(
       biometricAuthorization: string;
       token: string;
       tokenExpiresAt: string;
-    }>("/api/auth/biometric/pin/authorize", { token, deviceId, scope });
+    }>("/api/auth/biometric/pin/authorize", {
+      token,
+      deviceId,
+      scope,
+      ...(typeof amount === "number" && Number.isFinite(amount) && amount > 0
+        ? { amount }
+        : {}),
+    });
 
     // Persist the ROTATED token or the next attempt has nothing to read.
     const stored = await storeToken(res.token);

@@ -314,6 +314,32 @@ export interface TxnBiometricGrantRecord {
   deviceId: string;
   /** Epoch ms. */
   expiresAt: number;
+  /**
+   * The amount the customer was shown when they authorised, in major units.
+   *
+   * ## Why the scope was not enough
+   *
+   * A grant used to authorise an ACTION — "a transfer" — and any transfer would then
+   * satisfy it. So the value the customer approved with their face and the value that
+   * actually left the wallet were two different facts, and nothing compared them. A
+   * request that reached the debit route with the amount altered between the
+   * authorisation and the spend would be honoured, because from the gate's point of
+   * view a transfer had been authorised and a transfer is what arrived.
+   *
+   * That is a narrow window — the grant is single-use and lives 90 seconds — but it is
+   * the window in which the amount is the only thing the customer actually verified.
+   * Face ID proves presence; it does not prove consent to a number the customer never
+   * saw. Binding the amount is what makes the grant mean "this payment" instead of
+   * "some payment of this kind".
+   *
+   * `null` means the grant was minted without an amount, in which case the amount is
+   * not checked at spend time. That is required for compatibility rather than
+   * desirable: `card_reveal` and `card_terminate` have no amount at all, and a shipped
+   * app build that authorises without sending one must keep working rather than lose
+   * biometric payments to a server deploy. New grants for value-moving scopes carry
+   * one, and when one is present it is enforced strictly.
+   */
+  amount?: number | null;
 }
 
 /** The shape of the session slice this module owns. */
@@ -339,6 +365,7 @@ export function issueTxnBiometricGrant(
   scope: TxnBiometricScope,
   deviceId: string,
   now: Date = new Date(),
+  amount: number | null = null,
 ): { nonce: string; expiresAt: Date } {
   const nonce = randomBytes(TOKEN_BYTES).toString("hex");
   const expiresAt = new Date(now.getTime() + TXN_BIOMETRIC_GRANT_TTL_MS);
@@ -347,13 +374,29 @@ export function issueTxnBiometricGrant(
     scope,
     deviceId,
     expiresAt: expiresAt.getTime(),
+    amount: normaliseGrantAmount(amount),
   };
   return { nonce, expiresAt };
 }
 
+/**
+ * Reduce an amount to the value that will be compared, or null if there is nothing
+ * comparable.
+ *
+ * Rounded to whole kobo because the two sides arrive by different routes — the
+ * authorisation body and the debit body — and floating point makes 1000.1 + 0.2 a
+ * different number depending on how it was reached. Comparing raw doubles would fail
+ * a legitimate payment for a reason no log would ever explain. Kobo is the smallest
+ * unit any of these routes can actually move, so rounding to it loses nothing real.
+ */
+function normaliseGrantAmount(amount: unknown): number | null {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) return null;
+  return Math.round(amount * 100);
+}
+
 export type GrantConsumption =
   | { ok: true; scope: TxnBiometricScope }
-  | { ok: false; reason: "absent" | "expired" | "mismatch" | "scope" };
+  | { ok: false; reason: "absent" | "expired" | "mismatch" | "scope" | "amount" };
 
 /**
  * Spend a grant.
@@ -373,6 +416,7 @@ export function consumeTxnBiometricGrant(
   requiredScope: TxnBiometricScope,
   deviceId: string | undefined,
   now: Date = new Date(),
+  presentedAmount: number | null = null,
 ): GrantConsumption {
   const record = session?.txnBiometricGrant ?? null;
   // Burn it whatever happens. Assigned before any comparison so an early return
@@ -403,6 +447,21 @@ export function consumeTxnBiometricGrant(
   }
 
   if (record.scope !== requiredScope) return { ok: false, reason: "scope" };
+
+  /*
+   * Amount re-check.
+   *
+   * Only when the grant carries one — see the note on `TxnBiometricGrantRecord.amount`
+   * for why a null is not treated as a failure. When it does carry one, the request
+   * must present the same value: a grant minted for ₦100 does not authorise ₦500,000,
+   * and a request that omits the amount entirely does not get to skip the comparison
+   * by leaving it out.
+   */
+  const bound = record.amount ?? null;
+  if (bound !== null) {
+    const presented = normaliseGrantAmount(presentedAmount);
+    if (presented === null || presented !== bound) return { ok: false, reason: "amount" };
+  }
 
   return { ok: true, scope: record.scope };
 }
