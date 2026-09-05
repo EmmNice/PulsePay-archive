@@ -218,6 +218,35 @@ export interface FinancialContext {
     weeklyYardstick: number | null;
   };
 
+  /**
+   * Transactions found by searching every narration on the account.
+   *
+   * Present only when this turn's message asked Fin to look for one — see
+   * `searchTermInQuestion` in fin/transactionSearch.ts. Absent on most turns.
+   *
+   * `matches: []` is a REAL and different answer from an absent key: it means the ledger was
+   * searched and nothing carried those words. Both must be sayable, because "I searched and
+   * found nothing" and "I did not search" are different things to tell somebody who is looking
+   * for their money.
+   *
+   * These rows are the one place Fin sees UNSETTLED transactions, and they are never part of
+   * any total. See `SEARCH_SPANS_ALL_STATUSES`.
+   */
+  noteSearch?: {
+    term: string;
+    matches: Array<{
+      amount: number;
+      direction: "in" | "out";
+      label: string;
+      status: string;
+      date: string;
+      note: string;
+      counterparty: string;
+    }>;
+    /** The ledger held more matches than were fetched. */
+    truncated: boolean;
+  };
+
   /** PulsePay's own health indicator. Never a credit score; the disclosure travels with it. */
   health?: {
     overall: number | null;
@@ -550,6 +579,68 @@ function formatPlanning(ctx: FinancialContext): string {
     );
   }
 
+  if (ctx.noteSearch) {
+    const s = ctx.noteSearch;
+
+    if (s.matches.length === 0) {
+      /*
+       * The empty result is stated as a completed search, not as an absence of data.
+       *
+       * The distinction is the whole point of the feature. Before this block existed, a
+       * customer asking about a payment older than the 40 listed rows got a reply that read
+       * like "that payment does not exist" — because Fin genuinely could not see it and had no
+       * way to say why. Now the search really did cover the whole account, so "nothing carries
+       * those words" is a fact Fin can state. What it must NOT do is upgrade that to "you
+       * never made that payment": the customer may have written something different from what
+       * they remember writing.
+       */
+      blocks.push(
+        `## NARRATION SEARCH: "${s.term}" — SEARCHED, NO MATCHES\n` +
+          `Every transaction on this account was searched for "${s.term}", across all dates and` +
+          ` all statuses. Nothing carries those words.\n` +
+          `Tell them you looked through their whole history and found nothing with that wording.` +
+          ` Do NOT tell them the payment was never made or does not exist — they may have` +
+          ` written something different from what they remember. Offer to look again with` +
+          ` different words, or with a date or an amount instead.`,
+      );
+    } else {
+      /*
+       * Statuses are carried and must be repeated, not interpreted.
+       *
+       * This is the only block where Fin sees anything other than settled rows, and it exists
+       * because "what happened to the payment I marked 'school fees'?" is usually asked
+       * BECAUSE something went wrong with it. A search that hid the failed row would answer
+       * that the payment was never made.
+       */
+      const lines = s.matches
+        .map(
+          (m) =>
+            `- ${m.date} · ${m.direction === "in" ? "IN" : "OUT"} ` +
+            `${formatMoney(m.amount, ctx.currency)} · ${m.label} · status: ${m.status}` +
+            `${m.counterparty ? ` · ${m.counterparty}` : ""}\n` +
+            `  narration: ${m.note || "(none recorded)"}`,
+        )
+        .join("\n");
+
+      blocks.push(
+        `## NARRATION SEARCH: "${s.term}" — ${s.matches.length} MATCH${s.matches.length === 1 ? "" : "ES"}\n` +
+          `Found by searching the narration of every transaction on this account, across all` +
+          ` dates and all statuses — so these may be older than the period above, and some may` +
+          ` not have completed.\n` +
+          `${lines}\n` +
+          (s.truncated
+            ? `There are MORE matches than the ${s.matches.length} listed. Say the list is the` +
+              ` most recent ones and that there are others.\n`
+            : "") +
+          `THESE ROWS ARE NOT PART OF ANY TOTAL ABOVE. Never add them to spending, income or a` +
+          ` category figure — the totals are settled-only and these are not.\n` +
+          `State each status exactly as written. A row marked pending is pending: the money has` +
+          ` not arrived and you must not say it has. A row marked failed or reversed or refunded` +
+          ` is that, and nothing else. Never say a refund will be issued.`,
+      );
+    }
+  }
+
   if (ctx.affordability) {
     const a = ctx.affordability;
     const money = (n: number | null) => (n === null ? null : formatMoney(n, ctx.currency));
@@ -797,6 +888,17 @@ Card spending is not in this data. Money moved from the wallet onto a card appea
 You have no income figure other than money that actually arrived in this wallet. If a plan needs to know what the customer earns and nothing here shows it, ask for that one figure rather than assuming one.
 
 You cannot see anything older than the records above. Say so plainly if asked.${
+    ctx.noteSearch
+      ? `\n\nONE EXCEPTION, THIS TURN: the NARRATION SEARCH block above did reach the whole` +
+        ` account, every date and every status. Its rows are the one thing here that may be` +
+        ` older than the period. Do not tell the customer you cannot see past the period and` +
+        ` then quote a search result from outside it — the search really did look.`
+      : `\n\nIf the customer is looking for a particular transaction and it is not in the list` +
+        ` above, do not leave them with "I cannot see it". Tell them you can search their whole` +
+        ` history by the words written on a transaction, and ask what the remark or description` +
+        ` said. Searching is something PulsePay does for you when they give you the wording —` +
+        ` so ask for the wording rather than describing how it works.`
+  }${
     ctx.turnInstructions?.length ? `\n\n${ctx.turnInstructions.join("\n\n")}` : ""
   }`;
 }
