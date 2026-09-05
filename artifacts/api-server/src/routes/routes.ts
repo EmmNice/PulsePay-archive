@@ -71,8 +71,15 @@ import {
   affectsProviderIdentity,
   summariseChanges,
   waitingDays,
+  verifyNameCorrection,
+  isDocumentType,
   REQUESTABLE_FIELDS,
   FIELD_LABELS,
+  DOCUMENT_TYPES,
+  DOCUMENT_TYPE_LABELS,
+  SUPPORTING_DOCUMENT_REQUIRED_CODE,
+  VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+  VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
 } from "../profileChangeRequests";
 import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
@@ -4050,6 +4057,21 @@ export async function registerRoutes(
           reviewedAt: row.reviewedAt,
           createdAt: row.createdAt,
           changes: safeParseChanges(row.changes),
+          /*
+           * What they attached, by name — never the key and never a URL. The customer knows
+           * which document they sent; echoing the storage key would put an internal
+           * identifier in a client for no purpose, and a fetchable link to their own
+           * identity document is a disclosure surface with no feature behind it.
+           */
+          documentType: row.documentType
+            ? (DOCUMENT_TYPE_LABELS as Record<string, string>)[row.documentType] ?? "Supporting document"
+            : null,
+          /*
+           * `internal_failure_reason` is deliberately ABSENT from this projection. It names
+           * which internal check tripped, and the customer gets the fixed first-party
+           * sentence instead. Leaving it out of the select is what makes that structural
+           * rather than something a future edit could undo by adding one line.
+           */
         })),
         /*
          * Which fields may be asked about, sent with the list so the client does not carry
@@ -4057,19 +4079,86 @@ export async function registerRoutes(
          * one that decides what the customer is offered.
          */
         requestableFields: REQUESTABLE_FIELDS.map((field) => ({ field, label: FIELD_LABELS[field] })),
+        /*
+         * The document contract, sent for the same reason as the field allowlist: so the
+         * picker's accepted types, its size ceiling and the document-type list come from the
+         * server rather than from a second copy in each client that could drift from what
+         * multer actually accepts.
+         */
+        supportingDocument: {
+          required: true,
+          maxBytes: 5 * 1024 * 1024,
+          acceptedExtensions: [".png", ".jpg", ".jpeg", ".pdf"],
+          types: DOCUMENT_TYPES.map((value) => ({ value, label: DOCUMENT_TYPE_LABELS[value] })),
+        },
       });
     } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
   });
 
-  /** POST /api/profile/change-requests — ask for a correction. Grants nothing. */
-  app.post("/api/profile/change-requests", isAuthenticated, checkSuspension, async (req: any, res) => {
+  /**
+   * POST /api/profile/change-requests — ask for a correction. Grants nothing.
+   *
+   * ## Multipart, with a mandatory supporting document
+   *
+   * A reviewer is being asked to change the name on a bank account, and until now the only
+   * evidence was a sentence the customer typed. `changes` and `reason` still arrive as
+   * fields; the document arrives as `document`, and `documentType` names what it claims to
+   * be.
+   *
+   * `kycUpload` is the same multer instance the Tier-3 address upload uses, so the accepted
+   * formats and the 5 MB ceiling are already the platform's contract rather than a second
+   * definition that could drift: `.jpg`, `.jpeg`, `.png`, `.pdf`, `.webp`.
+   *
+   * Multer only parses `multipart/form-data`; a JSON request passes straight through with
+   * `req.file` undefined. That is what makes this additive at the parsing layer — the change
+   * in BEHAVIOUR is the mandatory document below, which is deliberate and does refuse older
+   * clients, with its own code so they can say why.
+   */
+  app.post(
+    "/api/profile/change-requests",
+    isAuthenticated,
+    checkSuspension,
+    (req: any, res: any, next: any) => {
+      kycUpload.single("document")(req, res, (err: any) => {
+        /*
+         * Multer's own refusals — over 5 MB, or an extension the filter rejects — are the
+         * customer's mistake and must say so. Left to the terminal handler they would become
+         * a generic 413, which tells somebody uploading a 12 MB photo nothing useful.
+         */
+        if (err) {
+          res.status(400).json({
+            code: "DOCUMENT_REJECTED",
+            message: err.message || "That file could not be accepted. Use a PNG, JPG or PDF under 5 MB.",
+          });
+          return;
+        }
+        next();
+      });
+    },
+    async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
+      /*
+       * `changes` may arrive as an object (JSON body) or as a JSON string (a multipart text
+       * field, where everything is a string). Parsed here rather than in
+       * `validateChangeRequest` because that function is pure over plain values and should
+       * not know how the request was encoded.
+       */
+      let requestedChanges: unknown = req.body?.changes;
+      if (typeof requestedChanges === "string") {
+        try {
+          requestedChanges = JSON.parse(requestedChanges);
+        } catch {
+          res.status(400).json({ message: "The requested changes could not be read." });
+          return;
+        }
+      }
+
       const validated = validateChangeRequest({
-        requested: req.body?.changes,
+        requested: requestedChanges,
         reason: req.body?.reason,
         current: {
           firstName: user.firstName,
@@ -4084,6 +4173,53 @@ export async function registerRoutes(
         return;
       }
 
+      /*
+       * Evidence is mandatory, and the refusal is specific.
+       *
+       * Checked AFTER the change validation so a customer who has both problems is told
+       * about the fields first — the document is the harder thing to go and fetch, and
+       * asking for it before the request is even well-formed wastes that trip.
+       */
+      if (!req.file) {
+        res.status(400).json({
+          code: SUPPORTING_DOCUMENT_REQUIRED_CODE,
+          message:
+            "Please attach proof of the correction — a photo of your NIN slip, voter's card, " +
+            "passport or court affidavit. PNG, JPG or PDF, up to 5 MB.",
+        });
+        return;
+      }
+
+      const documentType = isDocumentType(req.body?.documentType) ? req.body.documentType : "OTHER";
+
+      /*
+       * Store the document BEFORE the row exists, for the same reason the Tier-3 upload
+       * does: a request in the review queue whose evidence was never stored can only be
+       * resolved by rejecting a customer who did nothing wrong. If storage fails, nothing is
+       * recorded and they are told to retry.
+       */
+      let documentKey: string;
+      try {
+        documentKey = await StorageService.putKycDocument(
+          userId,
+          req.file.buffer,
+          req.file.originalname ?? "correction-document",
+          req.file.mimetype,
+        );
+      } catch (storageErr: any) {
+        console.error(
+          "[ProfileChangeRequest] document storage failed:",
+          storageErr?.code,
+          storageErr?.message,
+        );
+        res.status(503).json({
+          message:
+            "We could not store your document just now. Please try again in a moment — " +
+            "nothing has been submitted.",
+        });
+        return;
+      }
+
       try {
         const [row] = await db
           .insert(profileChangeRequests)
@@ -4092,6 +4228,8 @@ export async function registerRoutes(
             changes: JSON.stringify(validated.changes),
             reason: validated.reason,
             status: "PENDING",
+            documentKey,
+            documentType,
           })
           .returning();
 
@@ -4111,12 +4249,16 @@ export async function registerRoutes(
         });
       } catch (err: any) {
         /*
-         * The partial unique index on (user_id) WHERE status = 'PENDING'.
+         * The partial unique index on (user_id) WHERE status IN ('PENDING','PROCESSING').
          *
          * Reached by a double tap on a slow connection, which is two concurrent
          * transactions neither of which can see the other's uncommitted row — so a
          * pre-flight SELECT cannot prevent it. Answered as the same 409 a pre-flight check
          * would have given, because from the customer's side it is the same situation.
+         *
+         * PROCESSING counts as in flight: a request that has been approved and is being
+         * verified must also block a second submission, or the two would race to arm
+         * different names.
          */
         if (String(err?.code) === "23505") {
           res.status(409).json({
@@ -6672,6 +6814,132 @@ export async function registerRoutes(
          * date of birth is not on the card, not in an account-name enquiry and not on a
          * statement header, so it has nothing to propagate and applies immediately.
          */
+        /*
+         * ── THE GATE ──────────────────────────────────────────────────────────────────
+         *
+         * The reviewer's decision moves the request to PROCESSING. Nothing on the customer's
+         * profile is touched until the preconditions have been re-checked against LIVE state.
+         *
+         * Why a second check at all: the request was validated when it was submitted, which
+         * may have been days ago, and `changes` stores the `from` value as it was THEN —
+         * deliberately, because deriving it live would silently rewrite what the reviewer
+         * approved. The consequence is that an approval can be applied to a row that has
+         * moved underneath it, and applying a stale diff writes a name nobody reviewed.
+         *
+         * The claim is a conditional UPDATE, not a read followed by a write. Two reviewers
+         * opening the queue at once is the ordinary case, and only one may pass: the second
+         * gets zero rows back and is told the request is already being handled.
+         */
+        const [claimed] = await db
+          .update(profileChangeRequests)
+          .set({ status: "PROCESSING", reviewedBy: adminId, updatedAt: new Date() })
+          .where(and(eq(profileChangeRequests.id, id), eq(profileChangeRequests.status, "PENDING")))
+          .returning({ id: profileChangeRequests.id });
+        if (!claimed) {
+          res.status(409).json({
+            code: "ALREADY_REVIEWED",
+            message: "This request has just been picked up by another reviewer.",
+          });
+          return;
+        }
+
+        /*
+         * Is the evidence still there? Fetched rather than assumed: a request approved on a
+         * document that has since gone — a bucket lifecycle rule, a botched migration — has
+         * nothing behind it, and the compliance record would assert a reviewer saw something
+         * that cannot now be produced.
+         */
+        let documentPresent = false;
+        if (request.documentKey) {
+          try {
+            documentPresent = (await StorageService.getDocument(request.documentKey)) !== null;
+          } catch (storageErr: any) {
+            console.error(
+              `[ProfileChangeRequest] could not read the supporting document for request ${id}:`,
+              storageErr?.code,
+              storageErr?.message,
+            );
+          }
+        }
+
+        const verification = verifyNameCorrection(changes, {
+          current: {
+            firstName: user.firstName,
+            middleName: user.middleName,
+            lastName: user.lastName,
+            dateOfBirth: readDateOfBirth(user),
+            dateOfBirthSource: (user as any).dateOfBirthSource,
+          },
+          documentPresent,
+          identityOnFile: !!(user as any).bvnEncrypted || !!(user as any).ninEncrypted,
+        });
+
+        if (!verification.ok) {
+          /*
+           * Verification failed: the customer's existing name stays EXACTLY as it is, and the
+           * request lands on REJECTED.
+           *
+           * Two separate records of why. `internalFailureReason` names the check that tripped,
+           * for the operator and the compliance trail. `reviewNote` — the field the customer
+           * sees — carries the fixed first-party sentence, because none of the internal
+           * causes is something they could act on differently, and naming them would leak how
+           * the review works.
+           */
+          await db
+            .update(profileChangeRequests)
+            .set({
+              status: "REJECTED",
+              reviewNote: VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+              internalFailureReason: verification.internalReason,
+              reviewedBy: adminId,
+              reviewedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(profileChangeRequests.id, id));
+
+          await auditLog(req, "PROFILE_CHANGE_VERIFICATION_FAILED", "user", request.userId, {
+            requestId: id,
+            changes: summariseChanges(changes),
+            internalReason: verification.internalReason,
+          });
+
+          notifyUser({
+            userId: request.userId,
+            title: "We could not update your name",
+            body: VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+            type: "warning",
+            channelId: "security",
+            dedupeKey: `profile-change-${id}-verification-failed`,
+          }).catch(() => {});
+
+          if (user.email) {
+            sendEmail({
+              to: user.email,
+              subject: "Your PulsePay details change request",
+              html: profileChangeRejectedEmailHtml(
+                user.firstName || "there",
+                summariseChanges(changes),
+                VERIFICATION_FAILED_CUSTOMER_MESSAGE,
+              ),
+            }).catch(() => {});
+          }
+
+          /*
+           * 200, not 4xx. The ADMIN's action succeeded — they approved, and the platform
+           * then refused on its own preconditions. A 4xx here would tell the reviewer they
+           * had made a mistake and invite them to retry an action that has already been
+           * recorded and will fail again for the same reason.
+           */
+          res.json({
+            success: true,
+            status: "REJECTED",
+            verified: false,
+            message: "Approved, but verification did not pass. The customer's name is unchanged.",
+            internalReason: verification.internalReason,
+          });
+          return;
+        }
+
         const patch = approvedPatch(changes);
         const { firstName: pFirst, middleName: pMiddle, lastName: pLast, ...immediate } =
           patch as Record<string, any>;

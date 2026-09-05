@@ -75,9 +75,78 @@ export function isRequestableField(value: unknown): value is RequestableField {
   return typeof value === "string" && (REQUESTABLE_FIELDS as readonly string[]).includes(value);
 }
 
-/** PENDING is the only state a submission may create. */
-export const CHANGE_REQUEST_STATUSES = ["PENDING", "APPROVED", "REJECTED", "WITHDRAWN"] as const;
+/**
+ * PENDING is the only state a submission may create.
+ *
+ * `PROCESSING` sits between the reviewer's decision and the change taking effect. An
+ * approval used to write the name in the same request that recorded the decision, so the
+ * local database was both the first authority and the only one; if anything downstream
+ * could not be brought into line, PulsePay already held a name nothing else agreed with.
+ * Now the decision moves the request to PROCESSING, the preconditions are re-checked
+ * against live state, and only then is the name armed.
+ */
+export const CHANGE_REQUEST_STATUSES = [
+  "PENDING",
+  "PROCESSING",
+  "APPROVED",
+  "REJECTED",
+  "WITHDRAWN",
+] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
+
+/** States in which a customer already has a request with us, so a second is refused. */
+export const IN_FLIGHT_STATUSES: readonly ChangeRequestStatus[] = ["PENDING", "PROCESSING"];
+
+/**
+ * What a customer may upload as evidence for a name correction.
+ *
+ * An allowlist, because the value is shown to a reviewer as the claimed provenance of the
+ * document and appears in the compliance record. Free text would let "NIN" and "nin slip"
+ * and "National ID" all mean the same thing while sorting and filtering differently.
+ *
+ * `OTHER` exists deliberately. Nigerian name corrections arrive with documents this list
+ * cannot anticipate — a newspaper notice, a sworn declaration on a state form, a marriage
+ * certificate from a registry that issues its own layout — and a customer who holds valid
+ * evidence must not be stuck because the enum is short. The reviewer reads the reason and
+ * looks at the file either way; the enum is for sorting the queue, not for gating it.
+ */
+export const DOCUMENT_TYPES = [
+  "NIN_SLIP",
+  "VOTERS_CARD",
+  "PASSPORT",
+  "DRIVERS_LICENCE",
+  "COURT_AFFIDAVIT",
+  "OTHER",
+] as const;
+export type DocumentType = (typeof DOCUMENT_TYPES)[number];
+
+export const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
+  NIN_SLIP: "NIN slip",
+  VOTERS_CARD: "Voter's card",
+  PASSPORT: "International passport",
+  DRIVERS_LICENCE: "Driver's licence",
+  COURT_AFFIDAVIT: "Court affidavit",
+  OTHER: "Other supporting document",
+};
+
+export function isDocumentType(value: unknown): value is DocumentType {
+  return typeof value === "string" && (DOCUMENT_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * Every correction request must carry a document.
+ *
+ * Not only name changes. A date of birth is identity data of exactly the same weight — it is
+ * half of a BVN match and one of the standard knowledge-based answers used to take over an
+ * account by phone — so a reviewer approving one needs the same evidence. Requiring it for
+ * some fields and not others would also mean the requirement depends on which checkbox the
+ * customer ticked, which is not a rule anybody can hold in their head.
+ *
+ * The consequence is a deliberate, breaking one: a client that submits without a file is
+ * refused. That is why the refusal carries its own code rather than a generic 400 — an older
+ * app should be able to tell its user what is actually needed.
+ */
+export const SUPPORTING_DOCUMENT_REQUIRED_CODE = "SUPPORTING_DOCUMENT_REQUIRED";
 
 /**
  * A stated reason is mandatory, and short reasons are refused.
@@ -261,6 +330,153 @@ export function validateChangeRequest(input: {
   }
 
   return { ok: true, changes, reason };
+}
+
+/**
+ * The checks that must hold at APPROVAL time, not at submission time.
+ *
+ * ## Why a second gate exists at all
+ *
+ * A request is submitted on Monday and approved on Thursday. Everything validated at
+ * submission was true on Monday. `changes` deliberately stores the `from` value as it was
+ * then — the schema comment explains that deriving it live would silently rewrite the
+ * request — which means an approval can be applied to a row that has moved underneath it.
+ * If the customer's surname changed by another route in between, applying the stored diff
+ * writes a name nobody reviewed.
+ *
+ * ## What this is NOT
+ *
+ * It is not a bank confirming the new name. **No such call exists in this codebase**, and I
+ * am not going to imply one: there is no provider API here that updates or re-verifies a
+ * customer's legal name. `SwervAdapter.updateCustomerContact` touches card CONTACT details,
+ * and 9PSB's WaaS surface opens wallets and verifies BVN/NIN against a name we supply — it
+ * does not accept a correction.
+ *
+ * So this function is the honest version of the gate: the preconditions that can actually be
+ * established here, evaluated against live state, with the downstream re-sync dispatched
+ * only once they hold. It is also the single seam where a real provider verification belongs
+ * the day one is available — one call, one place, and the PROCESSING → APPROVED/REJECTED
+ * machinery around it already works.
+ *
+ * Pure, and takes plain values, so every branch is testable without a database.
+ */
+export interface VerificationSubject {
+  /** Live values, read at approval time — NOT the `from` values stored on Monday. */
+  current: CurrentProfile;
+  /** True when the supporting document was found in storage just now. */
+  documentPresent: boolean;
+  /** True when an encrypted BVN or NIN is on file for this customer. */
+  identityOnFile: boolean;
+}
+
+export type VerificationOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      /** For the operator and the compliance record. Never sent to the customer. */
+      internalReason: string;
+    };
+
+/**
+ * The fixed sentence a customer sees when verification fails.
+ *
+ * One message for every internal cause, and deliberately so. The reasons differ — a missing
+ * document, a stale diff, an identity record that is no longer readable — and none of them is
+ * something the customer can act on differently. Naming the specific check would also leak
+ * how the review works, and the brief is explicit that nothing about partners, vendors,
+ * providers or technical codes reaches the client.
+ */
+export const VERIFICATION_FAILED_CUSTOMER_MESSAGE =
+  "We couldn't verify your updated name details. Please ensure your uploaded document " +
+  "matches your official BVN/NIN records and try again.";
+
+/** The message on success. First-party, and it names the outcome rather than the mechanism. */
+export const VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE =
+  "Your account name has been successfully updated.";
+
+export function verifyNameCorrection(
+  changes: readonly FieldChange[],
+  subject: VerificationSubject,
+): VerificationOutcome {
+  if (!changes.length) {
+    return { ok: false, internalReason: "No readable changes were stored on the request." };
+  }
+
+  /*
+   * The evidence must still exist. A request approved on a document that has since gone —
+   * a failed upload, a bucket lifecycle rule, a botched migration — has no evidence behind
+   * it, and the compliance record would claim a reviewer saw something they cannot now
+   * produce.
+   */
+  if (!subject.documentPresent) {
+    return {
+      ok: false,
+      internalReason: "The supporting document could not be retrieved from storage at approval time.",
+    };
+  }
+
+  /*
+   * We are asserting a VERIFIED name, so there must be a verified identity to assert it
+   * against. Without a BVN or NIN on file this is an unverified customer editing their own
+   * name through a queue that implies verification.
+   */
+  if (!subject.identityOnFile) {
+    return {
+      ok: false,
+      internalReason: "No BVN or NIN is on file, so there is no verified identity to align the name to.",
+    };
+  }
+
+  /*
+   * A BVN-sourced date of birth is never overwritten. Refused at submission too, but state
+   * can change in between: a customer who verified their BVN after submitting would
+   * otherwise have their verified date replaced by the one they typed beforehand, and every
+   * later provider call would stop matching.
+   */
+  if (changes.some((c) => c.field === "dateOfBirth") && dobIsProviderOwned(subject.current)) {
+    return {
+      ok: false,
+      internalReason:
+        "The date of birth became BVN-sourced after this request was submitted, so it is now provider-owned.",
+    };
+  }
+
+  /*
+   * The stored `from` must still match the live value, field by field.
+   *
+   * This is the check that makes the delay between submission and approval safe. Compared
+   * with the same normalisation the diff was built with, so trailing whitespace or a
+   * double space is not treated as a conflict.
+   */
+  for (const change of changes) {
+    if (!isRequestableField(change.field)) continue;
+    const live = liveValueFor(change.field, subject.current);
+    if (!sameValue(change.from, live)) {
+      return {
+        ok: false,
+        internalReason:
+          `${FIELD_LABELS[change.field]} changed by another route after this request was submitted ` +
+          `(request recorded "${change.from ?? ""}", the account now holds "${live ?? ""}"), so the ` +
+          `approved diff no longer applies to the current state.`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+/** The live value of a requestable field, for the staleness comparison above. */
+function liveValueFor(field: RequestableField, current: CurrentProfile): string | null {
+  switch (field) {
+    case "firstName":
+      return current.firstName ?? null;
+    case "middleName":
+      return current.middleName ?? null;
+    case "lastName":
+      return current.lastName ?? null;
+    case "dateOfBirth":
+      return current.dateOfBirth ?? null;
+  }
 }
 
 /**

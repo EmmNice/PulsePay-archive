@@ -1285,11 +1285,22 @@ app.use("/api/", generalApiLimiter);
     const { promoteDueNameChanges } = await import("./nameChangePromoter");
     const { notifyUser } = await import("./notifications/notifyUser");
     const cardKyc = await import("./cards/kycSync");
+    const { VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE } = await import("./profileChangeRequests");
     const outcome = await promoteDueNameChanges({
       notify: async ({ userId, firstName, lastName }) => {
         await notifyUser({
           userId,
-          title: "Your name has been updated",
+          /*
+           * The success sentence lives in profileChangeRequests.ts beside the failure one,
+           * so the two halves of the customer-facing contract are defined together and
+           * neither can drift into naming a partner, a provider or a technical cause.
+           *
+           * It is announced HERE and nowhere earlier, which is the whole reason this hook
+           * exists: the name is armed at approval and becomes live an hour later, so a
+           * past-tense message sent at approval time would be a claim the customer could
+           * immediately disprove by opening their own profile. This fires after the write.
+           */
+          title: VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
           body: `Your account now shows ${firstName} ${lastName}.`,
           type: "success",
           channelId: "security",

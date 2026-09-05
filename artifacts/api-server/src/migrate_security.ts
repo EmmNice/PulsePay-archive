@@ -214,16 +214,42 @@ export async function runMigrations() {
       "CREATE INDEX IF NOT EXISTS profile_change_requests_user_idx ON profile_change_requests(user_id)",
       "CREATE INDEX IF NOT EXISTS profile_change_requests_status_idx ON profile_change_requests(status)",
       /*
-       * At most one request in flight per customer.
+       * Supporting evidence for the correction, added after the table shipped.
+       *
+       * Additive and nullable, so rows submitted before the document became mandatory
+       * remain readable and reviewable rather than failing to load.
+       *
+       * `document_key` is a storage KEY, not a URL. A durable public link to a customer's
+       * identity document outlives the review, survives in browser history and cannot be
+       * revoked; administrators view it through the existing 60-second signed-token route.
+       */
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS document_key text",
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS document_type text",
+      /*
+       * Why verification failed, for operators only — `review_note` is shown to the
+       * customer. Two columns is what makes "never show a technical reason to a customer"
+       * enforceable rather than a habit somebody has to remember.
+       */
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS internal_failure_reason text",
+      /*
+       * At most one request IN FLIGHT per customer.
        *
        * Enforced here rather than only by the handler's 409, because two taps on a slow
        * connection are two concurrent transactions and neither can see the other's uncommitted
        * row. Without this the reviewer gets two identical requests, which is how a queue stops
        * being trusted.
+       *
+       * The predicate now covers PROCESSING as well as PENDING, and the index is dropped
+       * and recreated because a partial index's WHERE clause cannot be altered in place.
+       * `PENDING` alone was complete only while it was the sole undecided state; once an
+       * approval parks a request in PROCESSING while verification runs, a PENDING-only
+       * predicate stops blocking, and a customer could submit a second request against a
+       * name that is already mid-change. Both states mean "not yet decided".
        */
+      "DROP INDEX IF EXISTS profile_change_requests_one_pending_idx",
       `CREATE UNIQUE INDEX IF NOT EXISTS profile_change_requests_one_pending_idx
          ON profile_change_requests (user_id)
-         WHERE status = 'PENDING'`,
+         WHERE status IN ('PENDING', 'PROCESSING')`,
       // ── Delayed name changes ────────────────────────────────────────────────
       /*
        * A name change that is authorised but not live yet.
