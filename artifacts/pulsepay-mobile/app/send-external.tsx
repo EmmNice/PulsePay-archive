@@ -589,8 +589,44 @@ export default function SendExternalScreen() {
               Only rendered when there is something to show — an empty strip with a
               heading over it is a promise the screen cannot keep on first use.
             */}
-            {recentRecipients.length > 0 && (
-              <View style={{ gap: 10 }}>
+            {/*
+              ── The slot is reserved while we do not yet know ──────────────────
+              
+              This was `recentRecipients.length > 0 && …`, which renders NOTHING while
+              `beneficiariesQ` is in flight and then inserts the label plus a row of 52px
+              avatars — about 116px — into a form the customer has already started reading.
+              The account-number field, the bank picker, the amount and the narration all
+              jumped down together, a beat after the screen appeared. That is the reported
+              shift, and on a screen where the next tap is a money field it is worse than
+              cosmetic: the target moves under a finger already travelling towards it.
+              
+              The placeholder is built from the SAME `stripItem` / `stripAvatar` styles as the
+              real thing, so its height is identical by construction rather than by a magic
+              number that has to be maintained alongside them. Three circles because the strip
+              caps at eight and three is what fits without implying a specific count.
+              
+              A customer with no saved recipients still sees one transition — placeholder to
+              nothing — but it SHRINKS, which moves the form up into place rather than pushing
+              it away, and it happens once per install rather than on every visit.
+            */}
+            {beneficiariesQ.isPending ? (
+              <View style={styles.stripBlock} testID="transfer-recents-placeholder">
+                <Text style={[styles.stripLabel, { color: colors.mutedForeground }]}>Recent</Text>
+                <View style={styles.strip}>
+                  {[0, 1, 2].map((i) => (
+                    <View key={i} style={styles.stripItem}>
+                      <View style={styles.stripAvatarWrap}>
+                        <View style={[styles.stripAvatar, { backgroundColor: colors.muted, borderColor: colors.border }]} />
+                      </View>
+                      {/* Two text rows reserved, matching stripName + stripTag below. */}
+                      <View style={[styles.stripNamePlaceholder, { backgroundColor: colors.muted }]} />
+                      <View style={[styles.stripTagPlaceholder, { backgroundColor: colors.muted }]} />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : recentRecipients.length > 0 ? (
+              <View style={styles.stripBlock}>
                 <Text style={[styles.stripLabel, { color: colors.mutedForeground }]}>Recent</Text>
                 <ScrollView
                   horizontal
@@ -685,7 +721,7 @@ export default function SendExternalScreen() {
                   })}
                 </ScrollView>
               </View>
-            )}
+            ) : null}
 
             {/*
               ── The smart account bar ──────────────────────────────────────────
@@ -906,8 +942,33 @@ export default function SendExternalScreen() {
               the naira sign set as a permanent prefix rather than an icon that
               disappears once typing starts.
             */}
-            <View style={{ gap: 12 }}>
-              <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>Amount</Text>
+            {/*
+              ── The amount block, as one unit ──────────────────────────────────
+              
+              Was an inline `{ gap: 12 }` wrapper with the available balance trailing BELOW the
+              chip row as a separate caption. Three separate things — the label, the chips, the
+              caption — each at a different indent with nothing tying them together, which is
+              the "misaligned and floating" in the report.
+              
+              Now: the label row carries the available figure on its right, so "how much" and
+              "how much is there" are read together at the top of the block; the field and its
+              rule follow; the chips sit directly under the rule as one wrapping row. Four rows
+              at one gap, in one named container.
+            */}
+            <View style={styles.amountSection}>
+              <View style={styles.amountLabelRow}>
+                <Text style={[styles.inputLabel, { color: colors.mutedForeground }]}>Amount</Text>
+                {/*
+                  Moved up here from underneath the chips. It is a fact ABOUT the field, so it
+                  belongs on the field's own label line — and putting it there removes a
+                  free-floating fifth row from the block.
+                */}
+                {availableBalance !== null ? (
+                  <Text style={[styles.amountAvailable, { color: colors.mutedForeground }]}>
+                    Available {formatNaira(availableBalance)}
+                  </Text>
+                ) : null}
+              </View>
               <View style={styles.amountRow}>
                 <Text style={[styles.amountPrefix, { color: amount ? colors.foreground : colors.mutedForeground }]}>
                   ₦
@@ -998,12 +1059,6 @@ export default function SendExternalScreen() {
                   </TouchableOpacity>
                 ) : null}
               </View>
-
-              {availableBalance !== null && (
-                <Text style={[styles.hintText, { color: colors.mutedForeground }]}>
-                  Available: {formatNaira(availableBalance)}
-                </Text>
-              )}
             </View>
 
             <FormInput
@@ -1361,8 +1416,22 @@ const styles = StyleSheet.create({
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
 
   /* ── Recent recipients strip ───────────────────────────────────────────── */
+  /*
+   * The block wrapper, named rather than an inline `{ gap: 10 }`, so the loading placeholder
+   * and the real strip are laid out by the SAME rule. An inline object at each of two call
+   * sites is how the two heights come to differ by a few pixels and reintroduce the shift.
+   */
+  stripBlock: { gap: 10 },
   stripLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, letterSpacing: 0.3, textTransform: 'uppercase' },
-  strip: { gap: 14, paddingRight: 4, paddingBottom: 2 },
+  strip: { gap: 14, paddingRight: 4, paddingBottom: 2, flexDirection: 'row' },
+  /*
+   * Placeholder text rows, sized to the lines they stand in for: `stripName` is 11.5pt with
+   * `marginTop: 2` and `stripTag` is 9.5pt. Reserving them is what makes the placeholder the
+   * same height as a real tile — without them the strip would still grow by two lines when
+   * the names arrive.
+   */
+  stripNamePlaceholder: { height: 11.5, width: 44, borderRadius: 4, marginTop: 2 },
+  stripTagPlaceholder: { height: 9.5, width: 34, borderRadius: 4 },
   /* 62 wide holds a first name at 11.5pt without truncating the common cases. */
   stripItem: { width: 62, alignItems: 'center', gap: 6 },
   stripAvatarWrap: { width: 52, height: 52 },
@@ -1417,11 +1486,52 @@ const styles = StyleSheet.create({
   resolvedBank: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5, marginTop: 1, opacity: 0.85 },
 
   /* ── Amount ────────────────────────────────────────────────────────────── */
+  /*
+   * The whole amount block at ONE gap, matching `section`.
+   *
+   * 12 and not the 20 a brief might reach for, because gaps COMPOUND across nesting levels
+   * here: `content` is 10, `section` is 12, and this sits inside both. The screen previously
+   * ran 20/16/14 at three levels and the space between the recipients strip and the account bar
+   * was the sum of two of them — which is the drift `transferLayout.test.ts` now forbids
+   * ("does not compound gaps across nesting levels"). Uniformity is the fix; a bigger number
+   * would just be a bigger version of the original problem.
+   */
+  amountSection: { gap: 12 },
+  amountLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  /*
+   * `flexShrink` so a large balance truncates rather than pushing "Amount" off the row —
+   * `justifyContent: space-between` alone does not stop a text child forcing its parent wider.
+   */
+  amountAvailable: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 12.5,
+    flexShrink: 1,
+  },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   amountPrefix: { fontFamily: 'Outfit_700Bold', fontSize: 32 },
   amountInput: { flex: 1, fontFamily: 'Outfit_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
-  pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  /*
+   * One wrapping row for the presets AND "Use balance", vertically centred.
+   *
+   * `alignItems: 'center'` matters once it wraps: the pills are a fixed 36 high but the row's
+   * cross-axis default is `stretch`, so a wrapped second line was stretching its pill and the
+   * borders on the two lines did not match. `rowGap` is stated separately from the column gap
+   * because a wrapped row needs more vertical separation than horizontal to read as two lines
+   * of one group rather than two unrelated rows — which is what the screenshot shows.
+   */
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 8,
+    rowGap: 10,
+  },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1431,7 +1541,16 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1.5,
   },
-  pillBalance: { borderStyle: 'dashed' },
+  /*
+   * Solid, where this was `borderStyle: 'dashed'`.
+   *
+   * The dash was meant to mark it apart from the three round-number presets — it is the only
+   * one that is not a fixed figure. But a dashed outline is the platform vocabulary for a
+   * PLACEHOLDER or a drop target, so on a payment screen it read as unfinished chrome rather
+   * than as a button, which is the "floating" in the report. It is already distinguished three
+   * other ways: the coral tint, the coral border, and the bolt glyph.
+   */
+  pillBalance: {},
   pillText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
 
   /* ── Bank selector modal ───────────────────────────────────────────────── */

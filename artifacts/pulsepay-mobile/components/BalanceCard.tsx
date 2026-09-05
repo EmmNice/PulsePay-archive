@@ -6,6 +6,7 @@ import * as Clipboard from 'expo-clipboard';
 import { Feather } from '@expo/vector-icons';
 import { formatNaira } from '@/lib/api';
 import type { AccountNextAction } from '@/hooks/useAccountNumber';
+import type { BalanceDisplay } from '@/lib/dashboardState';
 import { useBalanceVisibility } from '@/hooks/useBalanceVisibility';
 import { MASKED_BALANCE } from '@/lib/balanceVisibility';
 
@@ -18,7 +19,33 @@ interface BalanceCardProps {
    * `number` annotation at runtime because TypeScript is not checked there, and rendered
    * unformatted.
    */
-  balance: string | number;
+  /**
+   * The balance, or the honest absence of one.
+   *
+   * This used to be `string | number` and the dashboard passed
+   * `walletQ.data?.balance ?? 0` — so a failed wallet request rendered **₦0.00 as a fact**.
+   * To a customer with money, on a bad connection, that is indistinguishable from having been
+   * emptied. "We could not load this" and "you have nothing" are opposite claims and the card
+   * had no way to say the first.
+   *
+   * A plain `string | number` is still accepted, and means exactly what it did before — a
+   * known amount. That keeps every other caller working unchanged.
+   */
+  balance: string | number | BalanceDisplay;
+  /**
+   * Retry the balance read, offered when it could not be established.
+   *
+   * Optional: a caller that has no way to refetch simply gets the message with no action,
+   * which is still better than a fabricated zero.
+   */
+  onRetryBalance?: () => void;
+  /**
+   * How old a remembered figure is, e.g. "12 minutes ago" — from `describeCacheAge`.
+   *
+   * Shown only while a hydrated balance is still being confirmed. Null means no claim, which
+   * must render as nothing at all rather than as an implied "just now".
+   */
+  lastUpdatedLabel?: string | null;
   /** The customer's NUBAN, when one has been provisioned. */
   accountNumber?: string;
   /**
@@ -99,14 +126,26 @@ function accountChipLabel(nextAction: AccountNextAction | undefined, busy?: bool
  * verification rather than rendering an empty gap — an empty space where an
  * account number should be tells the customer nothing about why it is missing.
  */
-export function BalanceCard({
+export const BalanceCard = React.memo(function BalanceCard({
   balance,
+  onRetryBalance,
+  lastUpdatedLabel,
   accountNumber,
   bankName,
   nextAction,
   onResolveAccount,
   resolvingAccount,
 }: BalanceCardProps) {
+  /*
+   * Normalise the two accepted prop shapes to one.
+   *
+   * A bare string/number is the legacy form and means "a known amount". `BalanceDisplay` is
+   * the honest form, which can also say "pending" or "we could not establish this".
+   */
+  const display: BalanceDisplay =
+    typeof balance === 'object' && balance !== null && 'kind' in balance
+      ? balance
+      : { kind: 'amount', amount: Number(balance) || 0, stale: false };
   /*
    * The eye toggle, PERSISTED.
    *
@@ -174,13 +213,60 @@ export function BalanceCard({
         </TouchableOpacity>
       </View>
 
-      <Text
-        style={styles.balance}
-        accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(balance)}
-        testID="balance-amount"
-      >
-        {hidden ? MASKED_BALANCE : formatNaira(balance)}
-      </Text>
+      {/*
+        Three outcomes, never conflated. See the note on the `balance` prop for why a
+        fabricated ₦0.00 was the bug this replaces.
+      */}
+      {display.kind === 'unavailable' ? (
+        <View style={styles.balanceUnavailable}>
+          <Text style={styles.balanceUnavailableText} testID="balance-unavailable">
+            Balance unavailable
+          </Text>
+          {onRetryBalance ? (
+            <TouchableOpacity
+              onPress={onRetryBalance}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading your balance"
+              hitSlop={8}
+              testID="balance-retry"
+            >
+              <Text style={styles.balanceRetryText}>Try again</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : display.kind === 'pending' ? (
+        /*
+          A dimmed placeholder at the balance figure's own height, so the card does not
+          change size when the number lands. Not a spinner: the card is already on screen
+          with the customer's account number on it, and a spinner over that reads as an
+          error rather than as a value arriving.
+        */
+        <View style={styles.balancePending} testID="balance-pending" />
+      ) : (
+        <>
+          <Text
+            style={styles.balance}
+            accessibilityLabel={hidden ? 'Balance hidden' : formatNaira(display.amount)}
+            testID="balance-amount"
+          >
+            {hidden ? MASKED_BALANCE : formatNaira(display.amount)}
+          </Text>
+          {/*
+            The disclosure that makes instant paint honest.
+            
+            A hydrated balance is a fact about the past. Showing this morning's figure with no
+            indication that it has not been confirmed is the money-honesty failure that would
+            make the whole persisted-cache optimisation not worth having. It appears only while
+            the confirming refetch is actually outstanding, and disappears when it lands — even
+            if the number did not change, because by then it HAS been confirmed.
+          */}
+          {display.stale && lastUpdatedLabel && !hidden ? (
+            <Text style={styles.balanceStale} testID="balance-stale">
+              Last updated {lastUpdatedLabel} · updating…
+            </Text>
+          ) : null}
+        </>
+      )}
 
       {/*
         The account number. Deliberately NOT masked by the eye toggle: hiding the
@@ -298,7 +384,7 @@ export function BalanceCard({
       </View>
     </LinearGradient>
   );
-}
+});
 
 const styles = StyleSheet.create({
   card: {
@@ -338,6 +424,36 @@ const styles = StyleSheet.create({
     fontSize: 36,
     color: '#FFFFFF',
     letterSpacing: -0.5,
+  },
+  /*
+   * The three balance states all occupy the SAME vertical space — 43px, which is 36pt Outfit
+   * at its rendered line height. That is what stops the card resizing as the figure resolves,
+   * which would move everything below it on the dashboard.
+   */
+  balancePending: {
+    height: 43,
+    width: '55%',
+    borderRadius: 10,
+    /* A lift off the gradient rather than a grey: a muted token would read as a hole. */
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  balanceUnavailable: { height: 43, justifyContent: 'center', gap: 2 },
+  balanceUnavailableText: {
+    fontFamily: 'Outfit_600SemiBold',
+    fontSize: 19,
+    color: 'rgba(255,255,255,0.92)',
+  },
+  balanceRetryText: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 12.5,
+    color: '#FFFFFF',
+    textDecorationLine: 'underline',
+  },
+  balanceStale: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11.5,
+    color: 'rgba(255,255,255,0.72)',
+    marginTop: 2,
   },
   acctChip: {
     flexDirection: 'row',

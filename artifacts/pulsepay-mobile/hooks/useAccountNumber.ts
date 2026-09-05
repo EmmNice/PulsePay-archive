@@ -78,11 +78,28 @@ export function useAccountNumber() {
     queryKey: VIRTUAL_ACCOUNT_KEY,
     queryFn: () => api.get<VirtualAccountInfo>('/api/virtual-account'),
     /*
-     * Only ask once the server says a row exists. `GET /api/virtual-account`
-     * answers 404 when there is none, and retrying a 404 spends requests to learn
-     * something we were already told.
+     * ── Not gated on `provisioned` any more ───────────────────────────────────
+     *
+     * This carried `enabled: provisioned`, so it waited for `/api/onboarding/status` to
+     * come back first. Reasonable-looking, and it made the account number on the balance
+     * card the end of a THREE-hop serial chain:
+     *
+     *     /api/auth/me  →  /api/onboarding/status  →  /api/virtual-account
+     *
+     * Three round trips before a NUBAN can render, on a Nigerian mobile connection. That is
+     * why the number arrived last, appearing inside a card that had already been on screen
+     * for a second — the second of the two visible "pops" in the report.
+     *
+     * The original justification was that a 404 costs a wasted request for a customer with
+     * no account yet. True, and it is the cheaper side of the trade: one 404 with
+     * `retry: false`, in parallel, versus adding a whole round trip to the critical path of
+     * every customer who DOES have an account — which is most of them, and all of the ones
+     * looking at a balance.
+     *
+     * Nothing downstream changes: a 404 leaves `accountQ.data` undefined, so `accountNumber`
+     * is undefined and the card renders the server's `nextAction` pill from `statusQ`,
+     * exactly as before.
      */
-    enabled: provisioned,
     retry: false,
     staleTime: 10 * 60_000,
   });
@@ -96,7 +113,12 @@ export function useAccountNumber() {
     nextAction: statusQ.data?.account?.nextAction,
     /** The recorded provider reason, when provisioning has been tried and failed. */
     provisioningError: statusQ.data?.account?.provisioningError ?? null,
-    isLoading: statusQ.isLoading || (provisioned && accountQ.isLoading),
+    /*
+     * Both run together now, so this is a plain disjunction rather than the previous
+     * `provisioned && accountQ.isLoading` — that clause existed only because the second query
+     * could not start until the first had answered.
+     */
+    isLoading: statusQ.isLoading || accountQ.isLoading,
     /** True when the status call itself failed — distinct from "no account yet". */
     statusUnavailable: !!statusQ.error && !(statusQ.error instanceof ApiError && statusQ.error.status === 404),
   };

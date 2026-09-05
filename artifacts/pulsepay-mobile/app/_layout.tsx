@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { InteractionManager, View } from 'react-native';
 /*
  * The shared client from `@/lib/queryClient`, not a locally constructed one.
  *
@@ -181,7 +181,25 @@ export default function RootLayout() {
    * development builds and offline; see hooks/useOtaUpdates.ts. Declared above the
    * `!fontsLoaded` early return so it runs even on a launch still resolving fonts.
    */
-  useOtaUpdates();
+  /*
+   * Deferred until the first interactions have settled.
+   *
+   * The check-then-download competes for bandwidth with the launch's critical path:
+   * `/api/auth/me`, and then the five dashboard queries warmed alongside the reveal. On a
+   * Nigerian mobile connection a bundle download running against those is not a background
+   * task, it is the reason they are slow — and an OTA that lands two seconds later costs
+   * nobody anything, because it is not applied until the next cold start regardless.
+   *
+   * `InteractionManager.runAfterInteractions` rather than a `setTimeout`: it waits for the
+   * queued interactions and animations to finish, which is precisely "the reveal has played
+   * and the first screen is up", instead of guessing at a duration.
+   */
+  const [otaAllowed, setOtaAllowed] = useState(false);
+  useEffect(() => {
+    const handle = InteractionManager.runAfterInteractions(() => setOtaAllowed(true));
+    return () => handle.cancel();
+  }, []);
+  useOtaUpdates({ enabled: otaAllowed });
 
   /*
    * The splash is NOT hidden here any more.
@@ -204,8 +222,20 @@ export default function RootLayout() {
    * no permission and shows no prompt, so it is safe to do unconditionally; the
    * permission request happens in Settings when the customer chooses it.
    */
+  /*
+   * Deferred for the same reason as the OTA check, though the cost here is CPU rather than
+   * bandwidth: `configureNotifications` dynamically imports `expo-notifications` and creates
+   * every Android channel, which is a burst of native bridge work during the animation.
+   *
+   * Safe to defer by a frame or two — the requirement is only that channels exist before the
+   * first notification ARRIVES, which cannot happen while the app is still starting up, and
+   * it asks for no permission so there is no prompt to be late for.
+   */
   useEffect(() => {
-    void configureNotifications();
+    const handle = InteractionManager.runAfterInteractions(() => {
+      void configureNotifications();
+    });
+    return () => handle.cancel();
   }, []);
 
   /*

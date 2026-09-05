@@ -33,7 +33,19 @@ import * as Updates from 'expo-updates';
 /** Do not re-check more than once per this window when returning to the foreground. */
 const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
 
-export function useOtaUpdates(): void {
+/**
+ * @param enabled Hold the check off until the caller says the launch has settled.
+ *
+ * Defaults to true so every existing caller is unaffected. `app/_layout.tsx` passes false
+ * until `InteractionManager.runAfterInteractions` fires, because the bundle DOWNLOAD competes
+ * for bandwidth with the launch's critical path — `/api/auth/me` and then the dashboard
+ * queries warmed alongside the reveal. On a mobile connection that download is not a
+ * background task; it is the reason the balance takes seconds to appear.
+ *
+ * Deferring costs nothing, because a fetched bundle is only ever applied at the NEXT cold
+ * start (see the long note below on why this hook must never reload).
+ */
+export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): void {
   const checking = useRef(false);
   const lastCheck = useRef(0);
   /*
@@ -50,6 +62,7 @@ export function useOtaUpdates(): void {
    */
 
   useEffect(() => {
+    if (!enabled) return;
     if (!Updates.isEnabled) return;
 
     /*
@@ -112,5 +125,6 @@ export function useOtaUpdates(): void {
       if (state === 'active') void run();
     });
     return () => sub.remove();
-  }, []);
+    // `enabled` flips once, from false to true, when the launch has settled.
+  }, [enabled]);
 }

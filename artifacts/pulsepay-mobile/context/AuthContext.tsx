@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 import {
   api,
   ApiError,
@@ -28,7 +29,13 @@ import {
   transientFailureMessage,
 } from '@/lib/authFailure';
 import { storeSigningSecret } from '@/lib/requestSigning';
-import { clearQueryCacheForAuthChange } from '@/lib/queryClient';
+import {
+  clearQueryCacheForAuthChange,
+  hydrateQueryCache,
+  queryClient,
+  saveQueryCache,
+} from '@/lib/queryClient';
+import { prefetchDashboard } from '@/lib/dashboardPrefetch';
 import type { User } from '@/lib/types';
 
 /** Outcome of verifying the transaction PIN, carrying the backend's security signal. */
@@ -183,6 +190,15 @@ interface AuthContextType {
   sessionCheckFailed: boolean;
   /** Re-run the cold-start session check. For the retry button on the launch screen. */
   retrySessionCheck: () => Promise<void>;
+  /**
+   * How old the data hydrated from disk at launch is, in milliseconds — or null when nothing
+   * was hydrated (a first launch, a different customer, a snapshot too old to trust).
+   *
+   * Exposed so a screen painting a persisted balance can SAY it is a remembered figure until
+   * the refetch confirms it. Null must render as no claim at all; rendering it as "0 seconds
+   * ago" would assert freshness that was never established.
+   */
+  hydratedCacheAgeMs: number | null;
   biometricEnabled: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
   /** Returns the 201 body — the phone verification state lives in it. */
@@ -263,11 +279,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
+  /** Age of the launch-time disk hydration. See the note on the context type. */
+  const [hydratedCacheAgeMs, setHydratedCacheAgeMs] = useState<number | null>(null);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
 
   useEffect(() => {
     void initAuth();
   }, []);
+
+  /*
+   * Write the cache to disk when the app leaves the foreground.
+   *
+   * The last useful moment: whatever is in memory now is what the next launch would like to
+   * paint with, and backgrounding is the cheapest time to spend a serialise — the customer is
+   * no longer looking at a frame we could drop.
+   *
+   * Keyed on `user?.id` so the snapshot is always stamped with its owner, and the effect
+   * re-subscribes across a sign-in rather than capturing a stale id in the closure. Nothing is
+   * written when there is no user, which is what keeps a signed-out app from leaving a cache
+   * behind for the next person to hold the handset.
+   */
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background' || next === 'inactive') void saveQueryCache(userId);
+    });
+    return () => sub.remove();
+  }, [user?.id]);
 
   /**
    * Restore the session at cold start.
@@ -301,6 +340,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await api.get<User>('/api/auth/me');
       setUser(me);
       setSessionCheckFailed(false);
+
+      /*
+       * ── The launch window, finally used ───────────────────────────────────────
+       *
+       * Two things happen here, and both exploit the same fact: `LaunchReveal` is still on
+       * screen and will be for a while yet — it cannot begin handing off before its
+       * animation reaches ~1.56s, then cross-fades for 300ms.
+       *
+       * Until now that second was dead time. `app/index.tsx` routes on `user`, so the
+       * dashboard did not mount — and therefore did not start its six requests — until the
+       * curtain was already lifting. The requests were concurrent with each other all along;
+       * they simply all began at the worst possible moment. That is the "loads in pieces"
+       * report.
+       *
+       *   1. HYDRATE from the last session's snapshot, so the dashboard's first render has
+       *      a real balance in it rather than a grey box. Awaited, because it must land
+       *      BEFORE the screen mounts to be worth anything — and it is a single AsyncStorage
+       *      read guarded by its own try/catch, so it cannot fail the launch.
+       *   2. PREFETCH the first-viewport queries, deliberately NOT awaited. They then run
+       *      alongside the animation instead of after it.
+       *
+       * Order matters: hydrate first so the prefetch's results overwrite stale entries
+       * rather than racing them.
+       */
+      const age = await hydrateQueryCache(me.id);
+      setHydratedCacheAgeMs(age);
+      void prefetchDashboard(queryClient);
+
       /*
        * Migrate an install that predates bearer auth.
        *
@@ -993,6 +1060,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         sessionCheckFailed,
         retrySessionCheck,
+        hydratedCacheAgeMs,
         biometricEnabled,
         login,
         signup,

@@ -1,5 +1,13 @@
 import { QueryClient } from '@tanstack/react-query';
 
+import { preferenceStore } from './secureStorage';
+import {
+  QUERY_SNAPSHOT_KEY,
+  readSnapshot,
+  serialiseSnapshot,
+  snapshotAgeMs,
+} from './queryPersistence';
+
 /**
  * The app's single QueryClient.
  *
@@ -39,6 +47,104 @@ export const queryClient = new QueryClient({
   },
 });
 
+/* ────────────────────────────────────────────────────────────────────────────
+ * Disk persistence
+ *
+ * Hand-rolled rather than `@tanstack/react-query-persist-client`, for one reason: the two
+ * rules that matter here are not the ones a general persister enforces. This cache must be
+ * refused when it belongs to a DIFFERENT CUSTOMER, and it must be deleted at every auth
+ * boundary — see the leak documented at the top of this file, which persisting to disk would
+ * otherwise let survive a process restart. Owning the read path is what makes that
+ * checkable, and `lib/queryPersistence.ts` holds it as pure, tested policy.
+ *
+ * It also avoids adding a dependency for ~60 lines of JSON handling.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Load a previous session's dashboard data into the cache.
+ *
+ * Call with the id of the customer who has just been authenticated — never before that is
+ * known, because the ownership check is the whole defence.
+ *
+ * Returns the age of the hydrated data in milliseconds, or null when nothing was hydrated.
+ * The caller uses that to decide whether to disclose "last updated …"; a null must render as
+ * no claim rather than as zero.
+ */
+export async function hydrateQueryCache(userId: string | number): Promise<number | null> {
+  /*
+   * Normalised to a string at the boundary. `User.id` is a number in this app's types but a
+   * storage key is text, and comparing `3` to `"3"` with `!==` — which is exactly what the
+   * ownership check does — would reject every snapshot and silently disable the feature.
+   */
+  const owner = String(userId ?? '');
+  if (!owner) return null;
+  try {
+    const raw = await preferenceStore.get(QUERY_SNAPSHOT_KEY);
+    const result = readSnapshot(raw, { userId: owner, now: Date.now() });
+    if (!result.ok) {
+      /*
+       * Every rejection is ordinary: a first launch, an upgrade, a different customer, a
+       * device left in a drawer. A snapshot we will not use is also one we should not keep.
+       */
+      if (result.reason !== 'absent') {
+        await preferenceStore.remove(QUERY_SNAPSHOT_KEY).catch(() => {});
+      }
+      return null;
+    }
+
+    for (const entry of result.snapshot.entries) {
+      /*
+       * `updatedAt` preserves the ORIGINAL fetch time rather than stamping now.
+       *
+       * That is what makes the entry correctly stale on arrival, so React Query refetches it
+       * immediately and the screen can say it is updating. Stamping it fresh would suppress
+       * the refetch and leave a figure from this morning sitting there looking live — the
+       * exact dishonesty this whole feature has to avoid.
+       */
+      queryClient.setQueryData([...entry.key], entry.data, {
+        updatedAt: entry.dataUpdatedAt,
+      });
+    }
+    return snapshotAgeMs(result.snapshot, Date.now());
+  } catch {
+    // A cache we cannot read is a slower launch, nothing more.
+    return null;
+  }
+}
+
+/**
+ * Write the persistable part of the cache to disk.
+ *
+ * Called on backgrounding rather than on every mutation: the point is to have something ready
+ * for the NEXT launch, and the moment the app leaves the foreground is both the last useful
+ * opportunity and the cheapest time to spend on a serialise.
+ */
+export async function saveQueryCache(userId: string | number): Promise<void> {
+  // Same normalisation as `hydrateQueryCache` — the two must agree or nothing ever matches.
+  const owner = String(userId ?? '');
+  if (!owner) return;
+  try {
+    const entries = queryClient
+      .getQueryCache()
+      .getAll()
+      .map((q) => ({
+        key: q.queryKey as readonly unknown[],
+        data: q.state.data,
+        dataUpdatedAt: q.state.dataUpdatedAt,
+      }));
+
+    const payload = serialiseSnapshot({ userId: owner, savedAt: Date.now(), entries });
+    /*
+     * Null means "nothing worth writing" — and it deliberately does NOT clear the existing
+     * snapshot. Overwriting a useful cache with an empty one, in the instant after a cache
+     * clear, would turn this feature against itself.
+     */
+    if (payload) await preferenceStore.set(QUERY_SNAPSHOT_KEY, payload);
+  } catch {
+    // Best effort. A snapshot we failed to write costs the next launch its head start.
+  }
+}
+
 /**
  * Drop every cached response at an authentication boundary.
  *
@@ -54,4 +160,14 @@ export const queryClient = new QueryClient({
 export async function clearQueryCacheForAuthChange(): Promise<void> {
   await queryClient.cancelQueries();
   queryClient.clear();
+  /*
+   * The DISK copy too, and this is the load-bearing half now that one exists.
+   *
+   * `clear()` empties a cache that dies with the JS context anyway. The snapshot outlives the
+   * process, so a wipe that stopped at memory would leave customer A's balance and account
+   * number on disk for customer B's next launch — the leak in this file's docblock, made
+   * permanent. The ownership check in `readSnapshot` is what keeps a failure here harmless,
+   * but the deletion is the mechanism and it belongs exactly at this boundary.
+   */
+  await preferenceStore.remove(QUERY_SNAPSHOT_KEY).catch(() => {});
 }
