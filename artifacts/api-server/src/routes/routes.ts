@@ -150,6 +150,7 @@ import {
 import * as psbVas from "../psb-vas";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
+import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
 import { VirtualAccountConflictError } from "../virtualAccountIntegrity";
@@ -872,6 +873,12 @@ export async function registerRoutes(
       psbVasEnabled: psbVas.psbVasEnabled,
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
       allaweeEnabled: allawee.allaweeEnabled,
+      /*
+       * Swerv, read from paymentConfig rather than the env directly, so this agrees with the
+       * `swerv.enabled` the adapter and the startup log use. Readiness measured Allawee only,
+       * which meant it reported virtual cards as DOWN on a deployment issuing through Swerv.
+       */
+      swervEnabled: paymentConfig.swerv.enabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
       emailConfigured: emailDeliverable(),
       inboundEmailConfigured: inboundEmailEnabled(),

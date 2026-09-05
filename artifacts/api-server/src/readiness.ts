@@ -39,6 +39,16 @@ export type ReadinessCheck =
   | "psbVasDebitAccount"
   | "psbInboundWebhook"
   | "allawee"
+  | "swerv"
+  /**
+   * Whether ANY card issuer is usable — the rollup that actually blocks.
+   *
+   * Separate from the two per-issuer checks because those describe credentials and this
+   * describes the feature. With one issuer they were the same thing; with two, "Allawee's key
+   * is missing" and "cards cannot be issued" are different statements, and only the second is
+   * worth waking someone for.
+   */
+  | "cardIssuing"
   | "flutterwave"
   | "flutterwaveWebhookSecret"
   | "email"
@@ -85,9 +95,32 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks: "Incoming bank transfers are never credited — 9PSB callbacks are rejected.",
     blocking: true,
   },
+  /*
+   * ── Neither card issuer blocks on its own ────────────────────────────────────
+   *
+   * Both were `blocking: true` when only Allawee existed, which was right then and became
+   * actively misleading the moment there were two issuers: removing `ALLAWEE_API_KEY` from a
+   * deployment that issues through Swerv reported a BLOCKING gap naming a RETIRED provider's
+   * credential as the thing to fix. Allawee is in `RETIRED_PROVIDERS`, so re-adding that key
+   * would have changed nothing — `providerConfigured` refuses it regardless.
+   *
+   * `blocking: false` on each, plus a single blocking gap raised in `computeReadiness` when
+   * NEITHER is configured. That way the report still fails loudly when card issuing is
+   * genuinely dead, and stays quiet when one issuer is deliberately gone.
+   */
   allawee: {
     envVars: ["ALLAWEE_API_KEY"],
-    breaks: "Virtual cards.",
+    breaks: "Virtual cards via Allawee (RETIRED — Swerv is the current issuer).",
+    blocking: false,
+  },
+  swerv: {
+    envVars: ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"],
+    breaks: "Virtual cards via Swerv, the current USD card issuer.",
+    blocking: false,
+  },
+  cardIssuing: {
+    envVars: ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"],
+    breaks: "Virtual cards entirely — no card issuer is configured, so issuance fails rather than inventing a card.",
     blocking: true,
   },
   flutterwave: {
@@ -189,6 +222,20 @@ export interface ProviderFlags {
   psbVasEnabled: boolean;
   psbVasDebitAccountConfigured: boolean;
   allaweeEnabled: boolean;
+  /**
+   * Swerv — the USD card issuer.
+   *
+   * Readiness did not measure Swerv at all: `swerv` appeared zero times in this file while
+   * `allawee` appeared twelve times, and `features.virtualCards` was `configured.allawee`
+   * alone. So the report could not describe card issuing once Swerv became the issuer.
+   *
+   * Both halves of that were wrong in production at the same time. `ALLAWEE_API_KEY` was
+   * removed — correctly, Allawee is in `RETIRED_PROVIDERS` — and readiness immediately
+   * reported `virtualCards: false` with `ALLAWEE_API_KEY` as a BLOCKING gap, naming a
+   * retired provider's credential as the thing to go and fix. A fully working Swerv
+   * deployment would have produced exactly the same report.
+   */
+  swervEnabled: boolean;
   flutterwaveEnabled: boolean;
   emailConfigured: boolean;
   /** Inbound email: a provider that supports receiving AND a signing secret. */
@@ -324,6 +371,12 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
     allawee: flags.allaweeEnabled,
+    swerv: flags.swervEnabled,
+    /*
+     * The rollup that decides whether card issuing works at all, rather than whether one
+     * particular issuer's key is present. This is the check that carries `blocking: true`.
+     */
+    cardIssuing: flags.allaweeEnabled || flags.swervEnabled,
     flutterwave: flags.flutterwaveEnabled,
     flutterwaveWebhookSecret: !!env.FLW_SECRET_HASH,
     email: flags.emailConfigured,
@@ -523,7 +576,15 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
       inboundBankFunding: configured.psbWaas && configured.psbInboundWebhook,
       bills: configured.psbVas && configured.psbVasDebitAccount,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
-      virtualCards: configured.allawee,
+      /*
+       * Either issuer, not Allawee specifically.
+       *
+       * This was `configured.allawee`, so a deployment issuing perfectly well through Swerv
+       * reported its virtual cards as DOWN — and a deployment with only an Allawee key
+       * reported them UP even though Allawee is retired and `providerConfigured` refuses it.
+       * The flag described one vendor's credential rather than the feature it is named after.
+       */
+      virtualCards: configured.cardIssuing,
       otpDelivery: configured.sms || configured.email,
       // Tier 3 needs somewhere durable to keep the proof-of-address document.
       // Without it the upload succeeds and the evidence is gone by review time.
