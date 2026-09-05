@@ -110,6 +110,7 @@ import * as bills from "../bills";
 import * as psbWaas from "../psb-waas";
 import * as billerBrandService from "../billers/brandService";
 import {
+  customerFacingDiscountRules,
   getDiscountRules,
   quoteDiscount,
   quoteDataPurchase,
@@ -12641,13 +12642,84 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * debit is quoted server-side inside each purchase route from the same rules, so a
    * tampered client can misrepresent the saving on its own screen but cannot change the
    * price it is charged.
+   *
+   * ## Airtime and data ONLY, and that filter is load bearing
+   *
+   * This used to serve the whole table, including `cable` and `electricity` — kinds
+   * whose purchase routes never call `quoteDiscount`. The mobile cable screen rendered
+   * them faithfully: a ₦2,150 package with a ₦200 "cable discount" showed
+   * "pay ₦1,950" and a green "Save ₦200" pill, then posted the face value and the
+   * customer was debited ₦2,150 plus the convenience fee. A price the customer was
+   * shown, agreed to, and was then not charged.
+   *
+   * The fix is at the boundary rather than in the screens, because "which kinds are
+   * live" is knowledge that belongs to the purchase routes. A client that only ever
+   * receives applied rules cannot invent a saving nobody will honour, and the next
+   * biller screen inherits that for free. See `customerFacingDiscountRules`.
    */
   app.get("/api/billers/discounts", isAuthenticated, async (_req: any, res) => {
     try {
-      res.json({ rules: await getDiscountRules() });
+      res.json({ rules: customerFacingDiscountRules(await getDiscountRules()) });
     } catch (e: any) {
       // A display feature must never fail the screen it sits on.
       res.json({ rules: {} });
+    }
+  });
+
+  /**
+   * The convenience fee added to a utility bill, so a client can show the real total.
+   *
+   * ## Why this endpoint had to exist
+   *
+   * `POST /api/cable/pay` and `POST /api/electricity/pay` debit
+   * `amount + computeUtilityConvenienceFee()`. That has always been the behaviour, and
+   * it is the correct behaviour. But the fee lived in `bank_controls` behind
+   * `GET /api/admin/controls`, so no customer client could read it — which means no
+   * client could display the amount it was about to cause to leave the wallet. The
+   * mobile sheets hardcoded a `Fee: Free` row instead, which was true only while the
+   * fee was disabled and silently became a lie the moment it was switched on.
+   *
+   * A payment screen that cannot state the total is a payment screen that cannot ask
+   * for informed consent, so the number is published.
+   *
+   * ## Why publishing it is safe
+   *
+   * It is a price. Prices are meant to be known before purchase — that is the entire
+   * argument for this change. It is a single non-personal scalar, identical for every
+   * customer, and it is already printed on every receipt after the fact. Authenticated
+   * anyway, to keep the biller surface consistent and out of reach of unauthenticated
+   * scraping.
+   *
+   * ## What the client may and may not do with it
+   *
+   * DISPLAY only. The debit is recomputed inside the purchase route from the same
+   * control, exactly as the discount rules are, so a client that lies to itself about
+   * the fee changes its own screen and nothing else. The client posts the BASE amount
+   * and the server adds the fee; a client must never post the total, or the fee would
+   * be applied twice — which is why the response names the field `fee` and not `total`.
+   */
+  app.get("/api/bills/utility-fee", isAuthenticated, async (_req: any, res) => {
+    try {
+      const fee = await computeUtilityConvenienceFee();
+      /*
+       * Briefly cacheable. The value changes when an operator edits a control, and a
+       * customer seeing a 60-second-stale fee is not a correctness problem: the server
+       * recomputes at debit time, and the sheet re-fetches when it opens. Without this,
+       * every package list render is a `bank_controls` read.
+       */
+      res.setHeader("Cache-Control", "private, max-age=60");
+      res.json({ fee });
+    } catch (e: any) {
+      console.error("[UtilityFee] could not read the convenience fee:", e?.message);
+      /*
+       * 503, deliberately NOT `{ fee: 0 }`.
+       *
+       * Reporting zero would let the checkout sheet show a total lower than the debit —
+       * the exact class of defect this endpoint was added to remove. A client that
+       * cannot learn the fee must say so and refuse to quote a total, which is what the
+       * mobile hook does with this status.
+       */
+      res.status(503).json({ code: "FEE_UNAVAILABLE", message: "Could not load the service fee." });
     }
   });
 
@@ -12738,12 +12810,43 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * whole table and a partial update would make "I deleted MTN" indistinguishable from
    * "I did not mention MTN". Everything is validated through `parseDiscountRules`, so
    * zero, negative and unparseable values are dropped rather than stored.
+   *
+   * Cable and electricity entries are discarded — see `setDiscountRules`. The response
+   * reports what was dropped so the panel can say so rather than silently showing the
+   * operator a saved state that does not match what they typed.
    */
   app.put("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      const saved = await setDiscountRules(req.body?.rules ?? {});
-      await auditLog(req, "BILLER_DISCOUNTS_UPDATE", "bank_control", "biller_instant_discounts", saved);
-      res.json({ rules: saved });
+      const requested = req.body?.rules ?? {};
+      const saved = await setDiscountRules(requested);
+      /*
+       * Which kinds the operator tried to set that this endpoint will not store.
+       *
+       * Reported rather than 400-ed: a PUT carries the whole object, so rejecting it
+       * would block an unrelated airtime edit because a legacy cable key is still in the
+       * payload. Naming them lets the panel explain, and puts it in the audit trail —
+       * "someone tried to set a cable discount" is exactly the signal that says an
+       * operator is looking for the convenience-fee control and has not found it.
+       */
+      const rejectedKinds = ["cable", "electricity"].filter((kind) => {
+        const table = (requested as Record<string, unknown>)?.[kind];
+        return !!table && typeof table === "object" && Object.keys(table as object).length > 0;
+      });
+      await auditLog(req, "BILLER_DISCOUNTS_UPDATE", "bank_control", "biller_instant_discounts", {
+        saved,
+        ...(rejectedKinds.length > 0 ? { rejectedKinds } : {}),
+      });
+      res.json({
+        rules: saved,
+        ...(rejectedKinds.length > 0
+          ? {
+              rejectedKinds,
+              message:
+                "Cable and electricity discounts are not applied at checkout and were not saved. " +
+                "To add a charge to a utility bill, use the utility convenience fee on the Kill Switches tab.",
+            }
+          : {}),
+      });
     } catch (e: any) {
       internalError(res, e, "Could not save discount rules");
     }

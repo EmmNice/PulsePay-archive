@@ -24,7 +24,7 @@
  * a safety net with no floor under it, which is worse than not claiming to have
  * one. Same category of defect as a retry loop with no consumer.
  */
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
@@ -553,8 +553,11 @@ interface DiscountRules {
 
 /** The networks and billers an operator sets a rate against. */
 const AIRTIME_NETWORKS = ["MTN", "AIRTEL", "GLO", "9mobile"] as const;
-const CABLE_BILLERS = ["DSTV", "GOTV", "Startimes"] as const;
-const DISCOS = ["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC"] as const;
+/*
+ * The cable biller and disco lists that used to feed discount inputs are gone with them.
+ * Neither is discountable — see the note in the panel body — and leaving the constants
+ * behind would invite the inputs back.
+ */
 
 /**
  * Instant discounts, per biller.
@@ -586,6 +589,72 @@ const DISCOS = ["IKEJA", "EKO", "AEDC", "PHED", "KANO", "ENUGU", "IBEDC", "BEDC"
  * reported as "the admin panel doesn't have the airtime and data for the % bonus", and that
  * is a fair description of a control nobody can find.
  */
+/**
+ * One grid of discount inputs.
+ *
+ * ## Why this is at module level, and why that is the bug fix
+ *
+ * This was declared INSIDE `DiscountSettings`, as `const Group = (...) => ...`, and
+ * rendered as `<Group kind="airtime" … />`. That is the whole focus bug.
+ *
+ * A component defined in a render body gets a new function identity on every render. React
+ * compares element types by identity, so a new identity is a DIFFERENT COMPONENT TYPE —
+ * it cannot reconcile the old tree with the new one, so it unmounts the entire subtree and
+ * mounts a fresh one. Every keystroke called `setValue` → `setDraft` → re-render → new
+ * `Group` type → every `<Input>` in the grid destroyed and recreated. The focused DOM node
+ * was one of them, so focus was lost and the on-screen keyboard closed, on every single
+ * character.
+ *
+ * The inputs were always correctly controlled; nothing was wrong with the state flow. The
+ * defect was purely that the element type was unstable, which is why it looked like a
+ * mysterious re-render problem rather than a typo. Hoisting the declaration out of the
+ * component body makes the type constant for the life of the module, so React updates the
+ * existing DOM nodes in place and the caret never moves.
+ *
+ * `memo` on top of that is a smaller, separate win: the grid re-renders only when its own
+ * values change rather than on every keystroke anywhere in the panel. It is only effective
+ * because the callbacks below are wrapped in `useCallback` — a fresh `onChange` identity
+ * every render would defeat the comparison.
+ */
+const DiscountGroup = memo(function DiscountGroup({
+  kind,
+  keys,
+  unit,
+  valueFor,
+  setValue,
+}: {
+  kind: keyof DiscountRules;
+  keys: readonly string[];
+  unit: "%" | "₦";
+  valueFor: (kind: keyof DiscountRules, key: string) => string;
+  setValue: (kind: keyof DiscountRules, key: string, value: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {keys.map((key) => (
+        <label key={key} className="space-y-1">
+          <span className="block text-micro font-semibold uppercase tracking-wide text-muted-foreground">
+            {key}
+          </span>
+          <div className="relative">
+            <Input
+              inputMode="decimal"
+              placeholder="0"
+              value={valueFor(kind, key)}
+              onChange={(e) => setValue(kind, key, e.target.value)}
+              className="pr-7"
+              data-testid={`input-discount-${kind}-${key}`}
+            />
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-caption text-muted-foreground">
+              {unit}
+            </span>
+          </div>
+        </label>
+      ))}
+    </div>
+  );
+});
+
 export function DiscountSettings() {
   const { toast } = useToast();
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
@@ -619,18 +688,40 @@ export function DiscountSettings() {
       }),
   });
 
-  const rules = rulesQ.data?.rules ?? {};
+  /*
+   * Memoised because `valueFor` depends on it. `?? {}` allocates a new empty object on
+   * every render, so without this the callback identity would change on every render even
+   * when nothing had loaded or changed.
+   */
+  const rules = useMemo(() => rulesQ.data?.rules ?? {}, [rulesQ.data]);
 
-  /** Flatten to `kind.key` so one state object drives every input. */
-  const valueFor = (kind: keyof DiscountRules, key: string): string => {
-    const id = `${kind}.${key}`;
-    if (draft && id in draft) return draft[id];
-    const stored = rules[kind]?.[key];
-    return stored === undefined ? "" : String(stored);
-  };
+  /*
+   * Flatten to `kind.key` so one state object drives every input.
+   *
+   * Both callbacks are `useCallback`-wrapped so the memoised `DiscountGroup` above can
+   * actually skip work — a fresh function identity each render would make its props
+   * compare unequal every time and defeat the memo entirely.
+   *
+   * `setValue` uses the updater form and therefore depends on nothing, so its identity is
+   * stable for the life of the component. `valueFor` has to depend on `draft` and `rules`
+   * because it reads them; that is correct and cheap — it changes when the values change,
+   * which is exactly when the grid does need to re-render.
+   */
+  const valueFor = useCallback(
+    (kind: keyof DiscountRules, key: string): string => {
+      const id = `${kind}.${key}`;
+      if (draft && id in draft) return draft[id];
+      const stored = rules[kind]?.[key];
+      return stored === undefined ? "" : String(stored);
+    },
+    [draft, rules],
+  );
 
-  const setValue = (kind: keyof DiscountRules, key: string, value: string) =>
-    setDraft((prev) => ({ ...(prev ?? {}), [`${kind}.${key}`]: value }));
+  const setValue = useCallback(
+    (kind: keyof DiscountRules, key: string, value: string) =>
+      setDraft((prev) => ({ ...(prev ?? {}), [`${kind}.${key}`]: value })),
+    [],
+  );
 
   const submit = () => {
     // Rebuild the whole object from what is on screen, so a cleared field removes a rule.
@@ -644,8 +735,11 @@ export function DiscountSettings() {
       if (Object.keys(table).length) next[kind] = table;
     };
     add("airtime", AIRTIME_NETWORKS);
-    add("cable", CABLE_BILLERS);
-    add("electricity", DISCOS);
+    /*
+     * Cable and electricity are deliberately not built. The server drops them anyway, and
+     * sending them would make the save response report a rejection for values the panel
+     * no longer offers a way to enter.
+     */
     /*
      * Data keys are the provider's plan ids, so the set is whatever is already stored
      * PLUS whatever the picker has touched this session. Rebuilding from only the plans
@@ -665,39 +759,6 @@ export function DiscountSettings() {
 
   const dirty = draft !== null && Object.keys(draft).length > 0;
 
-  const Group = ({
-    kind,
-    keys,
-    unit,
-  }: {
-    kind: keyof DiscountRules;
-    keys: readonly string[];
-    unit: "%" | "₦";
-  }) => (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      {keys.map((key) => (
-        <label key={key} className="space-y-1">
-          <span className="block text-micro font-semibold uppercase tracking-wide text-muted-foreground">
-            {key}
-          </span>
-          <div className="relative">
-            <Input
-              inputMode="decimal"
-              placeholder="0"
-              value={valueFor(kind, key)}
-              onChange={(e) => setValue(kind, key, e.target.value)}
-              className="pr-7"
-              data-testid={`input-discount-${kind}-${key}`}
-            />
-            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-caption text-muted-foreground">
-              {unit}
-            </span>
-          </div>
-        </label>
-      ))}
-    </div>
-  );
-
   return (
     <div>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
@@ -714,7 +775,7 @@ export function DiscountSettings() {
       </div>
       <p className="mb-4 text-sm text-muted-foreground">
         An <span className="font-medium text-foreground">instant discount</span> at checkout, not a
-        cashback credit. ₦1,000 of airtime at 2% debits the customer ₦980 and still delivers ₦1,000 —
+        cashback credit. Airtime and data only — ₦1,000 of airtime at 2% debits the customer ₦980 and still delivers ₦1,000 —
         the difference is our commission. Leave a field empty for no discount.
       </p>
 
@@ -726,17 +787,41 @@ export function DiscountSettings() {
         <Card className="space-y-6 p-card">
           <section>
             <h3 className="mb-2 text-body-strong text-foreground">Airtime — percentage per network</h3>
-            <Group kind="airtime" keys={AIRTIME_NETWORKS} unit="%" />
+            <DiscountGroup kind="airtime" keys={AIRTIME_NETWORKS} unit="%" valueFor={valueFor} setValue={setValue} />
           </section>
 
-          <section>
-            <h3 className="mb-2 text-body-strong text-foreground">Cable TV — flat naira per biller</h3>
-            <Group kind="cable" keys={CABLE_BILLERS} unit="₦" />
-          </section>
+          {/*
+            Cable and electricity are NOT here, and their absence is the fix.
 
-          <section>
-            <h3 className="mb-2 text-body-strong text-foreground">Electricity — flat naira per disco</h3>
-            <Group kind="electricity" keys={DISCOS} unit="₦" />
+            Those inputs existed, saved without complaint, and changed nothing. Neither
+            `POST /api/cable/pay` nor `POST /api/electricity/pay` consults the discount
+            table — they debit `amount + utility_convenience_fee`. So a value typed here
+            never altered a single charge, while `GET /api/billers/discounts` served it to
+            the apps, which rendered it as a green "Save ₦200" pill on a package the
+            customer was then charged full price for, plus the fee.
+
+            It is easy to see how it happened: an operator wanting a ₦200 convenience fee
+            found a box labelled with the biller's name and a naira amount and used it.
+            Nothing pushed back, because this table cannot express a markup at all — the
+            parser drops zero and negatives and the quote only ever subtracts.
+
+            The server now refuses to save cable and electricity rules, so leaving the
+            inputs here would show an operator a value that silently vanishes. The pointer
+            below sends them to the control that actually does what they want.
+          */}
+          <section className="rounded-md border border-border bg-muted/40 p-3">
+            <h3 className="mb-1 text-body-strong text-foreground">
+              Cable TV & electricity — use the convenience fee instead
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              These are not discountable: the cable and electricity checkout routes charge the
+              package price <span className="font-medium text-foreground">plus</span> a flat fee, and
+              never subtract. To add a charge to a utility bill, set{" "}
+              <span className="font-medium text-foreground">Utility convenience fee</span> on the{" "}
+              <span className="font-medium text-foreground">Kill Switches</span> tab and switch{" "}
+              <span className="font-medium text-foreground">Charge a utility convenience fee</span> on.
+              Any legacy value saved here is ignored at checkout and is no longer sent to the apps.
+            </p>
           </section>
 
           <section>

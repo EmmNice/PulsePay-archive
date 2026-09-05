@@ -19,6 +19,7 @@ import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 import { useDiscountRules } from '@/hooks/useDiscountRules';
+import { utilityCharge, utilityFeeRows } from '@/lib/utilityFee';
 import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
 import type { BillerKind } from '@/lib/providerBrands';
 
@@ -66,6 +67,14 @@ export interface CheckoutRow {
   positive?: boolean;
   /** Muted, for a zero fee. */
   muted?: boolean;
+  /**
+   * Emphasised, for the one row that states what leaves the wallet.
+   *
+   * Used by the utility total. In a list where every row looks the same weight, the total
+   * is just another line — and the total is the only figure the customer is actually
+   * agreeing to.
+   */
+  strong?: boolean;
 }
 
 export function CheckoutSheet({
@@ -88,6 +97,9 @@ export function CheckoutSheet({
   discountKind,
   discountBiller,
   discountPlanId,
+  utilityFee,
+  utilityFeeUnavailable = false,
+  onRetryUtilityFee,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -127,6 +139,30 @@ export function CheckoutSheet({
   discountBiller?: string | null;
   /** The plan id, for the flat per-plan rules (data, cable bouquets). */
   discountPlanId?: string | null;
+  /**
+   * The convenience fee the server will ADD to `amount`, for utility bills.
+   *
+   * Mutually exclusive with `discountKind` in practice: cable and electricity carry a fee
+   * and no discount, airtime and data carry a discount and no fee. That is not a style
+   * choice — the server applies exactly one of the two per product, and the reason this
+   * component previously showed a saving on a cable package is that it was given a
+   * discount kind for a product that only ever has a fee.
+   *
+   * `undefined` means this caller has no fee concept (airtime, data, transfers) and the
+   * sheet behaves exactly as it did before. A number — including 0 — means itemise.
+   */
+  utilityFee?: number;
+  /**
+   * The fee could not be read, so no total can be stated.
+   *
+   * Blocks the confirm button. That is deliberate and it is the whole point: the server
+   * will add the fee whether or not this client managed to fetch it, so quoting `amount`
+   * as the total would understate the debit. A payment screen that cannot state the price
+   * must not take the money.
+   */
+  utilityFeeUnavailable?: boolean;
+  /** Retry the fee read, offered alongside the blocked confirm button. */
+  onRetryUtilityFee?: () => void;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -156,24 +192,51 @@ export function CheckoutSheet({
     : null;
   const discount = quote?.discount ?? 0;
   const percent = quote?.percent ?? null;
-  const payable = quote ? quote.payable : amount;
+
+  /*
+   * The utility convenience fee, ADDED — the opposite direction to the discount above.
+   *
+   * A product has one or the other, never both: the server applies a discount to airtime
+   * and data, and a fee to cable and electricity. Keeping the two arithmetics visibly
+   * separate here is deliberate, because collapsing them into one signed "adjustment" is
+   * how a fee came to be rendered as a saving in the first place.
+   */
+  const hasUtilityFee = typeof utilityFee === 'number';
+  const charge = hasUtilityFee ? utilityCharge(amount, utilityFee) : null;
+
+  /** What actually leaves the wallet. The headline, and the figure on the CTA. */
+  const payable = charge ? charge.total : quote ? quote.payable : amount;
 
   /*
    * With a discount, the money lines are inserted after the caller's own rows so the
    * card reads: what it is, where it goes, then original → discount. The total is the
    * headline and the CTA, not a third row here.
    */
-  const breakdownRows: CheckoutRow[] = discount > 0
+  /*
+   * The itemised money lines, after the caller's own rows.
+   *
+   * For a utility bill: package price, service fee, total payable — always all three,
+   * even when the fee is zero. The old sheet hardcoded a single `Fee: Free` row, which
+   * was true only while the fee was switched off and became a lie the moment it was
+   * switched on. A row that is always present and always true teaches the customer where
+   * the fee appears, so its absence means something.
+   */
+  const breakdownRows: CheckoutRow[] = charge
     ? [
         ...rows,
-        { label: 'Original amount', value: formatNaira(amount) },
-        {
-          label: percent ? `Discount (${percent}%)` : 'Discount applied',
-          value: `-${formatNaira(discount)}`,
-          positive: true,
-        },
+        ...utilityFeeRows(charge, { base: 'Package price', fee: 'Service fee', total: 'Total payable' }),
       ]
-    : rows;
+    : discount > 0
+      ? [
+          ...rows,
+          { label: 'Original amount', value: formatNaira(amount) },
+          {
+            label: percent ? `Discount (${percent}%)` : 'Discount applied',
+            value: `-${formatNaira(discount)}`,
+            positive: true,
+          },
+        ]
+      : rows;
 
   const anim = useRef(new Animated.Value(0)).current;
   /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
@@ -400,8 +463,11 @@ export function CheckoutSheet({
                                   ? colors.mutedForeground
                                   : colors.foreground,
                             },
+                            // The total carries more weight than the lines it sums.
+                            row.strong && styles.rowValueStrong,
                           ]}
                           numberOfLines={1}
+                          testID={row.strong ? 'checkout-total' : undefined}
                         >
                           {row.value}
                         </Text>
@@ -431,13 +497,40 @@ export function CheckoutSheet({
               </ScrollView>
 
               <View style={styles.footer}>
-                <Button
-                  // Names the amount that will actually be debited, not the face value.
-                  title={confirmLabel ?? `Confirm & Pay ${formatNaira(payable)}`}
-                  onPress={() => setMode('pin')}
-                  size="lg"
-                  testID="checkout-confirm"
-                />
+                {/*
+                  A total we cannot state is a payment we must not take.
+
+                  The server adds the convenience fee whether or not this client managed
+                  to read it, so offering "Confirm & Pay ₦2,150" for a debit of ₦2,350
+                  would be the original defect wearing a different hat. Blocked with a
+                  retry instead — the fee endpoint is a cached scalar, so this is a rare
+                  state, and refusing is the only honest thing to do in it.
+                */}
+                {utilityFeeUnavailable ? (
+                  <>
+                    <View style={styles.feeErrorRow}>
+                      <Feather name="alert-circle" size={14} color={colors.destructive} />
+                      <Text style={[styles.feeErrorText, { color: colors.destructive }]} testID="checkout-fee-error">
+                        We couldn't load the service fee, so we can't show your total yet.
+                      </Text>
+                    </View>
+                    <Button
+                      title="Try again"
+                      variant="outline"
+                      onPress={() => onRetryUtilityFee?.()}
+                      size="lg"
+                      testID="checkout-fee-retry"
+                    />
+                  </>
+                ) : (
+                  <Button
+                    // Names the amount that will actually be debited, not the face value.
+                    title={confirmLabel ?? `Confirm & Pay ${formatNaira(payable)}`}
+                    onPress={() => setMode('pin')}
+                    size="lg"
+                    testID="checkout-confirm"
+                  />
+                )}
               </View>
             </>
           )}
@@ -665,6 +758,9 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
+  rowValueStrong: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  feeErrorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginBottom: 10 },
+  feeErrorText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, lineHeight: 17 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, flexShrink: 1, textAlign: 'right' },
   sourceLeft: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   sourceIcon: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },

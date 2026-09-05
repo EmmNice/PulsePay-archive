@@ -26,6 +26,8 @@ import { DISCO_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
+import { useUtilityFee } from '@/hooks/useUtilityFee';
+import { canQuoteTotal } from '@/lib/utilityFee';
 import {
   describePurchaseOutcome,
   shouldCelebrate,
@@ -81,6 +83,8 @@ export default function ElectricityScreen() {
   const verificationBlocks = verifyState === 'checking' || verifyState === 'not_found';
 
   const [amount, setAmount] = useState('');
+  /** The fee the server ADDS to this bill. Display only — see lib/utilityFee.ts. */
+  const utilityFee = useUtilityFee();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
@@ -423,12 +427,19 @@ export default function ElectricityScreen() {
         productName={`${disco} · Electricity`}
         brandId={disco ?? undefined}
         brandKind="disco"
-        discountKind="electricity"
-        discountBiller={disco ?? undefined}
+        /*
+         * A fee, not a discount. `POST /api/electricity/pay` debits `amount + fee` and has
+         * never consulted the discount table, so a "saving" here was always fiction — and
+         * the hardcoded `Fee: Free` row below it was false the moment the fee was enabled.
+         * The sheet now itemises amount / service fee / total from this. See
+         * lib/utilityFee.ts.
+         */
+        utilityFee={canQuoteTotal(utilityFee.fee) ? utilityFee.fee : undefined}
+        utilityFeeUnavailable={utilityFee.unavailable}
+        onRetryUtilityFee={utilityFee.refetch}
         rows={[
           { label: 'Meter number', value: meterNumber },
           ...(verifiedName ? [{ label: 'Account name', value: verifiedName }] : []),
-          { label: 'Fee', value: 'Free', muted: true },
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
       />

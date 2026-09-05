@@ -173,17 +173,42 @@ describe('cable packages read as a choice', () => {
     expect(cable).toMatch(/\$\{colors\.primary\}1A/);
   });
 
-  it('shows the instant discount per package, from the shared rules', () => {
-    /*
-     * The same `useDiscountRules` cache the checkout sheet reads, so the pill and the sheet
-     * cannot disagree about the saving — and display-only, because the server prices the debit.
-     */
-    expect(cable).toMatch(/useDiscountRules\(\)/);
-    expect(cable).toMatch(/kind: 'cable'/);
-    expect(cable).toMatch(/styles\.packageBadge/);
+  /*
+   * ## What these two tests used to assert, and why it was wrong
+   *
+   * They required a "Save ₦X" pill per package, sourced from `useDiscountRules()` with
+   * `kind: 'cable'`:
+   *
+   *     it('shows the instant discount per package, from the shared rules')
+   *     it('renders no badge frame when a package has no rule')
+   *
+   * The reasoning given was that the pill and the checkout sheet read the same cache and
+   * "cannot disagree about the saving". Internally consistent, and beside the point: the
+   * saving did not exist. `POST /api/cable/pay` never consults the discount table. It
+   * debits `amount + utility_convenience_fee`. So a ₦2,150 package with a ₦200 cable rule
+   * displayed "₦2,150 · pay ₦1,950" with a green pill, posted `amount: "2150"`, and the
+   * customer was charged ₦2,150 plus the fee. Nobody was ever charged ₦1,950.
+   *
+   * These tests were therefore holding a display bug in place — and holding it in the one
+   * direction that makes a bank look like it is lying about a price. Replaced with the
+   * behaviour that matches what the server does. See lib/__tests__/utilityFee.test.ts and
+   * api-server/src/__tests__/utility-fee-pricing.test.ts.
+   */
+  it('shows one price per package: the total that will leave the wallet', () => {
+    // A package list is a menu. The itemised breakdown belongs on the confirmation sheet,
+    // where the customer is deciding rather than browsing.
+    expect(cable).toMatch(/canQuoteTotal\(utilityFee\.fee\) \? charge\.total : p\.amount/);
+    expect(cable).toMatch(/utilityCharge\(p\.amount, utilityFee\.fee\)/);
   });
 
-  it('renders no badge frame when a package has no rule', () => {
-    expect(cable).toMatch(/badge \?/);
+  it('shows no discount badge, because cable has no discount', () => {
+    expect(cable).not.toMatch(/styles\.packageBadge/);
+    expect(cable).not.toMatch(/discountBadge\(/);
+    expect(cable).not.toMatch(/quoteDiscount\(/);
+  });
+
+  it('reads the fee that is actually applied, not the rules that are not', () => {
+    expect(cable).toMatch(/useUtilityFee\(\)/);
+    expect(cable).not.toMatch(/useDiscountRules\(\)/);
   });
 });

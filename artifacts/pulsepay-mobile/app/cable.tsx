@@ -20,8 +20,8 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
-import { useDiscountRules } from '@/hooks/useDiscountRules';
-import { discountBadge, quoteDiscount } from '@/lib/discountLogic';
+import { useUtilityFee } from '@/hooks/useUtilityFee';
+import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -80,7 +80,17 @@ export default function CableScreen() {
    * prices the debit from the same stored rules. Shared cache with the checkout sheet, so the
    * pill and the sheet cannot disagree about the saving.
    */
-  const discountRules = useDiscountRules();
+  /*
+   * The convenience fee the server ADDS to this bill.
+   *
+   * This screen used to call `useDiscountRules()` and run each package through
+   * `quoteDiscount`, which SUBTRACTS — so a ₦2,150 package with a ₦200 rule rendered as
+   * "pay ₦1,950" with a green "Save ₦200" pill, and the customer was then debited ₦2,150
+   * plus this fee. Cable has never had a discount: `POST /api/cable/pay` does not consult
+   * the discount table at all, and the server no longer serves cable rules to a client.
+   * See lib/utilityFee.ts.
+   */
+  const utilityFee = useUtilityFee();
   /*
    * The verification state, and what it is allowed to block.
    *
@@ -346,15 +356,16 @@ export default function CableScreen() {
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
           {packages.map((p) => {
             const active = planName === p.planName;
-            const quote = quoteDiscount({
-              kind: 'cable',
-              faceValue: p.amount,
-              biller: provider ?? undefined,
-              planId: p.planName,
-              rules: discountRules,
-            });
-            const badge = discountBadge(quote);
-            const payable = quote.payable;
+            /*
+             * ONE price per package, and it is the price that leaves the wallet.
+             *
+             * No badge, no struck-through face value, no "· pay ₦X" second figure. A
+             * package list is a menu, and a menu shows what a thing costs — the itemised
+             * breakdown belongs on the confirmation sheet, where the customer is deciding
+             * rather than browsing. While the fee is unknown the base price is shown with
+             * no total claimed, because a total we cannot compute must not be guessed.
+             */
+            const charge = utilityCharge(p.amount, utilityFee.fee);
             return (
             <TouchableOpacity
               key={p.planName}
@@ -390,21 +401,14 @@ export default function CableScreen() {
                 >
                   {p.label}
                 </Text>
-                <Text style={[styles.packagePrice, { color: colors.mutedForeground }]}>
-                  ₦{p.amount.toLocaleString()}
-                  {badge ? ` · pay ₦${payable.toLocaleString()}` : ''}
+                <Text
+                  style={[styles.packagePrice, { color: colors.mutedForeground }]}
+                  testID={`cable-price-${p.planName}`}
+                >
+                  ₦{(canQuoteTotal(utilityFee.fee) ? charge.total : p.amount).toLocaleString()}
                 </Text>
               </View>
 
-              {/* The saving, in a solid pill. Only rendered when a rule exists, so a
-                  package with none carries no empty badge frame. */}
-              {badge ? (
-                <View style={[styles.packageBadge, { backgroundColor: colors.success }]}>
-                  <Text style={[styles.packageBadgeText, { color: colors.successForeground }]}>
-                    {badge}
-                  </Text>
-                </View>
-              ) : null}
               {active && <Feather name="check-circle" size={18} color={colors.primary} />}
             </TouchableOpacity>
             );
@@ -481,13 +485,18 @@ export default function CableScreen() {
         productName={`${providerLabel} · ${planName}`}
         brandId={provider ?? undefined}
         brandKind="cable"
-        discountKind="cable"
-        discountBiller={provider ?? undefined}
-        discountPlanId={planName || undefined}
+        /*
+         * A fee, not a discount. `discountKind` is deliberately absent: cable has no
+         * discount, and passing one is what made this sheet advertise a saving nobody
+         * would honour. The sheet itemises package price / service fee / total from this.
+         */
+        utilityFee={canQuoteTotal(utilityFee.fee) ? utilityFee.fee : undefined}
+        utilityFeeUnavailable={utilityFee.unavailable}
+        onRetryUtilityFee={utilityFee.refetch}
         rows={[
+          { label: 'Package', value: planName || '—' },
           { label: 'Smartcard / IUC', value: smartcardNumber },
           ...(verifiedName ? [{ label: 'Account name', value: verifiedName }] : []),
-          { label: 'Fee', value: 'Free', muted: true },
         ]}
         sourceBalance={walletQ.data ? parseFloat(String(walletQ.data.balance)) : undefined}
       />
@@ -534,8 +543,6 @@ const styles = StyleSheet.create({
   },
   packageLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   packagePrice: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
-  packageBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  packageBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10.5 },
   /* The pinned pay bar, clear of the nav bar AND of Samsung's pop-up Close pill. */
   ctaBar: {
     paddingHorizontal: 20,
