@@ -190,3 +190,99 @@ describe("every wallet debit route is behind the same guards", () => {
     expect(decl).toContain('enforceFraudControls("wallet.subscription")');
   });
 });
+
+describe("every customer-initiated wallet debit is at-most-once", () => {
+  /*
+   * A rate limit caps how OFTEN a request arrives. It does not make a repeated request
+   * the same request, so it is not a duplicate-payment control — and the two routes
+   * below were relying on it as though it were.
+   *
+   * `POST /api/subscriptions` creates the subscription AND takes the first payment. It
+   * was the only customer-initiated debit route with no idempotency key: a double-tap
+   * or a retry on a dropped response created two subscriptions and took two payments,
+   * and since the amount lives on the subscription row the duplicate then billed again
+   * every cycle for ever.
+   *
+   * `POST /api/cards/create` charges an issuance fee. Its own comment claimed the
+   * `balance >= fee` predicate was "the concurrency answer", which is true only for a
+   * customer who cannot afford ONE fee. With a balance covering two, both concurrent
+   * requests satisfied the predicate and both charged.
+   *
+   * Enumerated by hand rather than discovered, because the point is completeness: a new
+   * debit route must be added here, and adding it is where somebody notices whether it
+   * has a key.
+   */
+  const debitRoutes: Array<{ marker: string; scope: string }> = [
+    { marker: "app.post(api.transactions.airtime.path", scope: "bill.airtime" },
+    { marker: "app.post(api.transactions.data.path", scope: "bill.data" },
+    { marker: "app.post(api.transactions.electricity.path", scope: "bill.electricity" },
+    { marker: "app.post(api.transactions.cable.path", scope: "bill.cable" },
+    { marker: 'app.post("/api/cards/:cardId/fund"', scope: "card.fund" },
+    { marker: 'app.post("/api/cards/:cardId/withdraw"', scope: "card.withdraw" },
+    { marker: 'app.post("/api/cards/create"', scope: "card.create" },
+    { marker: 'app.post("/api/vault/:id/deposit"', scope: "vault.deposit" },
+    { marker: 'app.post("/api/vault/:id/withdraw"', scope: "vault.withdraw" },
+    { marker: "app.post(api.subscriptions.create.path", scope: "wallet.subscription" },
+  ];
+
+  it.each(debitRoutes)("$marker carries idempotent($scope)", ({ marker, scope }) => {
+    const decl = routes.split("\n").find((l) => l.includes(marker));
+    expect(decl, `${marker} could not be found`).toBeTruthy();
+    expect(decl, `${marker} has no idempotency key`).toContain(`idempotent("${scope}"`);
+  });
+
+  it("every idempotency scope is distinct, so two routes cannot share a key space", () => {
+    /*
+     * The key is UNIQUE on (user_id, scope, request_key). Two routes sharing a scope
+     * would let a derived key from one collapse a legitimate request to the other —
+     * a vault deposit swallowed because a card fund of the same shape came first.
+     */
+    const scopes = debitRoutes.map((r) => r.scope);
+    expect(new Set(scopes).size).toBe(scopes.length);
+  });
+
+  it("the two transfer routes claim their key inside the handler, not as middleware", () => {
+    /*
+     * Transfers use `withIdempotency({...})` rather than the `idempotent()` middleware
+     * because the key has to be claimed after the beneficiary has been resolved. Pinned
+     * so that "no idempotent() on the line" is not read as "no protection" by a future
+     * sweep like the one above.
+     */
+    for (const scope of ["transfer.internal", "transfer.external"]) {
+      expect(routes).toContain(`scope: "${scope}"`);
+    }
+    expect(routes).toContain("withIdempotency({");
+  });
+
+  it("the card issuance fee and its ledger row are written in one transaction", () => {
+    /*
+     * They were two independent statements on the pool handle — the only wallet debit in
+     * the codebase where the pairing was not atomic. A crash between them left a debited
+     * wallet with no `transactions` row: money gone from the balance, absent from the
+     * statement, and nothing to reconcile against.
+     */
+    /*
+     * Anchored on the ledger row's own `type`, not on the route declaration: the create
+     * handler is thousands of characters long, so a fixed window from the route start is
+     * fragile, and "card_issuance_fee" also appears in an unrelated fee-type list.
+     */
+    const feeAt = routes.indexOf('type: "card_issuance_fee"');
+    expect(feeAt, "the issuance-fee ledger insert could not be found").toBeGreaterThan(-1);
+
+    /*
+     * Walk BACK to the nearest enclosing `db.transaction(` rather than guessing a window
+     * size, then collapse whitespace — the debit is chained across several lines
+     * (`await tx\n  .update(wallets)`), so a naive substring match on "tx.update" fails
+     * on correct code, which is a worse failure than not testing it.
+     */
+    const txAt = routes.lastIndexOf("db.transaction(", feeAt);
+    expect(txAt, "the fee debit is not inside a db.transaction()").toBeGreaterThan(-1);
+
+    const block = routes.slice(txAt, feeAt + 400).replace(/\s+/g, " ");
+    expect(block).toContain("tx .update(wallets)");
+    expect(block).toContain("tx.insert(transactions)");
+    // The old non-atomic shape must not come back anywhere in the fee block.
+    expect(block).not.toContain("db.insert(transactions)");
+    expect(block).not.toContain("db .update(wallets)");
+  });
+});

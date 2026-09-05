@@ -1883,7 +1883,30 @@ export async function registerRoutes(
    * least protected debit and the cheapest one to hammer, which is how the
    * negative-amount hole in it went unnoticed.
    */
-  app.post(api.subscriptions.create.path, isAuthenticated, checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
+  /*
+   * Creating a subscription TAKES THE FIRST PAYMENT, so it is a wallet debit and needs
+   * the same at-most-once guarantee as every other one.
+   *
+   * It was the only customer-initiated debit route in the codebase without
+   * `idempotent()`. The debit itself is safe against concurrency — the wallet row is
+   * locked `FOR UPDATE` and sufficiency is asserted in the SQL `WHERE` — but that
+   * protects against overdraft, not against duplication: a double-tapped button or a
+   * client retry on a dropped response created TWO subscriptions and took TWO payments,
+   * and because the amount is stored on the subscription row the duplicate then billed
+   * again on every cycle for ever.
+   *
+   * `financialLimiter` is not a substitute. It caps request RATE; it does not make a
+   * repeated request the same request.
+   *
+   * The fingerprint is the four fields that identify the commitment — name, amount,
+   * frequency and due date. Two genuinely different subscriptions differ in at least one
+   * of them, and a customer who really does want a second identical standing order can
+   * still have it after the derived-key window, or immediately by sending their own
+   * `Idempotency-Key`. `billerKind`/`billerParams` are deliberately excluded: they are
+   * optional delivery targets, and including an absent optional field in the fingerprint
+   * buys nothing while widening the surface for an accidental key change.
+   */
+  app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -9229,7 +9252,20 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/cards/create", isAuthenticated, checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
+  /*
+   * Creating a card charges an issuance fee, so this is a wallet debit route and needs
+   * the same at-most-once guarantee as the others.
+   *
+   * Without it, two concurrent creates both satisfied the `balance >= fee` predicate
+   * whenever the wallet covered two fees, so a double-tap charged twice and — depending
+   * on what the issuer did with the second call — could provision a second card.
+   *
+   * The fingerprint is the currency plus the customer's own preview price, which is what
+   * distinguishes "the same request twice" from "a second card, deliberately". A customer
+   * who genuinely wants two cards of the same currency can send their own
+   * `Idempotency-Key`, or retry after the derived-key window.
+   */
+  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "expectedNgn"] })), checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -9451,15 +9487,51 @@ export async function registerRoutes(
 
       let feeCharged = false;
       if (issuanceFee > 0) {
-        const [debited] = await db
-          .update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
-          .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
-          .returning();
+        /*
+         * The debit and its ledger row are ONE transaction.
+         *
+         * They used to be two independent statements on the pool handle. A crash, a
+         * connection reset or a deploy between them left a wallet that had been debited
+         * with no `transactions` row to explain it — money missing from the customer's
+         * balance and absent from their statement, with nothing to reconcile against.
+         * This was the only wallet debit in the codebase where that pairing was not
+         * atomic; `storage.debitWallet` has always done both inside one transaction, and
+         * this route writes the balance itself rather than calling it.
+         *
+         * Deliberately NOT switched to `storage.debitWallet`. That would additionally
+         * apply the daily-spend and recovery-restriction checks, which would be a
+         * behavioural change to card issuance — a customer near their daily limit would
+         * start being refused a card they can currently buy. The fix here is atomicity,
+         * not a different debit policy.
+         */
+        const debited = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(wallets)
+            .set({ balance: sql`${wallets.balance} - ${issuanceFee.toFixed(2)}::numeric` })
+            .where(sql`${wallets.id} = ${feeWallet.id} AND ${wallets.balance} >= ${issuanceFee.toFixed(2)}::numeric`)
+            .returning();
+          if (!row) return null;
+          await tx.insert(transactions).values({
+            fromWalletId: feeWallet.id,
+            toWalletId: null,
+            amount: issuanceFee.toFixed(2),
+            type: "card_issuance_fee",
+            status: "completed",
+            note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
+            ...runningBalance(row.balance, issuanceFee.toFixed(2), "DEBIT"),
+          });
+          return row;
+        });
         if (!debited) {
-          // The balance guard is in the WHERE clause, so this is also the
-          // concurrency answer: two simultaneous create requests cannot both
-          // pass on the same funds.
+          /*
+           * The balance guard is in the WHERE clause, so a customer who cannot afford
+           * ONE fee cannot be charged by two concurrent requests either.
+           *
+           * That is narrower than it used to claim. It does NOT make the route
+           * idempotent: if the balance covers two fees, two concurrent creates both
+           * satisfy the predicate and both charge. The route-level `idempotent()` above
+           * is what stops that.
+           */
           const shortfall = issuanceFee - parseFloat(feeWallet.balance);
           res.status(400).json({
             code: "INSUFFICIENT_BALANCE_FOR_CARD_FEE",
@@ -9471,15 +9543,6 @@ export async function registerRoutes(
           return;
         }
         feeCharged = true;
-        await db.insert(transactions).values({
-          fromWalletId: feeWallet.id,
-          toWalletId: null,
-          amount: issuanceFee.toFixed(2),
-          type: "card_issuance_fee",
-          status: "completed",
-          note: `${normalizedCurrency} card issuance fee (${feeLabel})`,
-          ...runningBalance(debited.balance, issuanceFee.toFixed(2), "DEBIT"),
-        });
       }
 
       /** Give the fee back. Used on every path where issuance does not complete. */
