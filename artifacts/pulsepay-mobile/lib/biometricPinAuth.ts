@@ -41,6 +41,7 @@ import { Platform } from "react-native";
 import { checkBiometricAvailability } from "./appLock";
 import { preferenceStore, PREFERENCE_KEYS } from "./secureStorage";
 import { api, ApiError, getOrCreateDeviceId } from "./api";
+import { isSessionLevelRejection } from "./replayPolicy";
 import { biometricLabel as labelFor, type BiometricKind, type MobileOs } from "./biometricLoginDisplay";
 
 /**
@@ -267,12 +268,29 @@ export async function attemptTxnBiometricAuthorization(
     return { ok: true, nonce: res.biometricAuthorization };
   } catch (err) {
     /*
-     * Any server refusal — expired, device mismatch, account no longer in good
-     * standing — means this copy of the credential is dead. Forgetting it rather
-     * than retrying with it is what stops a customer being shown a Face ID
-     * button that authenticates them and then fails on every subsequent tap.
+     * A refusal of THIS CREDENTIAL — expired, device mismatch, account no longer in good
+     * standing — means this copy is dead. Forgetting it rather than retrying with it is
+     * what stops a customer being shown a Face ID button that authenticates them and then
+     * fails on every subsequent tap.
+     *
+     * But a 401 about the SESSION is not a statement about this credential, and treating
+     * it as one is destructive. When the access token has expired or the session has been
+     * revoked, the server answers 401 with a `code` — `ACCESS_TOKEN_EXPIRED`,
+     * `ACCESS_TOKEN_INVALID`, `SESSION_REVOKED` — and the biometric enrolment is
+     * completely fine. Deleting it there un-enrols the device for a transient
+     * authentication problem, and the customer has to go back into Settings and set Face
+     * ID up again without ever being told why it switched itself off.
+     *
+     * That is the second half of the failure this fixes: the retry spent the token, the
+     * refusal was read as "credential dead", and the enrolment was destroyed. One guard
+     * stops the replay; this one stops the collateral damage if anything else ever
+     * produces a session-level 401 here.
      */
+    if (isSessionLevelRejection(err)) {
+      return { ok: false, reason: "refused" };
+    }
     await clearTxnBiometric();
     return { ok: false, reason: "refused" };
   }
 }
+

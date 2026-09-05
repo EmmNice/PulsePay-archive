@@ -2128,6 +2128,30 @@ export function registerLocalAuthRoutes(app: Express) {
       const grant = issueTxnBiometricGrant(req.session, scope, deviceId, new Date(), boundAmount);
 
       /*
+       * Persist the grant BEFORE handing the nonce back.
+       *
+       * The grant lives on the session, and the session is written to Postgres. Returning
+       * the nonce first and letting express-session flush afterwards is a race the client
+       * is well placed to win: it receives the nonce and fires the debit immediately, and
+       * if that request loads the session before the write lands it finds no grant and
+       * refuses the payment — after the customer has already passed Face ID.
+       *
+       * The WebAuthn options route next door already saves explicitly for the same reason.
+       * This one relied on the implicit flush.
+       *
+       * 503 rather than a nonce we cannot vouch for: a nonce whose grant was never stored
+       * is a promise the next request cannot keep, and "try again in a moment" is a far
+       * better outcome than a Face ID prompt followed by a refused payment.
+       */
+      const grantSaved = await saveSession(req);
+      if (grantSaved !== "ok") {
+        res.status(503).json({
+          message: "Please try again in a moment.",
+        });
+        return;
+      }
+
+      /*
        * The idle step-up stamp, exactly as a typed PIN sets it.
        *
        * `requireRecentActivity` refuses a payment on a session idle for more than
