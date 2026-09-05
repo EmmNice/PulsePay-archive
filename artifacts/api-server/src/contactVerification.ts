@@ -107,9 +107,13 @@ export function phoneVerificationEnforced(): boolean {
  *
  * Three properties keep it from becoming a permanent hole:
  *
- *   1. **It requires an explicit opt-in.** `SANDBOX_PHONE_OTP` must be set to the
- *      literal code. There is no default, so forgetting to configure it fails
- *      closed rather than open.
+ *   1. **It only exists while there is no SMS provider at all.** `SANDBOX_PHONE_OTP`
+ *      overrides the code; when it is unset a working default applies, because a
+ *      deployment that can neither send an SMS nor accept a known code cannot open a
+ *      single account. (This paragraph used to claim there was NO default and that
+ *      the flow failed closed. That stopped being true when the default was added
+ *      below, and the contradiction is worth naming rather than leaving for the next
+ *      reader to resolve against the code.)
  *
  *   2. **It disarms itself at go-live.** The moment `TERMII_API_KEY` is set, real
  *      codes are delivered and this returns null regardless of the other variable.
@@ -146,8 +150,33 @@ export function sandboxPhoneCode(): string | null {
    * `SANDBOX_PHONE_OTP` still overrides, and setting it to an invalid value falls
    * back to the default rather than silently disabling verification.
    */
+  /*
+   * EXACTLY six digits, not four to six.
+   *
+   * The old rule was `/^\d{4,6}$/` and the default was "1234", and that combination
+   * hard-blocked registration on the web. `Signup.tsx` renders six single-character
+   * boxes, auto-submits only when all six are filled, and disables the Verify button
+   * on `otp.some((c) => !c)` — so a four- or five-digit code is not merely awkward
+   * there, it is IMPOSSIBLE to submit. A customer typed the code the screen told them
+   * to use and the button stayed grey.
+   *
+   * The mobile client happens to accept a short phone code
+   * (`isCodeSubmittable` allows `>= MIN_PHONE_CODE_LENGTH`), which is why this went
+   * unnoticed: the APK worked and the website did not.
+   *
+   * Six is the length of every real code this system issues — `generateCode()` is
+   * `randomInt(100000, 1000000)` — so requiring it here means the sandbox code is
+   * enterable anywhere a real one is. A misconfigured value now falls back to a
+   * working default instead of silently producing an un-submittable one.
+   */
   const configured = (process.env.SANDBOX_PHONE_OTP ?? "").trim();
-  if (configured && /^\d{4,6}$/.test(configured)) return configured;
+  if (configured && /^\d{6}$/.test(configured)) return configured;
+  if (configured) {
+    console.error(
+      `[ContactVerification] SANDBOX_PHONE_OTP must be exactly 6 digits to be enterable in ` +
+        `the web signup form; got ${configured.length}. Falling back to ${DEFAULT_SANDBOX_PHONE_CODE}.`,
+    );
+  }
   return DEFAULT_SANDBOX_PHONE_CODE;
 }
 
@@ -157,7 +186,7 @@ export function sandboxPhoneCode(): string | null {
  * Exported so the tests and the readiness report agree on the value rather than
  * each carrying their own copy of it.
  */
-export const DEFAULT_SANDBOX_PHONE_CODE = "1234";
+export const DEFAULT_SANDBOX_PHONE_CODE = "123456";
 
 function generateCode(): string {
   // crypto, not Math.random: these are credentials.
