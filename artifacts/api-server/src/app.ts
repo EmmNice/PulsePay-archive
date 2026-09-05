@@ -382,12 +382,54 @@ declare module "http" {
   }
 }
 
+/*
+ * ── JSON BODY LIMITS: small by default, large only where earned ───────────────
+ *
+ * This was a single `limit: "12mb"` applied to EVERY route, including the
+ * unauthenticated ones (login, signup, forgot-password, client crash reports, the
+ * public support form). Any of those would buffer and parse up to 12 MB per request
+ * before a single line of application code ran, which is a cheap memory/CPU
+ * amplification vector: the request is rate-limited by count, not by weight, so an
+ * attacker got 120 × 12 MB per minute per IP of parser work for almost no cost.
+ *
+ * A financial JSON API does not need megabytes. `DEFAULT_JSON_LIMIT` is now the rule
+ * and the large limit is the documented exception, which is the right way round.
+ *
+ * WHY 512kb rather than something tighter: it is a ~24× reduction that still leaves
+ * generous headroom for the biggest legitimate non-image payload in the system — an
+ * admin saving a whole biller-discount or product-map JSON object. Choosing a limit
+ * so tight that a real admin save fails would trade a DoS vector for an outage.
+ *
+ * WHY `/api/kyc/tier1` is exempt: it carries the liveness selfie as a base64 string
+ * in the JSON body (`req.body.image`, see the Tier-1 route), and base64 inflates by
+ * 4/3. `biometricConfig.maxImageBytes` defaults to 3 MB, so the encoded form is
+ * ~4 MB before any other field. `LARGE_JSON_LIMIT` covers that with slack, and
+ * `app.ts`'s own test asserts the relationship holds so raising
+ * FACIAL_MAX_IMAGE_BYTES cannot silently start rejecting valid selfies.
+ *
+ * ORDERING IS LOAD-BEARING. The exempt parser is mounted FIRST: body-parser marks
+ * `req._body` once it has parsed, and every later parser skips an already-parsed
+ * request. Mounted the other way round the 512kb parser would reject the selfie
+ * before the generous one was ever consulted.
+ */
+export const DEFAULT_JSON_LIMIT = "512kb";
+export const LARGE_JSON_LIMIT = "6mb";
+/** Routes that legitimately carry a large JSON body. Keep this list as short as possible. */
+export const LARGE_JSON_ROUTES: readonly string[] = ["/api/kyc/tier1"];
+
+const captureRawBody = (req: any, _res: any, buf: Buffer) => {
+  req.rawBody = buf;
+};
+
+app.use(
+  [...LARGE_JSON_ROUTES],
+  express.json({ limit: LARGE_JSON_LIMIT, verify: captureRawBody }),
+);
+
 app.use(
   express.json({
-    limit: "12mb",
-    verify: (req, _res, buf) => {
-      req.rawBody = buf;
-    },
+    limit: DEFAULT_JSON_LIMIT,
+    verify: captureRawBody,
   }),
 );
 
@@ -405,6 +447,9 @@ app.use(
 app.use(
   express.urlencoded({
     extended: false,
+    // Same conservative cap as JSON. Form-encoded deliveries here are provider
+    // webhooks, which are small; there is no reason for this to be unbounded.
+    limit: DEFAULT_JSON_LIMIT,
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
     },

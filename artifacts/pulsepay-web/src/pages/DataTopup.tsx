@@ -16,6 +16,7 @@ import { useLocation } from "wouter";
 import { Loader2, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
 import { NetworkLogo } from "@/components/brand/NetworkLogo";
+import { DataBundlePicker } from "@/components/DataBundlePicker";
 import { detectNetwork } from "@workspace/nigeria";
 
 const NETWORKS = [
@@ -133,7 +134,6 @@ export default function DataTopup() {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedPlan, setSelectedPlan] = useState("");
   /** Which duration group is open. Set from the catalogue's own groups. */
-  const [bucketId, setBucketId] = useState<string | null>(null);
 
   // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
@@ -164,14 +164,6 @@ export default function DataTopup() {
 
   const buckets = catalogue?.buckets ?? [];
   /** Default to the first group, and follow the catalogue when the number changes. */
-  useEffect(() => {
-    if (!buckets.length) {
-      if (bucketId !== null) setBucketId(null);
-      return;
-    }
-    if (!bucketId || !buckets.some(b => b.id === bucketId)) setBucketId(buckets[0]!.id);
-  }, [buckets, bucketId]);
-  const visiblePlans = plans.filter((p: LivePlan) => p.bucket === bucketId);
 
   const mutation = useMutation({
     mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
@@ -467,88 +459,24 @@ export default function DataTopup() {
                 </div>
               )}
 
-              {/* Duration first, then the plans for it — the same order as the app. */}
-              {phoneReady && !plansLoading && catalogue?.available && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap gap-2" role="tablist" aria-label="Plan duration">
-                    {buckets.map(b => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={b.id === bucketId}
-                        onClick={() => {
-                          setBucketId(b.id);
-                          setSelectedPlan("");
-                        }}
-                        className={`h-9 px-3 rounded-full border text-xs font-semibold transition-colors ${
-                          b.id === bucketId
-                            ? "border-primary bg-primary/5 text-primary"
-                            : "border-border bg-card text-muted-foreground hover:bg-muted"
-                        }`}
-                      >
-                        {b.label}
-                        <span className="ml-1.5 font-normal opacity-70">{b.count}</span>
-                      </button>
-                    ))}
-                  </div>
+              {/*
+                ── The bundle picker ────────────────────────────────────────────
+                A dropdown that opens a dialog, matching the mobile app.
 
-                  <div className="space-y-2">
-                    {visiblePlans.map((plan: LivePlan) => {
-                      // The discounted price the server will charge (payable), the face value it
-                      // is struck through against, and a "Save …" badge — reflecting the admin
-                      // data % that used to be invisible here. Falls back to face value on an
-                      // older server that does not send `payable`.
-                      const payable = plan.payable ?? plan.price;
-                      const saved = plan.discount ?? Math.max(0, plan.price - payable);
-                      const badge =
-                        saved > 0
-                          ? plan.discountPercent
-                            ? `Save ${plan.discountPercent}%`
-                            : `Save ₦${saved.toLocaleString()}`
-                          : null;
-                      return (
-                      <button
-                        key={plan.planId}
-                        type="button"
-                        onClick={() => setSelectedPlan(plan.planId)}
-                        className={`w-full min-h-[44px] p-3.5 rounded-2xl border-2 text-left transition-all active:scale-[0.99] flex items-center gap-3 ${
-                          selectedPlan === plan.planId
-                            ? "border-primary bg-primary/5 shadow-md"
-                            : "border-border/50 bg-card hover:border-primary/30"
-                        }`}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-base font-black text-foreground">{plan.headline}</span>
-                          {plan.detail && (
-                            <span className="block text-micro text-muted-foreground mt-0.5 line-clamp-2">
-                              {plan.detail}
-                            </span>
-                          )}
-                          <span className="block text-micro text-muted-foreground mt-0.5">{plan.validity}</span>
-                        </span>
-                        <span className="shrink-0 flex flex-col items-end">
-                          {saved > 0 && (
-                            <span className="text-micro text-muted-foreground line-through">
-                              ₦{plan.price.toLocaleString()}
-                            </span>
-                          )}
-                          <span
-                            className={`text-sm font-bold ${
-                              selectedPlan === plan.planId ? "text-primary" : "text-foreground"
-                            }`}
-                          >
-                            ₦{payable.toLocaleString()}
-                          </span>
-                          {badge && (
-                            <span className="mt-0.5 text-micro font-bold text-success">{badge}</span>
-                          )}
-                        </span>
-                      </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                This was an inline duration-chip row plus every plan for that group rendered
+                underneath. On a long catalogue (MTN monthly is ~30 bundles) that pushed the
+                commit button below the fold, which is what the owner reported on mobile as
+                "nowhere to pay". Both clients now use the same interaction: one fixed-height
+                dropdown, with the groups as a FILTER inside — see
+                components/DataBundlePicker.tsx and the mobile DataBundleSheet.
+              */}
+              {phoneReady && !plansLoading && catalogue?.available && (
+                <DataBundlePicker
+                  plans={plans}
+                  buckets={buckets}
+                  selectedPlanId={selectedPlan}
+                  onSelect={(id) => { setSelectedPlan(id); setValidationError(""); }}
+                />
               )}
             </div>
 

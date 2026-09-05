@@ -105,35 +105,41 @@ describe("the duration groups come from the server", () => {
     }
   });
 
-  it("both clients filter the catalogue by the server's groups, each in its own shell", () => {
+  it("both clients pick a bundle the same way: a dropdown over the server's groups", () => {
     /*
-     * ── A DELIBERATE DIVERGENCE, recorded rather than asserted away. ───────────
+     * ── PARITY, restored deliberately. ─────────────────────────────────────────
      *
-     * This used to require BOTH clients to carry `bucketId` + `visiblePlans`, i.e. to show one
-     * duration group at a time. Mobile no longer does, and that is the fix rather than a
-     * regression: rendering a whole bucket inline (MTN monthly is ~30 plans) pushed the pay
-     * button below the fold, which the owner reported as "look at data, nowhere to pay". Mobile
-     * moved the list into `components/DataBundleSheet.tsx` behind a dropdown, where the groups
-     * became a FILTER over one list (and gained "All", which one-bucket-at-a-time cannot offer).
+     * This used to require both clients to carry `bucketId` + `visiblePlans` — one duration
+     * group rendered inline at a time. That layout was itself the bug: on a long catalogue
+     * (MTN monthly is ~30 bundles) it pushed the commit button below the fold, reported on
+     * mobile as "look at data, nowhere to pay". Both clients now use a fixed-height dropdown
+     * that opens a list, with the duration groups as a FILTER inside it — which is also what
+     * made "All" possible, something one-group-at-a-time could not offer.
      *
-     * What must stay true of both is the property this test actually cares about: the grouping
-     * is the SERVER's (`catalogue.buckets`), so the two clients can never disagree about what
-     * "Weekly" means. That is asserted for both below.
-     *
-     * Web keeps the inline one-group-at-a-time layout for now — a browser has the vertical room
-     * a phone does not. Bringing the dropdown to web is a follow-up, not a correctness issue.
+     * The two apps cannot share a component (React Native vs DOM), so what is asserted is the
+     * CONTRACT they share: the same server-owned groups, the same filter behaviour, and the
+     * same server-priced fields. That is what keeps the phone and the browser from disagreeing.
      */
     const web = read(join(WEB, "pages", "DataTopup.tsx"));
+    const webPicker = read(join(WEB, "components", "DataBundlePicker.tsx"));
     const mobile = read(join(MOBILE, "app", "data-plans.tsx"));
-    const sheet = read(join(MOBILE, "components", "DataBundleSheet.tsx"));
+    const mobileSheet = read(join(MOBILE, "components", "DataBundleSheet.tsx"));
 
-    // Web: still one group at a time, driven by the server's buckets.
-    expect(web).toContain("bucketId");
-    expect(web).toContain("visiblePlans");
-
-    // Mobile: the same server buckets, handed to the sheet, which filters on them.
+    // Both screens hand the server's buckets to their picker rather than rendering inline.
+    expect(web).toContain("<DataBundlePicker");
+    expect(web).toContain("buckets={buckets}");
+    expect(mobile).toContain("<DataBundleSheet");
     expect(mobile).toContain("buckets={buckets}");
-    expect(sheet).toContain("p.bucket === filter");
+
+    // Both pickers filter on the server's bucket id and offer "All".
+    for (const [name, src] of [["web picker", webPicker], ["mobile sheet", mobileSheet]] as const) {
+      expect(src, name).toContain("p.bucket === filter");
+      expect(src, name).toMatch(/label:\s*"?'?All"?'?/);
+      // Both show the SERVER's payable/discount, never a client-computed one.
+      expect(src, name).toContain("p.payable");
+      expect(src, name).toContain("discountPercent");
+      expect(src, name).toMatch(/Save /);
+    }
 
     // Neither client invents its own group list.
     for (const [name, src] of [["web", web], ["mobile", mobile]] as const) {
