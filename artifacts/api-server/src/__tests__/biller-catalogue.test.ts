@@ -255,9 +255,31 @@ describe("the server prices the cable debit, not the client", () => {
     expect(cable).toContain('resolveCataloguePrice("cable", input.provider, input.planName)');
   });
 
-  it("prefers the catalogue price over the client's", () => {
-    // The client's figure becomes a cross-check rather than the source of truth.
-    expect(cable).toContain("const amount = priced ? priced.amount : clientAmount");
+  it("charges the catalogue price and nothing else", () => {
+    /*
+     * This assertion used to read `const amount = priced ? priced.amount : clientAmount` — it
+     * PINNED the fallback. The client's figure was the source of truth whenever the catalogue
+     * came back empty, which made it the last path by which a client-supplied price reached a
+     * debit.
+     *
+     * `resolveCataloguePrice` returns null only when the provider is unreachable AND nothing has
+     * ever been cached — behind a six-hour memory cache and a persisted copy in `bank_controls`.
+     * In that state `GET /api/bills/catalogue` answers 503, so the client cannot have got this
+     * package from us on this build: its amount came from a stale bundle. Charging it is charging
+     * a figure of unknown age from a source we have already decided not to trust.
+     */
+    expect(cable).toContain("const amount = priced.amount;");
+    expect(cable).not.toContain("priced ? priced.amount : clientAmount");
+  });
+
+  it("refuses, without debiting, when the price cannot be confirmed", () => {
+    /*
+     * The honest failure. billerCatalogue.ts's own rule: "a screen that says packages
+     * unavailable, try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet is not."
+     */
+    expect(cable).toMatch(/if\s*\(!priced\)/);
+    expect(cable).toContain("res.status(503)");
+    expect(cable.indexOf("res.status(503)")).toBeLessThan(cable.indexOf("debitWallet"));
   });
 
   it("records a mismatch rather than silently accepting it", () => {

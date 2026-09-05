@@ -45,8 +45,24 @@ const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
 function routeBody(marker: string, endMarker: string): string {
   const from = routes.indexOf(marker);
   expect(from, `route not found: ${marker}`).toBeGreaterThan(-1);
-  const to = routes.indexOf(endMarker, from);
-  return routes.slice(from, to > from ? to : from + 6000);
+
+  /*
+   * The end of the HANDLER, not a fixed byte count.
+   *
+   * This was `from + 6000` whenever `endMarker` appears BEFORE `marker` in the file — which is
+   * the case for cable, because the electricity route is declared some 1,200 lines earlier. A
+   * 6,000-character window happened to reach cable's `recordRevenue` call, and then the route
+   * grew by a couple of dozen lines and this test failed for a change that had nothing to do
+   * with what it asserts. A window that silently shrinks its own coverage is worse than a wrong
+   * one: it can also stop covering an assertion without failing.
+   *
+   * The next top-level route registration is the real boundary, so use whichever of the two
+   * comes first.
+   */
+  const explicit = routes.indexOf(endMarker, from);
+  const nextRoute = routes.indexOf("\n  app.", from + 1);
+  const bounds = [explicit, nextRoute].filter((i) => i > from);
+  return routes.slice(from, bounds.length ? Math.min(...bounds) : routes.length);
 }
 
 describe("the fee is ADDED to a utility bill, never subtracted", () => {

@@ -126,7 +126,20 @@ export const api = {
         provider: z.enum(['DSTV', 'GOTV', 'Startimes']),
         smartcardNumber: z.string().min(10),
         planName: z.string(),
-        amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
+        /*
+         * Optional, and NEVER charged — exactly like `amount` on data above.
+         *
+         * The price comes from the provider's catalogue for `planName`
+         * (`resolveCataloguePrice`). This field used to be required AND used as a fallback
+         * when the catalogue could not price a package, which made it the last path by
+         * which a client-supplied figure could reach a debit. It is now read only to
+         * compare against the catalogue and raise `cable_price_mismatch` telemetry when a
+         * client is quoting a price it will not charge.
+         *
+         * Still accepted rather than rejected so the shipped mobile build, which sends it,
+         * keeps working without a coordinated release.
+         */
+        amount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },
