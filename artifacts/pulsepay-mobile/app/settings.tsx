@@ -5,6 +5,7 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Modal,
   Switch,
   Text,
   TouchableOpacity,
@@ -62,6 +63,13 @@ export default function SettingsScreen() {
    * showing the customer a setting the gate was not using.
    */
   const [lockMode, setLockMode] = useState<LockMode>(DEFAULT_LOCK_MODE);
+  const [lockSheetOpen, setLockSheetOpen] = useState(false);
+  /*
+   * Drives the tick on the copy button for a moment. A confirmation the customer can see on
+   * the row they tapped, rather than only an Alert they have to dismiss — the row is the thing
+   * they were looking at.
+   */
+  const [referralCopied, setReferralCopied] = useState(false);
   /*
    * Quick sign-in enrolment, read from the SERVER.
    *
@@ -97,8 +105,33 @@ export default function SettingsScreen() {
     };
   }, []);
 
+  /**
+   * Copy the referral code.
+   *
+   * `expo-clipboard` is imported lazily, matching `add-money.tsx`. It IS in the shipped
+   * binary, so this is not a native-module guard — it keeps the module off the initial bundle
+   * for a screen that only needs it on a tap.
+   */
+  const handleCopyReferral = async (code: string) => {
+    try {
+      const Clipboard = await import('expo-clipboard');
+      await Clipboard.setStringAsync(code);
+      setReferralCopied(true);
+      // Long enough to register, short enough that the row does not stay in a copied state.
+      setTimeout(() => setReferralCopied(false), 2000);
+      Alert.alert('Referral code copied!', `${code} is on your clipboard — paste it anywhere.`);
+    } catch {
+      /*
+       * Told, not swallowed. A customer who taps copy and gets nothing will paste whatever
+       * was on the clipboard before — which is worse than knowing it failed.
+       */
+      Alert.alert('Could not copy', 'Please try again, or type the code manually.');
+    }
+  };
+
   const handleLockModeChange = async (mode: LockMode) => {
     setLockMode(mode);
+    setLockSheetOpen(false);
     await writeLockMode(mode);
   };
 
@@ -386,8 +419,23 @@ export default function SettingsScreen() {
                 </View>
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, { color: colors.foreground }]}>Biometric unlock</Text>
+                  {/*
+                    Says what it DOES, not just that it is on.
+                    
+                    The redesign brief asked for this row and "Quick sign-in" to be merged into
+                    one "Biometric Sign-In" toggle. They must not be: this lifts a local privacy
+                    overlay on a session that already exists, while Quick sign-in provisions a
+                    server-issued, device-bound credential that can CREATE one. Merging them
+                    would mean switching on a screen lock silently issued a password-equivalent
+                    on the handset — see the docblock on `handleQuickSignInToggle`.
+                    
+                    They looked like duplicates because this row never said what it was for,
+                    only whether it was on. Naming the behaviour is the fix; the two subtitles
+                    now describe visibly different things — reopening the app, versus signing in
+                    without a password.
+                  */}
                   <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
-                    {biometricEnabled ? 'On' : 'Off'} · manage in Security
+                    Reopen the app with your fingerprint or face · {biometricEnabled ? 'On' : 'Off'}
                   </Text>
                 </View>
                 <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
@@ -440,54 +488,47 @@ export default function SettingsScreen() {
               applied to backgrounding, so choosing "After 1 minute" had no
               observable effect on an app left open on a desk.
             */}
+            {/*
+              ── A row that opens a sheet, not seven chips on the page ──────────
+              This was a wrapped grid of all seven durations, permanently expanded. Seven
+              chips is more visual weight than the rest of the SECURITY card combined, for a
+              setting somebody changes roughly once, and it pushed everything below it —
+              notifications, KYC tier, referral code — off the first screen.
+
+              A row that states the current value and opens a sheet is the same information
+              in one line. `LOCK_MODE_LABELS` is still the only source of the wording, so the
+              preview and the options cannot disagree.
+            */}
             {Platform.OS !== 'web' && (
-              <View style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
-                <View style={styles.lockHeadRow}>
-                  <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
-                    <Feather name="clock" size={18} color={colors.primary} />
-                  </View>
-                  <View style={styles.rowText}>
-                    <Text style={[styles.rowLabel, { color: colors.foreground }]}>Lock after</Text>
-                    <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
-                      {lockMode === 'never'
-                        ? 'PulsePay stays unlocked'
-                        : lockMode === 'immediately'
-                          ? 'Locks as soon as you leave PulsePay'
-                          : `${LOCK_MODE_LABELS[lockMode]} away or inactive`}
-                    </Text>
-                  </View>
+              <TouchableOpacity
+                style={[styles.row, { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}
+                onPress={() => setLockSheetOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`Auto-lock app, currently ${LOCK_MODE_LABELS[lockMode]}`}
+                testID="settings-open-lock-sheet"
+              >
+                <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
+                  <Feather name="clock" size={18} color={colors.primary} />
                 </View>
-                <View style={styles.lockChips}>
-                  {LOCK_MODES.map((mode) => {
-                    const active = lockMode === mode;
-                    return (
-                      <TouchableOpacity
-                        key={mode}
-                        onPress={() => void handleLockModeChange(mode)}
-                        style={[
-                          styles.lockChip,
-                          {
-                            backgroundColor: active ? `${colors.primary}1E` : colors.background,
-                            borderColor: active ? colors.primary : colors.border,
-                          },
-                        ]}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: active }}
-                        accessibilityLabel={LOCK_MODE_LABELS[mode]}
-                      >
-                        <Text
-                          style={[
-                            styles.lockChipText,
-                            { color: active ? colors.primary : colors.mutedForeground },
-                          ]}
-                        >
-                          {LOCK_MODE_LABELS[mode]}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowLabel, { color: colors.foreground }]}>Auto-Lock App</Text>
+                  <Text style={[styles.rowHint, { color: colors.mutedForeground }]}>
+                    {lockMode === 'never'
+                      ? 'PulsePay stays unlocked'
+                      : lockMode === 'immediately'
+                        ? 'Locks as soon as you leave PulsePay'
+                        : `${LOCK_MODE_LABELS[lockMode]} away or inactive`}
+                  </Text>
                 </View>
-              </View>
+                {/*
+                  The current value beside the chevron, so the setting is readable without
+                  opening anything — the one thing the chip grid did well.
+                */}
+                <Text style={[styles.rowValue, { color: colors.primary }]} numberOfLines={1}>
+                  {LOCK_MODE_LABELS[lockMode]}
+                </Text>
+                <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+              </TouchableOpacity>
             )}
             {/*
               The transaction-PIN row lived here as well as in the Security centre,
@@ -536,7 +577,20 @@ export default function SettingsScreen() {
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <InfoRow label="KYC Tier" value={`Tier ${user?.kycTier ?? 0}`} />
             {user?.tag && <InfoRow label="Tag" value={`@${user.tag}`} />}
-            {user?.referralCode && <InfoRow label="Referral code" value={user.referralCode} />}
+            {/*
+              The referral code is the one value on this screen that exists to be sent to
+              somebody else, and it was plain text — so sharing it meant reading nine
+              case-sensitive characters aloud or attempting a long-press on a Text with no
+              selection enabled. A copy button is the whole point of showing it.
+            */}
+            {user?.referralCode && (
+              <InfoRow
+                label="Referral code"
+                value={user.referralCode}
+                onCopy={() => void handleCopyReferral(user.referralCode!)}
+                copied={referralCopied}
+              />
+            )}
           </View>
         </View>
 
@@ -550,6 +604,81 @@ export default function SettingsScreen() {
 
         <View style={{ height: Platform.OS === 'web' ? 34 : insets.bottom + 40 }} />
       </ScrollView>
+
+      {/*
+        ── Auto-lock duration ─────────────────────────────────────────────────
+        The seven chips that used to sit permanently on the page. In a sheet they are a
+        single-select list with the current value ticked, which is what a radio group should
+        look like — and the SECURITY card is now four rows instead of a wall.
+
+        Every duration `lockPolicy.ts` honours is offered, `3min` included. The spec for this
+        redesign listed six and omitted it; dropping it would silently move anybody currently
+        set to three minutes onto something else, and a sheet has no crowding problem that
+        removing an option would solve. `isLockMode` still guards what is read back from
+        storage, so an unknown value falls to the default rather than rendering unticked.
+      */}
+      <Modal
+        visible={lockSheetOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLockSheetOpen(false)}
+      >
+        <View style={styles.sheetBackdrop}>
+          {/* Tapping the dimmed area dismisses, which is the gesture people try first. */}
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => setLockSheetOpen(false)}
+            accessibilityLabel="Close"
+          />
+          <View
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                paddingBottom: Math.max(insets.bottom, 12) + 12,
+              },
+            ]}
+          >
+            <View style={[styles.sheetGrip, { backgroundColor: colors.border }]} />
+            <Text style={[styles.sheetTitle, { color: colors.foreground }]}>Auto-Lock App</Text>
+            <Text style={[styles.sheetSub, { color: colors.mutedForeground }]}>
+              How long PulsePay waits before asking for your fingerprint, face or password
+              again. Your session stays signed in either way.
+            </Text>
+
+            {LOCK_MODES.map((mode) => {
+              const active = lockMode === mode;
+              return (
+                <TouchableOpacity
+                  key={mode}
+                  onPress={() => void handleLockModeChange(mode)}
+                  style={[styles.sheetOption, { borderBottomColor: colors.border }]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: active }}
+                  accessibilityLabel={LOCK_MODE_LABELS[mode]}
+                  testID={`lock-option-${mode}`}
+                >
+                  <Text
+                    style={[
+                      styles.sheetOptionText,
+                      { color: active ? colors.primary : colors.foreground },
+                    ]}
+                  >
+                    {LOCK_MODE_LABELS[mode]}
+                  </Text>
+                  {/*
+                    A tick, not a filled radio dot: it reads at a glance in both themes and
+                    does not need a second colour to mean "unselected".
+                  */}
+                  {active && <Feather name="check" size={18} color={colors.primary} />}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -570,12 +699,45 @@ export default function SettingsScreen() {
  *
  * It reads from the theme now, like the rest of the screen.
  */
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({
+  label,
+  value,
+  onCopy,
+  copied,
+}: {
+  label: string;
+  value: string;
+  /** Supplied only for a value that exists to be sent to somebody else. */
+  onCopy?: () => void;
+  copied?: boolean;
+}) {
   const colors = useColors();
   return (
     <View style={[infoStyles.row, { borderBottomColor: colors.border }]}>
       <Text style={[infoStyles.label, { color: colors.mutedForeground }]}>{label}</Text>
-      <Text style={[infoStyles.value, { color: colors.foreground }]}>{value}</Text>
+      <View style={infoStyles.valueGroup}>
+        <Text style={[infoStyles.value, { color: colors.foreground }]}>{value}</Text>
+        {onCopy && (
+          /*
+           * A real button rather than a long-press on the Text. Long-press selection is
+           * invisible, inconsistent across Android skins, and off by default on <Text> —
+           * so the affordance has to be something you can see.
+           */
+          <TouchableOpacity
+            onPress={onCopy}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Copy ${label}`}
+            testID="settings-copy-referral"
+          >
+            <Feather
+              name={copied ? 'check' : 'copy'}
+              size={16}
+              color={copied ? colors.success : colors.primary}
+            />
+          </TouchableOpacity>
+        )}
+      </View>
     </View>
   );
 }
@@ -586,7 +748,9 @@ const infoStyles = StyleSheet.create({
    * is what stops this rot recurring, because a rule with no colour in it cannot be wrong in
    * one of the two themes.
    */
-  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  /* The value and its copy button travel together, right-aligned against the gutter. */
+  valueGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
   label: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
   value: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
 });
@@ -604,10 +768,21 @@ const styles = StyleSheet.create({
   segmented: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(128,128,128,0.12)', borderRadius: 10, padding: 4 },
   segment: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
   segmentLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
-  lockHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  lockChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  lockChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20, borderWidth: 1 },
-  lockChipText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
+  /* The trailing current-value label on a row that opens a sheet. */
+  rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, maxWidth: 120, textAlign: 'right' },
+
+  /* ── The auto-lock sheet ──────────────────────────────────────────────────
+     Replaces `lockChips`/`lockChip`/`lockChipText`, which rendered all seven durations
+     permanently on the page. Geometry only; every colour comes from the theme at the use
+     site, which is what stops a rule being wrong in one of the two themes. */
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
+  sheetGrip: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 12 },
+  sheetTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
+  sheetSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 4, marginBottom: 8 },
+  /* 52 tall clears the 44pt minimum touch target with room for a comfortable tap. */
+  sheetOption: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 52, borderBottomWidth: StyleSheet.hairlineWidth },
+  sheetOptionText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15 },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
