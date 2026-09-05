@@ -185,40 +185,24 @@ export const DEFERRED_UNTIL_NATIVE_BUILD: ReadonlyArray<{
   {
     needs: ["expo-device"],
     what:
-      "Real device names in Security → 'Where you're signed in'. The presentation half is " +
-      "already written and tested: SessionRow carries an optional `deviceModel`, " +
-      "sanitiseDeviceModel() in lib/securityLogic.ts defines exactly what is safe to render " +
-      "(32 chars, [A-Za-z0-9 -+.], whitespace collapsed), and deviceName() already renders " +
-      "'Pixel 8 Pro · PulsePay app on Android' the moment a model is present. Nothing on the " +
-      "screen needs to change. What is missing is the two ends: reading Device.modelName " +
-      "here, and a server field to put it in.",
+      "Device models on iOS ONLY. Android is done and ships over the air: Platform.constants " +
+      "on Android carries Model / Brand / Manufacturer and comes from react-native itself, so " +
+      "lib/deviceModelSource.ts needed no native module at all. PlatformConstantsIOS has " +
+      "systemName, osVersion and interfaceIdiom and no model, so pickDeviceModel() returns " +
+      "null for iOS and those sessions keep the server-derived platform label. The only code " +
+      "to write is a Device.modelName read for the iOS branch of pickDeviceModel — " +
+      "everything downstream (the X-Device-Model header, the server sanitise-and-pin in " +
+      "api-server/src/deviceModel.ts, the active_sessions.device_model column, and the row " +
+      "rendering in lib/securityLogic.ts) is already live and platform-agnostic.",
     why:
-      "Every handset a customer owns renders as the identical string 'PulsePay app on " +
-      "Android', on the one screen whose entire purpose is 'sign out anything you do not " +
-      "recognise'. A customer with two Android devices cannot tell which row is which, so the " +
-      "feature cannot be used for the thing it exists for.",
-    restoreIn: "lib/securityLogic.ts",
+      "Low urgency by construction: no iOS binary has ever been built " +
+      "(SHIPPED_IOS_BUILD_NUMBER is null), so no iOS customer is currently seeing a vague " +
+      "label. This is a note for whoever ships the first iOS build, not a gap in the live " +
+      "product. Do NOT reach for interfaceIdiom as a substitute — \"iPhone\" is true of every " +
+      "iPhone ever made, so it adds no way to tell two of them apart, which is the entire " +
+      "problem the feature solves.",
+    restoreIn: "lib/deviceModelSource.ts",
   },
-  /*
-   * ⚠ READ BEFORE TURNING THE ABOVE ON — it is not only a build away.
-   *
-   * `describeSessionDevice` in api-server/src/security.ts deliberately refuses to store a
-   * client-supplied model name, and its docblock says why: "Only the platform is taken from
-   * the header — never a free-text model name. This string is displayed back to the customer,
-   * and a client-supplied label would let a stolen session name itself 'iPhone 15 Pro' to
-   * blend into the list."
-   *
-   * A model name can ONLY come from the client — a React Native request's user-agent is
-   * `okhttp/4.x` on Android, which is why every phone reads "Unknown device" without the
-   * server's own label. So shipping real device names means reversing that refusal, and that
-   * is the owner's call rather than an implementation detail. It is recorded here rather than
-   * quietly decided, the same way the biometric-merge refusal is recorded.
-   *
-   * If the answer is yes, `sanitiseDeviceModel` is the rule to apply, the model must be stored
-   * ALONGSIDE the server-derived platform label rather than replacing it, and it should be
-   * pinned once at session creation rather than re-read per request — the same reasoning
-   * `inactivityCheck` uses for `clientKind`, so a live session cannot relabel itself later.
-   */
   /*
    * Both entries that lived here before were satisfied by v22:
    *   • expo-application — the hardware-derived device id (Android SSAID / iOS IDFV, hashed),

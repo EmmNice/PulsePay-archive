@@ -43,6 +43,7 @@ import { diagnoseBootFailure } from "./dbConfig";
 import { adminHostBootMessage, adminHostGuard, legacySessionCookieShim } from "./admin-isolation";
 import { bearerSessionShim } from "./bearerSession";
 import { runRefreshTokensMigration } from "./migrate_refresh_tokens";
+import { runDeviceModelMigration } from "./migrate_device_model";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
@@ -963,6 +964,23 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Refresh-token migration FAILED — mobile bearer authentication will be " +
         "unavailable and the app will continue to authenticate with the session cookie",
+    );
+  }
+  try {
+    /*
+     * `active_sessions.device_model` — see migrate_device_model.ts.
+     *
+     * Not fatal, but the failure is worth the loud log: the inserts that would use this
+     * column live inside `try {} catch (_) {}` blocks in the login handlers, so a missing
+     * column does not break sign-in — it silently stops recording sessions, and
+     * "Where you're signed in" empties out with nothing to say why.
+     */
+    await runDeviceModelMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Device-model migration FAILED — active session records may not be written, so " +
+        "'Where you're signed in' will be incomplete",
     );
   }
   try {

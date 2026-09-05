@@ -5,6 +5,8 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
+import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
+import { sanitiseDeviceModel } from '@/lib/securityLogic';
 import {
   clearTokenPair,
   getAccessToken,
@@ -70,6 +72,35 @@ const storage = {
  * cannot both generate an id and race to write different ones.
  */
 let deviceIdPromise: Promise<string> | null = null;
+
+/**
+ * This handset's model, computed once.
+ *
+ * `Platform.constants` is a synchronous bridge read, so this is cheap — but it is also
+ * constant for the life of the process, and `apiFetch` runs on every request. Computed
+ * lazily rather than at module load so that importing this file does not touch the bridge
+ * before React Native is ready.
+ *
+ * `undefined` = not yet computed; `null` = computed and unavailable (iOS, web, or a
+ * platform that reported nothing). The distinction keeps a null from being recomputed on
+ * every request.
+ */
+let cachedDeviceModel: string | null | undefined = undefined;
+
+function thisDeviceModel(): string | null {
+  if (cachedDeviceModel !== undefined) return cachedDeviceModel;
+  try {
+    // Sanitised here as well as on the server. The server's copy is the one that decides
+    // what gets stored; this one keeps an obviously-malformed value off the wire.
+    cachedDeviceModel = sanitiseDeviceModel(
+      pickDeviceModel(Platform.OS, Platform.constants as PlatformConstantsLike),
+    );
+  } catch {
+    // A platform that does not expose `constants` at all must not break every request.
+    cachedDeviceModel = null;
+  }
+  return cachedDeviceModel;
+}
 
 /**
  * A device id derived from the DEVICE, not from this installation.
@@ -593,6 +624,24 @@ export async function apiFetch(
     } catch {
       /* not fatal — see above */
     }
+  }
+
+  /*
+   * What this handset calls itself, so the customer can tell their devices apart.
+   *
+   * The server reads it ONCE, when it creates the session row, and ignores it on every
+   * request afterwards — so this header cannot relabel a live session (see
+   * api-server/src/deviceModel.ts). Sending it on every request rather than only at login
+   * is the same trade the device id makes above: the alternative is remembering to add it
+   * at each of the three login paths, and the one that gets forgotten loses the label
+   * silently instead of failing.
+   *
+   * Null on iOS and web, where the platform does not report a model. Never fatal: a
+   * missing model means the session keeps the server-derived platform label it has today.
+   */
+  if (!headers['X-Device-Model']) {
+    const model = thisDeviceModel();
+    if (model) headers['X-Device-Model'] = model;
   }
 
   /*

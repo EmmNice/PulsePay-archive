@@ -2,10 +2,17 @@
 
 Last updated: 2026-09-05. Written by the agent who did the work below, for whoever picks it up.
 
-> **Update, same day:** §4a (bearer-token authentication) is now **done** — see that section.
-> §4b, §4c and §4d are still open, and §4c/§4d remain blocked on a native build and an Apple
-> account respectively. **§1 is unchanged and still the most important thing in this file:** none
-> of this is on a phone until somebody runs `eas update`.
+> **Update, same day.** §4a (bearer auth) and §4b (Security screen) are both **done and merged
+> to `main`** — PR #326 and PR #327. Real device names, the one part of §4b that looked blocked,
+> turned out not to need a native build on Android and shipped too (see §4b).
+>
+> Still open: **§4c** (PDF picker, needs a native build) and **§4d** (iOS, needs an Apple
+> Developer membership). Both are account/build facts, not code.
+>
+> **§1 is unchanged and is still the most important thing in this file.** `main` deploys the
+> server and web automatically; none of the mobile work in §4a or §4b is on a handset until
+> somebody runs `eas update`. Three merged PRs of mobile work are now waiting on that one
+> command.
 
 ---
 
@@ -173,15 +180,66 @@ One pre-existing flake to be aware of: `statement-format.test.ts` > "column widt
 the content width" takes ~1.2s and can time out under full-suite parallel load. It is unrelated
 to this work and passes in isolation and on re-run.
 
-### 4b. Security screen refactor — NOT STARTED
+### 4b. Security screen refactor — ✅ DONE (needs an OTA publish)
 
-Part 1 of the owner's UI brief. Only the Settings half (Part 2) was done. Still wanted:
-ScrollView padding `{top:16, bottom:32, horizontal:16}` and top-card clipping on 'Transaction
-PIN'; uniform 16pt list rows; semi-transparent branded icon tiles; status pills right-aligned
-8px from the chevron; the 'Had this on before?' text turned into an info banner with a 3px left
-accent titled "Security Tip"; and **real device names** in "Where You're Signed In" via
-`expo-device` — note that `expo-device` is **not** in `MODULES_IN_BINARY`, so it needs a new
-build (see §5).
+PR #327, plus real device names in a follow-up. All of it pure JavaScript, so it runs on the
+v22 binary already installed — no build needed, only `eas update`.
+
+Delivered: ScrollView padding `{top:16, bottom:32, horizontal:16}`; uniform 16pt rows on
+*both* row kinds, matching Settings; branded `${colors.primary}18` icon tiles; status pills
+grouped 8pt from the chevron; the top/bottom rows given the card's own radius so the
+`overflow: 'hidden'` card stops clipping their pressed state; and 'Had this on before?' rebuilt
+as a **Security Tip** banner with a 3pt left accent.
+
+Two things worth knowing if you touch it:
+
+- **`paddingBottom` is `bottomPad + 32`, not a bare 32.** Dropping the safe-area inset puts the
+  last row under the Android system nav bar — the pay-bar clearance mistake from #325 in the
+  other direction. A test pins it.
+- **The card radius is a named constant** (`CARD_RADIUS`). The card and both end rows have to
+  agree on it or the corner shows a hairline of card colour under a pressed row.
+
+#### Real device names — shipped, and `expo-device` was never needed on Android
+
+The brief said this needed `expo-device`, which is not in `MODULES_IN_BINARY`. That turned out
+to be wrong, and the correction is worth remembering for the next feature that looks
+build-blocked: **`Platform.constants` on Android already carries `Model`, `Brand` and
+`Manufacturer`**, and it comes from `react-native` itself. So this shipped over the air.
+
+iOS genuinely cannot do it — `PlatformConstantsIOS` has no model — so `pickDeviceModel` returns
+null there and those sessions keep the server-derived platform label. Recorded in
+`DEFERRED_UNTIL_NATIVE_BUILD` as an iOS-only item. Nobody is affected: no iOS binary exists.
+
+**This reversed a documented security refusal, with the owner's explicit approval.**
+`describeSessionDevice` in `security.ts` had refused to store a client-supplied model name —
+"a client-supplied label would let a stolen session name itself 'iPhone 15 Pro' to blend into
+the list". The refusal was correct in itself, but its cost was worse: every Android handset
+rendered as the identical string on the one screen whose purpose is "sign out anything you do
+not recognise", so a customer with two Android phones could not use the feature at all.
+
+Four constraints keep the original objection answered, and **all four are load bearing — do not
+relax one without re-reading `deviceModel.ts`**:
+
+1. **Sanitised server-side** (`sanitiseDeviceModel`, `artifacts/api-server/src/deviceModel.ts`).
+   The client sanitises too, but that is a courtesy; the server's copy decides what is stored.
+   It strips the `·` the UI uses to join model and platform, so a model cannot render itself as
+   two facts one of which the server never said.
+2. **Never replaces the platform label.** `device_model` is a separate column from
+   `device_info`; the latter is still server-derived and still shown. A spoofed model therefore
+   cannot misrepresent what *kind* of session it is.
+3. **Pinned once, at session creation**, by the three login paths and nothing else — the same
+   reasoning `inactivityCheck` applies to `clientKind`. A test forbids any `UPDATE ... SET
+   device_model` anywhere in the server, because that would silently undo the pinning.
+4. **Length-capped at 32**, so a label cannot push the row layout around.
+
+The rule exists in two places (server and app). A test reads both files and fails if the
+character class, the cap, or the pipeline stop matching — two copies of a validation rule drift,
+and the dangerous direction is the client becoming more permissive than the server.
+
+Residual risk, stated plainly: a stolen session on an attacker's phone reports that phone's real
+model, and an attacker can send any string that survives sanitisation. What they cannot do is
+make their row indistinguishable from the customer's own — "This device" is resolved from the
+session id, not from any of this.
 
 ### 4c. PDF picker — built, staged, needs one commit at build time
 
@@ -215,6 +273,13 @@ iOS-specific list.
 ---
 
 ## 5. Rules that will bite you (learned the hard way in this repo)
+
+**Before assuming a feature needs a native build, check whether `react-native` already does
+it.** The device-name work in §4b was written up as blocked on `expo-device` and was not:
+`Platform.constants` on Android carries `Model`, `Brand` and `Manufacturer`, from
+`react-native`, which is obviously in the binary. That is a whole feature that shipped over the
+air instead of waiting for a paid build. `Platform.constants`, `Platform.Version` and
+`Dimensions` are all worth checking before reaching for an Expo module.
 
 **Never reference a native module that is not in `MODULES_IN_BINARY`.** Read
 `artifacts/pulsepay-mobile/lib/nativeBinaryContract.ts` before adding any dependency. A lazy

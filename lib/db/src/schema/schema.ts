@@ -1689,6 +1689,22 @@ export const activeSessions = pgTable("active_sessions", {
   userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   sessionToken: text("session_token").notNull().unique(),
   deviceInfo: text("device_info"),
+  /**
+   * The hardware model the handset reported about itself, sanitised — "Pixel 8 Pro".
+   *
+   * A SEPARATE column from `device_info` rather than folded into it, and that separation
+   * is the security property rather than tidiness: `device_info` is derived by the server
+   * from `X-Pulse-Client` and cannot be chosen by the client, so keeping the two apart
+   * means a spoofed model can never misrepresent what KIND of session it is. The UI shows
+   * both, model first.
+   *
+   * Written once, by the login paths that create the session row, and never updated. See
+   * api-server/src/deviceModel.ts for the whole trade-off, including the objection in
+   * `describeSessionDevice` that this had to answer.
+   *
+   * Null for every browser session and for any app build that does not send the header.
+   */
+  deviceModel: text("device_model"),
   ipAddress: text("ip_address"),
   lastActive: timestamp("last_active").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
