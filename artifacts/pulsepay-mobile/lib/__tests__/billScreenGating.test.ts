@@ -89,8 +89,31 @@ describe('the Pay CTA clears the system bars and floating overlays', () => {
     expect(code(file)).toMatch(/Math\.max\(insets\.bottom, 12\) \+ 28/);
   });
 
-  it.each(BILLS_WITH_VERIFY)('%s reserves scroll room for the pinned bar', (file) => {
-    expect(code(file)).toMatch(/content: \{[^}]*paddingBottom: 150/);
+  it.each(BILLS_WITH_VERIFY)('%s constrains the scroll list instead of padding it', (file) => {
+    /*
+     * This used to require `paddingBottom: 150` on `content`, as scroll room for the pinned bar.
+     *
+     * The bar does not need it. It renders AFTER the scroll container closes (asserted above),
+     * is not absolutely positioned, and carries its own
+     * `Math.max(insets.bottom, 12) + 28` — the +28 being clearance for Samsung's pop-up-view
+     * "Close" pill, which is a real system overlay and is unaffected by anything here. As a flex
+     * sibling the bar occupies its own space and covers no content.
+     *
+     * What made 150 look necessary was that the scroll container had no explicit flex, so
+     * whether it stopped above the bar or grew past it depended on React Native's default
+     * sizing. Nobody could state which, so the padding was reserved in case. Pinning the
+     * container to `flex: 1` settles it, and the padding then became dead air at the end of the
+     * form — which is what made these screens scroll with little on them.
+     *
+     * The invariant worth holding is the explicit sizing, not the magic number.
+     */
+    const src = code(file);
+    expect(src).toMatch(
+      /<(?:ScrollView|KeyboardAwareScrollViewCompat)\s+style=\{styles\.flex\}/,
+    );
+    expect(src).toMatch(/flex: \{ flex: 1 \}/);
+    // The overlay clearance on the BAR is the thing that must survive, and does.
+    expect(src).toMatch(/Math\.max\(insets\.bottom, 12\) \+ 28/);
   });
 });
 

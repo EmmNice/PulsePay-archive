@@ -275,7 +275,27 @@ export default function CableScreen() {
         keeps the confirmed-name card visible above the keyboard. Replaces the previous
         KeyboardAvoidingView. See electricity.tsx for the full note.
       */}
-      <KeyboardAwareScrollViewCompat contentContainerStyle={styles.content} bottomOffset={140} showsVerticalScrollIndicator={false}>
+      {/*
+        `style={styles.flex}` makes the pinned pay bar's position provable rather than
+        incidental — the same fix as app/send-external.tsx.
+
+        The bar is a flex sibling AFTER this container closes and carries its own
+        `insets.bottom`, so it occupies its own space and overlays nothing. But with no
+        explicit flex here, whether this container stopped above the bar or grew past it came
+        down to React Native's default sizing — unstatable, which is why `content` reserved
+        150px of bottom clearance "for" a bar that never covered it. That padding was dead air
+        at the end of the form, and it is what made these screens scroll with little on them.
+
+        Pinned to `flex: 1`, this takes exactly the space left above the bar and the clearance
+        is unnecessary rather than merely unused. `bottomOffset` stays: that is keyboard
+        avoidance, a separate concern from resting layout.
+      */}
+      <KeyboardAwareScrollViewCompat
+        style={styles.flex}
+        contentContainerStyle={styles.content}
+        bottomOffset={140}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Provider</Text>
           <View style={styles.providerRow}>
@@ -480,7 +500,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
-  content: { padding: 20, gap: 20, paddingBottom: 150 },
+  content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 14, flexGrow: 1 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   providerRow: { flexDirection: 'row', gap: 10 },
   /*
