@@ -503,3 +503,15 @@ export function isFutureMonth(key: MonthKey, now: Date = new Date()): boolean {
 export function clampMonth(key: MonthKey, now: Date = new Date()): MonthKey {
   return isFutureMonth(key, now) ? currentLagosMonth(now) : key;
 }
+
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Amounts in words
+ *
+ * Re-exported from here so every consumer keeps importing this package by its single entry
+ * point, which is what `package.json`'s `main` points at. See `amountWords.ts` for why the
+ * spelling lives in the shared package rather than in either client: the same preview appears
+ * on the mobile transfer screen, the web transfer form and the admin ledger adjustment, and
+ * three copies of number-to-words is three chances to disagree about ₦1,500,000.
+ * ──────────────────────────────────────────────────────────────────────────── */
+export { amountToWords, wholeNumberToWords, MAX_SPELLABLE } from "./amountWords";

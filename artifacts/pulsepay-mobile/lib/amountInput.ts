@@ -43,7 +43,7 @@ export function sanitiseAmountInput(raw: string | null | undefined): string {
   // the whole entry, which would silently discard a keystroke.
   const firstDot = stripped.indexOf(".");
   let intPart = firstDot === -1 ? stripped : stripped.slice(0, firstDot);
-  let decPart = firstDot === -1 ? null : stripped.slice(firstDot + 1).replace(/\./g, "");
+  const decPart = firstDot === -1 ? null : stripped.slice(firstDot + 1).replace(/\./g, "");
 
   // Leading zeros go, so "007" is 7 — but a lone "0" stays, because "0." is the start of
   // a legitimate sub-naira amount and stripping it makes the dot unreachable.

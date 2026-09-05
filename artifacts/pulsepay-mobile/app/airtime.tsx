@@ -17,6 +17,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
+import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
@@ -454,12 +455,22 @@ export default function AirtimeScreen() {
               </TouchableOpacity>
             ))}
           </View>
-          <FormInput
+          {/*
+            The shared amount field, replacing a hand-rolled one.
+            
+            What was here: `onChangeText={(t) => setAmount(t.replace(/[^0-9]/g, ''))}` — so the
+            field showed a raw `20000` while the auto-renew card immediately below it read
+            "₦20,000.00". The same number, two formats, six lines apart.
+            
+            That `replace` also broke pasting: "₦20,000.00" copied from a message became
+            "2000000", multiplying the amount by a hundred. `sanitiseAmountInput` inside
+            `CurrencyInput` reads it as 20000.00.
+          */}
+          <CurrencyInput
             placeholder="Or enter custom amount"
             value={amount}
-            onChangeText={(t) => setAmount(t.replace(/[^0-9]/g, ''))}
-            keyboardType="number-pad"
-            leftIcon={<Text style={{ color: colors.mutedForeground, fontFamily: 'Outfit_600SemiBold', fontSize: 16 }}>₦</Text>}
+            onChangeValue={setAmount}
+            testID="airtime-amount"
           />
         </View>
 

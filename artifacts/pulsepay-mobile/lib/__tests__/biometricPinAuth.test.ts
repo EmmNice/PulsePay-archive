@@ -170,12 +170,22 @@ describe('PinStepUp: biometric-first, PIN always reachable', () => {
   it('renders nothing extra when the feature is unavailable — the keypad is unchanged', () => {
     // "unavailable" must not appear as a rendered branch condition: only
     // "checking", "prompting" and the retry-on-"failed" are given UI. An account
-    // that never enrolled must see exactly the PinPad it always saw.
+    // that never enrolled must see exactly the keypad it always saw.
     expect(src).not.toMatch(/biometric\.state === 'unavailable'/);
   });
 
   it('the PIN pad is rendered unconditionally, never inside a biometric-only branch', () => {
-    const padAt = src.indexOf('<PinPad');
+    /*
+     * `<PinKeypad`, where this looked for `<PinPad`. The component changed — a transaction PIN
+     * now uses the drawn keypad on full screens as well as in sheets, because the system
+     * keyboard put a clipboard button beside a secret and did not look like a bank. See the long
+     * note in pinProcessingFeedback.test.ts.
+     *
+     * The RULE this test enforces is untouched and is the important part: whatever the keypad
+     * is, biometrics must never be able to hide it. An account whose Face ID fails, or was
+     * never enrolled, has to be able to type four digits.
+     */
+    const padAt = src.indexOf('<PinKeypad');
     expect(padAt).toBeGreaterThan(-1);
     // Not gated behind `biometricScope &&` or any biometric state check on the
     // same JSX conditional chain — it sits after the biometric ternary/chain ends.
