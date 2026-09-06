@@ -2568,6 +2568,107 @@ export async function registerRoutes(
     res.json({ configured, authOk: auth.ok, authMessage: auth.message });
   });
 
+  /*
+   * GET /api/diag/swerv — can we actually issue a card in Swerv's sandbox right now?
+   *
+   * ## Why this exists
+   *
+   * There was a `/api/diag/allawee` for the RETIRED issuer and nothing at all for the live
+   * one. `SwervAdapter.checkProviderHealth()` was written and exposed by no route, so the only
+   * way to find out whether the sandbox credentials worked was to ask a customer to create a
+   * card and read the server log afterwards.
+   *
+   * ## Why it answers more than "do the credentials authenticate"
+   *
+   * Authenticating is the easy half. The adapter's own docblock records why: Allawee's
+   * diagnostics reported `authOk: true` while every card creation was failing, because the key
+   * authenticated fine and nothing checked further.
+   *
+   * So this reports the whole chain a card issuance depends on, and the checks are ordered the
+   * way they fail:
+   *
+   *   1. `configured`   — are SWERV_BUSINESS_ID / SWERV_SECRET_KEY present at all
+   *   2. `routedForUsd` — is Swerv the provider USD card issuing actually resolves to, and is
+   *                       that provider usable. This is the one that was false in production
+   *                       while everything else looked fine.
+   *   3. `health`       — Basic auth → POST /auth → Bearer GET /business, end to end. Not a
+   *                       DNS check; it proves a token can be minted and spent.
+   *   4. `cardProduct`  — the issuer/type triple a `POST /cards` would actually send.
+   *   5. `webhooks`     — whether a settlement could be received, since a withdrawal that
+   *                       cannot be confirmed is not a working integration.
+   *
+   * Booleans and non-secret strings only. `businessIdLength` is a length, not a value: it
+   * distinguishes "unset" from "set to something the wrong shape", which matters because the
+   * AES key and IV for card details are derived from the first and last 16 characters of the
+   * business id — so a business id shorter than 32 characters silently breaks PAN decryption
+   * while authenticating perfectly well.
+   */
+  app.get("/api/diag/swerv", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const { paymentConfig: cfg } = await import("../payment/config/PaymentConfig.js");
+    const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory.js");
+    const { cardProviderNameFor } = await import("../cards/provider-routing.js");
+    const { providerConfigured } = await import("../payment/config/ProviderCapabilities.js");
+    const { describeAmountUnit } = await import("../payment/adapters/swerv/amounts.js");
+
+    const configured = cfg.swerv.enabled;
+    const usdIssuer = cardProviderNameFor("USD");
+
+    const health = configured
+      ? await PaymentProviderFactory.getProvider("swerv").checkProviderHealth()
+      : { provider: "swerv", healthy: false, latencyMs: 0, message: "not configured" };
+
+    res.json({
+      configured,
+      /*
+       * Sandbox by default and stated explicitly, because the failure mode of getting this
+       * wrong is not an error — it is issuing a real card against production credentials while
+       * believing you are testing.
+       */
+      environment: cfg.swerv.isLive ? "LIVE" : "sandbox",
+      baseUrlHost: (() => {
+        try {
+          return new URL(cfg.swerv.baseUrl).host;
+        } catch {
+          return "unparseable";
+        }
+      })(),
+      /** Length only — see the note above on the AES key/IV derivation. */
+      businessIdLength: (process.env.SWERV_BUSINESS_ID ?? "").trim().length,
+      businessIdLongEnoughForAesDerivation:
+        (process.env.SWERV_BUSINESS_ID ?? "").trim().length >= 32,
+
+      routedForUsd: {
+        resolvesTo: usdIssuer,
+        isSwerv: usdIssuer === "swerv",
+        usable: providerConfigured(usdIssuer),
+      },
+
+      health: {
+        healthy: health.healthy,
+        latencyMs: health.latencyMs,
+        // The provider's own message. On failure this is the reason a card creation would fail.
+        message: health.message,
+      },
+
+      cardProduct: {
+        usdIssuer: cfg.swerv.usdCardIssuer,
+        usdType: cfg.swerv.usdCardType,
+        amountUnit: describeAmountUnit(),
+      },
+
+      webhooks: {
+        secretConfigured: !!process.env.SWERV_WEBHOOK_SECRET,
+        contactlessSigningKeyConfigured: !!process.env.SWERV_WEBHOOK_SIGNING_KEY,
+        ipAllowlistEnforced: process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true",
+      },
+
+      note:
+        "healthy:true means Basic auth minted a token and a Bearer call to /business " +
+        "succeeded — the same chain POST /cards uses. If routedForUsd.isSwerv is false, card " +
+        "issuance will not reach Swerv however healthy this says it is.",
+    });
+  });
+
   app.get("/api/diag/psb", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const waasConfigured = psbWaas.psbWaasEnabled;
     const vasConfigured = psbVas.psbVasEnabled;
