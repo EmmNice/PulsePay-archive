@@ -622,3 +622,104 @@ describe("redaction is keyed on the field, not the event", () => {
     expect(redacted.data.cvv).toBeNull();
   });
 });
+
+
+/**
+ * ── The money-bearing events must use the key Swerv specified ──────────────────
+ *
+ * Swerv's instruction, restated twice now: "use `event + transaction_id + status` as your
+ * idempotency key."
+ *
+ * `deriveSwervEventKey` used to prefer `X-SWERV-Event-Id`, then `envelope.id`, and only fall
+ * back to that composite. Both of those preferences carry a risk that cannot be ruled out
+ * without knowing their uniqueness guarantee, and the composite is the one the provider has
+ * told us is correct:
+ *
+ *   · If `X-SWERV-Event-Id` were unique per DELIVERY rather than per state change, a
+ *     redelivery of one event would derive a NEW key, miss the duplicate check, and be
+ *     processed twice. On a WITHDRAW settlement that is a double credit to a customer.
+ *   · If `envelope.id` were the TRANSACTION id — stable as the transaction advances PENDING →
+ *     COMPLETED — then the settlement would collide with the earlier pending event and be
+ *     discarded as a duplicate. Money moves and the ledger never hears about it.
+ *
+ * Two of three possibilities are harmful, one is neutral, and the provider has stated the
+ * answer. So for `card.transaction` and `card.charges` the composite wins outright.
+ */
+describe("idempotency key for the money-bearing events", () => {
+  const txn = (over: Record<string, unknown> = {}) => ({
+    event: "card.transaction",
+    data: { transaction_id: "txn_1", status: "COMPLETED", card_id: "card_1", ...over },
+  });
+
+  const keyFor = (envelope: any, headers: Record<string, unknown> = {}) =>
+    deriveSwervEventKey({ envelope, headers, rawBody: JSON.stringify(envelope) });
+
+  it("ignores X-SWERV-Event-Id for card.transaction", () => {
+    const withHeader = keyFor(txn(), { "x-swerv-event-id": "evt_abc" });
+    const without = keyFor(txn());
+
+    expect(withHeader.source).toBe("payload_fields");
+    // Same state change ⇒ same key, whether or not the header is present.
+    expect(withHeader.eventKey).toBe(without.eventKey);
+  });
+
+  it("ignores a top-level envelope id for card.transaction", () => {
+    const withId = keyFor({ ...txn(), id: "txn_1" });
+    expect(withId.source).toBe("payload_fields");
+    expect(withId.eventKey).toBe(keyFor(txn()).eventKey);
+  });
+
+  it("PENDING and COMPLETED for one transaction are DIFFERENT events", () => {
+    /*
+     * The failure this ordering prevents. If these collided, the settlement would be dropped
+     * as a duplicate of the pending notification and the withdrawal would never confirm.
+     */
+    const pending = keyFor(txn({ status: "PENDING" }));
+    const completed = keyFor(txn({ status: "COMPLETED" }));
+    expect(pending.eventKey).not.toBe(completed.eventKey);
+  });
+
+  it("a redelivery of the SAME state change is the same key", () => {
+    // The other half: over-deduplicating is the safe direction, and it must still work.
+    const first = keyFor(txn(), { "x-swerv-event-id": "delivery_1" });
+    const second = keyFor(txn(), { "x-swerv-event-id": "delivery_2" });
+    expect(first.eventKey).toBe(second.eventKey);
+  });
+
+  it("two different transactions never collide", () => {
+    expect(keyFor(txn({ transaction_id: "txn_1" })).eventKey).not.toBe(
+      keyFor(txn({ transaction_id: "txn_2" })).eventKey,
+    );
+  });
+
+  it("card.charges keys on the charge type too, since one txn can attract several", () => {
+    const decline = keyFor({
+      event: "card.charges",
+      data: { reference: "fee_1", charge_type: "CARD_DECLINE_FEE", status: "COMPLETED" },
+    });
+    const other = keyFor({
+      event: "card.charges",
+      data: { reference: "fee_1", charge_type: "CARD_MAINTENANCE_FEE", status: "COMPLETED" },
+    });
+    expect(decline.source).toBe("payload_fields");
+    expect(decline.eventKey).not.toBe(other.eventKey);
+  });
+
+  it("falls back to the body hash, never to an id of unknown stability", () => {
+    // A card.transaction with no usable identifier must not silently borrow envelope.id.
+    const k = keyFor({ event: "card.transaction", id: "txn_1", data: { card_id: "card_1" } });
+    expect(k.source).toBe("body_hash");
+  });
+
+  it("the non-money events still prefer a provider event id", () => {
+    /*
+     * Scoped deliberately. Nothing in the card-state family credits a customer, and a real
+     * per-event id is a better dedupe key than a field composite where one exists.
+     */
+    const k = keyFor(
+      { event: "card.freezed", data: { id: "card_1", status: "FREEZE" } },
+      { "x-swerv-event-id": "evt_freeze_1" },
+    );
+    expect(k.source).toBe("provider_event_id");
+  });
+});

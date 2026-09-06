@@ -277,7 +277,41 @@ export function deriveSwervEventKey(args: {
   const cardId =
     str(data.card_id) || (event.startsWith("card.") ? str(data.id) : "") || undefined;
 
-  const providerEventId = header(headers, "x-swerv-event-id");
+  /*
+   * ── The money-bearing events use Swerv's specified key, and nothing else ────
+   *
+   * Swerv's instruction is explicit: "use `event + transaction_id + status` as your
+   * idempotency key." For `card.transaction` and `card.charges` that composite is therefore
+   * taken FIRST, ahead of any provider event id or envelope id.
+   *
+   * This ordering used to be the other way round, and both of the ids it preferred carry a
+   * risk we cannot rule out without knowing their semantics — while the composite is the one
+   * Swerv has told us is correct:
+   *
+   *   · If `X-SWERV-Event-Id` were unique per DELIVERY rather than per state change, a
+   *     redelivery of one event would derive a new key, miss the duplicate check, and be
+   *     processed twice. For a WITHDRAW settlement that is a double credit.
+   *   · If `envelope.id` were the TRANSACTION id — stable as the transaction advances
+   *     PENDING → COMPLETED — the settlement would collide with the pending event and be
+   *     discarded as a duplicate. Money moves and the ledger never hears about it, which is
+   *     the worst outcome available on this path.
+   *
+   * Two of the three possibilities are harmful and only one is neutral, so following the
+   * provider's stated key is strictly safer than preferring an identifier whose uniqueness
+   * guarantee is unknown. The other event families keep the event-id preference, because
+   * nothing there credits a customer.
+   */
+  const MONEY_EVENTS = new Set(["card.transaction", "card.charges"]);
+  if (MONEY_EVENTS.has(event)) {
+    const specified = identifyingFields(event, data);
+    if (specified) {
+      return { eventKey: compose(event, specified), cardId, source: "payload_fields" };
+    }
+    // No usable identifier: fall through to the body hash rather than to an id whose
+    // stability across status transitions is unknown.
+  }
+
+  const providerEventId = MONEY_EVENTS.has(event) ? "" : header(headers, "x-swerv-event-id");
   if (providerEventId) {
     return {
       eventKey: compose(event, providerEventId),
@@ -286,7 +320,7 @@ export function deriveSwervEventKey(args: {
     };
   }
 
-  if (envelope?.id) {
+  if (envelope?.id && !MONEY_EVENTS.has(event)) {
     return { eventKey: compose(event, str(envelope.id)), cardId, source: "envelope_id" };
   }
 
