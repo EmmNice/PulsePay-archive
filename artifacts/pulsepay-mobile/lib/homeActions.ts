@@ -155,6 +155,18 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * only way in inferred a network that can never be "Smile".
    */
   { icon: 'wifi', label: 'Broadband', route: '/broadband' },
+  /*
+   * Request limit upgrade — Premium VIP.
+   *
+   * In Services rather than on Home deliberately: it is a once-ever application, not something
+   * a customer returns to. A Home tile is for things done repeatedly, and this one becomes dead
+   * space the moment it is approved.
+   *
+   * The row is shown to EVERYONE and the eligibility gate lives on the screen, not here. Hiding
+   * it from Tier 1 and Tier 2 would mean the customers who most need to know the upgrade exists
+   * — and what they must do to qualify — never discover it. The screen tells them.
+   */
+  { icon: 'trending-up', label: 'Request limit upgrade', route: '/limit-upgrade' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   { icon: 'help-circle', label: 'Help & support', route: '/support' },
 ];

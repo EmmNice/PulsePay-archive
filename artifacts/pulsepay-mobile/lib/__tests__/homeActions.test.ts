@@ -119,9 +119,24 @@ describe('the Services tab is not a second copy of Home', () => {
       'Transactions',
       'Pulse Vault',
       'Broadband',
+      'Request limit upgrade',
       'Referrals',
       'Help & support',
     ]);
+  });
+
+  it('offers the limit upgrade to EVERY customer, not only those who qualify', () => {
+    /*
+     * The eligibility gate is Tier 3, and it lives on the screen rather than on this row.
+     *
+     * Hiding the row from Tier 1 and Tier 2 was the obvious implementation and is the wrong one:
+     * the customers who most need to know a higher limit exists — and what verification it
+     * requires — would never discover it. The screen tells them what to do instead of the menu
+     * silently omitting the option.
+     */
+    const row = SERVICE_ROWS.find((s) => s.route === '/limit-upgrade');
+    expect(row, 'the limit upgrade must be reachable from Services').toBeDefined();
+    expect(row!.label).toBe('Request limit upgrade');
   });
 
   it('offers Pulse Vault as ONE row, not an embedded list of vaults', () => {

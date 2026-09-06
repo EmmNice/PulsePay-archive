@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, numeric, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
 
 export const sessions = pgTable(
   "sessions",
@@ -181,6 +181,40 @@ export const users = pgTable("users", {
   kycDocPath: text("kyc_doc_path"),         // server-side filename of uploaded proof-of-address
   kycReviewedBy: text("kyc_reviewed_by"),   // admin user ID who approved/rejected
   kycReviewedAt: timestamp("kyc_reviewed_at"), // timestamp of admin review
+
+  /*
+   * ── PREMIUM VIP: THE ONLY PER-USER LIMIT OVERRIDE ──────────────────────────
+   *
+   * Every limit in this system is per-TIER, not per-user: `TIER_LIMITS` in
+   * `limits.ts` is a compiled table keyed by `kyc_tier`, and the operator overrides
+   * are global `card_settings` rows. So before these columns there was no way to
+   * raise one customer's ceiling — the only per-user knobs that existed pointed
+   * DOWNWARD (`pnd_restricted_at`, `is_manually_locked`, `account_locked_until`,
+   * `transfer_hold_until`, `reactivation_limit_until`).
+   *
+   * That matters because the obvious implementation of a VIP upgrade — writing
+   * `max_daily_transfer_ngn` in `bank_controls` — is wrong twice over: that table is
+   * global, so it would raise the ceiling for every customer at once, and nothing on
+   * the money path reads those keys anyway, so it would also have changed nothing.
+   *
+   * Null means "no grant, use the tier table", which is every existing row.
+   */
+  /** Approved daily ceiling in naira. Clamped to `REGULATORY_TIER_CEILINGS[3]` on grant. */
+  premiumVipDailyNgn: numeric("premium_vip_daily_ngn", { precision: 14, scale: 2 }),
+  /** Approved per-transaction ceiling in naira. Same clamp. */
+  premiumVipPerTxnNgn: numeric("premium_vip_per_txn_ngn", { precision: 14, scale: 2 }),
+  /**
+   * Waives the maximum-balance ceiling entirely.
+   *
+   * A boolean rather than a very large number on purpose. The balance cap is enforced
+   * on the credit path as `Number.isFinite(cap)`, so "uncapped" is the absence of a
+   * limit rather than a big one — encoding it as 999,999,999 would silently become a
+   * real ceiling somebody eventually hits, and it would be indistinguishable from a
+   * deliberately high grant.
+   */
+  premiumVipBalanceUncapped: boolean("premium_vip_balance_uncapped").default(false).notNull(),
+  premiumVipGrantedAt: timestamp("premium_vip_granted_at"),
+  premiumVipGrantedBy: text("premium_vip_granted_by"),
   // Provisioned virtual-account / wallet reference (one per user).
   // Now sourced from 9PSB open_wallet. Renamed from monnify_account_reference.
   walletAccountReference: varchar("wallet_account_reference"),

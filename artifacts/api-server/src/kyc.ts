@@ -27,6 +27,7 @@ import {
   evaluateSpend,
   measureVelocity,
   normalizeTier,
+  premiumVipGrantFrom,
   rolling1hStart,
   rolling24hStart,
   sumDailySpend,
@@ -105,6 +106,16 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
         transferHoldUntil: users.transferHoldUntil,
         transferHoldReason: users.transferHoldReason,
         pndRestrictedAt: users.pndRestrictedAt,
+        /*
+         * The Premium VIP grant, so the pre-flight agrees with the binding check in
+         * `assertSpendWithinLimits`, which reads the same three columns under the
+         * advisory lock. Supplying it in only one of the two places is the failure that
+         * matters: the customer is told their upgrade is live and every large payment is
+         * still refused.
+         */
+        premiumVipDailyNgn: users.premiumVipDailyNgn,
+        premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+        premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
       })
       .from(users)
       .where(eq(users.id, userId));
@@ -197,6 +208,7 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
       amount,
       spent,
       reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
+      premiumVip: userRow ? premiumVipGrantFrom(userRow) : null,
       hourly,
       dailyCount: daily.count,
       // Operator-configured ceilings. The pre-flight and the binding in-transaction

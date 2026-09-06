@@ -486,6 +486,69 @@ export function subscriptionPausedEmailHtml(opts: {
   </td></tr>`);
 }
 
+/**
+ * "Your account is now Premium VIP."
+ *
+ * States the two things that actually changed and nothing else. A customer who applied for a
+ * higher ceiling wants the number, not congratulations — and quoting the figures here also
+ * means the email is the record they can point at if a payment is later refused.
+ */
+export function limitUpgradeApprovedEmailHtml(opts: {
+  firstName: string;
+  dailyNgn: number;
+  perTxnNgn: number;
+}): string {
+  const { firstName, dailyNgn, perTxnNgn } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⭐ You are now Premium VIP</h1>
+    ${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Daily transfer limit", formatNaira(dailyNgn))}
+      ${detailRow("Per transaction", formatNaira(perTxnNgn))}
+      ${detailRow("Maximum balance", "No limit")}
+      ${detailRow("Effective", "Immediately")}
+    </table>
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+      Your new limits are active now — there is nothing further to do and no need to sign in
+      again. Larger payments may still be reviewed individually, which is normal for accounts
+      at this level and is usually resolved the same day.
+    </p>
+    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      Keep your contact details current. We may need to reach you quickly about a large payment.
+    </p>
+  </td></tr>`);
+}
+
+/**
+ * "We could not approve it this time."
+ *
+ * The reason is quoted verbatim because it is the only actionable part — "your request was
+ * declined" with no explanation produces a support ticket and a reapplication that fails for
+ * the same reason. It also states plainly that nothing about the existing account changed,
+ * because a refusal on a limit request reads to many people as a restriction.
+ */
+export function limitUpgradeRejectedEmailHtml(opts: { firstName: string; reason: string }): string {
+  const { firstName, reason } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">About your limit upgrade request</h1>
+    <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.7;">
+      We were not able to approve a high-volume limit upgrade on this occasion.
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Reason", reason || "Additional verification required")}
+    </table>
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+      <strong>Your account and your current limits are unchanged.</strong> You can keep using
+      PulsePay exactly as before, and you are welcome to apply again once the point above has
+      been addressed.
+    </p>
+  </td></tr>`);
+}
+
 export function transferSentEmailHtml(opts: {
   firstName: string;
   amount: number;

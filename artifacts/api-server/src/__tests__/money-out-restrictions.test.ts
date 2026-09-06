@@ -77,6 +77,12 @@ beforeAll(async () => {
       -- enforceKycLimits both name this column in their in-transaction read, so its absence
       -- fails the query rather than the limit check — an error nowhere near the code under test.
       pnd_restricted_at timestamp,
+      -- The Premium VIP per-user grant. assertSpendWithinLimits selects these INSIDE the debit
+      -- transaction, so a users table without them fails every debit, not just a VIP's.
+      -- (No backticks here: this SQL lives in a template literal, and one would end it.)
+      premium_vip_daily_ngn numeric(14,2),
+      premium_vip_per_txn_ngn numeric(14,2),
+      premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       transfer_hold_until timestamp,
       transfer_hold_reason text
     );

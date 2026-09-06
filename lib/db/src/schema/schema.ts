@@ -2745,6 +2745,59 @@ export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
  * the trigger forbids it — every "mark reviewed" would have to be an insert into a second
  * table, for a workflow whose whole content is a mutable acknowledgement.
  */
+/**
+ * A Tier 3 customer asking for Premium VIP limits, and the admin decision on it.
+ *
+ * ## Why a table rather than more columns on `users`
+ *
+ * The GRANT lives on `users` (`premium_vip_*`) because the money path has to read it on
+ * every debit and a join per transfer is not worth it. The REQUEST lives here because it
+ * is a document plus a decision with a history: a customer can be rejected, reapply, and
+ * be approved, and the earlier submission is the evidence for why the ceiling was raised.
+ * Flattening both onto `users` would overwrite that trail on every reapplication.
+ *
+ * Modelled on `high_value_flags` above, which is the same shape: per-user rows, a mutable
+ * review state, and a partial unique index that permits one open item at a time.
+ *
+ * ## Why the document key is NOT `users.kyc_doc_path`
+ *
+ * That column is the Tier 3 proof of address, and `GET /api/kyc/docs/:token` re-binds its
+ * signed token against exactly that column before streaming. Reusing it would mean a token
+ * minted for one document could redeem the other, and — worse — a Premium VIP upload would
+ * overwrite the address proof the Tier 3 approval was based on. `profile_change_requests`
+ * keeps its own `document_key` for the same reason.
+ */
+export const limitUpgradeRequests = pgTable(
+  "limit_upgrade_requests",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** PENDING_VIP_REVIEW | APPROVED | REJECTED. Text, per the no-pgEnum convention. */
+    status: text("status").default("PENDING_VIP_REVIEW").notNull(),
+    /** Storage key of the proof of address. Never a URL — see StorageService. */
+    documentKey: text("document_key").notNull(),
+    /** High-Volume Trading | Salary/Executive | Investments | Personal Business. */
+    incomeSource: text("income_source").notNull(),
+    /** The declared band: 5M_10M | 10M_20M | 20M_PLUS. */
+    expectedMonthlyVolume: text("expected_monthly_volume").notNull(),
+    /** Residential or business address, as typed. Verified against the document by a human. */
+    address: text("address").notNull(),
+    submittedAt: timestamp("submitted_at").defaultNow().notNull(),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at"),
+    rejectionReason: text("rejection_reason"),
+    /** What was actually granted, frozen at approval, so a later policy change is visible. */
+    grantedDailyNgn: numeric("granted_daily_ngn", { precision: 14, scale: 2 }),
+    grantedPerTxnNgn: numeric("granted_per_txn_ngn", { precision: 14, scale: 2 }),
+    grantedBalanceUncapped: boolean("granted_balance_uncapped").default(false).notNull(),
+  },
+  (t) => ({
+    /** The review queue. */
+    statusIdx: index("limit_upgrade_requests_status_idx").on(t.status, t.submittedAt),
+    userIdx: index("limit_upgrade_requests_user_idx").on(t.userId, t.submittedAt),
+  }),
+);
+
 export const highValueFlags = pgTable(
   "high_value_flags",
   {

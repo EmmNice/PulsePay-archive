@@ -14,7 +14,7 @@
 > The only genuine crash was `b9e014ee` — the floating dock (#295), removed in #299 and still gone.
 >
 > Channel `preview` now serves `eaf9d9f5`, a republish of `be529990`. **Close and reopen the app
-> twice.** Full analysis in `.kiro/steering/HANDOVER.md` §1.
+> twice.**
 
 Written because the owner's phone is currently showing the app as it looked on **3 September at
 19:32**, and every screen built since then is invisible on it. This explains why, and what to run.

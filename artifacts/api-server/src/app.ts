@@ -56,6 +56,7 @@ import { runDeviceModelMigration } from "./migrate_device_model";
 import { runPurgeUtilityDiscountsMigration } from "./migrate_purge_utility_discounts";
 import { runPerBillerFeesMigration } from "./migrate_per_biller_fees";
 import { runSubscriptionDunningMigration } from "./migrate_subscription_dunning";
+import { runLimitUpgradeMigration } from "./migrate_limit_upgrade";
 import { runAccountSecurityMigration } from "./migrate_account_security";
 import { runReferralCashMigration } from "./migrate_referral_cash";
 import { runBiometricLoginMigration } from "./migrate_biometric_login";
@@ -863,6 +864,14 @@ app.use("/api/", generalApiLimiter);
      * wrongly charged, but the biller is silently dead, which an operator must be told.
      */
     await runSubscriptionDeliveryMigration();
+    /*
+     * Premium VIP limit grants, in the same fatal block for a stronger reason than the two
+     * above: `assertSpendWithinLimits` selects `premium_vip_daily_ngn` INSIDE the debit
+     * transaction. If the column is absent that SELECT raises, the transaction rolls back,
+     * and EVERY transfer on the platform fails — not just a VIP's. Failing at boot is the
+     * only acceptable way to discover that.
+     */
+    await runLimitUpgradeMigration();
   } catch (e) {
     logger.error({ err: e }, "Subscription dunning migration FAILED — refusing to serve a recurring biller without its idempotency index");
     throw e;

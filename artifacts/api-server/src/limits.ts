@@ -328,10 +328,133 @@ export function limitsFor(input: {
    * unit tests — working unchanged.
    */
   configured?: Readonly<Record<KycTier, TierLimits>>;
+  /**
+   * An approved Premium VIP grant for THIS customer. Omitted or null means none, which
+   * is every account that has not been through the upgrade review.
+   */
+  premiumVip?: PremiumVipGrant | null;
 }): TierLimits {
-  return normalizeAccountType(input.accountType) === "BUSINESS"
-    ? BUSINESS_LIMITS
-    : (input.configured ?? TIER_LIMITS)[normalizeTier(input.tier)];
+  if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_LIMITS;
+
+  const tier = normalizeTier(input.tier);
+  const base = (input.configured ?? TIER_LIMITS)[tier];
+  return applyPremiumVip(base, tier, input.premiumVip);
+}
+
+/**
+ * A per-user ceiling granted by an administrator after review.
+ *
+ * Naira, not kobo, to match `TierLimits` — this value is compared against `amount` in
+ * `evaluateSpend`, which is naira throughout.
+ */
+export interface PremiumVipGrant {
+  dailyNgn?: number | null;
+  perTxnNgn?: number | null;
+  balanceUncapped?: boolean | null;
+}
+
+/**
+ * Layer an approved grant over the tier's limits.
+ *
+ * ## Three rules, each of which exists to stop a specific way this could go wrong
+ *
+ * **Tier 3 only.** A grant is issued off the back of Tier 3 identity and address
+ * verification, so it must not survive the customer's tier being *reduced* — if compliance
+ * demotes an account, the elevated ceiling has to go with it. Gating on the tier at read
+ * time rather than trusting the stored grant means a demotion is effective immediately and
+ * needs no second write to clean up.
+ *
+ * **Clamped to the regulatory ceiling.** `REGULATORY_TIER_CEILINGS[3]` is the licensed
+ * envelope, and a stored grant is data — which means a bad admin input, a bad migration or
+ * a corrupted row could otherwise put an unlicensed ceiling onto the money path. Clamping
+ * on READ makes the licence the binding constraint no matter what is in the column.
+ *
+ * **Only ever raises.** `Math.max` against the tier's own limit, so a grant can never be
+ * used to quietly restrict somebody below their tier — restriction has its own machinery
+ * (`pnd_restricted_at`, `is_manually_locked`, holds) which is visible, auditable and
+ * reversible. A limit that silently shrank via this path would be invisible to all of it.
+ */
+export function applyPremiumVip(
+  base: TierLimits,
+  tier: KycTier,
+  grant: PremiumVipGrant | null | undefined,
+): TierLimits {
+  if (!grant || tier !== 3) return base;
+
+  const ceiling = REGULATORY_TIER_CEILINGS[3];
+  const raise = (granted: number | null | undefined, current: number, cap: number): number => {
+    const value = Number(granted);
+    if (!Number.isFinite(value) || value <= 0) return current;
+    return Math.max(current, Math.min(value, cap));
+  };
+
+  const daily = raise(grant.dailyNgn, base.daily, ceiling.daily);
+  const perTransaction = raise(grant.perTxnNgn, base.perTransaction, ceiling.perTransaction);
+  const balanceCap = grant.balanceUncapped ? UNLIMITED : base.balanceCap;
+
+  // Unchanged in every respect means the same object, so `limitsFor` keeps returning the
+  // shared frozen table for the overwhelming majority of accounts.
+  if (daily === base.daily && perTransaction === base.perTransaction && balanceCap === base.balanceCap) {
+    return base;
+  }
+
+  return { label: PREMIUM_VIP_LABEL, perTransaction, daily, balanceCap };
+}
+
+/**
+ * What a granted account is called.
+ *
+ * Tier 2 is already "Premium Wallet" and Tier 3 "Ultimate Wallet", so this is deliberately
+ * neither: the grant is not a tier and must not read like one in a receipt or a limit
+ * error. It is an entitlement layered on top of Tier 3.
+ */
+export const PREMIUM_VIP_LABEL = "Premium VIP";
+
+/**
+ * The minimum tier that may hold a Premium VIP grant.
+ *
+ * Lives here, with the limits, rather than in `limitUpgrade.ts` — that module opens a database
+ * connection at import, and a constant describing policy should be readable without one. It is
+ * also the value `applyPremiumVip` gates on, so keeping the two together is what stops the gate
+ * and the workflow disagreeing about who qualifies.
+ *
+ * The brief phrases this as `user.kyc_level === 'TIER_3'`; there is no such field — the tier is
+ * `users.kyc_tier`, an integer 0–3 — so this is the same rule against the column that exists.
+ * `>=` rather than `===` so introducing a tier 4 does not lock out the customers most likely to
+ * want the upgrade.
+ */
+export const MIN_TIER_FOR_UPGRADE = 3;
+
+/**
+ * What approval grants.
+ *
+ * ₦5,000,000 is not an arbitrary figure: it is exactly `REGULATORY_TIER_CEILINGS[3]`, the licensed
+ * maximum for a fully verified individual. Approval therefore lifts a customer to the top of the
+ * envelope PulsePay is permitted to operate in, and `applyPremiumVip` clamps against the same
+ * constant on read — so the grant and the clamp cannot drift apart, and no stored value can put
+ * an unlicensed ceiling on the money path.
+ */
+export const PREMIUM_VIP_GRANT = {
+  dailyNgn: REGULATORY_TIER_CEILINGS[3].daily,
+  perTxnNgn: REGULATORY_TIER_CEILINGS[3].perTransaction,
+  balanceUncapped: true,
+} as const;
+
+/** Reads a `numeric` column into the naira number `limitsFor` expects. Null-safe. */
+export function premiumVipGrantFrom(row: {
+  premiumVipDailyNgn?: string | number | null;
+  premiumVipPerTxnNgn?: string | number | null;
+  premiumVipBalanceUncapped?: boolean | null;
+}): PremiumVipGrant | null {
+  const daily = row.premiumVipDailyNgn === null || row.premiumVipDailyNgn === undefined
+    ? null
+    : Number(row.premiumVipDailyNgn);
+  const perTxn = row.premiumVipPerTxnNgn === null || row.premiumVipPerTxnNgn === undefined
+    ? null
+    : Number(row.premiumVipPerTxnNgn);
+  const uncapped = row.premiumVipBalanceUncapped === true;
+  if (daily === null && perTxn === null && !uncapped) return null;
+  return { dailyNgn: daily, perTxnNgn: perTxn, balanceUncapped: uncapped };
 }
 
 /**
@@ -366,8 +489,14 @@ export function formatLimit(value: number): string {
 export function balanceCapFor(
   raw: number | null | undefined,
   accountType?: string | null,
+  premiumVip?: PremiumVipGrant | null,
 ): number | undefined {
-  const cap = limitsFor({ tier: raw, accountType }).balanceCap;
+  const cap = limitsFor({ tier: raw, accountType, premiumVip }).balanceCap;
+  /*
+   * `undefined` is how every caller spells "no ceiling" — `creditWallet({capLimit})` skips
+   * the check when it is absent. So an uncapped Premium VIP grant returns undefined here
+   * for exactly the same reason a BUSINESS account does, and no credit path needed changing.
+   */
   return Number.isFinite(cap) ? cap : undefined;
 }
 
@@ -495,6 +624,18 @@ export interface SpendContext {
   tier: KycTier;
   /** Absent or INDIVIDUAL means tier limits apply. */
   accountType?: string | null;
+  /**
+   * An approved Premium VIP grant, if this customer has one.
+   *
+   * Part of the pure context rather than resolved inside `evaluateSpend`, so that the
+   * pre-flight middleware and the binding in-transaction check cannot disagree about
+   * whether the grant applies — the same reason `configured` is passed in rather than
+   * fetched here. Supplying it from only one of the two callers is the failure that
+   * matters: the middleware would allow a ₦5m transfer and `assertSpendWithinLimits`
+   * would then reject it under the lock, so the customer is told they are approved and
+   * every payment still fails.
+   */
+  premiumVip?: PremiumVipGrant | null;
   amount: number;
   /** Total already spent in the rolling 24h window. */
   spent: number;
@@ -585,8 +726,48 @@ export const BUSINESS_VELOCITY: VelocityLimits = {
   dailyCount: 1_000,
 };
 
-export function velocityFor(input: { tier: KycTier; accountType?: string | null }): VelocityLimits {
+/**
+ * Velocity for a Premium VIP grant.
+ *
+ * ## Why the grant has to move this too
+ *
+ * Raising only the tier ceiling produced a customer who was approved for ₦5,000,000 a day and
+ * could not move it. `TIER_VELOCITY[3].hourlyAmount` is ₦1,000,000, so a single ₦3,000,000
+ * transfer was refused with `VELOCITY_HOURLY_AMOUNT_EXCEEDED` — the daily limit said yes and the
+ * hourly rate said no. The customer would have been told their upgrade was live, seen the new
+ * figure in the app, and had every large payment declined for a reason that mentioned a limit
+ * they were never shown.
+ *
+ * So the hourly AMOUNT rises with the grant, to the daily ceiling: a VIP may move their whole
+ * day's allowance in one hour, which is the point of granting it.
+ *
+ * ## What deliberately does NOT rise
+ *
+ * The COUNTS. `hourlyCount` and `dailyCount` bound an automated drain, and that risk has nothing
+ * to do with how much a customer is trusted to move — a compromised session emptying a VIP wallet
+ * in forty rapid transfers is exactly the case these exist for, and a high ceiling makes it worse
+ * rather than better. Tier 3's counts are already generous relative to manual use.
+ */
+export function premiumVipVelocity(base: VelocityLimits, grant: PremiumVipGrant | null | undefined): VelocityLimits {
+  if (!grant) return base;
+  const daily = Number(grant.dailyNgn);
+  if (!Number.isFinite(daily) || daily <= base.hourlyAmount) return base;
+  return {
+    ...base,
+    hourlyAmount: Math.min(daily, REGULATORY_TIER_CEILINGS[3].daily),
+  };
+}
+
+export function velocityFor(input: {
+  tier: KycTier;
+  accountType?: string | null;
+  premiumVip?: PremiumVipGrant | null;
+}): VelocityLimits {
   if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_VELOCITY;
+  // Tier 3 only, mirroring `applyPremiumVip` — a grant must not survive a demotion here either.
+  if (input.tier === 3 && input.premiumVip) {
+    return premiumVipVelocity(TIER_VELOCITY[3], input.premiumVip);
+  }
   return TIER_VELOCITY[input.tier];
 }
 
@@ -629,6 +810,7 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
     tier: ctx.tier,
     accountType: ctx.accountType,
     configured: ctx.configured,
+    premiumVip: ctx.premiumVip,
   });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
 
@@ -700,7 +882,12 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   }
 
   // ── 3. Velocity ─────────────────────────────────────────────────────────────
-  const velocity = velocityFor({ tier: ctx.tier, accountType: ctx.accountType });
+  const velocity = velocityFor({
+    tier: ctx.tier,
+    accountType: ctx.accountType,
+    // Without this a granted VIP passes the daily ceiling and is then refused by the hourly rate.
+    premiumVip: ctx.premiumVip,
+  });
   if (ctx.hourly) {
     if (ctx.hourly.count >= velocity.hourlyCount) {
       return {
@@ -857,6 +1044,22 @@ export async function assertSpendWithinLimits(
       // Post No Debit, re-read inside the transaction like every other restriction, so a
       // PND applied while a payment is in flight still stops it.
       pndRestrictedAt: users.pndRestrictedAt,
+      /*
+       * The Premium VIP grant, read HERE as well as in the middleware.
+       *
+       * This is the half that actually matters. `enforceKycLimits` is documented as a
+       * non-binding pre-flight; THIS is the check that decides. Selecting the grant in
+       * the middleware alone would let a VIP see their ₦5m ceiling, pass pre-flight, and
+       * then be rejected under the advisory lock by a check still reading the ₦2m tier
+       * default — so an approved customer would be told the upgrade worked and find that
+       * every large payment fails.
+       *
+       * Re-reading it in the transaction also means a REVOKED grant binds on the very
+       * next payment, the same property every restriction above relies on.
+       */
+      premiumVipDailyNgn: users.premiumVipDailyNgn,
+      premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+      premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
     })
     .from(users)
     .where(eq(users.id, opts.userId));
@@ -887,6 +1090,8 @@ export async function assertSpendWithinLimits(
     transferHoldUntil: userRow?.transferHoldUntil ?? null,
     transferHoldReason: userRow?.transferHoldReason ?? null,
     pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
+    // The grant read above, applied by the same pure function the middleware uses.
+    premiumVip: userRow ? premiumVipGrantFrom(userRow) : null,
     hourly,
     dailyCount: daily.count,
     configured,
@@ -905,9 +1110,22 @@ export async function balanceCapForWallet(
   walletId: number,
 ): Promise<number | undefined> {
   const [row] = await exec
-    .select({ kycTier: users.kycTier, accountType: users.accountType })
+    .select({
+      kycTier: users.kycTier,
+      accountType: users.accountType,
+      // The grant, so an approved Premium VIP is genuinely uncapped on the credit path and
+      // not merely told they are. Selected here rather than resolved by the caller because
+      // every credit path already funnels through this one function.
+      premiumVipDailyNgn: users.premiumVipDailyNgn,
+      premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+      premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
+    })
     .from(wallets)
     .innerJoin(users, eq(users.id, wallets.userId))
     .where(eq(wallets.id, walletId));
-  return balanceCapFor(row?.kycTier, row?.accountType);
+  return balanceCapFor(
+    row?.kycTier,
+    row?.accountType,
+    row ? premiumVipGrantFrom(row) : null,
+  );
 }

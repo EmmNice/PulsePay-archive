@@ -98,6 +98,11 @@ beforeAll(async () => {
       is_manually_locked boolean NOT NULL DEFAULT false,
       transfer_hold_until timestamp,
       transfer_hold_reason text,
+      -- The Premium VIP per-user grant. assertSpendWithinLimits reads these inside the debit
+      -- transaction, so their absence fails the query rather than the PND check under test.
+      premium_vip_daily_ngn numeric(14,2),
+      premium_vip_per_txn_ngn numeric(14,2),
+      premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       updated_at timestamp
     );
     CREATE TABLE wallets (

@@ -9,6 +9,7 @@ import { SupportCenter } from "@/components/admin/SupportCenter";
 import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
+import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
@@ -59,7 +60,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3205,6 +3206,18 @@ export default function Admin() {
     refetchInterval: tab === "kyc" ? 15000 : 60000,
   });
 
+  /*
+   * Badge count for Limit Upgrade Requests.
+   *
+   * Polled here rather than only inside the panel so the number is visible from any tab — a
+   * queue whose count only appears once you open it is a queue nobody knows is waiting. Shares
+   * the query key with the panel, so opening the tab costs no extra request.
+   */
+  const { data: pendingLimitUpgrades = [] } = useQuery<any[]>({
+    queryKey: ["/api/admin/limit-upgrade-requests"],
+    refetchInterval: tab === "limit-upgrades" ? 15000 : 60000,
+  });
+
   /* Badge count for the Support Center tab: open cases across every source. */
   const { data: supportQueueSummary } = useQuery<{ counts?: { open?: number } }>({
     queryKey: ["/api/admin/support/tickets", "counts"],
@@ -3247,6 +3260,15 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
+    /*
+     * Its own tab rather than a section of KYC Review.
+     *
+     * The two look similar — both read a document and decide — but they are different jobs with
+     * different consequences. KYC Review grants a tier against a published limit table; this
+     * grants ONE customer a ceiling nobody else has. Burying it under another queue's heading
+     * would make the larger of the two decisions the less visible one.
+     */
+    { key: "limit-upgrades", label: "Limit Upgrade Requests", icon: TrendingUp, count: pendingLimitUpgrades.length || undefined },
     { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
     /*
      * A separate tab from Support Center, on purpose. A case is a record somebody follows; a
@@ -3855,7 +3877,7 @@ export default function Admin() {
 
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc"].includes(t.key)) },
+    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc", "limit-upgrades"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
@@ -6961,6 +6983,21 @@ export default function Admin() {
             */}
             <TabErrorBoundary label="Personal Detail Requests">
               <ProfileChangeQueue active={tab === "kyc"} />
+            </TabErrorBoundary>
+          </div>
+        )}
+
+        {tab === "limit-upgrades" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-xl font-bold">Limit Upgrade Requests</h2>
+              <p className="text-sm text-muted-foreground">
+                Tier 3 customers applying for Premium VIP limits — ₦5,000,000 daily and no maximum
+                balance. Review the proof of address against the account's own history.
+              </p>
+            </div>
+            <TabErrorBoundary label="Limit Upgrade Requests">
+              <LimitUpgradeQueue active={tab === "limit-upgrades"} />
             </TabErrorBoundary>
           </div>
         )}
