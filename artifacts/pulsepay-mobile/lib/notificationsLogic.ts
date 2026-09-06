@@ -224,6 +224,25 @@ export interface InboxNotification {
   type: string;
   isRead: boolean;
   createdAt: string;
+
+  // ── Rich broadcast fields. Null on every transactional notification. ────────
+  /**
+   * MONEY | SECURITY | ACCOUNT | NEWS, decided by the server.
+   *
+   * Takes precedence over the `type` derivation below when present. It has to, because every
+   * broadcast has `type: "info"` and `info` maps to `account` — so without a server-set
+   * category a news announcement could never appear under the News tab.
+   */
+  category?: string | null;
+  iconType?: string | null;
+  /** One-line feed preview. Falls back to `body`. */
+  shortSummary?: string | null;
+  /** Banner, shown in the detail sheet only — never in the feed row. */
+  imageUrl?: string | null;
+  actionType?: string | null;
+  actionTarget?: string | null;
+  actionLabel?: string | null;
+  broadcastId?: string | null;
 }
 
 export type NotificationCategory = 'financial' | 'security' | 'account' | 'product';
@@ -266,6 +285,83 @@ const CATEGORY_BY_TYPE: Readonly<Record<string, NotificationCategory>> = {
 export function categorizeNotification(type: string | null | undefined): NotificationCategory {
   if (!type) return 'account';
   return CATEGORY_BY_TYPE[type.toLowerCase()] ?? 'account';
+}
+
+/**
+ * The server's own category vocabulary, mapped onto the tabs this app already has.
+ *
+ * The two vocabularies differ because the tabs predate the column: the feed has always used
+ * `financial`/`product` internally while showing "Money"/"News". Rather than rename the tabs —
+ * which would touch the filter list, the labels and their tests — the server's value is
+ * translated here.
+ */
+const CATEGORY_BY_SERVER_VALUE: Readonly<Record<string, NotificationCategory>> = {
+  MONEY: 'financial',
+  SECURITY: 'security',
+  ACCOUNT: 'account',
+  NEWS: 'product',
+};
+
+/**
+ * Which tab a row belongs under.
+ *
+ * Prefers the server's `category` and falls back to deriving one from `type`. That order is the
+ * point: every row written before the column existed has `category: null` and keeps its derived
+ * tab exactly as today, while a broadcast can choose its own — which `type` alone made
+ * impossible, since every broadcast is `info` and every `info` is `account`.
+ */
+export function categoryForNotification(item: {
+  category?: string | null;
+  type?: string | null;
+}): NotificationCategory {
+  const fromServer = item.category ? CATEGORY_BY_SERVER_VALUE[item.category.toUpperCase()] : undefined;
+  return fromServer ?? categorizeNotification(item.type);
+}
+
+/** The feed row's one-line preview. */
+export function summaryForNotification(item: InboxNotification): string {
+  const summary = item.shortSummary?.trim();
+  return summary && summary.length > 0 ? summary : item.body;
+}
+
+/**
+ * Whether a row has a usable call-to-action.
+ *
+ * Requires BOTH a target and a label, because a target with no label renders no button and a
+ * label with no target renders a button that does nothing. The server enforces the same pair;
+ * this is the client refusing to render a half-configured one rather than trusting it.
+ */
+export function hasCallToAction(item: InboxNotification): boolean {
+  if (!item.actionType || item.actionType === 'NONE') return false;
+  return !!item.actionTarget?.trim() && !!item.actionLabel?.trim();
+}
+
+/**
+ * Where a call-to-action goes, or null when it must not be followed.
+ *
+ * INTERNAL_ROUTE is resolved through `resolveNotificationRoute`, the SAME allowlist the push
+ * tap handler uses. That is the security-relevant line here: `actionTarget` is an
+ * admin-authored string, and handing it to `router.push` unchecked is a navigation injection —
+ * a broadcast could deep-link customers into any screen in the app, including flows that assume
+ * they were reached legitimately.
+ *
+ * EXTERNAL_URL must be https. An http link is downgraded rather than opened, because a
+ * marketing link is exactly the kind of thing worth intercepting.
+ */
+export function resolveCallToAction(
+  item: InboxNotification,
+): { kind: 'internal'; route: string } | { kind: 'external'; url: string } | null {
+  if (!hasCallToAction(item)) return null;
+  const target = item.actionTarget!.trim();
+
+  if (item.actionType === 'INTERNAL_ROUTE') {
+    return { kind: 'internal', route: resolveNotificationRoute({ url: target }) };
+  }
+  if (item.actionType === 'EXTERNAL_URL') {
+    if (!target.toLowerCase().startsWith('https://')) return null;
+    return { kind: 'external', url: target };
+  }
+  return null;
 }
 
 /**

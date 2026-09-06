@@ -1826,6 +1826,22 @@ export default function Admin() {
   const [notifType, setNotifType] = useState<"info" | "success" | "warning" | "alert">("info");
   const [notifImageUrl, setNotifImageUrl] = useState("");
   const [notifLinkUrl, setNotifLinkUrl] = useState("");
+  // ── Rich broadcast composer ─────────────────────────────────────────────────
+  const [notifCategory, setNotifCategory] = useState<"MONEY" | "SECURITY" | "ACCOUNT" | "NEWS">("NEWS");
+  const [notifIcon, setNotifIcon] = useState("gift");
+  const [notifSummary, setNotifSummary] = useState("");
+  const [notifActionType, setNotifActionType] = useState<"NONE" | "INTERNAL_ROUTE" | "EXTERNAL_URL">("NONE");
+  const [notifActionTarget, setNotifActionTarget] = useState("");
+  const [notifActionLabel, setNotifActionLabel] = useState("");
+  const [notifInApp, setNotifInApp] = useState(true);
+  const [notifPush, setNotifPush] = useState(true);
+  // Audience filters. Empty string means "no filter", which is why these are strings.
+  const [audTiers, setAudTiers] = useState<number[]>([]);
+  const [audMinBalance, setAudMinBalance] = useState("");
+  const [audMaxBalance, setAudMaxBalance] = useState("");
+  const [audUsdCard, setAudUsdCard] = useState<"" | "with" | "without">("");
+  const [audPreview, setAudPreview] = useState<{ total: number; description: string } | null>(null);
+  const [audPreviewError, setAudPreviewError] = useState<string | null>(null);
   const [notifUserSearch, setNotifUserSearch] = useState("");
   const [liveChatFilter, setLiveChatFilter] = useState<ChatTicketFilter>("all");
   const [expandedMsg, setExpandedMsg] = useState<number | null>(null);
@@ -2350,15 +2366,52 @@ export default function Admin() {
 
 
 
+  /**
+   * Count the audience before sending to it.
+   *
+   * Explicitly a button rather than a live query on every keystroke. The count is a database
+   * scan over the customer table, and firing it per character would make composing a broadcast
+   * the most expensive thing the admin console does. It also makes previewing a deliberate act,
+   * which is the point — an audience nobody previewed is an audience nobody checked.
+   */
+  const previewAudienceMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/admin/notifications/audience", {
+        kycTiers: audTiers.length ? audTiers : undefined,
+        minBalance: audMinBalance === "" ? undefined : Number(audMinBalance),
+        maxBalance: audMaxBalance === "" ? undefined : Number(audMaxBalance),
+        usdCard: audUsdCard || undefined,
+      });
+      return res.json() as Promise<{ ok: boolean; total: number; description: string; message?: string }>;
+    },
+    onSuccess: (data) => {
+      setAudPreviewError(null);
+      setAudPreview({ total: data.total, description: data.description });
+    },
+    onError: (e: any) => {
+      // Shown inline rather than as a toast: an inverted balance range is a filter mistake, and
+      // the message belongs next to the filters that caused it.
+      setAudPreview(null);
+      setAudPreviewError(e?.message || "Could not count this audience.");
+    },
+  });
+
   const sendNotifMutation = useMutation({
-    mutationFn: async (data: { target: "all" | "user"; userId?: string; title: string; body: string; type: string; imageUrl?: string; linkUrl?: string }) => {
+    mutationFn: async (data: Record<string, any>) => {
       const res = await apiRequest("POST", "/api/admin/notifications/send", data);
-      return res.json() as Promise<{ ok: boolean; sent: number }>;
+      return res.json() as Promise<{ ok: boolean; sent: number; audience?: string; broadcastId?: string }>;
     },
     onSuccess: (data) => {
       const count = data?.sent ?? 1;
-      toast({ title: "✅ Notification dispatched", description: `Delivered to ${count} user${count !== 1 ? "s" : ""} successfully.` });
+      toast({
+        title: "✅ Broadcast dispatched",
+        // Names the audience, not just the count. "Delivered to 4,812 users" does not tell an
+        // admin whether it went to the group they meant.
+        description: `${count} recipient${count !== 1 ? "s" : ""}${data?.audience ? ` — ${data.audience}` : ""}.`,
+      });
       setNotifTitle(""); setNotifBody(""); setNotifUserId(""); setNotifUserSearch(""); setNotifTarget("all"); setNotifType("info");
+      setNotifSummary(""); setNotifActionTarget(""); setNotifActionLabel(""); setNotifActionType("NONE");
+      setAudPreview(null);
     },
     onError: (e: any) => toast({ title: "Error", description: e?.message || "Could not send notification.", variant: "destructive" }),
   });
@@ -5287,12 +5340,190 @@ export default function Admin() {
                 />
               </div>
 
+              {/* ── Category & icon ─────────────────────────────────────── */}
+              <div className="grid grid-cols-2 gap-3 mb-4">
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Feed category</label>
+                  <select
+                    value={notifCategory}
+                    onChange={(e) => setNotifCategory(e.target.value as any)}
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm"
+                    data-testid="notif-category"
+                  >
+                    <option value="MONEY">Money</option>
+                    <option value="SECURITY">Security</option>
+                    <option value="ACCOUNT">Account</option>
+                    <option value="NEWS">News</option>
+                  </select>
+                  {/*
+                    Stated because it is not obvious: without an explicit category every
+                    broadcast lands under Account, since the clients derive the tab from `type`
+                    and every broadcast is `info`.
+                  */}
+                  <p className="text-[11px] text-muted-foreground mt-1">Which tab this appears under in the app.</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Icon badge</label>
+                  <select
+                    value={notifIcon}
+                    onChange={(e) => setNotifIcon(e.target.value)}
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm"
+                    data-testid="notif-icon"
+                  >
+                    {["gift", "wallet", "card", "shield", "bell", "info", "alert", "trending-up"].map((i) => (
+                      <option key={i} value={i}>{i}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mb-4">
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Feed preview line</label>
+                <Input
+                  placeholder="One line shown in the notification list (optional)"
+                  value={notifSummary}
+                  onChange={(e) => setNotifSummary(e.target.value)}
+                  maxLength={160}
+                  data-testid="notif-summary"
+                />
+                <p className="text-[11px] text-muted-foreground mt-1">Falls back to the message body when empty.</p>
+              </div>
+
+              {/* ── Call to action ──────────────────────────────────────── */}
+              <div className="mb-4 p-3 rounded-xl border border-border/60 space-y-3">
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">Call-to-action button</label>
+                <select
+                  value={notifActionType}
+                  onChange={(e) => setNotifActionType(e.target.value as any)}
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm"
+                  data-testid="notif-action-type"
+                >
+                  <option value="NONE">No button</option>
+                  <option value="INTERNAL_ROUTE">Open an app screen</option>
+                  <option value="EXTERNAL_URL">Open a web link</option>
+                </select>
+                {notifActionType !== "NONE" && (
+                  <>
+                    <Input
+                      placeholder={notifActionType === "INTERNAL_ROUTE" ? "/cards" : "https://…"}
+                      value={notifActionTarget}
+                      onChange={(e) => setNotifActionTarget(e.target.value)}
+                      maxLength={200}
+                      data-testid="notif-action-target"
+                    />
+                    <Input
+                      placeholder='Button label, e.g. "Get Your Card"'
+                      value={notifActionLabel}
+                      onChange={(e) => setNotifActionLabel(e.target.value)}
+                      maxLength={48}
+                      data-testid="notif-action-label"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {notifActionType === "INTERNAL_ROUTE"
+                        ? "App screens are resolved against an allowlist — an unrecognised path falls back to the home tab rather than opening it."
+                        : "Must be https. An http link is not opened."}
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* ── Delivery ────────────────────────────────────────────── */}
+              <div className="mb-4 flex flex-wrap gap-4 text-sm">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={notifInApp} onChange={(e) => setNotifInApp(e.target.checked)} data-testid="notif-delivery-inapp" />
+                  In-app feed
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={notifPush} onChange={(e) => setNotifPush(e.target.checked)} data-testid="notif-delivery-push" />
+                  Push notification
+                </label>
+                {!notifInApp && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 w-full">
+                    Push only — this will not be saved to the customer's notification list. Use for
+                    time-bound messages that would be stale clutter later.
+                  </p>
+                )}
+              </div>
+
+              {/* ── Audience ────────────────────────────────────────────── */}
+              {notifTarget === "all" && (
+                <div className="mb-4 p-3 rounded-xl border border-border/60 space-y-3">
+                  <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">Audience</label>
+                  <div className="flex flex-wrap gap-2">
+                    {[0, 1, 2, 3].map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => { setAudPreview(null); setAudTiers((prev) => prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${audTiers.includes(t) ? "bg-primary-fill text-primary-foreground border-primary" : "border-border text-muted-foreground"}`}
+                        data-testid={`notif-aud-tier-${t}`}
+                      >
+                        Tier {t}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Input placeholder="Min balance ₦" value={audMinBalance} onChange={(e) => { setAudPreview(null); setAudMinBalance(e.target.value); }} inputMode="numeric" data-testid="notif-aud-min" />
+                    <Input placeholder="Max balance ₦" value={audMaxBalance} onChange={(e) => { setAudPreview(null); setAudMaxBalance(e.target.value); }} inputMode="numeric" data-testid="notif-aud-max" />
+                  </div>
+                  <select
+                    value={audUsdCard}
+                    onChange={(e) => { setAudPreview(null); setAudUsdCard(e.target.value as any); }}
+                    className="w-full bg-background border border-border rounded-xl px-3 py-2 text-sm"
+                    data-testid="notif-aud-card"
+                  >
+                    <option value="">USD card — any</option>
+                    <option value="with">Holds a USD card</option>
+                    <option value="without">Has no USD card</option>
+                  </select>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => previewAudienceMutation.mutate()}
+                    disabled={previewAudienceMutation.isPending}
+                    data-testid="notif-aud-preview"
+                  >
+                    {previewAudienceMutation.isPending ? "Counting…" : "Count recipients"}
+                  </Button>
+
+                  {audPreviewError && (
+                    <p className="text-xs text-destructive" data-testid="notif-aud-error">{audPreviewError}</p>
+                  )}
+                  {audPreview && (
+                    <div className="text-xs rounded-lg bg-muted/50 p-3" data-testid="notif-aud-result">
+                      <p className="font-semibold text-foreground">
+                        {audPreview.total.toLocaleString()} recipient{audPreview.total !== 1 ? "s" : ""}
+                      </p>
+                      <p className="text-muted-foreground mt-0.5">{audPreview.description}</p>
+                      {audPreview.total === 0 && (
+                        <p className="text-destructive mt-1">
+                          This matches nobody — check the filters. The send will be refused.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <Button
                 onClick={() => {
                   if (!notifTitle.trim() || !notifBody.trim()) { toast({ title: "Title and message are required.", variant: "destructive" }); return; }
                   if (notifTarget === "user" && !notifUserId) { toast({ title: "Select a user first.", variant: "destructive" }); return; }
                   const image = notifImageUrl.trim();
                   if (image && !image.startsWith("https://")) { toast({ title: "Banner image must be an https link.", variant: "destructive" }); return; }
+                  if (!notifInApp && !notifPush) { toast({ title: "Choose at least one delivery method.", variant: "destructive" }); return; }
+                  /*
+                   * A CTA needs both halves. The server refuses this too, but catching it here
+                   * saves a round trip and, more importantly, names which half is missing — a
+                   * target with no label renders no button at all, so the mistake is otherwise
+                   * invisible after a successful send.
+                   */
+                  if (notifActionType !== "NONE" && (!notifActionTarget.trim() || !notifActionLabel.trim())) {
+                    toast({ title: "A call-to-action needs both a destination and a button label.", variant: "destructive" });
+                    return;
+                  }
                   sendNotifMutation.mutate({
                     target: notifTarget,
                     userId: notifTarget === "user" ? notifUserId : undefined,
@@ -5301,6 +5532,20 @@ export default function Admin() {
                     type: notifType,
                     imageUrl: image || undefined,
                     linkUrl: notifLinkUrl.trim() || undefined,
+                    category: notifCategory,
+                    iconType: notifIcon,
+                    shortSummary: notifSummary.trim() || undefined,
+                    actionType: notifActionType,
+                    actionTarget: notifActionType === "NONE" ? undefined : notifActionTarget.trim(),
+                    actionLabel: notifActionType === "NONE" ? undefined : notifActionLabel.trim(),
+                    inApp: notifInApp,
+                    push: notifPush,
+                    audience: notifTarget === "all" ? {
+                      kycTiers: audTiers.length ? audTiers : undefined,
+                      minBalance: audMinBalance === "" ? undefined : Number(audMinBalance),
+                      maxBalance: audMaxBalance === "" ? undefined : Number(audMaxBalance),
+                      usdCard: audUsdCard || undefined,
+                    } : undefined,
                   });
                 }}
                 disabled={sendNotifMutation.isPending}

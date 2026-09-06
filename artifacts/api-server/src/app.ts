@@ -12,6 +12,7 @@ import { runPushDevicesMigration } from "./migrate_push_devices";
 import { runEmailOutboxMigration } from "./migrate_email_outbox";
 import { runPndMigration } from "./migrate_pnd";
 import { runHighValueMigration } from "./migrate_high_value";
+import { runBroadcastMigration } from "./migrate_broadcasts";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
@@ -1078,6 +1079,21 @@ app.use("/api/", generalApiLimiter);
     await runPndMigration();
   } catch (e) {
     logger.error({ err: e }, "PND migration failed — outbound money movement will fail closed until this is fixed, continuing to serve");
+  }
+
+  try {
+    /*
+     * notifications rich columns — broadcast category, icon, CTA, banner, broadcast_id.
+     *
+     * Non-fatal, same category as push and email. `notifyUser` writes these columns, so a
+     * failure here makes every in-app notification insert throw — and `notifyUser` catches its
+     * own failures by design, so the cost is a missing feed row rather than a failed payment.
+     * Every column is nullable with no backfill: an old row reads exactly as it does today,
+     * because both clients still derive a category from `type` when `category` is null.
+     */
+    await runBroadcastMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Broadcast column migration failed — in-app notifications will not be written, continuing to serve");
   }
 
   try {

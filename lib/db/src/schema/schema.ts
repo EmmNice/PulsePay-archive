@@ -1827,6 +1827,49 @@ export const notifications = pgTable("notifications", {
   body: text("body").notNull(),
   type: text("type").notNull().default("info"),
   isRead: boolean("is_read").notNull().default(false),
+
+  // ── Rich broadcast fields (see notifications/broadcast.ts) ──────────────────
+  /**
+   * MONEY | SECURITY | ACCOUNT | NEWS — the feed's filter tabs.
+   *
+   * Nullable, and that is the migration story rather than an oversight. Both clients already
+   * derive a category from the free-string `type` via `CATEGORY_BY_TYPE` in the mobile app, so
+   * every existing row has a working category without a backfill. A null here means "derive it
+   * as before"; a value means the server has decided, which is the only way a broadcast can
+   * choose its own tab — `type` for a broadcast is `info`, and every `info` row maps to
+   * ACCOUNT, so a news announcement would otherwise be unable to appear under News.
+   */
+  category: varchar("category", { length: 16 }),
+  /** Icon badge key, e.g. `wallet`, `shield`, `bell`, `gift`, `card`. Nullable → derive from category. */
+  iconType: varchar("icon_type", { length: 24 }),
+  /** One-line preview for the feed row. Nullable → fall back to `body`, truncated by the client. */
+  shortSummary: text("short_summary"),
+  /** Optional banner, shown in the detail sheet only. Never in the feed row. */
+  imageUrl: text("image_url"),
+  /** INTERNAL_ROUTE | EXTERNAL_URL | NONE. Null is NONE. */
+  actionType: varchar("action_type", { length: 16 }),
+  /**
+   * Where the CTA goes. An in-app path for INTERNAL_ROUTE, an https URL for EXTERNAL_URL.
+   *
+   * Resolved against the mobile app's existing `NOTIFICATION_ROUTES` allowlist, NOT passed to
+   * `router.push` directly — an admin-authored string reaching the router unchecked is a
+   * navigation injection, and the allowlist already exists for exactly this reason on the push
+   * side.
+   */
+  actionTarget: text("action_target"),
+  /** Button label, e.g. "Get Your Card". Null → no button even if a target is set. */
+  actionLabel: varchar("action_label", { length: 48 }),
+  /**
+   * Groups the per-user rows of one broadcast.
+   *
+   * Per-user rows rather than one global row with a nullable `user_id`, because `is_read` is
+   * per person: a single shared row cannot record that Ada has read it and Ben has not. The
+   * brief's own schema asked for both a nullable `user_id` and an `is_read` flag, and those two
+   * requirements are mutually exclusive.
+   *
+   * Null for an ordinary transactional notification, which belongs to nobody but its recipient.
+   */
+  broadcastId: varchar("broadcast_id", { length: 64 }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => ({
   /**
@@ -1838,6 +1881,15 @@ export const notifications = pgTable("notifications", {
    * a sequential scan of the global notifications table on a screen that renders on launch.
    */
   byUser: index("notifications_user_created_idx").on(t.userId, t.createdAt.desc()),
+  /**
+   * "Show me this broadcast's rows", for the admin history and for deleting one.
+   *
+   * The existing admin list groups sent broadcasts by matching `title` + `body` in JavaScript,
+   * which is fragile in a way that matters: two separate messages that happen to share wording
+   * appear as one broadcast, and deleting one deletes both. This index is what lets that become
+   * a real grouping key.
+   */
+  byBroadcast: index("notifications_broadcast_idx").on(t.broadcastId),
 }));
 export type Notification = typeof notifications.$inferSelect;
 export const insertNotificationSchema = createInsertSchema(notifications).omit({ id: true, createdAt: true });

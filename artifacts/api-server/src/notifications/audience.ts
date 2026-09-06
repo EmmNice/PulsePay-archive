@@ -1,0 +1,251 @@
+/**
+ * Who a broadcast goes to.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS IS ITS OWN MODULE
+ *
+ * The existing composer had two options: one user, or `storage.getAllUsers()`. Targeting turns
+ * that into a query somebody composes in a form, minutes before it reaches every customer on
+ * the platform, and the failure mode is not an error — it is a correct-looking message
+ * delivered to the wrong people, discovered by them.
+ *
+ * So the filter is built and counted separately from being sent. `resolveAudience` answers "how
+ * many, and which ids" without sending anything, which is what lets the admin UI show a count
+ * before the button is pressed. An audience nobody previewed is an audience nobody checked.
+ *
+ * ── WHY NOT REUSE getAllUsers AND FILTER IN JAVASCRIPT ───────────────────────
+ *
+ * `storage.getAllUsers()` is an unfiltered `users LEFT JOIN wallets` with no limit. Filtering
+ * its result in memory works at today's size and stops working silently — the query gets slower,
+ * then the request times out, and the symptom is a broadcast that half-sent. The filters here are
+ * SQL predicates so the database does the work and the count is the same query as the send.
+ */
+
+import { and, eq, gte, inArray, isNull, lte, not, sql } from "drizzle-orm";
+import { users, virtualCards, wallets } from "@workspace/db";
+import { db } from "../db.js";
+
+/** The filters an admin can compose. All are optional; all are ANDed. */
+export interface AudienceFilter {
+  /** Send to exactly these customers. When set, every other filter is ignored. */
+  userIds?: string[];
+  /** KYC tiers to include, e.g. [2, 3]. Empty or absent means every tier. */
+  kycTiers?: number[];
+  /** Minimum naira wallet balance, inclusive. */
+  minBalance?: number;
+  /** Maximum naira wallet balance, inclusive. */
+  maxBalance?: number;
+  /**
+   * `with` — holds at least one live USD card.
+   * `without` — holds none.
+   *
+   * "Live" excludes terminated cards deliberately: a customer whose only card was terminated
+   * has no card, and a "get your first card" campaign that skips them because of a card they
+   * cannot use is the campaign failing at its one job.
+   */
+  usdCard?: "with" | "without";
+}
+
+export type AudienceScope = "all" | "filtered" | "explicit";
+
+export interface ResolvedAudience {
+  scope: AudienceScope;
+  userIds: string[];
+  /** Human description of the filter, stored on the broadcast for the audit trail. */
+  description: string;
+}
+
+/** True when no filter narrows the audience at all. */
+export function isUnfiltered(filter: AudienceFilter): boolean {
+  return (
+    !filter.userIds?.length &&
+    !filter.kycTiers?.length &&
+    filter.minBalance === undefined &&
+    filter.maxBalance === undefined &&
+    !filter.usdCard
+  );
+}
+
+/**
+ * Plain-English description of a filter, for the confirmation dialog and the audit record.
+ *
+ * Written out rather than storing the raw JSON, because the question asked six months later is
+ * "who received this?" and a reader should not have to reconstruct that from a predicate. Pure,
+ * so it is assertable without a database.
+ */
+export function describeAudience(filter: AudienceFilter): string {
+  if (filter.userIds?.length) {
+    return filter.userIds.length === 1
+      ? "1 specific customer"
+      : `${filter.userIds.length} specific customers`;
+  }
+  const parts: string[] = [];
+  if (filter.kycTiers?.length) {
+    parts.push(`KYC tier ${[...filter.kycTiers].sort().join(", ")}`);
+  }
+  if (filter.minBalance !== undefined && filter.maxBalance !== undefined) {
+    parts.push(`balance ₦${filter.minBalance.toLocaleString("en-NG")}–₦${filter.maxBalance.toLocaleString("en-NG")}`);
+  } else if (filter.minBalance !== undefined) {
+    parts.push(`balance ≥ ₦${filter.minBalance.toLocaleString("en-NG")}`);
+  } else if (filter.maxBalance !== undefined) {
+    parts.push(`balance ≤ ₦${filter.maxBalance.toLocaleString("en-NG")}`);
+  }
+  if (filter.usdCard === "with") parts.push("holds a USD card");
+  if (filter.usdCard === "without") parts.push("has no USD card");
+
+  return parts.length === 0 ? "All customers" : parts.join(" · ");
+}
+
+/**
+ * Validate a filter before it is trusted.
+ *
+ * Returns an error string, or null when the filter is sound. Two of these are worth naming:
+ *
+ *  - An INVERTED balance range (`min > max`) matches nobody. Silently sending to nobody looks
+ *    like success and is discovered when somebody asks why the campaign had no effect.
+ *  - A tier outside 0–3 is a typo, and including it would quietly widen or narrow the audience
+ *    depending on which way the mistake went.
+ */
+export function validateAudience(filter: AudienceFilter): string | null {
+  if (filter.userIds?.length && filter.userIds.length > 500) {
+    return "Explicit recipient lists are capped at 500. Use filters for anything larger.";
+  }
+  if (filter.kycTiers?.length) {
+    const bad = filter.kycTiers.filter((t) => !Number.isInteger(t) || t < 0 || t > 3);
+    if (bad.length) return `Invalid KYC tier(s): ${bad.join(", ")}. Valid tiers are 0–3.`;
+  }
+  for (const [label, value] of [
+    ["minBalance", filter.minBalance],
+    ["maxBalance", filter.maxBalance],
+  ] as const) {
+    if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+      return `${label} must be a non-negative amount.`;
+    }
+  }
+  if (
+    filter.minBalance !== undefined &&
+    filter.maxBalance !== undefined &&
+    filter.minBalance > filter.maxBalance
+  ) {
+    return "The balance range is inverted — minimum is above maximum, so it matches nobody.";
+  }
+  if (filter.usdCard && filter.usdCard !== "with" && filter.usdCard !== "without") {
+    return `usdCard must be "with" or "without".`;
+  }
+  return null;
+}
+
+/**
+ * The maximum recipients one broadcast may resolve to.
+ *
+ * A ceiling, not a page size. It exists so that a filter which accidentally matches the entire
+ * customer base cannot be sent by somebody who believed it was narrow — the request fails and
+ * names the count, rather than fanning out and being discovered afterwards. Raising it is a code
+ * change on purpose: "send to everyone" should be a decision, and `scope: "all"` is the explicit
+ * way to say it.
+ */
+export const MAX_FILTERED_RECIPIENTS = 50_000;
+
+/**
+ * Turn a filter into a list of user ids.
+ *
+ * `countOnly` skips materialising the ids, so the composer's live preview does not pull fifty
+ * thousand strings across the wire on every keystroke.
+ */
+export async function resolveAudience(
+  filter: AudienceFilter,
+  opts?: { countOnly?: boolean },
+): Promise<ResolvedAudience & { total: number }> {
+  const description = describeAudience(filter);
+
+  // An explicit list bypasses the filters entirely. Deliberate: "send to these three people"
+  // and "send to everyone on tier 2" are different intents, and silently intersecting them
+  // would produce an audience the admin did not describe.
+  if (filter.userIds?.length) {
+    const ids = [...new Set(filter.userIds)];
+    return { scope: "explicit", userIds: ids, total: ids.length, description };
+  }
+
+  const conditions: any[] = [];
+
+  /*
+   * Never message a deleted or erased account.
+   *
+   * Applied to every filter including the unfiltered case, so it cannot be forgotten. An erased
+   * account's row survives for retention, and mailing it is at best a bounce and at worst a
+   * message to somebody who exercised their right to be forgotten.
+   */
+  conditions.push(not(inArray(users.deletionState, ["ELIGIBLE_FOR_ERASURE"])));
+
+  if (filter.kycTiers?.length) {
+    conditions.push(inArray(users.kycTier, filter.kycTiers));
+  }
+
+  const needsWallet = filter.minBalance !== undefined || filter.maxBalance !== undefined;
+  if (filter.minBalance !== undefined) {
+    conditions.push(gte(wallets.balance, String(filter.minBalance)));
+  }
+  if (filter.maxBalance !== undefined) {
+    conditions.push(lte(wallets.balance, String(filter.maxBalance)));
+  }
+
+  if (filter.usdCard === "with") {
+    /*
+     * EXISTS rather than a join. A join would return one row per card, so a customer with three
+     * cards would be counted three times and — worse — receive the broadcast three times once
+     * the ids reached the fan-out.
+     */
+    conditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM ${virtualCards}
+         WHERE ${virtualCards.userId} = ${users.id}
+           AND ${virtualCards.currency} = 'USD'
+           AND ${virtualCards.status} <> 'terminated'
+      )`,
+    );
+  }
+  if (filter.usdCard === "without") {
+    conditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${virtualCards}
+         WHERE ${virtualCards.userId} = ${users.id}
+           AND ${virtualCards.currency} = 'USD'
+           AND ${virtualCards.status} <> 'terminated'
+      )`,
+    );
+  }
+
+  const where = and(...conditions);
+  const scope: AudienceScope = isUnfiltered(filter) ? "all" : "filtered";
+
+  const base = needsWallet
+    ? db.select({ id: users.id }).from(users).innerJoin(wallets, eq(wallets.userId, users.id))
+    : db.select({ id: users.id }).from(users);
+
+  if (opts?.countOnly) {
+    const counted = needsWallet
+      ? db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(users)
+          .innerJoin(wallets, eq(wallets.userId, users.id))
+      : db.select({ n: sql<number>`count(*)::int` }).from(users);
+    const [row] = await counted.where(where);
+    return { scope, userIds: [], total: row?.n ?? 0, description };
+  }
+
+  const rows = await base.where(where).limit(MAX_FILTERED_RECIPIENTS + 1);
+  const ids = rows.map((r) => r.id);
+
+  if (ids.length > MAX_FILTERED_RECIPIENTS) {
+    /*
+     * Refused rather than truncated. Sending to the first fifty thousand of a larger audience
+     * is the worst outcome available: it looks like it worked, and the customers who missed out
+     * are invisible.
+     */
+    throw new Error(
+      `This filter matches more than ${MAX_FILTERED_RECIPIENTS.toLocaleString("en-NG")} customers. ` +
+        `Narrow it, or send an explicit all-customers broadcast.`,
+    );
+  }
+
+  return { scope, userIds: ids, total: ids.length, description };
+}

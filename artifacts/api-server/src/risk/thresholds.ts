@@ -8,29 +8,24 @@
  * practice it never gets adjusted — the number stays whatever seemed right the day it was
  * written and slowly stops meaning anything.
  *
- * ── A WARNING ABOUT THE DEFAULTS ─────────────────────────────────────────────
+ * ── THE DEFAULTS SIT ABOVE TIER 2'S OWN LIMITS, DELIBERATELY ─────────────────
  *
- * The naira defaults below are the values the brief specified, and they are IDENTICAL to
- * Tier 2's own limits (limits.ts: perTransaction ₦100,000, daily ₦200,000):
+ * An earlier version of this file shipped ₦100,000 single and ₦200,000 daily, which are
+ * EXACTLY Tier 2's per-transaction and daily limits (limits.ts). The effect was that a Tier 2
+ * customer making one maximum-size transfer was flagged, and one using their full lawful
+ * daily allowance was flagged every single day — the threshold fired on entirely compliant
+ * behaviour by design. A queue where most rows are law-abiding power users is a queue that
+ * gets ignored, which costs more than having none because it looks like coverage.
  *
- *   naira_high_value_single_txn  ₦100,000  ==  TIER_LIMITS[2].perTransaction
- *   naira_high_value_daily_cum   ₦200,000  ==  TIER_LIMITS[2].daily
+ * The defaults are now ₦500,000 single and ₦1,000,000 daily: clear of Tier 2's ceiling
+ * (₦100,000 / ₦200,000) by a wide margin, and clear of Tier 3's per-transaction limit of
+ * ₦2,000,000 only in the sense that a Tier 3 customer can still cross them lawfully — which is
+ * what `atTierCeiling` is for. Crossing one now means the customer moved a genuinely large sum,
+ * not that they used the allowance their tier grants.
  *
- * So out of the box, a Tier 2 customer who makes one maximum-size transfer is flagged, and
- * one who uses their full lawful daily allowance is flagged every single day. The threshold
- * fires on entirely compliant behaviour by design, and a queue where most rows are
- * law-abiding power users is a queue that gets ignored — which costs more than having no
- * queue, because it looks like coverage.
- *
- * They are implemented as specified because the threshold is compliance's call, not
- * engineering's. Two things make the consequence survivable:
- *
- *   1. `atTierCeiling` is recorded on every flag (see highValue.ts). An operator can see
- *      at a glance that a flag fired because the customer used the allowance they are
- *      entitled to, rather than because anything unusual happened.
- *   2. These are settings. Raising the naira thresholds above Tier 2's ceiling — ₦500,000
- *      and ₦500,000 were the figures in the earlier brief — takes one admin request and no
- *      deploy.
+ * `atTierCeiling` is still recorded on every flag (see highValue.ts) and still worth having:
+ * a Tier 3 customer has a ₦2,000,000 allowance, so they can cross these thresholds while
+ * remaining entirely within their own limits.
  *
  * ── WHICH BRIEF WON, AND WHY ─────────────────────────────────────────────────
  *
@@ -81,11 +76,36 @@ export const RISK_THRESHOLD_KEY_LIST: readonly string[] = Object.values(RISK_THR
 
 /** The brief's values, and `nairaMonthlyCum` from the earlier one. */
 export const DEFAULT_RISK_THRESHOLDS: Readonly<RiskThresholds> = {
-  nairaSingleTxn: 100_000,
-  nairaDailyCum: 200_000,
-  nairaMonthlyCum: 500_000,
+  nairaSingleTxn: 500_000,
+  nairaDailyCum: 1_000_000,
+  /*
+   * ₦5,000,000 — five daily thresholds' worth, so the 30-day window says something the daily
+   * one does not.
+   *
+   * The constraint here is that two equal thresholds on nested windows are not two signals.
+   * Anyone crossing ₦1,000,000 in a day has by definition crossed ₦1,000,000 in thirty days, so
+   * setting both to the same figure would give every daily flag a monthly twin: double the
+   * queue, no extra information, and an officer who learns to dismiss the pair. At 5× the daily
+   * figure this fires for sustained volume rather than one busy Tuesday, which the daily flag
+   * has already reported.
+   */
+  nairaMonthlyCum: 5_000_000,
+  /*
+   * $100 — NOT specified alongside the others, and left as it was.
+   *
+   * Worth flagging rather than quietly shipping: this is now by far the tightest threshold in
+   * the set. A single $100 card charge is an ordinary online purchase — a flight, an annual
+   * software subscription, a laptop accessory — and at 1/10th of the monthly figure it will fire
+   * roughly ten times as often as anything else here. That sits awkwardly against the stated
+   * intent of not putting friction on active users.
+   *
+   * Left at $100 because it was not one of the four values given, and a monitoring threshold is
+   * compliance's call rather than mine. If the intent applies here too, $500 would put it in
+   * proportion with the ₦500,000 single-transaction figure at current rates. One setting change:
+   * `usd_high_value_single_txn`.
+   */
   usdSingleTxn: 100,
-  usdMonthlyCum: 250,
+  usdMonthlyCum: 1_000,
 } as const;
 
 /**
