@@ -303,6 +303,49 @@ export const users = pgTable("users", {
   /** Why the hold was applied, for the message the customer sees. */
   transferHoldReason: text("transfer_hold_reason"),
 
+  // ── Post No Debit (see src/pnd.ts) ─────────────────────────────────────────
+  /**
+   * When an administrator applied Post No Debit. NULL means not restricted.
+   *
+   * PND is the banking control for "this account may receive but may not pay out",
+   * applied on a fraud report, a court order, or a compliance investigation. It is
+   * indefinite: it ends when a human lifts it, not when a timer expires.
+   *
+   * ── WHY NOT `isManuallyLocked` ───────────────────────────────────────────────
+   *
+   * `isManuallyLocked` already has exactly these semantics — indefinite, debit-only,
+   * and already wired into `evaluateSpend`, `checkLockout` and `verifyTransferPin` —
+   * and nothing in the codebase has ever set it to `true`. It looks like a
+   * ready-made PND slot, and adopting it would be a security hole:
+   *
+   *   pin.ts:22  setTransferPin()  → sets isManuallyLocked: false
+   *   pin.ts:98  lockAccount()     → sets isManuallyLocked: false
+   *
+   * Both are reachable by the CUSTOMER. A customer under PND could lift it by
+   * resetting their own PIN, or by deliberately failing four PIN attempts. That is
+   * harmless today only because nothing sets the flag; the moment PND used it, the
+   * restriction would be self-service.
+   *
+   * ── WHY NOT A SINGLE `users.status` COLUMN ───────────────────────────────────
+   *
+   * The brief asks for `users.status = 'RESTRICTED_PND'`. There is no `status` column,
+   * and restriction here is already spread across roughly fifteen independent columns
+   * — isSuspended, six `can*` service flags, accountLockedUntil, isManuallyLocked,
+   * transferHold*, riskRating, reactivationLimitUntil, deletionState. Adding a
+   * `status` column that only ever holds PND would be a lie by naming: every reader
+   * would reasonably expect it to answer "what state is this account in", and it
+   * would answer for one of fifteen. Collapsing all fifteen into one column is a real
+   * improvement and a much larger, riskier change than this one.
+   *
+   * A timestamp rather than a boolean, so the flag and its "when" cannot disagree —
+   * the same reason `declineReviewRequiredAt` on virtual_cards is a timestamp.
+   */
+  pndRestrictedAt: timestamp("pnd_restricted_at"),
+  /** Why PND was applied. Shown to the customer, so it must be safe to disclose. */
+  pndReason: text("pnd_reason"),
+  /** The admin who applied it. Required for the compliance trail. */
+  pndAppliedBy: text("pnd_applied_by"),
+
   // ── Facial verification (see src/biometrics/) ──────────────────────────────
   /**
    * Reference face artifact, AES-256-GCM encrypted with KYC_ENCRYPTION_KEY.

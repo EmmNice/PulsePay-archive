@@ -26,6 +26,7 @@ import { sql, and, eq, gte, inArray, ne, notInArray } from "drizzle-orm";
 import { cardSettings, transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 import { evaluateTransferHold } from "./transferHold";
+import { PND_CUSTOMER_MESSAGE } from "./pnd";
 
 /** Marker for "no ceiling". Comparisons work naturally; never rendered raw to users. */
 export const UNLIMITED = Number.POSITIVE_INFINITY;
@@ -472,7 +473,17 @@ export interface SpendRejection {
     /** Too much money in the last hour. */
     | "VELOCITY_HOURLY_AMOUNT_EXCEEDED"
     /** Too many payments in the rolling day. */
-    | "VELOCITY_DAILY_COUNT_EXCEEDED";
+    | "VELOCITY_DAILY_COUNT_EXCEEDED"
+    /**
+     * Post No Debit: an administrative restriction on paying OUT, with no expiry.
+     *
+     * Distinct from TRANSFERS_RESTRICTED even though both are indefinite and both stop
+     * outbound money. TRANSFERS_RESTRICTED is a security lock the customer caused and can
+     * usually clear; PND is a compliance restriction the customer cannot lift and must not
+     * be told how to work around. Collapsing them would put "contact support to reset your
+     * PIN" in front of somebody under investigation.
+     */
+    | "ACCOUNT_PND";
   message: string;
   limit: number;
   remaining?: number;
@@ -502,6 +513,17 @@ export interface SpendContext {
   /** users.transferHoldUntil / transferHoldReason — the credential-change cool-off. */
   transferHoldUntil?: Date | null;
   transferHoldReason?: string | null;
+  /**
+   * users.pndRestrictedAt — Post No Debit. Non-null means outbound money is stopped.
+   *
+   * Checked HERE, in the pure decision, rather than in a middleware of its own. A
+   * middleware runs only in pre-flight and can be outrun by a request that was already
+   * past it when the restriction was applied — which is exactly the weakness
+   * `isSuspended` and `riskRating` still have. This is the only check that is re-read
+   * under the advisory lock inside the debit transaction, so a PND applied while a
+   * transfer is in flight still stops it.
+   */
+  pndRestrictedAt?: Date | null;
   /** Payments made in the last hour, and their total. Omit to skip velocity checks. */
   hourly?: { count: number; amount: number };
   /** Payments made in the rolling 24h window. Omit to skip the daily count cap. */
@@ -622,6 +644,26 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
    * outrun by a request that was already past the check when it was applied, and
    * can be forgotten by the next money route somebody adds.
    */
+
+  /*
+   * ── 0. Post No Debit ───────────────────────────────────────────────────────
+   *
+   * First, ahead of every other restriction, because it is the only one imposed by an
+   * investigation rather than by the customer's own behaviour. If a PND'd account also
+   * has a PIN lock, the honest answer is the PND: telling them to wait 24 hours for a
+   * PIN lock to expire would be a promise that their payment will then go through, and
+   * it will not.
+   *
+   * `limit: 0` and no `retryAt`. PND has no expiry — it ends when a human lifts it — and
+   * inventing a retry time would have the customer come back to the same refusal.
+   */
+  if (ctx.pndRestrictedAt) {
+    return {
+      code: "ACCOUNT_PND",
+      limit: 0,
+      message: PND_CUSTOMER_MESSAGE,
+    };
+  }
 
   // ── 1. PIN restriction (four wrong PINs → 24 hours) ─────────────────────────
   if (ctx.isManuallyLocked) {
@@ -812,6 +854,9 @@ export async function assertSpendWithinLimits(
       isManuallyLocked: users.isManuallyLocked,
       transferHoldUntil: users.transferHoldUntil,
       transferHoldReason: users.transferHoldReason,
+      // Post No Debit, re-read inside the transaction like every other restriction, so a
+      // PND applied while a payment is in flight still stops it.
+      pndRestrictedAt: users.pndRestrictedAt,
     })
     .from(users)
     .where(eq(users.id, opts.userId));
@@ -841,6 +886,7 @@ export async function assertSpendWithinLimits(
     isManuallyLocked: userRow?.isManuallyLocked ?? null,
     transferHoldUntil: userRow?.transferHoldUntil ?? null,
     transferHoldReason: userRow?.transferHoldReason ?? null,
+    pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
     hourly,
     dailyCount: daily.count,
     configured,

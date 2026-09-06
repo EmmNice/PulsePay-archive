@@ -61,6 +61,10 @@ beforeAll(async () => {
       pin_attempts integer NOT NULL DEFAULT 0,
       account_locked_until timestamp,
       is_manually_locked boolean NOT NULL DEFAULT false,
+      -- Post No Debit. Mirrors migrate_pnd.ts. Present because assertSpendWithinLimits and
+      -- enforceKycLimits both name this column in their in-transaction read, so its absence
+      -- fails the query rather than the limit check — an error nowhere near the code under test.
+      pnd_restricted_at timestamp,
       forces_pin_reset boolean NOT NULL DEFAULT false
     );
   `);

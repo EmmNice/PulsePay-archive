@@ -236,6 +236,19 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/cards/:cardId/reconcile": "card ops screen not built yet",
   "/api/admin/cards/:cardId/risk": "card ops screen not built yet",
   "/api/admin/cards/:cardId/merchant-tokens/:tokenId": "card ops screen not built yet",
+  /*
+   * Post No Debit, applied and lifted.
+   *
+   * NOT a deliberate ops-only endpoint — an admitted gap, recorded so it is not forgotten.
+   * PND is an emergency compliance control applied at the moment somebody believes money is
+   * being stolen, and requiring an operator to reach for curl in that moment is the wrong
+   * answer. It belongs on the Account Controls desk beside Suspend.
+   *
+   * The restriction itself is fully built and enforced — users.pnd_restricted_at is read
+   * inside the debit transaction by assertSpendWithinLimits, and inbound credits are held in
+   * escrow — so the control works today, it just has no button. Wiring it must delete this.
+   */
+  "/api/admin/users/:userId/pnd": "compliance control; Account Controls desk button not built yet",
   "/api/admin/users/:userId/device-compromise": "reached from the card ops screen, not built yet",
   "/api/admin/users/:userId/virtual-account/repair": "repair action not surfaced yet",
   "/api/admin/credit-quarantine": "quarantine console not built yet",

@@ -548,6 +548,26 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
     risk: "critical",
     approverRole: "finance",
   },
+  /**
+   * Lifting Post No Debit.
+   *
+   * Same asymmetry as USER_UNSUSPEND and for the same reason: applying PND protects the
+   * customer and must be immediate, because it is applied at the moment somebody believes
+   * money is being stolen. Lifting it is the action an attacker — or a compromised admin
+   * account — actually needs, so only that direction requires a second pair of eyes.
+   *
+   * `compliance` rather than `finance`: PND is applied on a fraud report, a court order or
+   * an investigation, and the person who can judge whether that has been resolved is a
+   * compliance officer, not a treasury approver.
+   */
+  USER_PND_LIFT: {
+    key: "USER_PND_LIFT",
+    label: "Lifting a Post No Debit restriction",
+    targetType: "user",
+    risk: "critical",
+    approverRole: "compliance",
+    appliesWhen: (req) => (req.body as any)?.restricted === false || (req.body as any)?.restricted === "false",
+  },
   USER_UNSUSPEND: {
     key: "USER_UNSUSPEND",
     label: "Lifting an account suspension",

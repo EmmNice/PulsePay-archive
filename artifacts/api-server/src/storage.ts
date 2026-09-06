@@ -156,7 +156,7 @@ export interface IStorage {
     eventKind?: string;
     amount: number;
     accountNumber?: string | null;
-    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary" | "pnd_restricted";
     senderName?: string | null;
     senderAccountNumber?: string | null;
     senderBank?: string | null;
@@ -997,7 +997,7 @@ export class DatabaseStorage implements IStorage {
     /** The PROVIDER-CONFIRMED amount. Never the webhook-stated one. */
     amount: number;
     accountNumber?: string | null;
-    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary";
+    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary" | "pnd_restricted";
     senderName?: string | null;
     senderAccountNumber?: string | null;
     senderBank?: string | null;

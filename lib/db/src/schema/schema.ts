@@ -2576,6 +2576,98 @@ export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
 // installed by runFraudMigration() (server/migrate_fraud.ts), which raises an
 // exception. Triggers are used rather than rules because rules rewrite queries in
 // ways that are easy to get subtly wrong.
+/**
+ * Restrictions and tier changes PulsePay applied locally, and what the provider did
+ * about them.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS EXISTS
+ *
+ * PulsePay and 9PSB both hold an opinion about what an account may do, and until now
+ * only one of them was written down. An admin lowering a tier or applying Post No
+ * Debit took effect here immediately while 9PSB carried on enforcing whatever it
+ * still believed — and nothing recorded that the two had diverged, so the question
+ * "is this restriction actually in force at the bank?" had no answer.
+ *
+ * That gap is not closable by calling an API, because for two of the three cases
+ * there is no API to call: 9PSB exposes `wallet_upgrade` (submit a KYC package and
+ * wait for their review) and `change_wallet_status` (suspend the whole wallet), and
+ * nothing at all for a downgrade or a custom limit. So this table's primary job is
+ * NOT to be a retry queue — it is to be the record that a local control was applied,
+ * whether the provider was told, and if not, why not.
+ *
+ * ── WHY NOT `compliance_audit_logs` ──────────────────────────────────────────
+ *
+ * That table is append-only, enforced by a BEFORE UPDATE OR DELETE trigger, which is
+ * exactly right for an audit record and exactly wrong for a work queue: a row here
+ * has to move from `pending` to `synced` or `failed`, and accrue attempts. The two
+ * are complementary — a PND application writes an immutable audit row AND a mutable
+ * sync row.
+ */
+export const complianceSyncLogs = pgTable(
+  "compliance_sync_logs",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** `psb` for 9PSB, `swerv` for the card issuer. Never a hardcoded vendor name in logic. */
+    provider: varchar("provider", { length: 32 }).notNull(),
+    /**
+     * What we are trying to make true at the provider.
+     *
+     * `tier_sync` — align the provider's tier with ours.
+     * `pnd_apply` / `pnd_lift` — Post No Debit on the provider's account.
+     * `restriction_apply` / `restriction_lift` — any other account-level restriction.
+     */
+    operation: varchar("operation", { length: 32 }).notNull(),
+    /**
+     * Free-form detail of the intent — the target tier, the reason, the account
+     * number. JSON so a new operation does not need a migration.
+     *
+     * MUST NOT contain BVN, NIN, document images or any other KYC payload. The
+     * provider call rebuilds those from `users` at send time, exactly as
+     * `card_kyc_sync` does, so that this table never becomes a second copy of
+     * identity data with its own retention problem.
+     */
+    detail: jsonb("detail").notNull().default({}),
+    /**
+     * pending    — queued, not yet attempted
+     * synced     — the provider accepted it
+     * failed     — attempts exhausted; needs a human
+     * skipped    — deliberately not sent, and `lastError` says why
+     * unsupported — the provider has no endpoint for this at all
+     *
+     * `unsupported` is distinct from `skipped` on purpose. `skipped` means "we chose
+     * not to send this one"; `unsupported` means "no amount of retrying will ever
+     * work, and a human must act at the provider by hand". Collapsing them would hide
+     * the only category that requires someone to pick up a phone.
+     */
+    status: varchar("status", { length: 16 }).notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at").notNull().defaultNow(),
+    lastError: text("last_error"),
+    /** Who or what initiated it: an admin id, or `SYSTEM`. */
+    actorId: text("actor_id").notNull(),
+    syncedAt: timestamp("synced_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    // The worker's claim query.
+    index("compliance_sync_logs_due_idx").on(table.status, table.nextAttemptAt),
+    // "Everything we have ever tried for this customer", which is the compliance view.
+    index("compliance_sync_logs_user_idx").on(table.userId, table.createdAt),
+    /*
+     * Deliberately NOT unique on (user_id, provider, operation).
+     *
+     * `card_kyc_sync` is unique on (user_id, provider, tier) because a tier is reached
+     * once. PND is applied and lifted repeatedly over an account's life, and each of
+     * those is a separate event that compliance must be able to see in sequence. A
+     * unique constraint would silently discard the second application — which is the
+     * one that matters, because it means the first lift was wrong.
+     */
+  ],
+);
+export type ComplianceSyncLog = typeof complianceSyncLogs.$inferSelect;
+
 export const complianceAuditLogs = pgTable("compliance_audit_logs", {
   id: serial("id").primaryKey(),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
