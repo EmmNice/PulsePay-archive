@@ -64,9 +64,43 @@ export interface NotifyUserInput {
   /**
    * Set false for a broadcast that should not also appear in the in-app list. Default
    * true — the in-app row is the durable record, push is the interruption.
+   *
+   * This was DECLARED AND NEVER READ. The comment above described behaviour the function did
+   * not have: an in-app row was always written, so a push-only announcement was impossible and
+   * anything sent "as a push" also permanently occupied the customer's feed. It is honoured now.
    */
   inApp?: boolean;
+  /**
+   * Rich fields, for broadcasts. All optional, and all null on a transactional notification.
+   *
+   * These live on the in-app row rather than only on the push, because the push is a transient
+   * interruption and the feed is where a customer goes back to read something properly. Before
+   * this, `data` and `imageUrl` existed ONLY on the push row — so an admin's banner and tap
+   * target were visible to somebody who caught the notification and invisible to everybody who
+   * opened the app afterwards.
+   */
+  category?: BroadcastCategory | null;
+  iconType?: string | null;
+  shortSummary?: string | null;
+  actionType?: BroadcastActionType | null;
+  actionTarget?: string | null;
+  actionLabel?: string | null;
+  /** Groups the per-user rows of one broadcast. Null for transactional notifications. */
+  broadcastId?: string | null;
 }
+
+/** The feed's filter tabs. */
+export const BROADCAST_CATEGORIES = ["MONEY", "SECURITY", "ACCOUNT", "NEWS"] as const;
+export type BroadcastCategory = (typeof BROADCAST_CATEGORIES)[number];
+
+export const BROADCAST_ACTION_TYPES = ["INTERNAL_ROUTE", "EXTERNAL_URL", "NONE"] as const;
+export type BroadcastActionType = (typeof BROADCAST_ACTION_TYPES)[number];
+
+/** Icon badge keys the clients know how to render. */
+export const BROADCAST_ICON_TYPES = [
+  "wallet", "shield", "bell", "gift", "card", "info", "alert", "trending-up",
+] as const;
+export type BroadcastIconType = (typeof BROADCAST_ICON_TYPES)[number];
 
 export interface NotifyResult {
   inAppWritten: boolean;
@@ -92,21 +126,41 @@ export async function notifyUser(input: NotifyUserInput): Promise<NotifyResult> 
    * written even if push is broken. Wrapping both in one transaction would mean a
    * push-queue failure also discarded the record of what happened.
    */
-  try {
-    await db.insert(notifications).values({
-      userId: input.userId,
-      title,
-      body,
-      type: input.type ?? "info",
-      isRead: false,
-    });
-    result.inAppWritten = true;
-  } catch (err) {
-    console.error(
-      `[Push] failed to write in-app notification for ${input.userId}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
+  /*
+   * `inApp` is finally honoured. Default true, so every existing caller is unaffected —
+   * the ~40 transactional call sites pass nothing and still get their durable row.
+   *
+   * The case this enables is a push-only announcement: a time-bound nudge ("rates update
+   * today") that would be stale clutter in a feed a customer scrolls next week. Without it,
+   * every marketing push permanently occupied the same list as their transaction receipts.
+   */
+  if (input.inApp !== false) {
+    try {
+      await db.insert(notifications).values({
+        userId: input.userId,
+        title,
+        body,
+        type: input.type ?? "info",
+        isRead: false,
+        // Null on a transactional notification, which is what makes the clients' existing
+        // `type`-derived category keep working for every row written before today.
+        category: input.category ?? null,
+        iconType: input.iconType ?? null,
+        shortSummary: input.shortSummary ?? null,
+        imageUrl: input.imageUrl ?? null,
+        actionType: input.actionType ?? null,
+        actionTarget: input.actionTarget ?? null,
+        actionLabel: input.actionLabel ?? null,
+        broadcastId: input.broadcastId ?? null,
+      });
+      result.inAppWritten = true;
+    } catch (err) {
+      console.error(
+        `[Push] failed to write in-app notification for ${input.userId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   try {
@@ -174,22 +228,56 @@ export async function notifyAllUsers(
     const slice = userIds.slice(i, i + CHUNK);
     if (slice.length === 0) continue;
 
-    try {
-      await db.insert(notifications).values(
-        slice.map((userId) => ({
-          userId,
-          title,
-          body,
-          type: input.type ?? "info",
-          isRead: false,
-        })),
-      );
-    } catch (err) {
-      console.error(
-        `[Push] broadcast in-app insert failed for ${slice.length} user(s): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+    /*
+     * Skipped entirely for a push-only broadcast, honouring `inApp` here as well as in
+     * `notifyUser`. A time-bound nudge that would be stale clutter in a feed the customer
+     * scrolls next week should not permanently occupy the same list as their receipts.
+     */
+    if (input.inApp !== false) {
+      try {
+        await db.insert(notifications).values(
+          slice.map((userId) => ({
+            userId,
+            title,
+            body,
+            type: input.type ?? "info",
+            isRead: false,
+            /*
+             * The rich fields, on EVERY per-user row.
+             *
+             * Denormalised deliberately, rather than kept once on a broadcast table and joined.
+             * The feed query is `WHERE user_id = ? ORDER BY created_at DESC` and it runs on every
+             * app open; adding a join to it to save duplicating a title would slow the most
+             * frequent read in the product to optimise a write that happens a few times a month.
+             *
+             * The consequence is that editing a sent broadcast's text is not a thing — which is
+             * correct anyway. A message somebody has already read should not change afterwards.
+             */
+            category: input.category ?? null,
+            iconType: input.iconType ?? null,
+            shortSummary: input.shortSummary ?? null,
+            imageUrl: input.imageUrl ?? null,
+            actionType: input.actionType ?? null,
+            actionTarget: input.actionTarget ?? null,
+            actionLabel: input.actionLabel ?? null,
+            /*
+             * The grouping key, and the reason per-user rows are right.
+             *
+             * `is_read` is per person: one shared row cannot record that Ada has read it and Ben
+             * has not. The brief asked for both a nullable `user_id` for global broadcasts AND
+             * per-user `is_read`, and those two requirements cannot both hold. Fan-out plus a
+             * broadcast id gives per-person read state and still answers "show me that campaign".
+             */
+            broadcastId: input.broadcastId ?? input.dedupeKeyPrefix,
+          })),
+        );
+      } catch (err) {
+        console.error(
+          `[Push] broadcast in-app insert failed for ${slice.length} user(s): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     try {

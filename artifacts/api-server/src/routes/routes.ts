@@ -19711,6 +19711,49 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e, "Failed to delete notifications"); }
   });
 
+  /**
+   * POST /api/admin/notifications/audience — how many customers a filter matches.
+   *
+   * Counting is separate from sending on purpose. Targeting turns "send to everyone" into a
+   * query somebody composes in a form minutes before it reaches real customers, and the failure
+   * mode is not an error — it is a correct-looking message delivered to the wrong people,
+   * discovered by them. An audience nobody previewed is an audience nobody checked.
+   *
+   * POST rather than GET because the filter is a nested object; it reads nothing and writes
+   * nothing.
+   */
+  app.post("/api/admin/notifications/audience", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const { resolveAudience, validateAudience } = await import("../notifications/audience.js");
+      const filter = {
+        kycTiers: Array.isArray(req.body?.kycTiers)
+          ? req.body.kycTiers.map((n: any) => Number.parseInt(String(n), 10)).filter(Number.isFinite)
+          : undefined,
+        minBalance: req.body?.minBalance === undefined || req.body?.minBalance === null || req.body?.minBalance === ""
+          ? undefined
+          : Number(req.body.minBalance),
+        maxBalance: req.body?.maxBalance === undefined || req.body?.maxBalance === null || req.body?.maxBalance === ""
+          ? undefined
+          : Number(req.body.maxBalance),
+        usdCard: req.body?.usdCard === "with" || req.body?.usdCard === "without" ? req.body.usdCard : undefined,
+      };
+
+      const invalid = validateAudience(filter);
+      if (invalid) { res.status(400).json({ ok: false, message: invalid }); return; }
+
+      // countOnly, so a live preview on every keystroke does not pull fifty thousand ids.
+      const resolved = await resolveAudience(filter, { countOnly: true });
+      res.json({
+        ok: true,
+        total: resolved.total,
+        scope: resolved.scope,
+        description: resolved.description,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
   app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
     try {
       const schema = z.object({
@@ -19733,9 +19776,70 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           .optional(),
         /** Optional in-app destination for a tap, e.g. "/rewards". Defaults to "/". */
         linkUrl: z.string().trim().max(200).optional(),
+
+        // ── Rich broadcast fields ─────────────────────────────────────────────
+        /**
+         * Which feed tab this appears under.
+         *
+         * Needed because the clients derive a category from `type`, and every broadcast has
+         * `type: "info"` — which maps to ACCOUNT. Without an explicit category, a news
+         * announcement could never appear under News.
+         */
+        category: z.enum(["MONEY", "SECURITY", "ACCOUNT", "NEWS"]).optional(),
+        iconType: z.enum(["wallet", "shield", "bell", "gift", "card", "info", "alert", "trending-up"]).optional(),
+        shortSummary: z.string().trim().max(160).optional(),
+        actionType: z.enum(["INTERNAL_ROUTE", "EXTERNAL_URL", "NONE"]).optional(),
+        actionTarget: z.string().trim().max(200).optional(),
+        actionLabel: z.string().trim().max(48).optional(),
+        /**
+         * Deliver in the feed, as a push, or both. At least one must be true.
+         *
+         * `inApp: false` is what the previously-dead `inApp` flag now enables: a time-bound push
+         * that would be stale clutter in a feed the customer scrolls next week.
+         */
+        inApp: z.boolean().default(true),
+        push: z.boolean().default(true),
+
+        // ── Audience ──────────────────────────────────────────────────────────
+        audience: z
+          .object({
+            kycTiers: z.array(z.number().int().min(0).max(3)).optional(),
+            minBalance: z.number().nonnegative().optional(),
+            maxBalance: z.number().nonnegative().optional(),
+            usdCard: z.enum(["with", "without"]).optional(),
+          })
+          .optional(),
+      })
+      .refine((d) => d.inApp || d.push, {
+        message: "Select at least one delivery method — in-app feed or push.",
+      })
+      /*
+       * A CTA needs both a destination and a label, or it is not a button.
+       *
+       * Enforced here rather than left to the client, because the failure is silent: a target
+       * with no label renders nothing, so an admin would see a successful send and a broadcast
+       * whose call to action is invisible.
+       */
+      .refine((d) => d.actionType !== "INTERNAL_ROUTE" && d.actionType !== "EXTERNAL_URL"
+        ? true
+        : !!(d.actionTarget && d.actionLabel), {
+        message: "A call-to-action needs both a target and a button label.",
+      })
+      .refine((d) => d.actionType !== "EXTERNAL_URL" || !!d.actionTarget?.startsWith("https://"), {
+        message: "An external call-to-action must be an https:// URL.",
       });
       const data = schema.parse(req.body);
       const tapData = { url: data.linkUrl && data.linkUrl.startsWith("/") ? data.linkUrl : "/" };
+
+      const rich = {
+        category: data.category ?? null,
+        iconType: data.iconType ?? null,
+        shortSummary: data.shortSummary ?? null,
+        actionType: data.actionType ?? null,
+        actionTarget: data.actionTarget ?? null,
+        actionLabel: data.actionLabel ?? null,
+        inApp: data.inApp,
+      } as const;
 
       /*
        * A broadcast is now enqueued, not sent inline.
@@ -19763,11 +19867,51 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           data: tapData,
           imageUrl: data.imageUrl ?? null,
           dedupeKey: `${broadcastId}:${data.userId}`,
+          broadcastId,
+          ...rich,
         });
-        res.json({ ok: true, sent: 1, queued: outcome.queued });
+        res.json({ ok: true, broadcastId, sent: 1, queued: outcome.queued, audience: "1 specific customer" });
       } else {
-        const allUsers = await storage.getAllUsers();
-        const outcome = await notifyAllUsers(allUsers.map((u) => u.id), {
+        /*
+         * The audience, resolved by a SQL predicate rather than by filtering
+         * `storage.getAllUsers()` in memory.
+         *
+         * That call is an unfiltered `users LEFT JOIN wallets` with no limit. Filtering its
+         * result in JavaScript works at today's size and stops working silently — the query
+         * slows, the request times out, and the symptom is a broadcast that half-sent.
+         */
+        const { resolveAudience, validateAudience, describeAudience } = await import(
+          "../notifications/audience.js"
+        );
+        const filter = data.audience ?? {};
+        const invalid = validateAudience(filter);
+        if (invalid) { res.status(400).json({ message: invalid }); return; }
+
+        let resolved;
+        try {
+          resolved = await resolveAudience(filter);
+        } catch (err: any) {
+          // resolveAudience refuses rather than truncates an over-large audience. Sending to
+          // the first N of a larger group looks like success and hides who missed out.
+          res.status(400).json({ message: err?.message ?? "Could not resolve the audience." });
+          return;
+        }
+
+        if (resolved.total === 0) {
+          /*
+           * Refused, not reported as a successful send of zero. An empty audience is almost
+           * always a filter mistake — an inverted balance range, a tier nobody is on — and
+           * "sent to 0 customers" reads as success until somebody asks why the campaign did
+           * nothing.
+           */
+          res.status(400).json({
+            message: `This audience matches no customers (${resolved.description}). Check the filters.`,
+            code: "EMPTY_AUDIENCE",
+          });
+          return;
+        }
+
+        const outcome = await notifyAllUsers(resolved.userIds, {
           title: data.title,
           body: data.body,
           type: data.type,
@@ -19775,8 +19919,28 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           data: tapData,
           imageUrl: data.imageUrl ?? null,
           dedupeKeyPrefix: broadcastId,
+          broadcastId,
+          ...rich,
         });
-        res.json({ ok: true, sent: allUsers.length, queued: outcome.queued });
+
+        // The audience description, not the raw predicate: the question asked later is "who
+        // received this?", and a reader should not have to reconstruct it from JSON.
+        await auditLog(req, "BROADCAST_SENT", "notification", broadcastId, {
+          title: data.title,
+          category: data.category ?? null,
+          audience: resolved.description,
+          scope: resolved.scope,
+          recipients: resolved.total,
+          delivery: { inApp: data.inApp, push: data.push },
+        });
+
+        res.json({
+          ok: true,
+          broadcastId,
+          sent: resolved.total,
+          queued: outcome.queued,
+          audience: resolved.description,
+        });
       }
     } catch (e: any) { internalError(res, e); }
   });

@@ -2,6 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Image,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -16,9 +21,12 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/time';
 import {
-  categorizeNotification,
+  categoryForNotification,
+  hasCallToAction,
   NOTIFICATION_CATEGORY_LABELS,
   notificationRouteForType,
+  resolveCallToAction,
+  summaryForNotification,
   unreadCount,
   type InboxNotification,
   type NotificationCategory,
@@ -35,6 +43,25 @@ const CATEGORY_ICON: Record<
   security: { icon: 'shield', tone: 'warning' },
   account: { icon: 'user', tone: 'primary' },
   product: { icon: 'gift', tone: 'foreground' },
+};
+
+/**
+ * Server-chosen icon keys, mapped onto Feather glyphs.
+ *
+ * An allowlist rather than passing `iconType` straight to `<Feather name>`: the value is
+ * admin-authored, and an unrecognised glyph name renders a blank square where the badge should
+ * be. Falling back to the category's own icon means a typo in the composer degrades to the
+ * correct-looking default instead of a hole in the feed.
+ */
+const ICON_BY_TYPE: Record<string, keyof typeof Feather.glyphMap> = {
+  wallet: 'credit-card',
+  shield: 'shield',
+  bell: 'bell',
+  gift: 'gift',
+  card: 'credit-card',
+  info: 'info',
+  alert: 'alert-triangle',
+  'trending-up': 'trending-up',
 };
 
 type Filter = 'all' | NotificationCategory;
@@ -58,7 +85,7 @@ export default function NotificationsScreen() {
     () =>
       filter === 'all'
         ? items
-        : items.filter((n) => categorizeNotification(n.type) === filter),
+        : items.filter((n) => categoryForNotification(n) === filter),
     [items, filter],
   );
 
@@ -104,10 +131,47 @@ export default function NotificationsScreen() {
     onSettled: () => qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY }),
   });
 
+  const [detail, setDetail] = useState<InboxNotification | null>(null);
+
+  /**
+   * Tapping a row.
+   *
+   * Rich notifications open a sheet; plain ones navigate as before.
+   *
+   * The split is deliberate rather than "always open the sheet". A transactional row — "₦5,000
+   * debit, Netflix" — has nothing more to read, and a sheet would put an extra tap between the
+   * customer and the transaction screen they were heading for. A broadcast is the opposite: its
+   * body is long, it may carry a banner and a button, and the old behaviour truncated it at two
+   * lines with nowhere to read the rest.
+   */
   const openNotification = (n: InboxNotification) => {
     if (!n.isRead) markRead.mutate(n.id);
-    const dest = notificationRouteForType(n.type);
-    router.push(dest as never);
+
+    const isRich = !!n.imageUrl || hasCallToAction(n) || !!n.broadcastId;
+    if (isRich) {
+      setDetail(n);
+      return;
+    }
+    router.push(notificationRouteForType(n.type) as never);
+  };
+
+  /**
+   * Following a call-to-action.
+   *
+   * `resolveCallToAction` resolves an INTERNAL_ROUTE through the same allowlist the push tap
+   * handler uses, so an admin-authored target cannot deep-link customers into an arbitrary
+   * screen. An EXTERNAL_URL that is not https resolves to null and the button simply does not
+   * act, rather than opening a downgraded link.
+   */
+  const followAction = (n: InboxNotification) => {
+    const action = resolveCallToAction(n);
+    setDetail(null);
+    if (!action) return;
+    if (action.kind === 'internal') {
+      router.push(action.route as never);
+      return;
+    }
+    void Linking.openURL(action.url).catch(() => {});
   };
 
   const filters: Filter[] = ['all', 'financial', 'security', 'account', 'product'];
@@ -202,9 +266,11 @@ export default function NotificationsScreen() {
             <View style={[styles.sep, { backgroundColor: colors.border }]} />
           )}
           renderItem={({ item }) => {
-            const cat = categorizeNotification(item.type);
+            const cat = categoryForNotification(item);
             const meta = CATEGORY_ICON[cat];
             const tone = colors[meta.tone];
+            // Server icon when it names one we know, otherwise the category's own.
+            const icon = (item.iconType && ICON_BY_TYPE[item.iconType]) || meta.icon;
             return (
               <TouchableOpacity
                 style={styles.row}
@@ -212,7 +278,7 @@ export default function NotificationsScreen() {
                 accessibilityRole="button"
               >
                 <View style={[styles.rowIcon, { backgroundColor: `${tone}18` }]}>
-                  <Feather name={meta.icon} size={18} color={tone} />
+                  <Feather name={icon} size={18} color={tone} />
                 </View>
                 <View style={styles.rowBody}>
                   <View style={styles.rowTop}>
@@ -238,7 +304,7 @@ export default function NotificationsScreen() {
                     style={[styles.rowText, { color: colors.mutedForeground }]}
                     numberOfLines={2}
                   >
-                    {item.body}
+                    {summaryForNotification(item)}
                   </Text>
                 </View>
                 {!item.isRead && <View style={[styles.dot, { backgroundColor: colors.primary }]} />}
@@ -256,11 +322,114 @@ export default function NotificationsScreen() {
           }}
         />
       )}
+
+      {/*
+        The detail sheet.
+        ─────────────────────────────────────────────────────────────────────────
+        A bottom sheet rather than a screen, deliberately. A broadcast is something a customer
+        glances at and dismisses; pushing a route puts it in the navigation stack, gives it a
+        back button, and makes closing it feel like retreating. `presentationStyle` is left to
+        the Modal's slide animation so it behaves like a sheet on both platforms without pulling
+        in a gesture library for one surface.
+
+        Rendered only when `detail` is set, so nothing is mounted for the common case of a feed
+        full of transactional rows.
+      */}
+      <Modal
+        visible={!!detail}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setDetail(null)}
+      >
+        {/* Tapping the scrim closes it — the gesture everybody tries first. */}
+        <Pressable style={styles.scrim} onPress={() => setDetail(null)} accessibilityLabel="Close">
+          {/*
+            Swallows the tap so a press INSIDE the sheet does not close it. Without this, every
+            attempt to scroll the body dismisses the thing being read.
+          */}
+          <Pressable
+            style={[styles.sheet, { backgroundColor: colors.background, paddingBottom: bottomPad + 16 }]}
+            onPress={() => {}}
+          >
+            <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+            {detail && (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={[styles.sheetTitle, { color: colors.foreground }]}>{detail.title}</Text>
+                <Text style={[styles.sheetTime, { color: colors.mutedForeground }]}>
+                  {formatRelativeTime(detail.createdAt)}
+                </Text>
+
+                {/*
+                  The banner, in the sheet only and never in the feed row. A feed of banners is a
+                  feed nobody can scan, and the row's job is to let a customer find the one thing
+                  they came for.
+
+                  `resizeMode="cover"` with a fixed aspect box, because an admin-supplied image
+                  has no guaranteed dimensions and letting it size itself would push the body off
+                  the screen.
+                */}
+                {detail.imageUrl ? (
+                  <Image
+                    source={{ uri: detail.imageUrl }}
+                    style={styles.banner}
+                    resizeMode="cover"
+                    accessibilityIgnoresInvertColors
+                  />
+                ) : null}
+
+                {/* The FULL body. The row truncates at two lines; this is where the rest lives. */}
+                <Text style={[styles.sheetBody, { color: colors.mutedForeground }]}>
+                  {detail.body}
+                </Text>
+
+                {hasCallToAction(detail) && resolveCallToAction(detail) ? (
+                  <TouchableOpacity
+                    style={[styles.cta, { backgroundColor: colors.primary }]}
+                    onPress={() => followAction(detail)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.ctaText}>{detail.actionLabel}</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <TouchableOpacity
+                  style={styles.sheetClose}
+                  onPress={() => setDetail(null)}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.sheetCloseText, { color: colors.mutedForeground }]}>Close</Text>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  // ── Detail sheet ───────────────────────────────────────────────────────────
+  scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    // Capped so a long broadcast scrolls inside the sheet rather than covering the whole
+    // screen, which would make it indistinguishable from a pushed route.
+    maxHeight: '85%',
+  },
+  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 16 },
+  sheetTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, lineHeight: 27 },
+  sheetTime: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, marginTop: 4 },
+  banner: { width: '100%', aspectRatio: 16 / 9, borderRadius: 14, marginTop: 16 },
+  sheetBody: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 15, lineHeight: 23, marginTop: 16 },
+  cta: { marginTop: 24, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
+  ctaText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15, color: '#ffffff' },
+  sheetClose: { marginTop: 12, paddingVertical: 12, alignItems: 'center' },
+  sheetCloseText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
+
   flex: { flex: 1 },
   markAll: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   filterRow: { paddingBottom: 8 },
