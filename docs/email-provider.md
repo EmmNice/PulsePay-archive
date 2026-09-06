@@ -64,6 +64,66 @@ RESEND_BASE_URL=https://api.resend.com   # optional; override for a proxy or tes
 `EMAIL_PROVIDER` may be omitted — it defaults to `resend`, so an existing deployment
 keeps working without setting a new variable.
 
+## Two sender identities
+
+PulsePay sends from two addresses, and the difference is not cosmetic.
+
+| Kind of mail | From | Reply-To | Why |
+| --- | --- | --- | --- |
+| System events — debit and credit alerts, KYC decisions, card lifecycle, bill receipts | `no-reply@pulsepay.com.ng` | `support@pulsepay.com.ng` | Nothing to answer. A reply belongs in the ticket system, not in an alert thread. |
+| Ticket correspondence — acknowledgements and agent replies | `EMAIL_FROM` (`info@…`) | `SUPPORT_EMAIL` | A conversation. The customer must be able to hit reply, and a thread headed `no-reply@` tells them not to. |
+
+```
+EMAIL_FROM_TRANSACTIONAL=PulsePay <no-reply@pulsepay.com.ng>   # optional; this is the default
+EMAIL_REPLY_TO=support@pulsepay.com.ng                         # optional; falls back to SUPPORT_EMAIL
+```
+
+The transactional identity is the **default** in `sendEmail`, and the administrative
+one is the opt-out (`support/notify.ts` passes `from` explicitly). That direction is
+deliberate: a new alert added later inherits the right identity by doing nothing,
+whereas the reverse arrangement fails silently every time an author forgets — the
+email sends, looks correct, and lands in the support queue as an unexpected reply.
+
+`EMAIL_FROM_TRANSACTIONAL` deliberately does **not** fall back to `EMAIL_FROM`. Every
+existing deployment sets `EMAIL_FROM` to the support mailbox, so chaining the two
+would leave system mail exactly where it was while appearing to have been moved.
+
+Both addresses must be on a domain verified with the provider. Resend rejects an
+unverified sender with `HTTP 403: domain is not verified`, which
+`POST /api/admin/diag/email/self-test` returns verbatim.
+
+## Environment separation
+
+Nothing used to stand between a developer's laptop and a real customer's inbox: one
+production variable copied into a `.env` was enough to mail live users. `EMAIL_DELIVERY_MODE`
+is that control.
+
+```
+EMAIL_DELIVERY_MODE=live|sandbox        # optional; inferred from NODE_ENV when unset
+EMAIL_SANDBOX_RECIPIENT=dev@pulsepay.com.ng
+```
+
+| Mode | Behaviour |
+| --- | --- |
+| `live` | Sends to the address on the message. Production only. |
+| `sandbox` | Redirects every message to `EMAIL_SANDBOX_RECIPIENT`, prefixing the subject with `[sandbox → original@address]`. **Refuses to send at all** when that variable is unset. |
+| `test` | The unit suite. Behaves as `live` because the transport is a stub — no mail can leave the process. |
+
+When `EMAIL_DELIVERY_MODE` is unset the mode is inferred: `NODE_ENV=production` →
+`live`, `NODE_ENV=test` → `test`, **anything else → `sandbox`**. An unrecognised
+value is ignored rather than trusted, and an unrecognised `NODE_ENV` resolves to
+`sandbox`, so the failure direction is always "did not send" rather than "mailed a
+customer from a laptop".
+
+**Staging must set `EMAIL_DELIVERY_MODE=sandbox` explicitly.** Railway sets
+`NODE_ENV=production` on every deployment including staging, so inference alone would
+classify a staging rehearsal as live and let it mail real customers.
+
+A blocked send returns `skipped: "sandbox_blocked"` and is logged, but is *not*
+recorded as a provider failure — the guard working is not an incident.
+`POST /api/admin/diag/email/self-test` reports the active `deliveryMode`, because
+"the key is valid and nothing was sent" is otherwise baffling.
+
 `RESEND_API_KEY` alone enables **sending**. Receiving additionally requires
 `RESEND_WEBHOOK_SECRET`, because an API key cannot verify an inbound signature and
 treating it as if it could would mean accepting unauthenticated mail into the ticket

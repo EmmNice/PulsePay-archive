@@ -64,6 +64,17 @@ export interface OutboundEmail {
   to: string;
   subject: string;
   html: string;
+  /**
+   * Sender identity, as `Name <addr@host>`. Omitted means `emailConfig.from`.
+   *
+   * Per-message rather than global because PulsePay sends from two identities and
+   * the difference is not cosmetic. System events go out as `no-reply@` so that a
+   * customer replying to a debit alert is told to use support instead of dropping
+   * their reply into an unread mailbox; ticket correspondence goes out as the
+   * support address precisely BECAUSE replies to it must arrive and thread. One
+   * global From cannot express both, and picking either one breaks the other half.
+   */
+  from?: string;
   /** Plain-text alternative. Some providers derive it; those may ignore this. */
   text?: string;
   replyTo?: string;
@@ -77,7 +88,16 @@ export interface OutboundEmail {
  * configured" is an operator problem and "provider returned 500" is an incident,
  * and collapsing them is how a silently-unconfigured mailer goes unnoticed.
  */
-export type SendSkipReason = "not_configured" | "no_recipient" | "unsupported_provider";
+export type SendSkipReason =
+  | "not_configured"
+  | "no_recipient"
+  | "unsupported_provider"
+  /**
+   * A non-production deployment refused to mail a real customer. Distinct from the
+   * others because it is neither an operator problem nor an incident — it is the
+   * guard working. See email/delivery.ts.
+   */
+  | "sandbox_blocked";
 
 export interface SendResult {
   ok: boolean;

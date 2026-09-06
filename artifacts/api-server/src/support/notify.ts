@@ -108,9 +108,17 @@ async function inApp(ticket: NotifiableTicket, title: string, body: string): Pro
  *
  * `replyTo` points at SUPPORT_EMAIL when one is configured, because that is the
  * mailbox the inbound webhook is fed from. Without it a customer's reply goes to
- * the no-reply From address and is never seen. When it is unset the email still
- * sends — losing an acknowledgement because the reply path is unconfigured would
- * be the worse failure — and the reference in the subject remains the way back.
+ * the transactional Reply-To — still a real mailbox, so the reply is not lost, but
+ * not the address the inbound webhook parses into this case. The reference in the
+ * subject remains the way back.
+ *
+ * `from` is set EXPLICITLY to the administrative identity, opting out of the
+ * no-reply default that every other email in PulsePay now uses. This is the one
+ * category of mail that is a conversation rather than a notification: a customer
+ * answering an agent must be able to hit reply, and a thread headed
+ * "no-reply@pulsepay.com.ng" tells them not to. Everything else — debit alerts,
+ * KYC decisions, card events — is a statement of fact with nothing to answer, and
+ * deliberately does not do this.
  */
 async function email(ticket: NotifiableTicket, subject: string, html: string): Promise<void> {
   try {
@@ -122,6 +130,7 @@ async function email(ticket: NotifiableTicket, subject: string, html: string): P
       to: to.email,
       subject,
       html,
+      from: emailConfig.from,
       ...(emailConfig.supportEmail ? { replyTo: emailConfig.supportEmail } : {}),
       ...(inReplyTo ? { headers: { "In-Reply-To": inReplyTo, References: inReplyTo } } : {}),
     });
