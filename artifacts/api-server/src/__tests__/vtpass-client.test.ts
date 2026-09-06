@@ -218,37 +218,30 @@ describe("the request id satisfies VTpass's rule", () => {
     expect(vtpassRequestId("data", 42, AT)).toBe("202609051030VTD0000000042");
   });
 
-  it("authenticates the balance check with the SECRET key, not the public one", async () => {
+  it("pairs the credential with the HTTP verb, GET→public and POST→secret", async () => {
     /*
-     * Found by running against their real sandbox, not by reading the docs.
+     * VTpass's documented split, verified against their live sandbox with a valid key pair:
      *
-     * Their authentication page says GET takes `public-key`. `/api/balance` does not honour that: with
-     * `public-key` it answers a bare `"Invalid Credentials."` string from middleware, and WITHOUT it
-     * a proper `{"code":"087"}` envelope from the application layer. The envelope means the request
-     * was actually considered; the bare string means it was refused before that.
+     *   GET  /api/balance  + public-key → authenticated ✅   + secret-key → 087 ❌
+     *   POST /api/requery  + secret-key → authenticated ✅   + public-key → 087 ❌
      *
-     * So the documented rule would have left this call failing permanently even once the credentials
-     * are valid — and this is the balance readiness alarms on for an empty prepaid wallet, so a
-     * permanently-broken version would have hidden the one thing it exists to report.
+     * Pinned because this was briefly got WRONG in the other direction. While the credentials under
+     * test were dead, the SHAPE of the rejection differed by header — a bare `"Invalid Credentials."`
+     * string with the public key, a `{"code":"087"}` envelope without it — and that was read as
+     * evidence that `/api/balance` refused the public key. It was noise from an invalid key, not a
+     * fact about the endpoint. The lesson is in the assertion: an API's auth rules cannot be inferred
+     * from the error messages of broken credentials.
      */
     const src = (await import("node:fs")).readFileSync(
       (await import("node:path")).join(import.meta.dirname, "..", "vtpass.ts"),
       "utf8",
     );
-    const fn = src.slice(src.indexOf("export async function walletBalance"));
-    expect(fn.slice(0, fn.indexOf("\n}"))).toContain('"POST_AUTH_GET"');
-    // And the header rule must actually send the secret key for that mode.
-    expect(src).toContain("const usesSecret = method === \"POST\" || method === \"POST_AUTH_GET\";");
-  });
-
-  it("does not send a JSON content-type on a credential-only GET", () => {
-    // A GET with `Content-Type: application/json` and no body is malformed, and some gateways
-    // reject it outright — which would look like an auth failure and send somebody hunting for keys.
-    const src = require("node:fs").readFileSync(
-      require("node:path").join(import.meta.dirname, "..", "vtpass.ts"),
-      "utf8",
+    expect(src).toContain(
+      '...(method === "POST"\n          ? { "secret-key": cfg.secretKey, "Content-Type": "application/json" }\n          : { "public-key": cfg.publicKey }),',
     );
-    expect(src).toContain('...(method === "POST" ? { "Content-Type": "application/json" } : {})');
+    // And the balance check is a plain GET, so it takes the public key.
+    const fn = src.slice(src.indexOf("export async function walletBalance"));
+    expect(fn.slice(0, fn.indexOf("\n}"))).toContain('"/api/balance", "GET"');
   });
 
   it("recognises its own references and rejects the other providers'", () => {

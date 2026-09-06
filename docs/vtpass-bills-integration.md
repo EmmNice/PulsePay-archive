@@ -51,7 +51,8 @@ characters be numeric.
 | `VTPASS_SECRET_KEY` | yes | **POST** auth (`/api/pay`, `/api/requery`) |
 | `VTPASS_BASE_URL` | no | Defaults to `https://sandbox.vtpass.com`. Set `https://vtpass.com` to go live |
 | `VTPASS_LOW_BALANCE_NGN` | no | Prepaid float alarm threshold, default `10000` |
-| `VTPASS_SANDBOX_TIMEOUT_MS` | no | Default `15000`; live uses `PAYMENT_REQUEST_TIMEOUT_MS` |
+| `VTPASS_SANDBOX_TIMEOUT_MS` | no | Default **`45000`** — measured, see §12 |
+| `VTPASS_LIVE_TIMEOUT_MS` | no | Overrides `PAYMENT_REQUEST_TIMEOUT_MS` (30s) for VTpass only |
 | `VTPASS_SANDBOX_STUCK_MS` | no | Sandbox terminal-resolution deadline, default 30 min |
 | `PROVIDER_BILLS` | no | Defaults to `psb,vtpass,flutterwave`. Order *is* the configuration |
 
@@ -344,3 +345,107 @@ like — or a link to its documentation.
 
 **Termii is untouched and still the active provider**, which is your own instruction: remove it only
 after VTpass SMS is implemented and proven in sandbox.
+
+
+---
+
+# Part 3 — verified against the real sandbox
+
+Run on 2026-09-06 against `sandbox.vtpass.com` with live sandbox credentials. Every scenario in
+§6 now passes, and three things were corrected as a result.
+
+```
+[0] Preflight
+  credentials                        → accepted
+  wallet balance                     → 1999711.00
+[1] Catalogue (GET auth)
+  mtn-data variations                → 37 plans
+[2] Airtime scenarios (POST auth)
+  success (08011111111)              → DELIVERED
+  requery of the above               → DELIVERED
+  duplicate (same request_id)        → INDETERMINATE (code 014)
+  pending (201000000000)             → INDETERMINATE (000 / pending)
+  unexpected (500000000000)          → INDETERMINATE (code 083)
+  no response (400000000000)         → INDETERMINATE (code none)
+  timeout (300000000000)             → INDETERMINATE (TIMEOUT)
+  failed (random number)             → FAILED (016)
+  requery of an unknown id           → INDETERMINATE (code 015)
+[3] Data
+  data success (08011111111)         → DELIVERED
+```
+
+The two that matter most are confirmed against the real API rather than a stub:
+
+- **`code 000` with `status: pending` is not success.** The sandbox's pending number returns exactly
+  that, and it classifies as INDETERMINATE.
+- **`014 REQUEST ID ALREADY EXIST` is their own duplicate guard,** and it classifies as
+  INDETERMINATE rather than as a failure. Refunding on it would have given away a delivered top-up.
+
+## 12. Three corrections the run forced
+
+### The sandbox deadline was too short — 15s against a 22.6s answer
+
+A genuine `016 TRANSACTION FAILED` takes **22.6 seconds** to come back from their sandbox. It
+arrives correctly and completely; it is simply slow. The 15-second sandbox deadline — inherited from
+`psb-vas.ts`, whose reasoning is that a flaky test host *does not answer at all* — aborted it as a
+timeout, so every failed vend was parked as `processing` for the reconciler instead of being refunded
+on a verdict the provider had already given.
+
+Never wrong, but it made the immediate-refund branch unreachable in sandbox, i.e. the one branch most
+worth testing could not be tested. And 22.6s against a 30s production deadline is little headroom for
+the same branch in live. Now 45s in sandbox, with `VTPASS_LIVE_TIMEOUT_MS` available if live turns out
+to be as slow.
+
+### A misdiagnosis, reverted
+
+With the first (dead) key pair, `/api/balance` answered a bare `"Invalid Credentials."` string when
+sent `public-key` and a `{"code":"087"}` envelope when sent `secret-key`. That was read as evidence
+that the endpoint refused the public key at a middleware layer, and `walletBalance()` was changed to
+send the secret key.
+
+It was wrong. With a **valid** pair, the documented split holds exactly:
+
+| | `public-key` | `secret-key` |
+|---|---|---|
+| `GET /api/balance` | ✅ authenticated | ❌ 087 |
+| `POST /api/requery` | ❌ 087 | ✅ authenticated |
+
+The differing shapes were noise from an invalid credential taking different paths, not a fact about
+the endpoint. Reverted, and pinned by a test that records the lesson: **an API's auth rules cannot be
+inferred from the error messages of broken credentials.** `scripts/src/vtpass-auth-check.ts` now
+answers "which combination does this account accept?" in five seconds, read-only, so this cannot
+happen again.
+
+### `085` is documented but not enforced in sandbox
+
+A `request_id` prefixed with **yesterday's** Lagos date was accepted and vended. So the stale-date
+probe proves nothing there, and it spent float to do it — it is now a read-only observation.
+
+**This does not weaken the adapter.** The write-ahead reference exists because a `request_id`
+*embeds the minute it was minted* and therefore cannot be reconstructed from a ledger row later —
+a property of the FORMAT, not of their validation. Whether they also reject a stale date is a second,
+independent reason a recomputed id would fail. Losing it changes nothing.
+
+## 13. Credential troubleshooting
+
+The first key pair supplied was refused with `087 INVALID CREDENTIALS` on **every** header
+combination and on **both** hosts, while `API AUTHENTICATION TYPE` was already set to `All`. A freshly
+generated pair, used with the same api-key, worked immediately.
+
+So the cause was the pair itself, not the account setting. Their note explains why: the public/secret
+pair *"can be regenerated anytime"* and *"will not be shown again when this page is reloaded"* — so a
+pair copied in an earlier sitting is dead the moment a new one is generated. **Generate and copy all
+three keys in one sitting.**
+
+```
+VTPASS_API_KEY=… VTPASS_PUBLIC_KEY=PK_… VTPASS_SECRET_KEY=SK_… \
+  pnpm --filter @workspace/scripts run vtpass:auth     # read-only matrix, 5 seconds
+  pnpm --filter @workspace/scripts run vtpass:smoke    # full scenario suite
+```
+
+`vtpass:auth` never calls `/api/pay`, so it is safe against live. `vtpass:smoke` vends, and refuses
+to run unless the host is a sandbox.
+
+Re-running `vtpass:smoke` inside 30 seconds trips VTpass's own `019 LIKELY DUPLICATE` guard on the
+fixed test numbers. That is reported as expected rather than as a mismatch — it means they refused to
+charge us twice, which can never be a loss.

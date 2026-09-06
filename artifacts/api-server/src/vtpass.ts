@@ -41,12 +41,34 @@ export const vtpassConfigured = () => paymentConfig.vtpass.enabled;
 export const vtpassSandboxMode = () => !paymentConfig.vtpass.isLive;
 
 /**
- * One deadline per call, shorter against the sandbox for the reason psb-vas.ts documents at
- * length: a flaky test host does not answer slowly, it does not answer at all, so patience only
- * buys a longer hang. `PAYMENT_REQUEST_TIMEOUT_MS` is shared with the other providers.
+ * One deadline per call.
+ *
+ * ── THE SANDBOX DEADLINE IS LONGER, NOT SHORTER — MEASURED, NOT ASSUMED ──────
+ *
+ * This started at 15s, copying the reasoning `psb-vas.ts` documents at length: a flaky test host
+ * does not answer slowly, it does not answer at all, so patience only buys a longer hang. That is
+ * true of 9PSB's sandbox. It is **demonstrably false** of VTpass's.
+ *
+ * Measured against their sandbox: a genuine `016 TRANSACTION FAILED` for a declined airtime vend
+ * takes **22.6 seconds** to arrive. It arrives correctly and completely — it is simply slow. At a
+ * 15-second deadline every failed vend was therefore aborted as a timeout, classified INDETERMINATE
+ * and parked as `processing` to wait for the reconciler, instead of being refunded immediately on a
+ * verdict the provider had actually given.
+ *
+ * Never WRONG — an aborted call is genuinely indeterminate and parking it is the safe answer — but
+ * it made the immediate-refund path unreachable in sandbox, so the one branch most worth testing
+ * could not be tested. And 22.6s against a 30s production deadline is uncomfortably little
+ * headroom for the same branch in live.
+ *
+ * So: 45s in sandbox, above the observed worst case with margin. Live keeps the shared
+ * `PAYMENT_REQUEST_TIMEOUT_MS`, and `VTPASS_LIVE_TIMEOUT_MS` can raise it independently if live
+ * turns out to be as slow as sandbox.
  */
-const TIMEOUT_LIVE_MS = Number.parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
-const TIMEOUT_SANDBOX_MS = Number.parseInt(process.env.VTPASS_SANDBOX_TIMEOUT_MS ?? "15000", 10);
+const TIMEOUT_LIVE_MS = Number.parseInt(
+  process.env.VTPASS_LIVE_TIMEOUT_MS ?? process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000",
+  10,
+);
+const TIMEOUT_SANDBOX_MS = Number.parseInt(process.env.VTPASS_SANDBOX_TIMEOUT_MS ?? "45000", 10);
 
 export const vtpassTimeoutMs = () => (vtpassSandboxMode() ? TIMEOUT_SANDBOX_MS : TIMEOUT_LIVE_MS);
 
@@ -158,36 +180,28 @@ interface VtpassEnvelope {
  * `secret-key`, GET with `public-key`. Getting this backwards returns `087 INVALID CREDENTIALS`,
  * so it is derived from the method rather than passed in by each caller.
  */
-/**
- * `POST_AUTH_GET` is an HTTP GET carrying the POST credential pair.
- *
- * Not a hack for its own sake: `/api/balance` is a GET that refuses the `public-key` header at the
- * middleware layer (see `walletBalance`). Naming the case rather than special-casing the path inside
- * the header block keeps the credential rule readable — one look tells you which pair a call uses.
- */
-type VtpassMethod = "GET" | "POST" | "POST_AUTH_GET";
-
 async function vtpassFetch(
   path: string,
-  method: VtpassMethod,
+  method: "GET" | "POST",
   body: Record<string, unknown> | null,
   label: string,
 ): Promise<{ httpStatus: number; envelope: VtpassEnvelope; raw: string }> {
   const cfg = paymentConfig.vtpass;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), vtpassTimeoutMs());
-  const httpMethod = method === "POST" ? "POST" : "GET";
-  const usesSecret = method === "POST" || method === "POST_AUTH_GET";
   try {
     const res = await fetch(`${cfg.baseUrl}${path}`, {
-      method: httpMethod,
+      method,
       headers: {
         "api-key": cfg.apiKey,
-        ...(usesSecret
-          ? {
-              "secret-key": cfg.secretKey,
-              ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
-            }
+        /*
+         * The credential pair is chosen by VERB, which is VTpass's own split and is confirmed by a
+         * live matrix against both endpoints: GET authenticates with `public-key`, POST with
+         * `secret-key`, and each rejects the other's key with 087. Getting it backwards is not a
+         * subtle failure — nothing works.
+         */
+        ...(method === "POST"
+          ? { "secret-key": cfg.secretKey, "Content-Type": "application/json" }
           : { "public-key": cfg.publicKey }),
         Accept: "application/json",
       },
@@ -556,27 +570,26 @@ export async function serviceVariations(serviceID: string): Promise<VtpassVariat
  */
 export async function walletBalance(): Promise<number | null> {
   /*
-   * ── AUTHENTICATED AS A PRIVILEGED CALL, NOT AS A "GET" ─────────────────────
+   * A plain GET, so `api-key` + `public-key` — VTpass's documented split, which a live credential
+   * matrix confirms is universal:
    *
-   * Their authentication page says GET takes `api-key` + `public-key` and POST takes `api-key` +
-   * `secret-key`. `/api/balance` does not follow that split, and probing the live sandbox showed it
-   * clearly — the SHAPE of the rejection differs by which key is sent:
+   *   GET  /api/balance  + public-key → authenticated;  + secret-key → 087
+   *   POST /api/requery  + secret-key → authenticated;  + public-key → 087
    *
-   *   api-key only              → {"code":"087","message":"INVALID CREDENTIALS"}   (their envelope)
-   *   api-key + secret-key      → {"code":"087","message":"INVALID CREDENTIALS"}   (their envelope)
-   *   api-key + public-key      → "Invalid Credentials."                           (a bare string)
-   *   all three                 → "Invalid Credentials."                           (a bare string)
+   * ── A MISDIAGNOSIS WORTH RECORDING ─────────────────────────────────────────
    *
-   * A well-formed `087` envelope means the request reached their application layer and was judged
-   * there; the bare string is an earlier, middleware-level refusal. So sending `public-key` to this
-   * endpoint gets the request rejected before it is even considered — which means the documented
-   * "GET uses the public key" rule would have made this call fail permanently, even once the
-   * credentials are valid.
+   * This briefly sent the SECRET key instead, on the strength of the rejection SHAPE differing by
+   * header: with `public-key` the sandbox answered a bare `"Invalid Credentials."` string, and
+   * without it a `{"code":"087"}` envelope. That looked like evidence that this endpoint refused the
+   * public key at a middleware layer.
    *
-   * Forced onto the secret-key path for that reason. This is the balance check readiness alarms on,
-   * so a permanently-failing version of it would have hidden an empty prepaid wallet.
+   * It was not. The key pair being tested was simply dead, and the two shapes were noise from an
+   * invalid credential taking different paths — not a statement about which header belongs where.
+   * With a VALID pair the documented rule holds exactly. Inferring an API's auth rules from the
+   * error messages of broken credentials is the mistake; the fix is to get working credentials
+   * first, which is what `scripts/src/vtpass-auth-check.ts` now exists to do in five seconds.
    */
-  const { envelope } = await vtpassFetch("/api/balance", "POST_AUTH_GET", null, "balance");
+  const { envelope } = await vtpassFetch("/api/balance", "GET", null, "balance");
   const contents = (envelope as VtpassEnvelope)?.["contents"] as Record<string, unknown> | undefined;
   const raw =
     contents?.["balance"] ??
