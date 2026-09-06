@@ -48,10 +48,23 @@ export const HOME_RECENT_TX_COUNT = 2;
  * services, as requested. They are what a customer opens the app to pay, and they read
  * as a set: top-ups and utilities together.
  *
- * Behind "View more": Transfer, Cards, Subscriptions, Vault. Transfer is not buried —
+ * Behind "View more": Transfer, Cards, Subscriptions. Transfer is not buried —
  * the home screen already carries a full-width "Send Money" button above this grid, so
  * moving money has a more prominent entry point than a tile ever was, and the grid can
  * lead with the services instead.
+ *
+ * ## Vault is NOT here, and that is the fix rather than an omission
+ *
+ * There used to be a `{ label: 'Vault', route: '/vault-create' }` tile, and its route is the
+ * problem: tapping a thing called "Vault" opened a form for creating a NEW one. A customer with
+ * three vaults had no tile that showed them their vaults.
+ *
+ * Vault now lives in `SERVICE_ROWS` below, pointing at the `/vault` hub. That is also where web
+ * has always put it — `pulsepay-web/src/lib/navigation.ts` lists Pulse Vault under its Services
+ * hub in the "Saving and scheduled" group — so the two clients finally agree on where saving
+ * lives. Keeping a tile here as well would break the rule this module is organised around: the
+ * Services tab is what Home does NOT already offer, and `homeActions.test.ts` asserts the two
+ * lists share no route.
  */
 export const QUICK_ACTIONS: QuickAction[] = [
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
@@ -61,7 +74,6 @@ export const QUICK_ACTIONS: QuickAction[] = [
   { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
-  { icon: 'target', label: 'Vault', route: '/vault-create' },
 ];
 
 /** The quick actions to render, given whether the customer has expanded the grid. */
@@ -105,6 +117,23 @@ export interface ServiceRow {
  */
 export const SERVICE_ROWS: ServiceRow[] = [
   { icon: 'list', label: 'Transactions', route: '/transactions' },
+  /*
+   * Pulse Vault — ONE row, not the vault list.
+   *
+   * The Services tab used to render every vault inline, as cards, above these rows. Two problems
+   * followed from that and neither was cosmetic:
+   *
+   *   - the section grew as the customer saved, so it was sliced to `(0, 2)` to keep the screen a
+   *     sensible height — and because withdrawn vaults were never retired, those two slots filled
+   *     with dead "₦0.00 · Closed" rows and HID the vaults being actively saved into;
+   *   - it made Services structurally different from every other service on it. Airtime is a row
+   *     you tap; the vault list was a feature embedded in a menu.
+   *
+   * Now it behaves like Airtime: one row, tap it, do everything inside `/vault`. A list is
+   * allowed to be as long as it likes on its own screen, so nothing has to be truncated and no
+   * vault can be hidden by another.
+   */
+  { icon: 'target', label: 'Pulse Vault', route: '/vault' },
   /*
    * `Ask Fin (Money AI)` used to be here. Fin now has its own tab in the bottom bar, so
    * a row here would be the exact duplication this list was trimmed to remove — and by

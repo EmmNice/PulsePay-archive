@@ -52,7 +52,7 @@ import {
   type InsertSubscription,
   type InsertSupportMessage,
 } from "@workspace/db";
-import { eq, ne, desc, sql, or, and, lt, lte, gte } from "drizzle-orm";
+import { eq, ne, desc, sql, or, and, lt, lte, gte, exists, inArray } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
 import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
 import { assertNotUnderRecoveryRestriction, recoverObligations } from "./cards/obligations";
@@ -1390,8 +1390,76 @@ export class DatabaseStorage implements IStorage {
 
   // ── Vault Savings ──────────────────────────────────────────────────────────
 
+  /**
+   * The customer's vaults — the LIVE ones, plus any whose withdrawal still needs them.
+   *
+   * ## The bug this closes
+   *
+   * This used to return every row this customer had ever created, forever. A withdrawn vault is
+   * only ever FLAGGED (`isBroken = true`, `savedAmount = "0.00"` — see `withdrawFromVault`);
+   * nothing deletes or archives it, and settlement never touches `vault_savings` at all. So spent
+   * vaults accumulated in the list permanently, each reading "₦0.00 of ₦20,000.00 · Closed" and
+   * each opening to a dead screen with no actions.
+   *
+   * That is not merely untidy. The Services tab renders `…slice(0, 2)` of this list ordered by
+   * `created_at`, so two long-dead vaults could occupy both visible slots and hide a vault the
+   * customer is actually saving into.
+   *
+   * ## Why they are hidden rather than DELETEd
+   *
+   * `vault_payouts.vault_id` is a foreign key onto `vault_savings.id` with no `ON DELETE` clause,
+   * and a settled withdrawal keeps that reference for good — it is the audit trail of real money
+   * reaching a wallet. So a hard delete would either violate the constraint or require destroying
+   * the payout row, and deleting the record of a completed money movement is not something a
+   * payments system gets to do for tidiness. `vaultName` is already denormalised onto the payout,
+   * so the customer's withdrawal history still reads correctly with the vault row hidden.
+   *
+   * ## What stays visible, and why each one matters
+   *
+   * A broken vault is hidden ONLY when its money has definitively arrived. Two states are
+   * deliberately kept on screen:
+   *
+   *   `pending` — the hold is still running. This row is how the customer reaches
+   *               "Cancel withdrawal"; hiding it would remove the cancellation window from the
+   *               UI, which is the entire point of the hold.
+   *   `failed`  — settlement gave up. The money is in neither the vault nor the wallet, and a
+   *               vault that quietly vanished in that state would hide a stranded balance. It
+   *               must stay where somebody will notice it.
+   *
+   * Legacy rows from before `vault_payouts` existed (instant withdrawals, no payout row at all)
+   * have no pending or failed payout, so they are correctly hidden too.
+   */
   async getVaultSavings(userId: string): Promise<VaultSaving[]> {
-    return await db.select().from(vaultSavings).where(eq(vaultSavings.userId, userId)).orderBy(desc(vaultSavings.createdAt));
+    return await db
+      .select()
+      .from(vaultSavings)
+      .where(
+        and(
+          eq(vaultSavings.userId, userId),
+          or(
+            // Still live — never hidden, whatever its payout history says.
+            eq(vaultSavings.isBroken, false),
+            /*
+             * Broken, but a withdrawal still needs this row on screen. Correlated on `vaultId`
+             * AND `userId`: the outer scope already restricts the user, and repeating it here
+             * keeps the subquery from depending on that for its own correctness.
+             */
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(vaultPayouts)
+                .where(
+                  and(
+                    eq(vaultPayouts.vaultId, vaultSavings.id),
+                    eq(vaultPayouts.userId, userId),
+                    inArray(vaultPayouts.status, ["pending", "failed"]),
+                  ),
+                ),
+            ),
+          ),
+        ),
+      )
+      .orderBy(desc(vaultSavings.createdAt));
   }
 
   async createVaultSaving(params: {

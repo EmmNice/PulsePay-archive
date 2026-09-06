@@ -87,8 +87,19 @@ describe('the label set is what we think it is', () => {
     expect(LABELS).toContain('Subscriptions');
   });
 
-  it('has eight actions in a four-column grid', () => {
-    expect(LABELS).toHaveLength(8);
+  it('has seven actions in a four-column grid', () => {
+    /*
+     * Seven, not eight: the `Vault` tile was removed because its route was `/vault-create` — a
+     * form for making a NEW vault, reached by tapping a tile named for the ones you already
+     * have. Saving is now a Services row pointing at the `/vault` hub.
+     *
+     * This count is a guard against the label set changing silently, which would make every
+     * width assertion below vacuous. It is deliberately NOT a claim that the grid must fill
+     * whole rows — only `HOME_COLLAPSED_COUNT` carries that requirement, because a half-empty
+     * row shown BY DEFAULT reads as a rendering fault. A ragged final row in the expanded state
+     * is ordinary list wrapping.
+     */
+    expect(LABELS).toHaveLength(7);
   });
 });
 

@@ -43,10 +43,24 @@ describe('the collapsed quick-action grid', () => {
   });
 
   it('keeps the non-service actions behind "View more"', () => {
-    // Transfer and Cards have their own prominent entry points (Send Money button; the
-    // Cards tab), so they sit behind the fold while the services lead.
+    /*
+     * Transfer and Cards have their own prominent entry points (Send Money button; the
+     * Cards tab), so they sit behind the fold while the services lead.
+     *
+     * `Vault` is no longer among them. Its route was `/vault-create`, so tapping a tile called
+     * "Vault" opened a form for making a NEW one — a customer with three vaults had no tile that
+     * showed them their vaults. Saving now lives as one Services row pointing at the `/vault`
+     * hub, which is also where web puts it. Keeping a tile here as well would break the
+     * no-overlap rule asserted below.
+     */
     const hidden = visibleQuickActions(true).slice(HOME_COLLAPSED_COUNT).map((a) => a.label);
-    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions', 'Vault']);
+    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions']);
+  });
+
+  it('no longer offers a "Vault" tile that opens the create form', () => {
+    // The specific defect, pinned: a destination named for a thing must not be a form for
+    // making another one.
+    expect(QUICK_ACTIONS.map((a) => a.route)).not.toContain('/vault-create');
   });
 
   it('knows there is something to expand, and how much', () => {
@@ -103,10 +117,26 @@ describe('the Services tab is not a second copy of Home', () => {
      */
     expect(SERVICE_ROWS.map((s) => s.label)).toEqual([
       'Transactions',
+      'Pulse Vault',
       'Broadband',
       'Referrals',
       'Help & support',
     ]);
+  });
+
+  it('offers Pulse Vault as ONE row, not an embedded list of vaults', () => {
+    /*
+     * The Services tab used to render every vault inline as a card, capped at `.slice(0, 2)` to
+     * keep the screen a sensible height. Because withdrawn vaults are never deleted — they
+     * cannot be, `vault_payouts.vault_id` references them for the audit trail — those two slots
+     * filled with dead "₦0.00 · Closed" rows and hid the vaults being actively saved into.
+     *
+     * A row behaves like every other service here: tap it, do everything on its own screen,
+     * where a list is allowed to be as long as it is.
+     */
+    const row = SERVICE_ROWS.find((s) => s.label === 'Pulse Vault');
+    expect(row, 'Pulse Vault must be reachable from Services').toBeDefined();
+    expect(row!.route).toBe('/vault');
   });
 
   it('does not list Fin, which is now a tab of its own', () => {

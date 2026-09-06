@@ -22,7 +22,7 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
-import { detectNetwork, networkLabel } from '@workspace/nigeria';
+import { detectNetwork, isCompleteNigerianMsisdn, networkLabel } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
@@ -188,7 +188,20 @@ export default function AirtimeScreen() {
    * the customer commits to THIS purchase, so a retry of it reuses the key.
    */
   const handleBuy = () => {
-    if (!phoneNumber.trim() || phoneNumber.length < 10) { setError('Enter a valid phone number'); return; }
+    /*
+     * VALIDITY, not length. `phoneNumber.length < 10` accepted `90415728272` — eleven digits with
+     * no leading zero, which is not a Nigerian mobile number at all.
+     *
+     * This mattered more here than on the data screen. Data would at least have failed at the
+     * catalogue lookup before any money moved; airtime has no catalogue step, so this validator
+     * was the last thing between a mistyped number and a debit sent to the provider for a line
+     * that cannot exist. It would have failed and refunded, but a refund cycle the customer has
+     * to notice and understand is a poor substitute for pointing at the missing zero.
+     */
+    if (!isCompleteNigerianMsisdn(phoneNumber)) {
+      setError('That is not a Nigerian mobile number. It should be 11 digits starting with 0.');
+      return;
+    }
     if (!network) { setError('Choose the network for this number'); return; }
     const amt = parseFloat(amount);
     if (!amt || amt < 50) { setError('Minimum amount is ₦50'); return; }
