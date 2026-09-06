@@ -23,6 +23,7 @@ import { eq } from "drizzle-orm";
 import { isProduction } from "./env";
 import {
   CBN_REACTIVATION_DAILY_LIMIT,
+  effectiveTierLimits,
   evaluateSpend,
   measureVelocity,
   normalizeTier,
@@ -171,6 +172,7 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     // Velocity uses the same scope as spend, over two windows.
     const hourly = await measureVelocity(db, walletRow.id, rolling1hStart());
     const daily = await measureVelocity(db, walletRow.id, rolling24hStart());
+    const configured = await effectiveTierLimits(db);
 
     const rejection = evaluateSpend({
       tier: normalizeTier(userRow?.kycTier),
@@ -180,6 +182,10 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
       reactivationLimitUntil: userRow?.reactivationLimitUntil ?? null,
       hourly,
       dailyCount: daily.count,
+      // Operator-configured ceilings. The pre-flight and the binding in-transaction
+      // check must consult the same configuration, or a customer is told one limit and
+      // held to another.
+      configured,
     });
 
     if (rejection) {
