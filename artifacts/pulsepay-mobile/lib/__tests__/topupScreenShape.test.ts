@@ -230,7 +230,13 @@ describe('what the reorder must not have broken', () => {
   it('both screens still handle a debit with no answer', () => {
     // Three outcomes, not two: succeeded, failed, unknown.
     for (const SRC of [DATA, AIRTIME]) {
-      expect(SRC).toContain('isTransportFailure(');
+      /*
+       * `isIndeterminateOutcome`, not `isTransportFailure`. The narrower predicate only catches a
+       * request that got no HTTP response at all, and missed a 502 from a gateway rather than from
+       * our API — which is the same unknown state and was being rendered as `Request failed (502)`.
+       */
+      expect(SRC).toContain('isIndeterminateOutcome(');
+      expect(SRC).not.toContain('isTransportFailure(');
       expect(SRC).toContain('UnconfirmedDebit');
     }
   });

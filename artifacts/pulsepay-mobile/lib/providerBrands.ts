@@ -46,7 +46,7 @@
 
 import { DISCOS as SHARED_DISCOS } from '@workspace/nigeria';
 
-export type BillerKind = 'network' | 'cable' | 'disco';
+export type BillerKind = 'network' | 'cable' | 'disco' | 'broadband';
 
 export interface ProviderBrand {
   /** The id the API expects. Never changed for cosmetic reasons. */
@@ -104,7 +104,16 @@ export const NETWORK_BRANDS: readonly ProviderBrand[] = [
    * a trademarked image in a distributed binary is a rights question that is not ours to
    * assume, and a remote one is a blank tile on the screen where money is committed.
    */
-  { id: '9mobile', label: 'T2', kind: 'network', bg: '#FF6B00', fg: '#FFFFFF', mark: 'T2' },
+  /*
+   * The foreground is near-black rather than white, and only the foreground changed.
+   *
+   * White on this orange measures 2.86:1, under the 3:1 floor for large text — and unlike MTN or
+   * DStv, whose tiles get covered by real artwork, nothing resolves at the logo CDN for T2. So this
+   * drawn wordmark is permanently what a customer reads while choosing where to send money. The
+   * brand orange above is untouched: it came from supplied artwork and it is the recognition cue,
+   * which the text colour is not.
+   */
+  { id: '9mobile', label: 'T2', kind: 'network', bg: '#FF6B00', fg: '#111111', mark: 'T2' },
 ];
 
 /**
@@ -120,6 +129,35 @@ export const CABLE_BRANDS: readonly ProviderBrand[] = [
   { id: 'DSTV', label: 'DStv', kind: 'cable', bg: '#0067B1', fg: '#FFFFFF', mark: 'DStv' },
   { id: 'GOTV', label: 'GOtv', kind: 'cable', bg: '#A6CE39', fg: '#14310A', mark: 'GOtv' },
   { id: 'Startimes', label: 'StarTimes', kind: 'cable', bg: '#E8500E', fg: '#FFFFFF', mark: 'ST' },
+];
+
+/**
+ * Broadband — Smile and Spectranet.
+ *
+ * These were missing, and the symptom was a customer-visible one: the broadband screen drew a
+ * neutral slate tile reading `SPE`, because `brandFor('Spectranet')` found nothing and
+ * `fallbackBrand` does what it says — first three letters, no colour. The remote catalogue could
+ * not help either, since neither provider had a row in `biller_brands` to compose a logo URL from.
+ * Both halves are now filled: this gives the tile its brand identity at first paint, and the seed
+ * in `migrate_biller_brands.ts` gives it a real logo to fade in over the top.
+ *
+ * Ids match `BROADBAND_PROVIDER_IDS` in `@workspace/nigeria`, which is what the broadband screen
+ * renders from and what `POST /api/data/topup` accepts as `provider`. Same rule as the networks
+ * above: a cosmetically tidier id here would silently stop matching.
+ *
+ * Colours are sampled from each brand's own published wordmark, and cross-checked against the
+ * colour tokens in their own stylesheets — Spectranet's navy and Smile's lime both agree between
+ * the two sources. That double-check is deliberate: the note on `CABLE_BRANDS` below records what
+ * happened when a colour was assumed instead, and a wrong mark on a payment screen actively
+ * misdirects the customer who is scanning for the one they recognise.
+ *
+ * Lowercase wordmarks because that is how both brands set their own name, the same reason `airtel`
+ * and `glo` are lowercase. `smile` is five characters, which `markFontSize` already handles — the
+ * existing `KEDCO` tile is the same length.
+ */
+export const BROADBAND_BRANDS: readonly ProviderBrand[] = [
+  { id: 'Smile', label: 'Smile', kind: 'broadband', bg: '#B0D235', fg: '#14310A', mark: 'smile' },
+  { id: 'Spectranet', label: 'Spectranet', kind: 'broadband', bg: '#2B328B', fg: '#FFFFFF', mark: 'spec' },
 ];
 
 /**
@@ -184,6 +222,7 @@ export const DISCO_BRANDS: readonly ProviderBrand[] = SHARED_DISCOS.map((d) => {
 export const ALL_BRANDS: readonly ProviderBrand[] = [
   ...NETWORK_BRANDS,
   ...CABLE_BRANDS,
+  ...BROADBAND_BRANDS,
   ...DISCO_BRANDS,
 ];
 

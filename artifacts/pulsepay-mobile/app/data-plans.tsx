@@ -32,7 +32,7 @@ import {
 } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import {
@@ -372,7 +372,7 @@ export default function DataPlansScreen() {
        *
        * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
         return;

@@ -24,7 +24,7 @@ import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew'
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
@@ -206,7 +206,7 @@ export default function ElectricityScreen() {
        *
        * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
         return;

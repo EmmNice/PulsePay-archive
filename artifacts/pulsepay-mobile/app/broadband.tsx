@@ -41,7 +41,7 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { DataBundleSheet, planPricing, type SheetBucket, type SheetPlan } from '@/components/DataBundleSheet';
 import { ProviderMark } from '@/components/ProviderMark';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { describePinOutcome } from '@/lib/pinOutcome';
@@ -188,7 +188,7 @@ export default function BroadbandScreen() {
        * wallet debited, so this shows the unconfirmed-debit screen rather than an error the customer
        * would read as "nothing happened" and retry.
        */
-      if (isTransportFailure(e)) {
+      if (isIndeterminateOutcome(e)) {
         setCheckout(false);
         setUnconfirmed(true);
         return;
@@ -269,7 +269,12 @@ export default function BroadbandScreen() {
                   },
                 ]}
               >
-                <ProviderMark id={p.id} kind="network" size={28} />
+                {/*
+                  `broadband`, not `network`. The kind is only consulted when the id is unknown to
+                  the catalogue, so this was harmless while both providers were missing from it —
+                  and would have quietly stayed wrong now that they are not.
+                */}
+                <ProviderMark id={p.id} kind="broadband" size={28} />
                 <Text style={[styles.providerLabel, { color: colors.foreground }]}>{p.label}</Text>
               </TouchableOpacity>
             );

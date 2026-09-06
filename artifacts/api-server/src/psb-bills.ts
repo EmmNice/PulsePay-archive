@@ -18,12 +18,14 @@
  * See bottom-of-file notes for the product-map prerequisites.
  */
 import { db } from "./db";
+import { NETWORK_IDS } from "@workspace/nigeria";
 import { bankControls, transactions } from "@workspace/db";
 import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
 import {
   psbVasEnabled,
+  toPsbNetworkName,
   purchaseAirtime,
   purchaseData,
   getTopupStatus,
@@ -88,6 +90,56 @@ export function billReference(kind: BillKind, txId: number): string {
 // Airtime needs no map (network passed straight through). Data needs no admin
 // map either — productId comes live from GET DATA PLANS at call time; the
 // caller is expected to pass productKey as `${network}:${productId}`.
+
+/**
+ * The networks 9PSB VAS actually sells top-ups for.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `NETWORK_IDS` is the canonical list and is imported rather than re-typed, because a second
+ * hand-written copy of "the four MNOs" is exactly how the two lists drift apart.
+ *
+ * ## Why this guard exists — it fixes a 502 on every broadband purchase
+ *
+ * `toPsbNetworkName` upper-cases its argument and returns anything it does not recognise
+ * UNCHANGED. So a Spectranet bundle — product key `spectranet:vt-1000` — was sent to 9PSB as
+ * network `"SPECTRANET"`, a network 9PSB has never heard of. 9PSB answered with a verdict, the
+ * definitive-failure branch below did the correct thing for a real network and REFUNDED, and
+ * `refunded` is not `unconfigured` — so `bills.ts` was forbidden from falling back and VTpass,
+ * the only provider that can vend Spectranet, was never asked. The customer saw
+ * `Request failed (502)`.
+ *
+ * Verified live against the VTpass sandbox: the exact same bundle vends successfully there
+ * (`serviceID: spectranet`, `variation_code: vt-1000`) and returns a real token. So nothing was
+ * wrong with the VTpass payload. The vend request simply never reached it.
+ *
+ * ## Why `unconfigured` is the honest answer, and not a widening of the fallback rule
+ *
+ * `bills.ts` documents `unconfigured` as "the provider was disabled or the product unmapped, so
+ * NO request was sent and no vend was attempted". That is precisely the situation here: this
+ * check runs BEFORE any network call, so there is provably nothing to double-spend. This is the
+ * same shape as the electricity/cable guard further down, which already returns `unconfigured`
+ * when `resolveBillerId` finds no mapping. Airtime and data were the only kinds that had no
+ * such guard, because their product keys need no admin map — but "needs no map" was silently
+ * treated as "accepts anything".
+ *
+ * The alternative fix — letting `canFallBack` also fire on `refunded` — was rejected. A refund
+ * means a provider CONFIRMED it tried and failed; retrying that elsewhere after the wallet has
+ * been credited back is how a customer gets vended twice.
+ */
+const PSB_TOPUP_NETWORKS: ReadonlySet<string> = new Set(
+  NETWORK_IDS.map((id) => toPsbNetworkName(id)),
+);
+
+/**
+ * Can 9PSB vend a top-up for this network?
+ *
+ * Normalises through `toPsbNetworkName` so the reading is identical to the one the vend itself
+ * would perform — including the T2 → 9MOBILE rebrand, which must be treated as serviceable.
+ */
+export function psbSellsNetwork(network: string | null | undefined): boolean {
+  const raw = String(network ?? "").trim();
+  if (!raw) return false;
+  return PSB_TOPUP_NETWORKS.has(toPsbNetworkName(raw));
+}
 
 export type ProductMap = Partial<Record<"electricity" | "cable", Record<string, string>>>;
 
@@ -275,6 +327,23 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
   // ── Airtime / Data → TOPUP endpoints ────────────────────────────────────
   if (opts.kind === "airtime" || opts.kind === "data") {
+    /*
+     * Is this a network 9PSB sells at all? See `psbSellsNetwork` for the 502 this fixes.
+     *
+     * The network is the whole product key for airtime and its first half for data. Reading it
+     * here — before the try block, before any request — is what makes `unconfigured` truthful:
+     * no vend can have started, so `bills.ts` is free to try VTpass.
+     */
+    const topupNetwork =
+      opts.kind === "airtime" ? opts.productKey : opts.productKey.split(":")[0];
+    if (!psbSellsNetwork(topupNetwork)) {
+      console.log(
+        `[9PsbBills] ${opts.kind} ${reference} — 9PSB does not sell "${topupNetwork}", ` +
+          `reporting unconfigured so the chain can try another provider`,
+      );
+      return { status: "unconfigured" };
+    }
+
     try {
       let vr;
       if (opts.kind === "airtime") {

@@ -16,7 +16,7 @@ import { useColors } from '@/hooks/useColors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
-import { INDETERMINATE_DEBIT_MESSAGE, isTransportFailure } from '@/lib/errors';
+import { INDETERMINATE_DEBIT_MESSAGE, isIndeterminateOutcome } from '@/lib/errors';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
@@ -308,7 +308,7 @@ export default function AirtimeScreen() {
        * which is exactly the sentence that would have been false for the purchase that
        * prompted all of this. It had completed.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         /*
          * Refresh what we can before showing the screen, so "check your transaction history"
          * is advice the customer can act on immediately rather than in a minute.

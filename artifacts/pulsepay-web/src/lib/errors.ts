@@ -34,6 +34,16 @@ const INTERNAL_MARKERS: RegExp[] = [
   /\bmust be between \d+ and \d+ characters\b/i,
   /^\s*\{[\s\S]*\}\s*$/,             // a raw JSON blob
   /<\/?[a-z][\s\S]*>/i,              // an HTML error page
+  /*
+   * An HTTP reason phrase reaching the customer as the whole message.
+   *
+   * `throwIfResNotOk` falls back to `res.statusText` when a failed response has an empty body,
+   * which is what a proxy in front of the API sends. "Bad Gateway" is not copy — it is the name of
+   * a status code, and it tells a customer nothing about their money. The mobile client had the
+   * same class of leak with its own `Request failed (502)` string; both now fall through to the
+   * context fallback, so a screenshot from either client describes the failure the same way.
+   */
+  /^(bad gateway|service unavailable|gateway timeout|internal server error)$/i,
 ];
 
 /** Context-appropriate fallbacks, so the copy is not uselessly generic. */
