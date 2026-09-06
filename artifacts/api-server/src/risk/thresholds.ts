@@ -91,21 +91,20 @@ export const DEFAULT_RISK_THRESHOLDS: Readonly<RiskThresholds> = {
    */
   nairaMonthlyCum: 5_000_000,
   /*
-   * $100 — NOT specified alongside the others, and left as it was.
+   * $500 single, $5,000 over 30 days.
    *
-   * Worth flagging rather than quietly shipping: this is now by far the tightest threshold in
-   * the set. A single $100 card charge is an ordinary online purchase — a flight, an annual
-   * software subscription, a laptop accessory — and at 1/10th of the monthly figure it will fire
-   * roughly ten times as often as anything else here. That sits awkwardly against the stated
-   * intent of not putting friction on active users.
+   * $100 was raised because it was by far the tightest threshold in the set: a single $100 card
+   * charge is an ordinary online purchase — a flight, an annual software subscription — so it
+   * would have fired roughly ten times as often as anything else here and filled the queue with
+   * routine spending.
    *
-   * Left at $100 because it was not one of the four values given, and a monitoring threshold is
-   * compliance's call rather than mine. If the intent applies here too, $500 would put it in
-   * proportion with the ₦500,000 single-transaction figure at current rates. One setting change:
-   * `usd_high_value_single_txn`.
+   * $500 also puts the single-transaction figure in proportion with the ₦500,000 naira one at
+   * current rates, and the 10× gap to the 30-day figure mirrors the naira windows: one large
+   * purchase and sustained volume are different signals, and thresholds an order of magnitude
+   * apart is what keeps them from firing together.
    */
-  usdSingleTxn: 100,
-  usdMonthlyCum: 1_000,
+  usdSingleTxn: 500,
+  usdMonthlyCum: 5_000,
 } as const;
 
 /**

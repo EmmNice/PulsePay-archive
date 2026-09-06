@@ -149,8 +149,8 @@ describe("threshold configuration", () => {
       nairaSingleTxn: 500_000,
       nairaDailyCum: 1_000_000,
       nairaMonthlyCum: 5_000_000,
-      usdSingleTxn: 100,
-      usdMonthlyCum: 1_000,
+      usdSingleTxn: 500,
+      usdMonthlyCum: 5_000,
     });
   });
 
@@ -268,7 +268,7 @@ describe("evaluateHighValue", () => {
 
   it("never claims atTierCeiling for USD, which has no tier allowance", () => {
     // False is the honest answer where the question does not apply.
-    const [breach] = evaluateHighValue({ thresholds, tier: 2, singleUsd: 500 });
+    const [breach] = evaluateHighValue({ thresholds, tier: 2, singleUsd: 900 });
     expect(breach.trigger).toBe("usd_single");
     expect(breach.atTierCeiling).toBe(false);
   });
@@ -277,7 +277,7 @@ describe("evaluateHighValue", () => {
     const breaches = evaluateHighValue({
       thresholds, tier: 2,
       singleNgn: 600_000, dailyNgn: 1_200_000, monthlyNgn: 6_000_000,
-      singleUsd: 150, monthlyUsd: 1_500,
+      singleUsd: 600, monthlyUsd: 6_000,
     });
     expect(breaches.map((b) => b.trigger).sort()).toEqual([
       "naira_daily", "naira_monthly", "naira_single", "usd_monthly", "usd_single",
@@ -408,13 +408,13 @@ describe("assessHighValue", () => {
   it("flags USD card spend against its own threshold", async () => {
     await client.exec(
       `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status)
-       VALUES ('c1', '${USER}', '1200.0000', 'USD', 'DEBIT', 'SUCCESS')`,
+       VALUES ('c1', '${USER}', '6000.0000', 'USD', 'DEBIT', 'SUCCESS')`,
     );
     await assessHighValue({ userId: USER });
     const [flag] = await rows(`SELECT * FROM high_value_flags WHERE trigger = 'usd_monthly'`);
     expect(flag).toBeTruthy();
     expect(flag.currency).toBe("USD");
-    expect(Number(flag.observed_amount)).toBe(1200);
+    expect(Number(flag.observed_amount)).toBe(6000);
   });
 
   it("does not email for a USD-only breach", async () => {
@@ -422,7 +422,7 @@ describe("assessHighValue", () => {
     // would be wrong in a way they would reasonably read as a bug.
     await client.exec(
       `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status)
-       VALUES ('c1', '${USER}', '1200.0000', 'USD', 'DEBIT', 'SUCCESS')`,
+       VALUES ('c1', '${USER}', '6000.0000', 'USD', 'DEBIT', 'SUCCESS')`,
     );
     await assessHighValue({ userId: USER });
     expect(queued).toHaveLength(0);

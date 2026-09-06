@@ -18027,6 +18027,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       let excludedUnsettled = 0;
       let excludedInternal = 0;
+      /** Refund credits whose original debit was already excluded. See the `refund` branch. */
+      let excludedRefunds = 0;
       const categoryMap: Record<string, { total: number; count: number }> = {};
 
       for (const tx of allTxs) {
@@ -18037,7 +18039,34 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // pockets. Counting it as spending tells them they spent money that is still theirs.
         if (cat.flow === "internal") { excludedInternal++; continue; }
 
-        if (cat.flow === "in") {
+        /*
+         * ── Refunds cancel an expense; they are not income ──────────────────────
+         *
+         * Previously these were `flow: "in"`, so a ₦2,000 card fee that was charged and
+         * refunded appeared TWICE on one screen: ₦2,000 under "Fees and charges" as money
+         * spent, and ₦2,000 under "Money in" as money earned. Net change came out right,
+         * which is exactly why it survived — the two errors cancelled in the total while
+         * both rows lied.
+         *
+         * `cat.offsets` names the category to subtract from, or is null when the refund's
+         * original debit is ALREADY excluded (a failed bill's debit is flipped to
+         * `refunded`, which `isSettled` drops). Subtracting in that case would drive a
+         * category negative for money that was never counted, so the credit is dropped too
+         * and the pair nets to zero by both legs being absent.
+         */
+        if (cat.flow === "refund") {
+          if (!cat.offsets) { excludedRefunds++; continue; }
+          moneyOut -= amount;
+          const row = (categoryMap[cat.offsets] ??= { total: 0, count: 0 });
+          row.total -= amount;
+          /*
+           * The count is NOT decremented. "1 transaction" describes how many ledger events
+           * the customer can go and look at, and a charge plus its refund is two events that
+           * happened — reporting zero for a row that shows a figure would read as a bug. The
+           * row is hidden entirely when the net reaches zero, which is the case that matters.
+           */
+          row.count++;
+        } else if (cat.flow === "in") {
           moneyIn += amount;
         } else {
           moneyOut += amount;
@@ -18047,14 +18076,43 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         }
       }
 
+      /*
+       * A refund can arrive in a month whose original charge fell in the previous one, which
+       * would take a category — and the total — below zero. Clamped rather than shown negative:
+       * "you spent −₦2,000 on fees" is not a sentence, and a negative slice cannot be drawn.
+       *
+       * The residue is deliberately not carried into the next month. This screen answers "what
+       * did I spend in May", and a cross-month refund genuinely belongs to neither month's
+       * spending; a carry-forward would make one month's figure depend on another's, which is
+       * worse than losing a rounding-scale amount at a boundary.
+       */
+      moneyOut = Math.max(0, moneyOut);
+
       const categoryBreakdown = Object.entries(categoryMap)
         .map(([category, v]) => ({
           category,
           label: categoryLabel(category),
-          total: Math.round(v.total * 100) / 100,
+          total: Math.round(Math.max(0, v.total) * 100) / 100,
           count: v.count,
-          percentage: moneyOut > 0 ? Math.round((v.total / moneyOut) * 100) : 0,
+          /*
+           * One decimal place, share of net outgoing spend.
+           *
+           * `Math.round(x * 100)` gave whole percents, so the rows visibly failed to add up —
+           * 73 + 15 + 10 + 3 = 101 on a real screen. One decimal does not force them to total
+           * exactly 100 either (nothing short of largest-remainder does), but it stops the
+           * arithmetic looking wrong at a glance.
+           */
+          percentage: moneyOut > 0 ? Math.round((Math.max(0, v.total) / moneyOut) * 1000) / 10 : 0,
         }))
+        /*
+         * A fully-refunded category is removed, not shown as ₦0.00.
+         *
+         * A zero row with a zero-width bar is a row that asks the customer a question with no
+         * answer — they did not spend anything on it. `> 0.005` rather than `> 0` because the
+         * total is rounded to two decimals below, and a residue of a hundredth of a kobo from
+         * floating-point subtraction would otherwise render as "₦0.00" with a 0.0% share.
+         */
+        .filter((row) => row.total > 0.005)
         .sort((a, b) => b.total - a.total);
 
       // Previous period comparison
@@ -18064,9 +18122,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // is expressed by the array being empty rather than by a second query.
         for (const tx of prevTxs) {
           if (!isSettled(tx)) continue;
-          if (categorise(tx).flow !== "out") continue;
-          previousPeriodOut += Math.abs(Number(tx.amount) || 0);
+          const cat = categorise(tx);
+          const amount = Math.abs(Number(tx.amount) || 0);
+          /*
+           * Netted the same way as the current period. Without this the comparison would
+           * measure last month gross against this month net, so refunding a fee would show as
+           * a spending DROP that the customer never made.
+           */
+          if (cat.flow === "refund") {
+            if (cat.offsets) previousPeriodOut -= amount;
+            continue;
+          }
+          if (cat.flow !== "out") continue;
+          previousPeriodOut += amount;
         }
+        previousPeriodOut = Math.max(0, previousPeriodOut);
       }
 
       const changePercent = previousPeriodOut > 0
@@ -18116,7 +18186,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
          * than no total. Split into the two reasons because they are different claims: an
          * unsettled row MIGHT still count later, an internal move never will.
          */
-        excluded: { unsettled: excludedUnsettled, internal: excludedInternal },
+        excluded: {
+          unsettled: excludedUnsettled,
+          internal: excludedInternal,
+          /*
+           * Refund credits for charges that were never counted. Surfaced rather than silently
+           * dropped: it is the difference between "we excluded this deliberately" and "the
+           * numbers do not add up", and an operator reading the response should not have to
+           * infer which.
+           */
+          refunds: excludedRefunds,
+        },
         dailyAverage,
         categoryBreakdown,
         periodComparison: {

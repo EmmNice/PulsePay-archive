@@ -14,7 +14,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
-import { categoryVisual } from '@/lib/transactionsLogic';
+import { categoryVisual, formatPercentage } from '@/lib/transactionsLogic';
 import {
   currentLagosMonth,
   formatMonthKey,
@@ -45,7 +45,20 @@ interface MoneySummary {
     percentage: number;
   }>;
   /** What the totals leave out, so the screen can say so rather than quietly disagree. */
-  excluded?: { unsettled: number; internal: number };
+  excluded?: {
+    unsettled: number;
+    internal: number;
+    /**
+     * Refund credits whose original charge was never counted, so both legs are absent.
+     *
+     * Deliberately NOT added to the banner's total. It is not something the customer needs
+     * explaining — from their side a refunded bill simply did not happen — and listing it
+     * would mean the banner counted the same failed purchase twice, once as unsettled and
+     * once as a refund. Carried in the type so the field is visible to anyone reading the
+     * response rather than looking like a number the client dropped.
+     */
+    refunds?: number;
+  };
 }
 import { FinMark } from '@/components/brand/FinMark';
 
@@ -341,7 +354,7 @@ export default function MoneyScreen() {
                         />
                       </View>
                       <Text style={[styles.catMeta, { color: colors.mutedForeground }]}>
-                        {c.percentage}% · {c.count} transaction{c.count === 1 ? '' : 's'}
+                        {formatPercentage(c.percentage)}% · {c.count} transaction{c.count === 1 ? '' : 's'}
                       </Text>
                     </View>
                   </View>
@@ -362,8 +375,8 @@ export default function MoneyScreen() {
                 {(summary.excluded?.unsettled ?? 0) > 0 && (
                   <>
                     {(summary.excluded?.unsettled ?? 0)} unsettled transaction
-                    {(summary.excluded?.unsettled ?? 0) === 1 ? '' : 's'} not counted (pending or failed money has not
-                    moved).
+                    {(summary.excluded?.unsettled ?? 0) === 1 ? '' : 's'} not counted — pending, failed or already
+                    refunded, so the money has not moved.
                   </>
                 )}
                 {(summary.excluded?.unsettled ?? 0) > 0 && (summary.excluded?.internal ?? 0) > 0 ? ' ' : ''}

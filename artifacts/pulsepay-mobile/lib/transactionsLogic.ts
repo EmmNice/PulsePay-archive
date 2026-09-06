@@ -117,6 +117,34 @@ const CATEGORY_VISUALS: Record<TxCategory, CategoryVisual> = {
 };
 
 /**
+ * The SERVER's category keys, which are not all the same words as this file's.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `fin/categorise.ts` emits `CategoryKey` — and four of its values have no entry above:
+ *
+ *   subscriptions  (plural)   vs  subscription
+ *   transfers      (plural)   vs  transfer
+ *   card                      vs  cards
+ *   income                    vs  funding
+ *
+ * `categoryVisual` falls back to `other` for anything it does not know, so those four
+ * rendered the muted `more-horizontal` "…" glyph. That is the Subscriptions row in the Money
+ * tab showing a grey ellipsis while Airtime, Data and Fees showed real icons — the three that
+ * happened to spell their keys identically on both sides.
+ *
+ * Aliased here rather than renaming either vocabulary. The server's keys are in API responses
+ * and in Fin's budget records; this file's keys are in the transactions list, its tests and the
+ * budget UI. Renaming either is a migration for a cosmetic bug, and an alias map is the whole
+ * fix — it also means a key the server adds tomorrow degrades to `other` exactly as before
+ * instead of crashing.
+ */
+const SERVER_CATEGORY_ALIASES: Readonly<Record<string, TxCategory>> = {
+  subscriptions: 'subscription',
+  transfers: 'transfer',
+  card: 'cards',
+  income: 'funding',
+};
+
+/**
  * Icon and tone for a category.
  *
  * Total: an unrecognised category — one the backend adds before the app is updated — falls
@@ -125,8 +153,36 @@ const CATEGORY_VISUALS: Record<TxCategory, CategoryVisual> = {
  * absent entry would show as a blank gap that looks like a broken image.
  */
 export function categoryVisual(category: TxCategory | string): CategoryVisual {
-  return CATEGORY_VISUALS[category as TxCategory] ?? CATEGORY_VISUALS.other;
+  const aliased = SERVER_CATEGORY_ALIASES[category as string] ?? (category as TxCategory);
+  return CATEGORY_VISUALS[aliased] ?? CATEGORY_VISUALS.other;
 }
+
+/**
+ * Every category key the server can send in a spending breakdown.
+ *
+ * Exported so a test can assert each one resolves to a real icon rather than the `other`
+ * fallback. That assertion is the point: the bug this fixes was invisible to TypeScript —
+ * `categoryVisual` takes a `string`, so a key it did not know was a silent grey ellipsis
+ * rather than a compile error.
+ */
+/**
+ * A one-decimal percentage, with a bare integer left bare.
+ *
+ * The server now sends one decimal place so the rows stop visibly failing to add up — the
+ * screenshot that prompted this showed 73 + 15 + 10 + 3 = 101%. But rendering every value at
+ * one decimal means a category that genuinely is a tenth of spending reads "10.0%", which is
+ * noisier than the problem it solves. So the decimal appears only when it carries information.
+ */
+export function formatPercentage(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+export const SERVER_CATEGORY_KEYS: readonly string[] = [
+  'airtime', 'data', 'electricity', 'cable', 'subscriptions',
+  'transfers', 'fees', 'income', 'savings', 'card',
+];
 
 /** Every category a customer can filter by, in presentation order. */
 export const FILTERABLE_CATEGORIES: TxCategory[] = [

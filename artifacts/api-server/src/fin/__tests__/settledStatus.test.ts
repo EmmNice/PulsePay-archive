@@ -225,8 +225,13 @@ describe("categorise agrees with the inline predicates it replaced", () => {
     { type: "funding", direction: "CREDIT" },
     { type: "topup", direction: "CREDIT" },
     { type: "credit", direction: "CREDIT" },
-    { type: "bill_refund", direction: "CREDIT" },
-    { type: "card_issuance_refund", direction: "CREDIT" },
+    /*
+     * `bill_refund` and `card_issuance_refund` are DELIBERATELY absent from this equivalence
+     * list — they no longer classify as the inline predicates did, and that divergence is
+     * asserted on purpose in "diverges from the inline predicates for refunds" below.
+     *
+     * `reversal` remains, because it is still `in`.
+     */
     { type: "reversal", direction: "CREDIT" },
 
     { type: "card_funding", direction: "DEBIT" },
@@ -254,7 +259,15 @@ describe("categorise agrees with the inline predicates it replaced", () => {
     );
     const mapped = [...table.matchAll(/^\s{2}([a-z_]+):\s*\{\s*key:/gm)].map((m) => m[1]!);
     expect(mapped.length).toBeGreaterThan(20);
-    const covered = new Set(rows.map((r) => r.type));
+    /*
+     * The two refund types are covered by "diverges from the inline predicates for refunds"
+     * rather than by the equivalence table, because they no longer classify the same way. Named
+     * explicitly so the guard still fails on a genuinely NEW mapping — dropping them from the
+     * check entirely would have been the easy way to make this test pass and would have left a
+     * hole exactly where the last mapping bug lived.
+     */
+    const DIVERGENT_BY_DESIGN = ["bill_refund", "card_issuance_refund"];
+    const covered = new Set([...rows.map((r) => r.type), ...DIVERGENT_BY_DESIGN]);
     expect(mapped.filter((t) => !covered.has(t))).toEqual([]);
   });
 
@@ -262,12 +275,40 @@ describe("categorise agrees with the inline predicates it replaced", () => {
     /*
      * `direction` is `text("direction")` with no default and no backfill, so a historic row
      * can carry NULL. The inline test `tx.direction === "CREDIT"` then failed and a refund
-     * was counted as spending. This is the divergence the consolidation deliberately
-     * introduces, and the direction of the correction matters.
+     * was counted as SPENDING at full value. The correction still holds — it is just no
+     * longer to `in`, because a refund is not income. Either way the inline predicate was
+     * wrong and by more than this one.
      */
     const historicRefund = { type: "bill_refund", direction: null, amount: "5000.00" };
     expect(inlineIsCredit(historicRefund)).toBe(false);
-    expect(categorise(historicRefund).flow).toBe("in");
+    expect(categorise(historicRefund).flow).toBe("refund");
+  });
+
+  it("diverges from the inline predicates for refunds, deliberately", () => {
+    /*
+     * The equivalence above is a claim about a consolidation, and this is the one place it is
+     * intentionally broken.
+     *
+     * The inline predicates — and `categorise` until now — classified a refund as `in`. That is
+     * what made a ₦2,000 card fee, charged and then refunded, appear twice on one screen:
+     * ₦2,000 under "Fees and charges" as money spent, and ₦2,000 under "Money in" as money
+     * earned. Net change came out right because the two errors cancelled, which is precisely
+     * why nobody caught it — every total a developer would check agreed while both rows lied.
+     *
+     * A refund is now its own flow, and the endpoint subtracts it from the category that holds
+     * the charge. `inlineIsCredit` still returns true for these rows, and that is the whole
+     * point of asserting both here: the old rule is recorded alongside why it was abandoned.
+     */
+    const cardFeeRefund = { type: "card_issuance_refund", direction: "CREDIT", amount: "2000.00" };
+    expect(inlineIsCredit(cardFeeRefund)).toBe(true);
+    expect(categorise(cardFeeRefund).flow).toBe("refund");
+    expect(categorise(cardFeeRefund).offsets).toBe("fees");
+
+    const billRefund = { type: "bill_refund", direction: "CREDIT", amount: "5000.00" };
+    expect(inlineIsCredit(billRefund)).toBe(true);
+    expect(categorise(billRefund).flow).toBe("refund");
+    // Nothing to subtract from: the failed bill's debit is already excluded as `refunded`.
+    expect(categorise(billRefund).offsets).toBeFalsy();
   });
 });
 
