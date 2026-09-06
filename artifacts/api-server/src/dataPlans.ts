@@ -43,6 +43,7 @@
  */
 import * as psbVas from "./psb-vas.js";
 import { recordProviderFailure } from "./providerDiag.js";
+import { isVtpassOnlyNetwork, vtpassDataPlans } from "./billers/vtpassDataPlans.js";
 
 /** How PulsePay describes a bundle to its own clients. */
 export interface NormalisedDataPlan {
@@ -323,6 +324,12 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   const base = { source: "provider" as const, fetchedAt: now.toISOString() };
 
   if (!psbVas.psbVasEnabled) {
+    /*
+     * 9PSB is what identifies the network from the MSISDN, so with it unconfigured there is no way to
+     * know which VTpass service to ask — the fallback below needs a network name to work from. Stated
+     * rather than silently returning empty, because "not configured" and "nothing to sell" are
+     * different problems and only one of them is an operator's to fix.
+     */
     return {
       ...base,
       available: false,
@@ -426,6 +433,32 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
        */
       const named = typeof network === "string" ? network.trim() : "";
       const unsupportedNetwork = named !== "" && !supported.includes(named.toUpperCase());
+
+      /*
+       * ── FALL BACK TO VTPASS FOR THE NETWORKS 9PSB DOES NOT SELL ────────────
+       *
+       * This branch used to end here, telling the customer "We do not sell data bundles for SMILE
+       * yet." That was honest when 9PSB was the only provider. It stopped being true the moment
+       * VTpass was wired in: VTpass sells `smile-direct` and `spectranet`, and `vtpass-bills.ts`
+       * can vend them — but the catalogue never offered them, so the capability was unreachable
+       * from either app. A product you can vend but cannot display is not a product.
+       *
+       * Deliberately scoped to networks 9PSB genuinely does not carry, NOT used as a general
+       * second attempt. The customer's price comes from whichever catalogue answered, and quietly
+       * substituting VTpass's MTN list would mean the displayed price and the vending provider
+       * disagreed — the exact mismatch the price guard in vtpass-bills.ts exists to prevent. This
+       * fills a gap; it does not compete.
+       */
+      if (isVtpassOnlyNetwork(named)) {
+        const vtplans = await vtpassDataPlans(named).catch((e: any) => {
+          console.warn(`[DataPlans] VTpass fallback failed for ${named}: ${e?.message}`);
+          return [] as NormalisedDataPlan[];
+        });
+        if (vtplans.length) {
+          cache.set(cacheKey, { plans: vtplans, fetchedAt: Date.now() });
+          return { ...base, available: true, network, plans: vtplans, buckets: bucketsFor(vtplans) };
+        }
+      }
 
       return {
         ...base,

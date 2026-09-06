@@ -82,6 +82,7 @@ import {
   serviceIdFor,
   vtpassPriceToleranceNgn,
 } from "./billers/vtpassCatalogue.js";
+import { isVtpassOnlyNetwork } from "./billers/vtpassDataPlans.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -181,23 +182,34 @@ const DEFAULT_AIRTIME_SERVICE_IDS: Readonly<Record<string, string>> = {
 
 const normaliseKey = (s: string) => s.trim().toLowerCase();
 
-export async function getProductMap(): Promise<VtpassProductMap> {
+/**
+ * Read the map, distinguishing ABSENT from CORRUPT.
+ *
+ * Both used to collapse to `{}`, which was fine while every product required a mapping. It stopped
+ * being fine once broadband could resolve without one: "no map yet" must still allow a
+ * VTpass-supplied bundle through, while "the map is unreadable JSON" must disable the provider
+ * entirely — an operator error should not be papered over by a code path that happens not to need
+ * the map.
+ */
+async function readProductMap(): Promise<{ map: VtpassProductMap; readable: boolean }> {
   const [row] = await db
     .select({ value: bankControls.value })
     .from(bankControls)
     .where(eq(bankControls.key, PRODUCT_MAP_KEY));
-  if (!row?.value) return {};
+  if (!row?.value) return { map: {}, readable: true };
   try {
-    return JSON.parse(row.value) as VtpassProductMap;
+    return { map: JSON.parse(row.value) as VtpassProductMap, readable: true };
   } catch (err: any) {
-    // Same policy as the other two maps: an unreadable map disables this provider rather than
-    // being partially guessed at. `unconfigured` then lets the chain fall through cleanly.
     console.error(
       `[VtpassBillsConfig] CRITICAL: ${PRODUCT_MAP_KEY} is not valid JSON — VTpass bill delivery ` +
         `is DISABLED until fixed. ${err?.message}`,
     );
-    return {};
+    return { map: {}, readable: false };
   }
+}
+
+export async function getProductMap(): Promise<VtpassProductMap> {
+  return (await readProductMap()).map;
 }
 
 export async function setProductMap(map: VtpassProductMap): Promise<void> {
@@ -290,6 +302,8 @@ export function resolveProduct(
   kind: VtpassBillKind,
   productKey: string,
   map: VtpassProductMap,
+  /** False when the stored map is unreadable JSON — see `readProductMap`. */
+  mapReadable = true,
 ): ResolvedProduct | null {
   if (kind === "airtime") {
     const key = normaliseKey(productKey);
@@ -300,7 +314,45 @@ export function resolveProduct(
 
   // Data: `${network}:${productId}` → `${serviceID}:${variation_code}`.
   const raw = map.data?.[productKey] ?? map.data?.[normaliseKey(productKey)];
-  if (!raw || !String(raw).trim()) return null;
+  if (!raw || !String(raw).trim()) {
+    /*
+     * ── NO MAPPING NEEDED WHEN THE PLAN CAME FROM VTPASS ───────────────────
+     *
+     * For a bundle VTpass itself supplied, the catalogue sets `planId` to the VTpass
+     * `variation_code` — so the product key already reads `smile:smile-2gb`, and the network half
+     * resolves to a serviceID through `serviceIdFor`. Both halves are therefore already present and
+     * an admin mapping would only restate them.
+     *
+     * This is what makes broadband work on the day it is switched on. Requiring an operator to
+     * hand-map every Smile bundle first would ship a feature that is broken until somebody notices,
+     * which is the failure mode the whole fallback exists to avoid.
+     *
+     * It stays safe because a plan is only purchasable if `resolveDataPlan` found it in the
+     * catalogue that was actually shown, so the variation code here is one VTpass published for
+     * this network — never a string a client invented.
+     */
+    const [networkHalf, ...variationParts] = productKey.split(":");
+    const derivedVariation = variationParts.join(":").trim();
+    /*
+     * Restricted to the networks VTpass is the ONLY source for — Smile and Spectranet.
+     *
+     * This was briefly unrestricted, and two existing tests caught why that is wrong. For MTN,
+     * Airtel, Glo and 9mobile the catalogue came from 9PSB, so `planId` is a 9PSB productId that
+     * means nothing to VTpass; deriving a variation code from it is precisely the "guessing a
+     * bundle" those tests forbid, and would send a request we already know is malformed. Only for a
+     * VTpass-supplied catalogue is the planId genuinely a VTpass variation code.
+     */
+    if (!mapReadable) {
+      // A corrupt map is an operator error, and papering over it here would defeat the rule that an
+      // unreadable map disables this provider rather than being half-guessed at.
+      return null;
+    }
+    if (networkHalf && derivedVariation && isVtpassOnlyNetwork(networkHalf)) {
+      const derivedService = serviceIdFor("data", networkHalf);
+      if (derivedService) return { serviceID: derivedService, variationCode: derivedVariation };
+    }
+    return null;
+  }
   const [serviceID, ...rest] = String(raw).trim().split(":");
   const variationCode = rest.join(":").trim();
   /*
@@ -343,11 +395,13 @@ async function resolveProductForKind(
   kind: VtpassBillKind,
   opts: DeliverBillOpts,
 ): Promise<ResolvedProduct | null> {
-  const map = await getProductMap();
+  const { map, readable } = await readProductMap();
+  // A corrupt map disables the provider outright, for every kind.
+  if (!readable) return null;
 
   if (!CATALOGUE_KINDS.includes(kind as BillKind)) {
     // airtime / data (including broadband) — the existing mapping path.
-    return resolveProduct(kind, opts.productKey, map);
+    return resolveProduct(kind, opts.productKey, map, readable);
   }
 
   const catalogueKind = kind as "electricity" | "cable";
