@@ -173,8 +173,39 @@ export function parseValidityDays(validity: string): number | null {
    *
    * Placed AFTER the numeric patterns so a spelled-out "2 weeks" still wins with its real count.
    */
-  if (/m(?:th|nth)ly/.test(v)) return 30;
-  if (/wkly|wks?\b/.test(v)) return 7;
+  /*
+   * The trailing "y" is OPTIONAL, because 9PSB truncates it.
+   *
+   * The same catalogue contains both spellings, apparently at a length limit:
+   *
+   *   "XD5000Mthly"    → matched
+   *   "XD10000Mthl"    → did NOT match, six plans affected
+   *   "XT20000Mthl"    → did NOT match
+   *
+   * The truncated ones landed in `monthly` anyway, but by the null FALLBACK rather than by being
+   * understood — so the right answer was arriving for the wrong reason, and any future change to
+   * the fallback would have silently moved six real plans.
+   */
+  if (/m(?:th|nth)ly?/.test(v)) return 30;
+  if (/wkly?|wks?\b/.test(v)) return 7;
+
+  /*
+   * ── "SME" IS NOT A DURATION ────────────────────────────────────────────────
+   *
+   * Two plans in the live catalogue carry `validity: "SME"` — 35GB at ₦13,500 and 90GB at ₦40,000.
+   * It names the PRODUCT TYPE (MTN's SME data range), not a period, so there is genuinely nothing
+   * to parse and null is the correct answer rather than a parsing miss.
+   *
+   * Deliberately NOT guessed at. MTN's SME bundles are commonly 30 days, and returning 30 here
+   * would put a confident number on a screen that we invented — the same class of mistake as the
+   * fabricated meter token this codebase already removed once. `bucketForDays(null)` files it under
+   * `monthly`, which is where a customer is most likely to look, and the plan still shows its own
+   * "SME" validity text so nobody is told a duration we do not know.
+   *
+   * Note `"SME_90days"` DOES parse, to 90, via the day pattern above — so the ones 9PSB qualifies
+   * are read correctly and only the bare token is unknown. Worth asking them to qualify the other
+   * two the same way.
+   */
 
   const days = v.match(/(\d+)\s*day/);
   if (days) return Number(days[1]);
@@ -268,8 +299,8 @@ export function classifyCadence(validity: string): DataPlanCadence {
    * fell through to the `return "monthly"` default. Monthly happened to be right for `Mthly` and
    * wrong for `Wkly`, which is the worst kind of bug — half the cases silently correct.
    */
-  if (/m(?:th|nth)ly/.test(v)) return "monthly";
-  if (/wkly|wks?\b/.test(v)) return "weekly";
+  if (/m(?:th|nth)ly?/.test(v)) return "monthly";
+  if (/wkly?|wks?\b/.test(v)) return "weekly";
 
   const dayMatch = v.match(/(\d+)\s*day/);
   const days = dayMatch ? Number(dayMatch[1]) : NaN;

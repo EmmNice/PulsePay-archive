@@ -49,6 +49,39 @@ const PLANS = [
   { productId: "MTN-XT2000-40", dataBundle: "XT2000", amount: "2000", validity: "XT2000Mthly", days: 30, bucket: "monthly" },
   { productId: "MTN-XD2000-48", dataBundle: "XD2000", amount: "2000", validity: "XD2000Mthly", days: 30, bucket: "monthly" },
   { productId: "MTN-10GB-22", dataBundle: "10GB", amount: "3000", validity: "30days", days: 30, bucket: "monthly" },
+
+  // ── The rest of the catalogue, which carries four MORE shapes ──────────────
+  { productId: "MTN-XD5000-49", dataBundle: "XD5000", amount: "5000", validity: "XD5000Mthly", days: 30, bucket: "monthly" },
+  /*
+   * TRUNCATED — "Mthl", no trailing "y". The same catalogue contains both spellings, apparently at
+   * a length limit, and six plans use the short one. They landed in `monthly` anyway but by the
+   * null fallback rather than by being understood.
+   */
+  { productId: "MTN-XD10000-50", dataBundle: "XD10000", amount: "10000", validity: "XD10000Mthl", days: 30, bucket: "monthly" },
+  { productId: "MTN-XT10000-42", dataBundle: "XT10000", amount: "10000", validity: "XT10000Mthl", days: 30, bucket: "monthly" },
+  { productId: "MTN-XT15000-43", dataBundle: "XT15000", amount: "15000", validity: "XT15000Mthl", days: 30, bucket: "monthly" },
+  { productId: "MTN-XD15000-51", dataBundle: "XD15000", amount: "15000", validity: "XD15000Mthl", days: 30, bucket: "monthly" },
+  { productId: "MTN-XT20000-44", dataBundle: "XT20000", amount: "20000", validity: "XT20000Mthl", days: 30, bucket: "monthly" },
+  { productId: "MTN-XD20000-52", dataBundle: "XD20000", amount: "20000", validity: "XD20000Mthl", days: 30, bucket: "monthly" },
+
+  { productId: "MTN-30GB-53", dataBundle: "30GB", amount: "8000", validity: "60days", days: 60, bucket: "monthly" },
+  { productId: "MTN-150GB-16", dataBundle: "150GB", amount: "50000", validity: "90days", days: 90, bucket: "extended" },
+  // Qualified SME — the day count is present, so this one reads correctly.
+  { productId: "MTN-150GB-3", dataBundle: "150GB", amount: "50000", validity: "SME_90days", days: 90, bucket: "extended" },
+  { productId: "MTN-325MB-56", dataBundle: "325GB", amount: "100000", validity: "180Days", days: 180, bucket: "extended" },
+  { productId: "MTN-1TB-33", dataBundle: "1TB", amount: "100000", validity: "365days", days: 365, bucket: "extended" },
+  { productId: "MTN-1500GB-57", dataBundle: "1500GB", amount: "450000", validity: "365Days", days: 365, bucket: "extended" },
+] as const;
+
+/**
+ * The two plans whose validity we genuinely cannot read.
+ *
+ * `"SME"` names MTN's SME product RANGE, not a period. Kept separate from `PLANS` because null is
+ * the correct answer here rather than a parsing failure — see the note in `parseValidityDays`.
+ */
+const UNKNOWN_VALIDITY = [
+  { productId: "MTN-35GB-23", dataBundle: "35GB", amount: "13500", validity: "SME" },
+  { productId: "MTN-90GB-24", dataBundle: "90GB", amount: "40000", validity: "SME" },
 ] as const;
 
 describe("every validity string 9PSB actually sends is understood", () => {
@@ -84,6 +117,22 @@ describe("the abbreviated forms, which were the bug", () => {
     expect(parseValidityDays("3 months")).toBe(90);
   });
 
+  it("reads the TRUNCATED month form too — 9PSB sends both spellings", () => {
+    /*
+     * Six plans use "Mthl" with no trailing "y", alongside others that use "Mthly", apparently at a
+     * length limit. The truncated ones landed in `monthly` via the null fallback — the right answer
+     * for the wrong reason, which any future change to that fallback would have silently moved.
+     */
+    expect(parseValidityDays("XD10000Mthl")).toBe(30);
+    expect(parseValidityDays("XT20000Mthl")).toBe(30);
+    expect(classifyCadence("XD15000Mthl")).toBe("monthly");
+  });
+
+  it("does not read the price code in a truncated form as a count either", () => {
+    // "XT20000Mthl" must not become 20000 months.
+    expect(parseValidityDays("XT20000Mthl")).toBe(30);
+  });
+
   it("puts weekly plans in the weekly bucket, where a customer filtering Weekly will find them", () => {
     const weeklyPlans = PLANS.filter((p) => p.bucket === "weekly");
     expect(weeklyPlans.length).toBeGreaterThan(0);
@@ -114,6 +163,31 @@ describe("bucketing the whole catalogue", () => {
     const buckets = new Set(PLANS.map((p) => bucketForDays(parseValidityDays(p.validity))));
     expect(buckets.size).toBeGreaterThanOrEqual(3);
     expect(buckets.has("weekly")).toBe(true);
+  });
+});
+
+describe("the validity we cannot read, and do not invent", () => {
+  it.each(UNKNOWN_VALIDITY)("$productId ($validity) is honestly unknown", ({ validity }) => {
+    /*
+     * "SME" is a product range, not a period. MTN's SME bundles are commonly 30 days and returning
+     * 30 here would put a confident number on screen that we made up — the same class of mistake as
+     * the fabricated meter token this codebase removed once. Null is the correct answer.
+     */
+    expect(parseValidityDays(validity)).toBeNull();
+  });
+
+  it("still files them somewhere a customer will look", () => {
+    // Unknown must not mean invisible. `monthly` is the commonest shape, so the plan is offered
+    // rather than hidden, and the screen shows the provider's own "SME" text as its validity.
+    for (const p of UNKNOWN_VALIDITY) {
+      expect(bucketForDays(parseValidityDays(p.validity))).toBe("monthly");
+      expect(classifyCadence(p.validity)).toBe("monthly");
+    }
+  });
+
+  it("reads the QUALIFIED variant, so only the bare token is unknown", () => {
+    // 9PSB qualifies one of them as "SME_90days". Worth asking them to do the same for the others.
+    expect(parseValidityDays("SME_90days")).toBe(90);
   });
 });
 
@@ -156,5 +230,67 @@ describe("the response envelope we map from", () => {
     }
     // `data` is the array in the envelope — not `plans`, not the root.
     expect(body).toContain("res?.data");
+  });
+
+  it("posts the DATA-TOPUP body 9PSB documents, with no field missing or extra", () => {
+    /*
+     * Checked against the operator's sample request:
+     *
+     *   { phoneNumber, network, productId, amount, debitAccount, transactionReference }
+     *
+     * All six, to `/vas/api/v1/topup/data`. `debitAccount` is a shorthand property in our source
+     * (`debitAccount,` rather than `debitAccount: …`) which is easy to miss when eyeballing — it is
+     * asserted here without requiring a colon for exactly that reason.
+     */
+    const src = require("node:fs").readFileSync(
+      require("node:path").join(__dirname, "..", "psb-vas.ts"),
+      "utf8",
+    ) as string;
+    const at = src.indexOf("export async function purchaseData");
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, at + 700);
+
+    expect(body).toContain('vasRequest("POST", "/vas/api/v1/topup/data"');
+    for (const field of [
+      "phoneNumber",
+      "network",
+      "productId",
+      "amount",
+      "debitAccount",
+      "transactionReference",
+    ]) {
+      expect(body, `the data top-up body must carry ${field}`).toMatch(new RegExp(`\\b${field}\\b`));
+    }
+
+    /*
+     * `amount` as a STRING. Every value in 9PSB's sample is quoted, and a JSON number where they
+     * expect a string is the kind of mismatch that is accepted in sandbox and rejected in
+     * production.
+     */
+    expect(body).toContain("amount: String(");
+
+    /*
+     * `productId` is passed through verbatim — never rebuilt from the bundle name. The ids are
+     * opaque ("MTN-XD1000-47", "MTN-XT300-37") and two of them disagree with their own labels, so
+     * anything derived would eventually name a plan that does not exist.
+     */
+    expect(body).toContain("productId: p.productId");
+  });
+
+  it("treats productId as opaque, because 9PSB's own labels disagree with it", () => {
+    /*
+     * A real inconsistency in the live catalogue, recorded here rather than worked around:
+     *
+     *   { "productId": "MTN-325MB-56", "dataBundle": "325GB", "amount": "100000" }
+     *
+     * The id says 325**MB**; the bundle says 325**GB**. At ₦100,000 over 180 days the bundle is
+     * plainly the truthful field. We display `dataBundle` and send `productId` untouched, so the
+     * customer sees 325GB and 9PSB receives the id it issued — which is the only handling that is
+     * correct whichever of their two fields is the typo.
+     */
+    const odd = PLANS.find((p) => p.productId === "MTN-325MB-56");
+    expect(odd).toBeDefined();
+    expect(odd!.dataBundle).toBe("325GB");
+    expect(splitBundleName(odd!.dataBundle).headline).toBe("325GB");
   });
 });
