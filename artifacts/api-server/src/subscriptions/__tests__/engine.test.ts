@@ -37,6 +37,31 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
+/**
+ * Every subscription now has a biller, so every successful charge now delivers.
+ *
+ * A missing `billerKind` used to mean "charge, deliver nothing" — and the engine's own refusal
+ * branch says why that could not stand: "charging on the hope that delivery works anyway would be
+ * theft." A subscription with no target debits with `toWalletId: null` and buys nothing. So a null
+ * target is refused like a broken one, and these fixtures carry real airtime targets.
+ *
+ * Airtime specifically, because `pricing.ts` does not re-price it and adds no convenience fee to it
+ * — so the charged figure stays the stored amount and every money assertion below still means what
+ * it meant before delivery existed.
+ *
+ * Mocked as `delivered`. The real `deliverBill` would find no provider configured, answer
+ * `unconfigured`, and refund — silently undoing the debit these tests are asserting. `deliveries`
+ * is exported so a test can also check that the vend was attempted at all, which is the property
+ * that was missing when a charge could legitimately deliver nothing.
+ */
+const deliveries: any[] = [];
+vi.mock("../../bills.js", () => ({
+  deliverBill: async (opts: any) => {
+    deliveries.push(opts);
+    return { status: "delivered", providerRef: `TEST-${opts.transactionId}` };
+  },
+}));
+
 const { billSubscription, processSubscriptionQueue, resumeSubscription, billingHistory } =
   await import("../engine");
 const { DUNNING_SCHEDULE_HOURS, MAX_ATTEMPTS_PER_CYCLE, cycleKeyFor } = await import("../policy");
@@ -146,8 +171,9 @@ beforeEach(async () => {
   );
   walletId = w.rows[0].id;
   const s: any = await client.query(
-    `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date)
-       VALUES (${walletId}, 'Streaming', '${AMOUNT}.00', 'monthly', '${DUE.toISOString()}') RETURNING id`,
+    `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, biller_kind, biller_params)
+       VALUES (${walletId}, 'MTN airtime', '${AMOUNT}.00', 'monthly', '${DUE.toISOString()}',
+               'airtime', '{"network":"MTN","phoneNumber":"08031234567"}') RETURNING id`,
   );
   subId = s.rows[0].id;
 });
@@ -442,8 +468,9 @@ describe("the queue", () => {
         `INSERT INTO wallets (user_id, balance) VALUES ('${id}', '${bal}.00') RETURNING id`,
       );
       await client.query(
-        `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date)
-           VALUES (${w.rows[0].id}, 'Gym', '1000.00', 'monthly', '${DUE.toISOString()}')`,
+        `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, biller_kind, biller_params)
+           VALUES (${w.rows[0].id}, 'MTN airtime', '1000.00', 'monthly', '${DUE.toISOString()}',
+                   'airtime', '{"network":"MTN","phoneNumber":"08031234567"}')`,
       );
     }
 

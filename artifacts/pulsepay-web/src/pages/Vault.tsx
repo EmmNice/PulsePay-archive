@@ -111,7 +111,7 @@ export default function Vault() {
   const [depositAmt, setDepositAmt] = useState("");
   const [newName, setNewName] = useState("");
   const [newTarget, setNewTarget] = useState("");
-  const [lockOption, setLockOption] = useState<"flexible" | "30" | "90" | "180" | "custom">("flexible");
+  const [lockOption, setLockOption] = useState<"flexible" | "7" | "14" | "21" | "30" | "90" | "180" | "custom">("flexible");
   const [customDate, setCustomDate] = useState("");
   const [showLockDropdown, setShowLockDropdown] = useState(false);
   const [showCreate, setShowCreate] = useState(false);

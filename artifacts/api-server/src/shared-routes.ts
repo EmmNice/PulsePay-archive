@@ -236,11 +236,30 @@ export const api = {
         frequency: z.enum(['weekly', 'monthly', 'yearly']),
         nextPaymentDate: z.any(),
         /*
-         * What this subscription BUYS, when it buys anything.
+         * What this subscription BUYS. Required.
          *
-         * Optional, and absent means "debit only, deliver nothing" — the behaviour every
-         * subscription had before delivery existed, and still the right one for a standing
-         * commitment like rent that the customer only wants tracked.
+         * ── WHY THIS IS NO LONGER OPTIONAL ────────────────────────────────────
+         *
+         * It was optional, and absent meant "debit only, deliver nothing" — described as the
+         * behaviour every subscription had before delivery existed, and as still right for a
+         * standing commitment like rent that the customer only wants tracked.
+         *
+         * That reading does not survive looking at what the debit does. The engine charges
+         * `fromWalletId: wallet, toWalletId: null` and, with no target, vends nothing at all.
+         * PulsePay does not pay anybody's landlord, so the money leaves the customer's wallet
+         * and stops. `engine.ts` states the principle itself, in the branch that refuses an
+         * unusable target: "charging on the hope that delivery works anyway would be theft."
+         * Charging with no target at all cannot be held to a lower standard than charging with
+         * a broken one.
+         *
+         * And every creation surface pointed at the wrong thing. The mobile modal and the web
+         * dialog collected a free-text name — "Netflix, Spotify, rent…" — an amount and a
+         * frequency, and no biller fields whatsoever. So every subscription a customer made
+         * deliberately, as opposed to by switching on auto-renew while paying a bill, was one
+         * that took money every cycle and bought nothing.
+         *
+         * Tracking a commitment PulsePay does not pay is a reminder. It moves no money, and if
+         * that product is wanted it needs its own thing that says so.
          *
          * `billerParams` is a loose record here because its required fields differ per
          * biller; the authority on whether a target is usable is `resolveBillerTarget`
@@ -249,8 +268,8 @@ export const api = {
          * different rules is how a target that passes creation fails silently at billing
          * time for ever.
          */
-        billerKind: z.enum(['airtime', 'data', 'cable', 'electricity']).optional(),
-        billerParams: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+        billerKind: z.enum(['airtime', 'data', 'cable', 'electricity']),
+        billerParams: z.record(z.string(), z.union([z.string(), z.null()])),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },

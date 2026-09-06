@@ -2315,14 +2315,14 @@ export async function registerRoutes(
        * validators with two definitions of "valid" is how a target passes creation and then
        * fails for ever at billing time.
        *
-       * Omitting the target entirely stays legal: that is a standing commitment the customer
-       * wants tracked, not a bill for us to pay.
+       * A target is now REQUIRED — the zod contract enforces its presence and this enforces that
+       * it is usable. It used to be optional, with absence meaning "debit only, deliver nothing";
+       * see the note on `billerKind` in shared-routes.ts for why that was a charge with no
+       * counterparty rather than a feature.
        */
-      if (input.billerKind) {
-        const target = resolveBillerTarget(input.billerKind, input.billerParams);
-        if (!target.ok) {
-          { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
-        }
+      const target = resolveBillerTarget(input.billerKind, input.billerParams);
+      if (!target.ok) {
+        { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
       }
 
       /*

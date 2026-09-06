@@ -2,14 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   attemptOutcomeLabel,
   attemptSucceeded,
-  buildCreatePayload,
   canCancel,
   canResume,
-  datePresetOptions,
   frequencyLabel,
-  MAX_SUBSCRIPTION_AMOUNT,
+  setupRouteFor,
+  SUBSCRIPTION_SETUP_ROUTES,
   subscriptionStatusPresentation,
-  validateSubscriptionDraft,
 } from '../subscriptionsLogic';
 
 const NOW = new Date('2026-08-18T12:00:00.000Z');
@@ -51,74 +49,72 @@ describe('canCancel / canResume', () => {
   });
 });
 
-describe('validateSubscriptionDraft', () => {
-  const base = { name: 'Netflix', amount: '2500', frequency: 'monthly', nextPaymentDate: NOW };
-
-  it('accepts a well-formed draft', () => {
-    expect(validateSubscriptionDraft(base, NOW).valid).toBe(true);
-  });
-
-  it('rejects an empty or over-long name', () => {
-    expect(validateSubscriptionDraft({ ...base, name: '  ' }, NOW).errors.name).toBeDefined();
-    expect(validateSubscriptionDraft({ ...base, name: 'x'.repeat(121) }, NOW).errors.name).toBeDefined();
-  });
-
-  it('enforces the amount pattern and bounds', () => {
-    expect(validateSubscriptionDraft({ ...base, amount: '12.345' }, NOW).errors.amount).toBeDefined();
-    expect(validateSubscriptionDraft({ ...base, amount: 'abc' }, NOW).errors.amount).toBeDefined();
-    expect(validateSubscriptionDraft({ ...base, amount: '0' }, NOW).errors.amount).toBeDefined();
-    expect(validateSubscriptionDraft({ ...base, amount: String(MAX_SUBSCRIPTION_AMOUNT + 1) }, NOW).errors.amount).toBeDefined();
-    expect(validateSubscriptionDraft({ ...base, amount: '1500.50' }, NOW).errors.amount).toBeUndefined();
-  });
-
-  it('rejects an unsupported frequency', () => {
-    expect(validateSubscriptionDraft({ ...base, frequency: 'daily' }, NOW).errors.frequency).toBeDefined();
-  });
-
-  it('rejects a past date but allows today', () => {
-    const yesterday = new Date('2026-08-17T12:00:00.000Z');
-    expect(validateSubscriptionDraft({ ...base, nextPaymentDate: yesterday }, NOW).errors.nextPaymentDate).toBeDefined();
-    // Same calendar day, earlier clock time, still counts as today.
-    const earlierToday = new Date('2026-08-18T06:00:00.000Z');
-    expect(validateSubscriptionDraft({ ...base, nextPaymentDate: earlierToday }, NOW).errors.nextPaymentDate).toBeUndefined();
-  });
-
-  it('rejects an unparseable date', () => {
-    expect(validateSubscriptionDraft({ ...base, nextPaymentDate: 'not-a-date' }, NOW).errors.nextPaymentDate).toBeDefined();
-  });
-});
-
-describe('buildCreatePayload', () => {
-  it('lowercases and trims the name and emits an ISO date', () => {
-    const payload = buildCreatePayload({
-      name: '  Netflix  ',
-      amount: ' 2500 ',
-      frequency: 'monthly',
-      nextPaymentDate: NOW,
-    });
-    expect(payload.name).toBe('netflix');
-    expect(payload.amount).toBe('2500');
-    expect(payload.frequency).toBe('monthly');
-    expect(payload.nextPaymentDate).toBe(NOW.toISOString());
-  });
-});
-
-describe('datePresetOptions', () => {
-  it('offers forward presets starting today', () => {
-    const presets = datePresetOptions(NOW);
-    expect(presets.map((p) => p.label)).toEqual([
-      'Today',
-      'Tomorrow',
-      'In 3 days',
-      'In 1 week',
-      'In 2 weeks',
-      'In 1 month',
+describe('the four billers a subscription can pay', () => {
+  /*
+   * What replaced the free-text creation form.
+   *
+   * `validateSubscriptionDraft`, `buildCreatePayload` and `datePresetOptions` were tested here and
+   * are gone with the modal they served. Their tests are not deleted to make a failure go away —
+   * the thing they described cannot be created any more, deliberately. `buildCreatePayload` emitted
+   * `{name, amount, frequency, nextPaymentDate}` and no biller fields, so everything it produced
+   * had `billerKind = null`, and the biller charges such a subscription with `toWalletId: null` and
+   * vends nothing at all. PulsePay cannot pay Netflix. The form billed a customer every month and
+   * bought nothing with the money.
+   *
+   * Creation now happens on the bill screens, which already hold the catalogue, the authoritative
+   * price, the meter and smartcard name lookups, the PIN step-up and the fraud controls — and each
+   * already ends in an auto-renew toggle whose frequency is the schedule.
+   */
+  it('offers exactly the kinds the server can vend on a schedule', () => {
+    /*
+     * `SUBSCRIPTION_BILLER_KINDS` in api-server/src/subscriptions/billerTarget.ts. A fifth entry
+     * here would offer a recurring payment the create route refuses with INVALID_BILLER_TARGET; a
+     * missing one hides a product that works.
+     */
+    expect(SUBSCRIPTION_SETUP_ROUTES.map((r) => r.kind)).toEqual([
+      'airtime',
+      'data',
+      'cable',
+      'electricity',
     ]);
-    // Every preset is today or later.
-    const startOfToday = new Date(2026, 7, 18).getTime();
-    for (const p of presets) {
-      expect(new Date(p.value).getTime()).toBeGreaterThanOrEqual(startOfToday);
+  });
+
+  it('points each one at the screen that can actually set it up', () => {
+    const routes = Object.fromEntries(SUBSCRIPTION_SETUP_ROUTES.map((r) => [r.kind, r.route]));
+    expect(routes).toEqual({
+      airtime: '/airtime',
+      data: '/data-plans',
+      cable: '/cable',
+      electricity: '/electricity',
+    });
+  });
+
+  it('describes what will be asked for, so the choice is not a guess', () => {
+    for (const r of SUBSCRIPTION_SETUP_ROUTES) {
+      expect(r.label.length, r.kind).toBeGreaterThan(0);
+      expect(r.detail.length, r.kind).toBeGreaterThan(0);
+      expect(r.icon.length, r.kind).toBeGreaterThan(0);
+      expect(r.route.startsWith('/'), r.kind).toBe(true);
     }
+  });
+
+  it('resolves a stored biller kind back to its setup screen', () => {
+    /*
+     * There is no edit endpoint — a subscription carries a mandate ceiling the customer authorised,
+     * and re-pointing it at a different plan would spend that authority on something they never
+     * saw. So "change this" means "cancel and set up the new one", and this finds the right screen.
+     */
+    expect(setupRouteFor('cable')?.route).toBe('/cable');
+    expect(setupRouteFor('CABLE')?.route).toBe('/cable');
+    expect(setupRouteFor('  data  ')?.route).toBe('/data-plans');
+  });
+
+  it('resolves nothing for a kind it cannot pay', () => {
+    // Including the legacy rows, whose kind is null. Those are refused by the biller, not routed.
+    expect(setupRouteFor(null)).toBeNull();
+    expect(setupRouteFor(undefined)).toBeNull();
+    expect(setupRouteFor('')).toBeNull();
+    expect(setupRouteFor('netflix')).toBeNull();
   });
 });
 

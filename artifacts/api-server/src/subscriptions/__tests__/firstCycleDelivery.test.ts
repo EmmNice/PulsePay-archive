@@ -129,11 +129,26 @@ describe("the engine remains the only thing that delivers", () => {
     expect(engine).toMatch(/if \(result && pendingDelivery\) \{\s*await settleDelivery/);
   });
 
-  it("only marks a delivery pending when there is a target to deliver to", () => {
+  it("marks every charge as owing a delivery", () => {
     /*
-     * A subscription with no `billerKind` is a tracked standing commitment, not a bill for us to
-     * pay — the schema documents that as legitimate. It must not acquire a phantom delivery.
+     * Unconditional, where it was `target?.ok ? "pending" : null`.
+     *
+     * That ternary expressed "a charge might owe no delivery", which is exactly the state that was
+     * wrong: a subscription with no biller was debited and nothing was bought. It is now refused
+     * before any money moves, so the null branch is unreachable — and writing it as a constant is
+     * what stops it looking like a supported outcome to the next reader.
      */
-    expect(engine).toMatch(/deliveryStatus: [^\n]*target[^\n]*"pending"/);
+    expect(engine).toMatch(/deliveryStatus: "pending"/);
+    expect(engine).not.toMatch(/deliveryStatus: [^\n]*\?[^\n]*: null/);
+  });
+
+  it("refuses a subscription with no biller instead of charging it", () => {
+    /*
+     * The branch that used to be `sub.billerKind ? resolve(...) : null`. A null now produces a
+     * refusal, taking the same terminal path as a malformed target — nothing charged, SUSPENDED,
+     * and a reason the customer can act on.
+     */
+    expect(engine).toMatch(/if \(!target\.ok\) \{/);
+    expect(engine).toMatch(/no biller attached/);
   });
 });

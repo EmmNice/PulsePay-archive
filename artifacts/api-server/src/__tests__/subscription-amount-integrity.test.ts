@@ -114,12 +114,22 @@ describe("Postgres semantics that made this exploitable", () => {
 });
 
 describe("the request contract rejects both values", () => {
+  /*
+   * A valid biller target is now part of a valid body, so these fixtures carry one.
+   *
+   * It used to be optional, and absent meant "debit only, deliver nothing" — which is a charge with
+   * no counterparty, not a feature. The name is no longer "Netflix" either: PulsePay cannot pay
+   * Netflix, and a fixture that says otherwise teaches the next reader the wrong thing about what
+   * this endpoint is for.
+   */
   const parse = (amount: string) =>
     api.subscriptions.create.input.safeParse({
-      name: "Netflix",
+      name: "MTN airtime",
       amount,
       frequency: "monthly",
       nextPaymentDate: "2026-09-01",
+      billerKind: "airtime",
+      billerParams: { network: "MTN", phoneNumber: "08031234567" },
     });
 
   it("refuses a negative amount", () => {
@@ -147,6 +157,36 @@ describe("the request contract rejects both values", () => {
     expect(money.length).toBeGreaterThanOrEqual(8);
   });
 
+  it("refuses a body with no biller to pay", () => {
+    /*
+     * The whole point of the restructure. A subscription with no `billerKind` is charged by the
+     * engine with `toWalletId: null` and vends nothing — money out of the wallet, nothing bought.
+     * Both creation forms used to produce exactly that: a free-text name, an amount, a frequency,
+     * and no biller.
+     */
+    expect(
+      api.subscriptions.create.input.safeParse({
+        name: "Netflix",
+        amount: "2500",
+        frequency: "monthly",
+        nextPaymentDate: "2026-09-01",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a biller kind PulsePay cannot vend", () => {
+    expect(
+      api.subscriptions.create.input.safeParse({
+        name: "Rent",
+        amount: "2500",
+        frequency: "monthly",
+        nextPaymentDate: "2026-09-01",
+        billerKind: "rent",
+        billerParams: {},
+      }).success,
+    ).toBe(false);
+  });
+
   it("constrains the billing frequency it switches on", () => {
     // The handler advances the date with if/else on this string and silently did
     // nothing for an unrecognised value, leaving nextPaymentDate in the past —
@@ -158,6 +198,8 @@ describe("the request contract rejects both values", () => {
         amount: "100",
         frequency: "every-minute",
         nextPaymentDate: "2026-09-01",
+        billerKind: "airtime",
+        billerParams: { network: "MTN", phoneNumber: "08031234567" },
       }).success,
     ).toBe(false);
   });

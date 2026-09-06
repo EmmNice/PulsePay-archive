@@ -137,110 +137,94 @@ export function canPause(sub: Pick<Subscription, 'status' | 'isActive'>): boolea
   return sub.isActive;
 }
 
-export interface SubscriptionDraft {
-  name: string;
-  amount: string;
-  frequency: string;
-  /** ISO string or Date. */
-  nextPaymentDate: string | Date;
-}
-
-export interface SubscriptionDraftErrors {
-  name?: string;
-  amount?: string;
-  frequency?: string;
-  nextPaymentDate?: string;
-}
-
-export interface SubscriptionDraftValidation {
-  valid: boolean;
-  errors: SubscriptionDraftErrors;
-}
-
 /**
- * Mirror of the server's create validation. `now` is injected so the "date must
- * not be in the past" rule is testable; it defaults to the wall clock.
- */
-export function validateSubscriptionDraft(
-  draft: SubscriptionDraft,
-  now: Date = new Date(),
-): SubscriptionDraftValidation {
-  const errors: SubscriptionDraftErrors = {};
-
-  const name = (draft.name ?? '').trim();
-  if (name.length < 1) errors.name = 'Give this subscription a name';
-  else if (name.length > 120) errors.name = 'Name is too long (max 120 characters)';
-
-  const amount = (draft.amount ?? '').trim();
-  if (!AMOUNT_PATTERN.test(amount)) {
-    errors.amount = 'Enter an amount like 1500 or 1500.00';
-  } else {
-    const value = parseFloat(amount);
-    if (!Number.isFinite(value) || value <= 0) errors.amount = 'Enter an amount greater than zero';
-    else if (value > MAX_SUBSCRIPTION_AMOUNT) errors.amount = 'Maximum subscription amount is ₦1,000,000';
-  }
-
-  if (!SUPPORTED_FREQUENCIES.includes(draft.frequency as SubscriptionFrequency)) {
-    errors.frequency = `Choose one of: ${SUPPORTED_FREQUENCIES.join(', ')}`;
-  }
-
-  const date = draft.nextPaymentDate instanceof Date ? draft.nextPaymentDate : new Date(draft.nextPaymentDate);
-  if (Number.isNaN(date.getTime())) {
-    errors.nextPaymentDate = 'Pick a valid date';
-  } else {
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    if (date.getTime() < startOfToday) errors.nextPaymentDate = 'Pick today or a future date';
-  }
-
-  return { valid: Object.keys(errors).length === 0, errors };
-}
-
-/** The exact body the create endpoint expects. Name is lowercased, as on web. */
-export function buildCreatePayload(draft: SubscriptionDraft): {
-  name: string;
-  amount: string;
-  frequency: string;
-  nextPaymentDate: string;
-} {
-  const date = draft.nextPaymentDate instanceof Date ? draft.nextPaymentDate : new Date(draft.nextPaymentDate);
-  return {
-    name: (draft.name ?? '').toLowerCase().trim(),
-    amount: (draft.amount ?? '').trim(),
-    frequency: draft.frequency,
-    nextPaymentDate: date.toISOString(),
-  };
-}
-
-export interface DatePreset {
-  label: string;
-  /** ISO string for the computed date. */
-  value: string;
-}
-
-/**
- * First-payment date presets.
+ * Where a subscription is actually set up.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## What this replaces
  *
- * React Native has no cross-platform date picker without a native module the app
- * does not bundle, and the first cycle is charged immediately regardless — the
- * date only anchors the recurrence — so a small set of forward presets is enough
- * and works identically on iOS and Android. `now` is injected for testability.
+ * A free-text form. `SubscriptionDraft`, `validateSubscriptionDraft`, `buildCreatePayload` and
+ * `datePresetOptions` all served one modal whose first field was a `TextInput` placeholdered
+ * "Netflix, Spotify, rent…", followed by an amount, a frequency and a start date.
+ *
+ * Nothing it produced could be paid. `buildCreatePayload` emitted exactly
+ * `{name, amount, frequency, nextPaymentDate}` and no biller fields, so every subscription made
+ * through it had `billerKind = null` — and a subscription with no biller debits the wallet with no
+ * counterparty and vends nothing. PulsePay cannot pay Netflix and does not pay anybody's landlord.
+ * The form was a machine for taking money every month and buying nothing with it.
+ *
+ * ## Why this is a router and not a bigger form
+ *
+ * The brief's flow is provider → package → account number → schedule. Those screens already exist,
+ * one per biller, and they are the audited ones: they carry the live catalogue, the authoritative
+ * price, the customer-name lookup for meters and smartcards, the PIN step-up and the fraud
+ * controls. Each already ends in an auto-renew toggle whose frequency is the schedule.
+ *
+ * So the correct creation surface for a recurring bill is the bill screen. Rebuilding four provider
+ * pickers and four package catalogues inside this screen would be a second, unaudited way to
+ * describe the same purchase — and the second one always drifts. This offers the choice and hands
+ * over.
  */
-export function datePresetOptions(now: Date = new Date()): DatePreset[] {
-  const at = (days: number): string => {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9, 0, 0);
-    return d.toISOString();
-  };
-  return [
-    { label: 'Today', value: at(0) },
-    { label: 'Tomorrow', value: at(1) },
-    { label: 'In 3 days', value: at(3) },
-    { label: 'In 1 week', value: at(7) },
-    { label: 'In 2 weeks', value: at(14) },
-    { label: 'In 1 month', value: at(30) },
-  ];
+export interface SubscriptionSetupRoute {
+  kind: SubscriptionBillerKind;
+  label: string;
+  /** What the customer will be asked for there, so the choice is not a guess. */
+  detail: string;
+  /** A Feather icon name, matching the tile that biller already uses on Home. */
+  icon: string;
+  route: string;
 }
 
-/** Human outcome label for a billing attempt row. */
+/**
+ * The four billers PulsePay can pay on a schedule.
+ *
+ * Exactly `SUBSCRIPTION_BILLER_KINDS` on the server (subscriptions/billerTarget.ts). A fifth entry
+ * here would offer a recurring payment the create route refuses; a missing one hides a product that
+ * works. Routes match the four bill screens.
+ */
+export const SUBSCRIPTION_SETUP_ROUTES: readonly SubscriptionSetupRoute[] = [
+  {
+    kind: 'airtime',
+    label: 'Airtime',
+    detail: 'Top up a phone number every week or month',
+    icon: 'smartphone',
+    route: '/airtime',
+  },
+  {
+    kind: 'data',
+    label: 'Data',
+    detail: 'Renew a data bundle on the same number',
+    icon: 'wifi',
+    route: '/data-plans',
+  },
+  {
+    kind: 'cable',
+    label: 'Cable TV',
+    detail: 'Keep a DStv, GOtv or StarTimes bouquet active',
+    icon: 'tv',
+    route: '/cable',
+  },
+  {
+    kind: 'electricity',
+    label: 'Electricity',
+    detail: 'Send a set amount to the same meter',
+    icon: 'zap',
+    route: '/electricity',
+  },
+];
+
+/**
+ * Where to send a customer who wants to change an existing subscription's plan or amount.
+ *
+ * There is no edit endpoint — a subscription carries a mandate with a ceiling the customer
+ * authorised, and silently re-pointing it at a different plan would spend that authority on
+ * something they never saw. So the honest answer is "cancel this one and set up the new one",
+ * which is what the detail screen offers.
+ */
+export function setupRouteFor(kind: string | null | undefined): SubscriptionSetupRoute | null {
+  const key = String(kind ?? '').trim().toLowerCase();
+  return SUBSCRIPTION_SETUP_ROUTES.find((r) => r.kind === key) ?? null;
+}
+
 export function attemptOutcomeLabel(outcome: string): string {
   const map: Record<string, string> = {
     CHARGED: 'Charged',

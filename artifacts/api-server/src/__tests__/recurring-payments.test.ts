@@ -48,6 +48,24 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
+/*
+ * The fixtures below now carry a real biller target, because a subscription without one is refused
+ * rather than charged — it would debit with `toWalletId: null` and buy nothing, which the engine's
+ * own refusal branch calls theft when the target is merely broken.
+ *
+ * Airtime, because `pricing.ts` neither re-prices it nor adds a convenience fee to it, so the
+ * charged figure is still exactly `SUB_AMOUNT` and every assertion here keeps its meaning.
+ *
+ * `deliverBill` is mocked as delivered. The real one would find no provider configured, answer
+ * `unconfigured` and refund — undoing the very debit these tests exist to count.
+ */
+vi.mock("../bills.js", () => ({
+  deliverBill: async (opts: any) => ({
+    status: "delivered",
+    providerRef: `TEST-${opts.transactionId}`,
+  }),
+}));
+
 const { storage } = await import("../storage");
 
 const USER = "u1";
@@ -159,8 +177,10 @@ beforeEach(async () => {
   );
   walletId = walletRow.rows[0].id;
   const subRow: any = await client.query(
-    `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, is_active)
-       VALUES (${walletId}, 'Streaming', '${SUB_AMOUNT}', 'monthly', '${yesterday().toISOString()}', true)
+    `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, is_active,
+                                biller_kind, biller_params)
+       VALUES (${walletId}, 'MTN airtime', '${SUB_AMOUNT}', 'monthly', '${yesterday().toISOString()}', true,
+               'airtime', '{"network":"MTN","phoneNumber":"08031234567"}')
        RETURNING id`,
   );
   subId = subRow.rows[0].id;
@@ -270,8 +290,10 @@ describe("the double-charge this closes", () => {
     const otherWalletId = otherWalletRow.rows[0].id;
     await client.query(`INSERT INTO users (id) VALUES ('u2')`);
     await client.query(
-      `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, is_active)
-         VALUES (${otherWalletId}, 'Gym', '1000.00', 'monthly', '${yesterday().toISOString()}', true)`,
+      `INSERT INTO subscriptions (wallet_id, name, amount, frequency, next_payment_date, is_active,
+                                  biller_kind, biller_params)
+         VALUES (${otherWalletId}, 'MTN airtime', '1000.00', 'monthly', '${yesterday().toISOString()}', true,
+                 'airtime', '{"network":"MTN","phoneNumber":"08031234567"}')`,
     );
     // Point the first subscription at a wallet that does not exist.
     await client.query(`UPDATE subscriptions SET wallet_id = 999999 WHERE id = ${subId}`);
