@@ -85,11 +85,37 @@ function emailLockup(): string {
 
 // ─── Shared layout helpers ────────────────────────────────────────────────────
 
-function emailWrapper(content: string): string {
+/**
+ * The hidden preview line, shown by the inbox next to the subject.
+ *
+ * Without one, Gmail and Apple Mail take the first readable text in the body — which
+ * for every template here is the masthead — so an inbox full of PulsePay mail reads
+ * "PulsePay", "PulsePay", "PulsePay" beside every subject, and the customer cannot
+ * tell a ₦200 airtime receipt from a card being frozen without opening both.
+ *
+ * The trailing run of zero-width non-joiners is the standard trick, and it is load
+ * bearing rather than decoration: it fills the remainder of the preview buffer so the
+ * client does not append the start of the visible body onto the end of the preheader,
+ * producing "Your card is ready PulsePay Hi Ada". Every property here is needed —
+ * `display:none` alone is ignored by several clients, and the zero height, opacity and
+ * off-screen `max-height` are what keep the text out of the rendered card.
+ */
+function preheaderBlock(text: string): string {
+  if (!text) return "";
+  const filler = "&#8204;&nbsp;".repeat(60);
+  return `<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">${text}${filler}</div>`;
+}
+
+/**
+ * @param preheader Inbox preview text. Optional so the ~30 existing callers are
+ *   unchanged, but every new template supplies one.
+ */
+function emailWrapper(content: string, preheader?: string): string {
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:${BRAND.canvas};font-family:'Inter','Segoe UI',Arial,sans-serif;">
+  ${preheaderBlock(preheader ?? "")}
   <table width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.canvas};padding:40px 0;">
     <tr><td align="center">
       <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
@@ -114,8 +140,24 @@ function emailWrapper(content: string): string {
 </html>`;
 }
 
-function amountBadge(label: string, amount: string, color: string): string {
-  return `<div style="background:${color};border-radius:12px;padding:20px 24px;text-align:center;margin:24px 0;">
+/**
+ * The headline amount panel.
+ *
+ * `solid` MUST be a plain colour, and a gradient goes in `gradient`. That separation is
+ * not stylistic: the text on this panel is `#ffffff`, and Outlook renders HTML through
+ * Word, which does not support `linear-gradient` at all. A single `background:
+ * linear-gradient(...)` therefore resolves to no background — white text on the white
+ * card, and the amount, the single most important thing in a transaction email,
+ * disappears completely.
+ *
+ * Three templates (debit, credit and large-transaction alerts) were passing a gradient
+ * as `color` into `background:` and would have done exactly that. `emailWrapper`'s
+ * masthead already had this right — solid first, `background-image` second — and this
+ * now matches it.
+ */
+function amountBadge(label: string, amount: string, solid: string, gradient?: string): string {
+  const background = gradient ? `background:${solid};background-image:${gradient};` : `background:${solid};`;
+  return `<div style="${background}border-radius:12px;padding:20px 24px;text-align:center;margin:24px 0;">
     <div style="font-size:13px;color:rgba(255,255,255,0.85);margin-bottom:4px;">${label}</div>
     <div style="font-size:32px;font-weight:800;color:#ffffff;">${amount}</div>
   </div>`;
@@ -695,6 +737,273 @@ export function cardSpendEmailHtml(opts: {
   </td></tr>`);
 }
 
+// ─── Virtual Dollar Card Lifecycle ────────────────────────────────────────────
+//
+// Nothing in src/cards/** sent an email before these existed. A card was created,
+// failed to be created, or was frozen by our own protection logic, and the only
+// notification was a push — which reaches nobody who has not installed the mobile app,
+// and nobody whose token has been disabled. For a $3 purchase and a card the customer
+// may be relying on for a subscription, that was not enough.
+//
+// The card number is NEVER in an email. Only the last four, and even that is
+// belt-and-braces: full details are revealed in-app behind a PIN step-up
+// (POST /api/cards/:cardId/reveal), and an email is a plaintext copy sitting in an
+// inbox and on a mail server we do not control. Every template here says "in the app"
+// rather than carrying the value.
+
+export function cardCreatedEmailHtml(opts: {
+  firstName: string;
+  cardLast4: string;
+  currency: string;
+  initialBalance: number;
+  feeNgn: number;
+}): string {
+  const { firstName, cardLast4, currency, initialBalance, feeNgn } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your virtual card is ready</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Your ${currency} card has been created and is active. You can use it for online payments
+      anywhere ${currency} cards are accepted.
+    </p>
+    ${amountBadge("Starting Balance", `$${parseFloat(String(initialBalance)).toFixed(2)}`, "#7c3aed", "linear-gradient(135deg,#7c3aed 0%,#a855f7 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${detailRow("Currency", currency)}
+      ${detailRow("Issuance Fee", formatNaira(feeNgn))}
+      ${detailRow("Created", formatDate())}
+      ${detailRow("Status", "✅ Active")}
+    </table>
+    <div style="background:${BRAND.surface};border:1px solid ${BRAND.line};border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">
+        <strong>Keep a balance on it.</strong> A payment attempted against an empty card is
+        declined by the network and attracts a fee, so top it up before a subscription is due.
+      </p>
+    </div>
+    <div style="text-align:center;margin-top:24px;">
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        View card details →
+      </a>
+    </div>
+    <p style="margin:20px 0 0;font-size:12px;color:#9ca3af;line-height:1.6;text-align:center;">
+      Your full card number, expiry and CVV are shown in the app only, behind your transaction PIN.
+      We never send them by email.
+    </p>
+  </td></tr>`,
+    `Your ${currency} card ending ${cardLast4} is active and ready to use.`,
+  );
+}
+
+/**
+ * The card could not be created, and the money is back.
+ *
+ * The refund is the headline, not a footnote. A customer who has been debited ₦4,500 for
+ * a card that does not exist has one question, and an email that leads with "we were
+ * unable to complete your request" and mentions the money in the fourth paragraph is the
+ * reason they open a support ticket anyway.
+ */
+export function cardCreationFailedEmailHtml(opts: {
+  firstName: string;
+  refundedNgn: number;
+  newBalance: number;
+  reason?: string;
+}): string {
+  const { firstName, refundedNgn, newBalance, reason } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We couldn't create your card — you've been refunded</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      Your virtual card could not be created, so we have returned the full amount to your
+      PulsePay wallet. You have not been charged anything.
+    </p>
+    ${amountBadge("Refunded to Your Wallet", formatNaira(refundedNgn), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", "✅ Refunded in full")}
+    </table>
+    ${
+      reason
+        ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;"><strong>What went wrong:</strong> ${escapeHtml(reason)}</p>
+    </div>`
+        : ""
+    }
+    <p style="margin:24px 0 0;font-size:14px;color:#6b7280;line-height:1.6;">
+      You are welcome to try again from the Cards tab. If it fails a second time, reply to this
+      email and we will look into it for you.
+    </p>
+  </td></tr>`,
+    `${formatNaira(refundedNgn)} has been returned to your wallet in full.`,
+  );
+}
+
+/**
+ * The card was frozen by our own protection logic.
+ *
+ * Names the remedy, not the mechanism. "Top up your card" is actionable; "protective
+ * freeze triggered by a billable decline in a rolling 24-hour window" is not, and the
+ * customer can do nothing with the threshold. It also has to be unmistakably clear that
+ * the money is safe — a customer told their card is frozen assumes an account problem,
+ * and the naira wallet is untouched.
+ */
+export function cardFrozenEmailHtml(opts: {
+  firstName: string;
+  cardLast4: string;
+  cardBalanceUsd?: number;
+}): string {
+  const { firstName, cardLast4, cardBalanceUsd } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="display:inline-block;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Card Paused</span>
+    </div>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We've paused your card to stop further fees</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      A payment on your card ending <strong>${cardLast4}</strong> was declined because the card
+      balance was too low. Each declined attempt carries a fee, and a merchant will usually keep
+      retrying — so we paused the card to stop that happening again.
+    </p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#166534;line-height:1.6;">
+        <strong>Your money is safe.</strong> Nothing has been taken from your PulsePay wallet or
+        your card balance${cardBalanceUsd === undefined ? "" : ` of $${parseFloat(String(cardBalanceUsd)).toFixed(2)}`},
+        and your account is working normally.
+      </p>
+    </div>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${detailRow("Paused", formatDate())}
+      ${detailRow("Reason", "Declined payment — low card balance")}
+    </table>
+    <p style="margin:0 0 24px;font-size:15px;color:#111827;line-height:1.6;">
+      <strong>To start using it again:</strong> top up your card balance in the app. It reactivates
+      as soon as the card is funded.
+    </p>
+    <div style="text-align:center;">
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
+        Top up my card →
+      </a>
+    </div>
+  </td></tr>`,
+    `A declined payment paused your card ending ${cardLast4}. Top it up to reactivate.`,
+  );
+}
+
+export function cardUnfrozenEmailHtml(opts: {
+  firstName: string;
+  cardLast4: string;
+  cardBalanceUsd?: number;
+  automatic: boolean;
+}): string {
+  const { firstName, cardLast4, cardBalanceUsd, automatic } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your card is active again</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      ${
+        automatic
+          ? `Your card ending <strong>${cardLast4}</strong> has been reactivated automatically now that it is funded. Online payments will go through as normal.`
+          : `Your card ending <strong>${cardLast4}</strong> has been unfrozen and can be used for online payments again.`
+      }
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${cardBalanceUsd === undefined ? "" : detailRow("Card Balance", `$${parseFloat(String(cardBalanceUsd)).toFixed(2)}`)}
+      ${detailRow("Reactivated", formatDate())}
+      ${detailRow("Status", "✅ Active")}
+    </table>
+    <div style="background:${BRAND.surface};border:1px solid ${BRAND.line};border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">
+        If a subscription failed while the card was paused, the merchant may need to retry it —
+        most do so automatically within a day.
+      </p>
+    </div>
+  </td></tr>`,
+    `Your card ending ${cardLast4} is active again.`,
+  );
+}
+
+/**
+ * A declined payment that cost the customer a fee.
+ *
+ * Sent separately from the freeze notice, and both may arrive together. That is deliberate:
+ * they answer different questions — "why did my payment fail and what did it cost me" and
+ * "why has my card stopped working" — and merging them would bury the fee, which is the part
+ * that appears on their statement and that they will otherwise dispute.
+ *
+ * When the wallet could not cover the fee it is stated as owed rather than quietly omitted.
+ * A customer who discovers a debit they were never told about, taken from a top-up they made
+ * days later, has been ambushed by their own bank.
+ */
+export function cardDeclineFeeEmailHtml(opts: {
+  firstName: string;
+  cardLast4: string;
+  merchant?: string | null;
+  attemptedAmount?: number | null;
+  attemptedCurrency?: string | null;
+  feeNgn: number;
+  feeUsd: number;
+  charged: boolean;
+}): string {
+  const { firstName, cardLast4, merchant, attemptedAmount, attemptedCurrency, feeNgn, feeUsd, charged } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <div style="display:inline-block;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">Payment Declined</span>
+    </div>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">A payment on your card was declined</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
+      ${merchant ? `<strong>${escapeHtml(merchant)}</strong> tried to charge` : "A payment was attempted on"}
+      your card ending <strong>${cardLast4}</strong> and it was declined because the card balance
+      was too low. The card network charges a fee for a declined attempt, which has been
+      ${charged ? "taken from your wallet" : "added to your account"}.
+    </p>
+    ${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
+      ${
+        attemptedAmount === null || attemptedAmount === undefined
+          ? ""
+          : detailRow("Attempted", `${attemptedCurrency === "NGN" ? "₦" : "$"}${parseFloat(String(attemptedAmount)).toFixed(2)}`)
+      }
+      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+      ${detailRow("Fee", `$${feeUsd.toFixed(2)} (${formatNaira(feeNgn)})`)}
+      ${detailRow("Date & Time", formatDate())}
+      ${detailRow("Status", charged ? "Fee charged to wallet" : "Fee outstanding")}
+    </table>
+    ${
+      charged
+        ? ""
+        : `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:14px;color:#92400e;line-height:1.6;">
+        Your wallet balance could not cover this fee, so it is recorded as outstanding. It will be
+        collected automatically the next time you top up — your balance will not go negative.
+      </p>
+    </div>`
+    }
+    <div style="background:${BRAND.surface};border:1px solid ${BRAND.line};border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">
+        <strong>How to avoid this:</strong> fund your card before a subscription renews. A merchant
+        that keeps retrying an empty card generates a fee each time, which is why we pause a card
+        after a declined payment.
+      </p>
+    </div>
+  </td></tr>`,
+    `A declined payment on your card ending ${cardLast4} cost ${formatNaira(feeNgn)}.`,
+  );
+}
+
 export function lowFloatAlertEmailHtml(opts: {
   adminName: string;
   currentBalance: number;
@@ -882,7 +1191,7 @@ export function debitAlertEmailHtml(opts: { firstName: string; amount: number; d
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Debit Alert</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>
-    ${amountBadge("Amount Debited", formatNaira(amount), "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    ${amountBadge("Amount Debited", formatNaira(amount), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
       ${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
@@ -906,7 +1215,7 @@ export function creditAlertEmailHtml(opts: { firstName: string; amount: number; 
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Credit Alert</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay wallet has been credited.</p>
-    ${amountBadge("Amount Credited", formatNaira(amount), "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
+    ${amountBadge("Amount Credited", formatNaira(amount), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
       ${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
@@ -922,7 +1231,11 @@ export function creditAlertEmailHtml(opts: { firstName: string; amount: number; 
 
 export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number; type: "debit" | "credit"; description: string; newBalance: number }): string {
   const { firstName, amount, type, description, newBalance } = opts;
-  const color = type === "debit" ? "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)" : "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)";
+  const solid = type === "debit" ? "#dc2626" : "#16a34a";
+  const gradient =
+    type === "debit"
+      ? "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)"
+      : "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)";
   const label = type === "debit" ? "Large Debit" : "Large Credit";
   return emailWrapper(`
   <tr><td style="padding:40px 48px;">
@@ -932,7 +1245,7 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">&#9888;&#65039; Large Transaction Alert</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>
-    ${amountBadge(label, formatNaira(amount), color)}
+    ${amountBadge(label, formatNaira(amount), solid, gradient)}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
       ${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
