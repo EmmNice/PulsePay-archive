@@ -34,6 +34,7 @@ import { cardFailures, transactions, virtualCards, wallets } from "@workspace/db
 import { db } from "../db";
 import { runningBalance } from "../money";
 import * as lifecycle from "./lifecycle";
+import { emailCardUnfrozen } from "./emails";
 
 /**
  * Freeze reasons that settling arrears is allowed to clear.
@@ -252,6 +253,8 @@ async function restoreCardsWhereDebtCleared(userId: string): Promise<string[]> {
       cardId: virtualCards.cardId,
       freezeReason: virtualCards.freezeReason,
       nsfDay: virtualCards.nsfDay,
+      // The episode identifier for the unfreeze email. See the queue call below.
+      frozenAt: virtualCards.frozenAt,
     })
     .from(virtualCards)
     .where(and(eq(virtualCards.userId, userId), eq(virtualCards.status, "frozen")));
@@ -292,6 +295,32 @@ async function restoreCardsWhereDebtCleared(userId: string): Promise<string[]> {
       }
       restored.push(card.cardId);
       console.log(`[CardFeeRecovery] restored ${card.cardId} after arrears were settled`);
+
+      /*
+       * Close the loop the freeze email opened.
+       *
+       * This unfreeze is a side effect of a top-up the customer made for some other reason —
+       * they funded their wallet, we collected the arrears, and the card silently started
+       * working again. Without this they have been told their card is paused and never told
+       * it is not, so they keep treating it as broken and may create a second card.
+       *
+       * `automatic: true` changes the wording to explain that funding did it, rather than
+       * implying they unfroze it themselves.
+       *
+       * Keyed on the card plus the `frozenAt` of the episode being ended, which is the same
+       * class of mistake as the freeze key and worth getting right the first time here. The
+       * card alone would announce only the first recovery for as long as the row survives,
+       * even though a card can legitimately be frozen and restored many times; `Date.now()`
+       * would defeat the unique index entirely and re-announce on every pass. `frozenAt`
+       * names the specific freeze this unfreeze ends, so it is stable for one episode and
+       * different for the next.
+       */
+      await emailCardUnfrozen({
+        userId,
+        cardId: card.cardId,
+        episodeKey: `frozen-at-${card.frozenAt?.getTime() ?? "unknown"}`,
+        automatic: true,
+      }).catch(() => {});
     } catch (err) {
       console.error(
         `[CardFeeRecovery] could not restore ${card.cardId}: ` +

@@ -35,6 +35,9 @@ import {
 } from "../cards/status.js";
 import * as cardLifecycle from "../cards/lifecycle";
 import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
+import { emailCardCreated, emailCardCreationFailed, emailCardFunded, emailCardUnfrozen } from "../cards/emails";
+import { enqueueEmail } from "../email/outbox";
+import { emailConfig } from "../email/config";
 import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
 import { supportTickets } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
@@ -5707,6 +5710,29 @@ export async function registerRoutes(
         reason: "tier1_identity_verified_otp",
       }).catch(() => {});
 
+      /*
+       * Confirm the BVN verification in writing.
+       *
+       * `bvnVerifiedEmailHtml` was written for this and never called, while its NIN
+       * counterpart HAS been wired since it was written — so a customer reaching Tier 2 by
+       * NIN got an email and one reaching Tier 1 by BVN got nothing. Same milestone, same
+       * kind of event, and the difference was an oversight rather than a decision.
+       *
+       * Keyed on the user and the tier, not on a timestamp: BVN verification happens once
+       * per account, and both routes that grant Tier 1 land on the same key — so a customer
+       * who somehow traverses both is congratulated once.
+       */
+      if (user.email) {
+        enqueueEmail({
+          dedupeKey: `bvn-verified:${userId}`,
+          to: user.email,
+          userId,
+          category: "kyc_bvn_verified",
+          subject: "BVN Verified — Tier 1 Unlocked ✅",
+          html: bvnVerifiedEmailHtml(user.firstName || "there"),
+        });
+      }
+
       // Provision the wallet. A failure here must not undo the verification —
       // the user is verified either way and can retry provisioning.
       let account: { accountNumber: string; bankName: string; bankCode: string } | null = null;
@@ -6615,6 +6641,36 @@ export async function registerRoutes(
       console.log(
         `[KYC Tier3] Address doc uploaded by user ${userId} to ${StorageService.providerName}: ${storedKey}`,
       );
+
+      /*
+       * Acknowledge the submission. `kycDocReceivedEmailHtml` was written for exactly this
+       * and has been imported and never called since.
+       *
+       * The gap it closes is the whole middle of the process. Approval and rejection are both
+       * emailed, so a customer who uploads a document hears nothing until a human gets to it
+       * — one to three business days of silence during which the only rational move is to
+       * upload again or open a ticket. The in-app message they saw at upload time is gone the
+       * moment they close the screen.
+       *
+       * Keyed on the stored document key, which is unique per upload: a re-upload after a
+       * rejection is a genuinely new submission and gets a new acknowledgement, while a
+       * double-tapped request cannot send two.
+       */
+      const [submitter] = await db
+        .select({ email: users.email, firstName: users.firstName })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (submitter?.email) {
+        enqueueEmail({
+          dedupeKey: `kyc-doc-received:${storedKey}`,
+          to: submitter.email,
+          userId,
+          category: "kyc_submitted",
+          subject: "We're reviewing your verification details",
+          html: kycDocReceivedEmailHtml(submitter.firstName || "there"),
+        });
+      }
+
       res.json({ success: true, message: "Address document submitted. An admin will review it within 24 hours." });
     } catch (e: any) {
       console.error("[KYC Upload] Error:", e);
@@ -10204,13 +10260,37 @@ export async function registerRoutes(
       const refundIssuanceFee = async (reason: string) => {
         if (!feeCharged) return;
         try {
-          await storage.creditWallet(
+          const refund = await storage.creditWallet(
             feeWallet.id,
             issuanceFee,
             `Refund — ${normalizedCurrency} card issuance fee (${reason})`,
             "card_issuance_refund",
           );
           console.log(`[Cards] Refunded ₦${issuanceFee.toFixed(2)} issuance fee to ${userId}: ${reason}`);
+
+          /*
+           * Tell the customer, and lead with the refund.
+           *
+           * Until now this path was silent: the request returned a 502, the money went back,
+           * and the customer saw a debit and a credit with no explanation. Most people read
+           * that as "I was charged for a card I did not get" and open a ticket — the refund
+           * being visible in the ledger is not the same as being told about it.
+           *
+           * Keyed on the refund's own transaction id, which exists exactly once per refund.
+           * A retry replayed by the idempotency middleware never reaches here, and a genuinely
+           * new attempt produces a new refund and therefore a new email — which is right,
+           * because it is a second thing that happened to them.
+           *
+           * Inside the try and after the credit succeeded: an email promising a refund that
+           * did not happen is worse than silence.
+           */
+          await emailCardCreationFailed({
+            userId,
+            attemptRef: String(refund.transaction.id),
+            refundedNgn: issuanceFee,
+            newBalanceNgn: parseFloat(refund.wallet.balance),
+            reason,
+          }).catch(() => {});
         } catch (refundErr: any) {
           // The customer is owed money and we could not return it. This must be
           // loud and must name the amount, because it needs manual settlement.
@@ -10302,6 +10382,25 @@ export async function registerRoutes(
             : {}),
         }).catch((e: any) => console.error(`[Cards] issuance fee card-tx insert failed for ${card.cardId}:`, e.message));
       }
+
+      /*
+       * The card is live — say so.
+       *
+       * Queued rather than awaited-and-sent, and deliberately BEFORE the response: the
+       * queue write is one INSERT that cannot fail the request (queueEmail swallows its
+       * own errors), so the customer's card details are not held up by a mail host.
+       *
+       * Keyed on the card id, which exists exactly once, so no retry or replay can send
+       * a second welcome.
+       */
+      void emailCardCreated({
+        userId,
+        cardId: card.cardId,
+        maskedNumber: card.maskedNumber ?? null,
+        currency: normalizedCurrency,
+        initialBalanceUsd: parseFloat(String(card.balance ?? "0")),
+        feeNgn: feeCharged ? issuanceFee : 0,
+      });
 
       // The PAN/CVV the issuer just returned are persisted, but the response is
       // redacted like every other card response — the client fetches credentials
@@ -10468,6 +10567,26 @@ export async function registerRoutes(
         });
         return;
       }
+
+      /*
+       * Confirm the reactivation in writing.
+       *
+       * A security event on a payment instrument gets a written record whichever direction
+       * it goes: freezing is announced, so unfreezing must be too. The asymmetry is the
+       * dangerous one — if only freezes are emailed, an attacker who has taken over a
+       * session can quietly lift a freeze the real customer applied, and the customer's
+       * inbox shows the freeze they asked for and nothing after it.
+       *
+       * `automatic: false` — the customer did this themselves, so the copy must not imply
+       * funding triggered it. Keyed on the freeze this ends, for the same reason as the
+       * recovery path: a card can be frozen and unfrozen repeatedly.
+       */
+      void emailCardUnfrozen({
+        userId,
+        cardId,
+        episodeKey: `frozen-at-${card.frozenAt?.getTime() ?? "unknown"}`,
+        automatic: false,
+      });
 
       res.json({ ...safe, message: cardStatusMessage(result.status) });
     } catch (e: any) {
@@ -10954,6 +11073,30 @@ export async function registerRoutes(
         cardId,
         `FX spread on ₦${quote.amountNgn.toLocaleString("en-NG")} → $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
       );
+
+      /*
+       * The funding receipt, which `cardFundedEmailHtml` was written for and never sent.
+       *
+       * Keyed on the issuer's transaction id when there is one, because the FUNDING webhook
+       * that follows describes the same event — the same reason `providerRef` is written onto
+       * the card transaction above. Without a shared key the route and the webhook would each
+       * announce one funding and the customer would be told twice that their card was topped
+       * up, which reads as two debits.
+       *
+       * Falls back to the card plus the credited balance when the issuer returns no envelope
+       * (Allawee), which is deterministic for one funding: the post-credit balance is the
+       * result of this specific top-up, so a replay computes the same key while a genuinely
+       * separate funding lands on a different balance.
+       */
+      void emailCardFunded({
+        userId,
+        cardId,
+        amountUsd: quote.amountUsd,
+        newCardBalanceUsd: parseFloat(String(updated?.balance ?? "0")),
+        reference:
+          fundingReceipt.providerTransactionId ??
+          `${cardId}:${parseFloat(String(updated?.balance ?? "0")).toFixed(2)}`,
+      });
 
       /*
        * Return the conversion, not just the card.
@@ -18597,6 +18740,49 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         isAdminReply: false,
         isRead: false,
       }).returning();
+
+      /*
+       * Tell somebody a stranger is waiting.
+       *
+       * `guestTicketAlertEmailHtml` was written for this and never invoked, so a landing-page
+       * enquiry landed in `guest_support_messages` and nothing polled it. A visitor with no
+       * account — a prospective customer, or an existing one locked out and unable to reach
+       * the in-app support they normally would — wrote in and was answered when somebody
+       * happened to open that table.
+       *
+       * `replyTo` is the VISITOR's address, which is what makes the template's own
+       * instruction ("just hit Reply to respond to them directly") true rather than
+       * misleading. This is the one case where a no-reply From is still correct and the
+       * Reply-To points at neither support nor us: the recipient is our own staff, and the
+       * person they need to reach is the sender of the enquiry.
+       *
+       * Keyed on the stored row, so only the FIRST message in a thread raises an alert. A
+       * guest sending three follow-ups gets three rows and three alerts, which is right —
+       * each is something new somebody has not read.
+       *
+       * Only when there is somewhere to send it. `escalationEmail` falls back to ADMIN_EMAIL;
+       * with neither configured this is skipped rather than queued to nobody, and the row is
+       * still in the table.
+       */
+      const alertTo = emailConfig.supportEmail ?? emailConfig.escalationEmail;
+      if (alertTo) {
+        enqueueEmail({
+          dedupeKey: `guest-ticket:${row.id}`,
+          to: alertTo,
+          // Not a user of the product. This is why email_outbox.user_id is nullable.
+          userId: null,
+          category: "guest_ticket_alert",
+          subject: `New landing-page enquiry from ${guestName?.trim() || "a visitor"}`,
+          ...(guestEmail?.trim() ? { replyTo: guestEmail.trim() } : {}),
+          html: guestTicketAlertEmailHtml({
+            fromEmail: guestEmail?.trim() || "no address supplied",
+            type: "info",
+            subject: `Guest enquiry — ${thread.slice(0, 8)}`,
+            message: message.trim(),
+          }),
+        });
+      }
+
       return res.json({ success: true, id: row.id, sessionId: thread });
     } catch (e: any) { return internalError(res, e); }
   });
