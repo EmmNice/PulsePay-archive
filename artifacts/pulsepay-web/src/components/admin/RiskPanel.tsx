@@ -5,15 +5,17 @@
  *
  * ── THE FILTER IS THE FEATURE ────────────────────────────────────────────────
  *
- * The shipped naira thresholds are identical to Tier 2's own limits (₦100,000 single,
- * ₦200,000 daily), so a Tier 2 customer using the allowance they are entitled to is flagged
- * every day. Most rows in this queue are law-abiding power users.
+ * A threshold set at or below a customer's own tier ceiling flags them for using the allowance
+ * they are entitled to — every single day. So the queue defaults to "unusual only": flags
+ * carrying `atTierCeiling = false`, meaning the customer exceeded what their tier normally
+ * permits rather than merely reaching it.
  *
- * That is compliance's policy to set, not ours to override, so the queue defaults to
- * "unusual only" — flags where the customer exceeded what their own tier normally permits.
- * A queue that opens onto mostly-compliant customers is a queue that stops being read, which
- * costs more than having none, because it looks like coverage. The "all flags" toggle is one
- * click away for anyone who wants the full picture.
+ * Compliance owns the figures, not us, and they are configurable — so this cannot rely on any
+ * particular number being safe. (They currently sit above Tier 2's limits, at ₦500,000 single
+ * and ₦1,000,000 daily, but that is a setting and not a guarantee.) The filter is what keeps the
+ * queue readable if they are ever lowered: a queue that opens onto mostly-compliant customers
+ * stops being read, which costs more than having none, because it looks like coverage. The
+ * "all flags" toggle is one click away for anyone who wants the full picture.
  */
 
 import { useState } from "react";

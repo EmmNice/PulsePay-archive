@@ -269,6 +269,7 @@ import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
+import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -4205,6 +4206,80 @@ export async function registerRoutes(
         { res.status(409).json({ message: e.message, code: "TERMINAL_STATE" }); return; }
       }
       internalError(res, e, "Failed to update transaction");
+    }
+  });
+
+  /*
+   * Admin: the forensic trace for one ledger row.
+   *
+   * READ-ONLY. It assembles stored evidence from the ledger, the transfer leg, the card leg,
+   * provider receipts and the quarantine table, and it returns the EXISTING endpoints that own
+   * each possible remediation in `availableActions`. It settles nothing itself — there is exactly
+   * one authoritative settlement path per transition and this is not one of them.
+   *
+   * Gated as tightly as the balance-adjust screen even though it only reads: a trace is the most
+   * complete picture of one customer's money that this platform can produce, including a third
+   * party's bank details on the far leg. Reading it is itself recorded as a security event.
+   */
+  app.get("/api/admin/transactions/:txId/trace", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
+    try {
+      const txId = Number(req.params.txId);
+      if (!Number.isInteger(txId) || txId <= 0) { res.status(400).json({ message: "Invalid transaction id" }); return; }
+
+      /*
+       * Logged BEFORE the lookup, so an admin sweeping the id space to find which transactions
+       * exist leaves the same trail as one who found a real row. A 404 that logs nothing is a
+       * free enumeration oracle.
+       */
+      logSecurityEvent("admin_customer_lookup", {
+        userId: getUserId(req),
+        ipAddress: getClientIp(req),
+        endpoint: "/api/admin/transactions/:txId/trace",
+        details: `Opened the forensic trace for transaction ${txId}`,
+      }).catch(() => {});
+
+      const trace = await traceTransaction(txId);
+      if (!trace) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      /*
+       * The destination account on a transfer belongs to a THIRD PARTY who never agreed to
+       * appear on an operator's screen. Masked here with the same helper the pending-transfer
+       * queue uses, so the trace does not become the one admin screen that leaks a full NUBAN.
+       */
+      res.json({ ...trace, transfer: trace.transfer ? maskAdminTransfer(trace.transfer as any) : null });
+    } catch (e: any) {
+      internalError(res, e, "Failed to trace transaction");
+    }
+  });
+
+  // Admin: the same trace as a CSV, for attaching to a bank dispute or a regulator's request.
+  app.get("/api/admin/transactions/:txId/trace.csv", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
+    try {
+      const txId = Number(req.params.txId);
+
+      /*
+       * Recorded before the validity check and before the 404, for the same reason the STR
+       * export logs first: an EXPORT is the event worth keeping, and an export attempt that
+       * failed is more interesting than one that succeeded, not less.
+       */
+      logSecurityEvent("admin_customer_lookup", {
+        userId: getUserId(req),
+        ipAddress: getClientIp(req),
+        endpoint: "/api/admin/transactions/:txId/trace.csv",
+        details: `Exported the forensic audit log for transaction ${txId}`,
+      }).catch(() => {});
+
+      if (!Number.isInteger(txId) || txId <= 0) { res.status(400).json({ message: "Invalid transaction id" }); return; }
+      const trace = await traceTransaction(txId);
+      if (!trace) { res.status(404).json({ message: "Transaction not found" }); return; }
+
+      const masked = { ...trace, transfer: trace.transfer ? maskAdminTransfer(trace.transfer as any) : null };
+      const day = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="pulsepay-trace-${txId}-${day}.csv"`);
+      res.send(traceToCsv(masked as any));
+    } catch (e: any) {
+      internalError(res, e, "Failed to export transaction trace");
     }
   });
 
