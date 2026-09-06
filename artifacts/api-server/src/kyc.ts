@@ -104,6 +104,7 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
         isManuallyLocked: users.isManuallyLocked,
         transferHoldUntil: users.transferHoldUntil,
         transferHoldReason: users.transferHoldReason,
+        pndRestrictedAt: users.pndRestrictedAt,
       })
       .from(users)
       .where(eq(users.id, userId));
@@ -140,12 +141,28 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
       isManuallyLocked: userRow?.isManuallyLocked ?? null,
       transferHoldUntil: userRow?.transferHoldUntil ?? null,
       transferHoldReason: userRow?.transferHoldReason ?? null,
+      pndRestrictedAt: userRow?.pndRestrictedAt ?? null,
     });
     if (restriction) {
-      await logSecurityEvent(
-        restriction.code === "TRANSFER_HOLD_ACTIVE" ? "transfer_hold_enforced" : "velocity_limit_enforced",
-        { userId, details: `${restriction.code} refused a money-out request`, endpoint: req.originalUrl },
-      ).catch(() => {});
+      /*
+       * Logged under an event type that matches the restriction.
+       *
+       * The previous branch was a binary — TRANSFER_HOLD_ACTIVE or else
+       * `velocity_limit_enforced` — so a PIN restriction and now a compliance PND would
+       * both be filed as velocity caps. A restriction recorded under the wrong event type
+       * is one nobody finds when they search for it.
+       */
+      const eventType =
+        restriction.code === "TRANSFER_HOLD_ACTIVE"
+          ? "transfer_hold_enforced"
+          : restriction.code === "ACCOUNT_PND"
+            ? "pnd_enforced"
+            : "velocity_limit_enforced";
+      await logSecurityEvent(eventType, {
+        userId,
+        details: `${restriction.code} refused a money-out request`,
+        endpoint: req.originalUrl,
+      }).catch(() => {});
       res.status(403).json({
         code: restriction.code,
         message: restriction.message,

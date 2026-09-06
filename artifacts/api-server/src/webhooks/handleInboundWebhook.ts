@@ -619,6 +619,97 @@ export async function handleInboundWebhook(
         // would not reconcile against the gross.
         const netCredit = koboToNumber(subKobo(toKobo(amount), toKobo(inboundFee)));
 
+        /*
+         * ── 6b. Post No Debit: hold the credit instead of banking it ────────
+         *
+         * PND means "may receive but may not pay out", so crediting a restricted wallet
+         * would be defensible — the money would simply be frozen there by the outbound
+         * block. The brief asks for it to be held instead, and that is the right call for
+         * a reason worth writing down: once money is in the spendable balance it is
+         * commingled. A subsequent lawful payout, a card auto-debit, or a maintenance fee
+         * would draw against funds that may have to be returned to the sender, and
+         * unpicking which naira belonged to whom after the fact is exactly the problem
+         * an escrow register exists to prevent.
+         *
+         * Reuses `inbound_credit_quarantine`, the existing suspense register, rather than
+         * inventing a second one. Its UNIQUE (provider, provider_ref) already makes a
+         * redelivery idempotent, and its resolve path already carries `creditedUserId` —
+         * so releasing held money to the customer once PND is lifted is an action that
+         * already exists rather than one this change has to invent.
+         *
+         * Placed AFTER attribution and the duplicate-credit check, so a held row always
+         * names a known customer, and BEFORE the fee and the cap — neither of which should
+         * be assessed against money we are not banking.
+         */
+        const [pndUser] = await db
+          .select({ pndRestrictedAt: users.pndRestrictedAt })
+          .from(users)
+          .where(eq(users.id, userId));
+
+        if (pndUser?.pndRestrictedAt) {
+          const held = await storage
+            .quarantineInboundCredit({
+              provider: provider.name,
+              providerRef: evt.providerRef,
+              eventKind: evt.kind,
+              // The provider-confirmed GROSS amount. No inbound fee is taken on money we
+              // are not crediting — charging a fee to hold someone's own funds would be
+              // indefensible, and it would also have to be reversed on release.
+              amount,
+              accountNumber: evt.accountNumber ?? null,
+              reason: "pnd_restricted",
+              senderName: evt.senderName ?? null,
+              senderAccountNumber: evt.senderAccountNumber ?? null,
+              senderBank: evt.senderBank ?? null,
+            })
+            .catch((err: any) => {
+              console.error(
+                `${tag} ⛔ PND hold could NOT be recorded for ref=${evt.providerRef} user=${userId}: ` +
+                  `${err?.message ?? err}`,
+              );
+              return null;
+            });
+
+          if (!held) {
+            /*
+             * The escrow row did not persist, so there is no durable record of this money.
+             *
+             * Released rather than marked skipped, deliberately. `markLog("skipped")` keeps
+             * the ref locked and a provider redelivery is then answered "duplicate,
+             * success" — which is only safe when we HAVE recorded the money somewhere.
+             * With no quarantine row that would drop a real deposit silently, so the ref
+             * is freed and the provider's retry gets another chance to record it.
+             */
+            await markLog("failed", "pnd_hold_unrecorded");
+            await markQueue("failed", "PND hold could not be recorded");
+            return;
+          }
+
+          await logSecurityEvent("pnd_enforced", {
+            userId,
+            details:
+              `Inbound ${evt.kind} of ₦${amount} held in escrow (quarantine #${held.id}) — ` +
+              `account is under Post No Debit`,
+          }).catch(() => {});
+
+          /*
+           * Terminal: `skipped`, not `failed`.
+           *
+           * The money is durably recorded in the escrow register, so there is nothing to
+           * retry and the ref stays locked — a redelivery is correctly answered as a
+           * duplicate. This is the opposite choice from the unattributable-credit branch
+           * above, which releases the ref precisely because it wants the provider to try
+           * again.
+           */
+          console.warn(
+            `${tag} ⏸ PND HOLD ref=${evt.providerRef} user=${userId} amount=₦${amount} ` +
+              `→ escrow #${held.id}, NOT credited.`,
+          );
+          await markLog("skipped", "pnd_held");
+          await markQueue("done", `held in escrow #${held.id} — account under PND`);
+          return;
+        }
+
         // ── 7. Credit once, under lock, with the KYC cap enforced ──────────
         const [capUser] = await db
           .select({ kycTier: users.kycTier })

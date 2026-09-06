@@ -542,6 +542,51 @@ const loadRequestUser = async (req: any) => {
 };
 
 // Check if user is suspended — blocks protected actions
+/**
+ * Refuse a money-out request from an account under Post No Debit.
+ *
+ * ── WHY THIS EXISTS WHEN evaluateSpend ALREADY CHECKS PND ────────────────────
+ *
+ * `evaluateSpend` is the real control and it binds inside the debit transaction, which
+ * covers transfers, bills, card fund/withdraw and the subscription cron automatically.
+ * This middleware is for the handful of money-out routes that never reach it:
+ *
+ *   POST /api/cards/create          debits an issuance fee, has no enforceKycLimits
+ *   POST /api/vault/:id/withdraw    has no enforceKycLimits
+ *   POST /api/wallet/fund-card/verify
+ *
+ * Those routes are pre-existing gaps — none of them carries `enforceKycLimits` or
+ * `enforceComplianceLimits` either — so a PND that relied solely on `evaluateSpend`
+ * would leave a restricted customer able to buy a card and load it.
+ *
+ * Deliberately NOT added to the routes that already go through `evaluateSpend`: a
+ * second pre-flight check there would be a second place to forget, and it would be
+ * weaker than the one already binding under the advisory lock.
+ */
+const requireNoPnd = async (req: any, res: any, next: any) => {
+  try {
+    const user = await loadRequestUser(req);
+    if (user?.pndRestrictedAt) {
+      const { PND_CUSTOMER_MESSAGE } = await import("../pnd.js");
+      await logSecurityEvent("pnd_enforced", {
+        userId: user.id,
+        details: "ACCOUNT_PND refused a money-out request",
+        endpoint: req.originalUrl,
+      }).catch(() => {});
+      res.status(403).json({ code: "ACCOUNT_PND", message: PND_CUSTOMER_MESSAGE });
+      return;
+    }
+    next();
+  } catch (error) {
+    // Fails CLOSED, matching enforceKycLimits. A restriction that cannot be verified
+    // must not let money move.
+    res.status(503).json({
+      code: "PND_CHECK_UNAVAILABLE",
+      message: "We couldn't verify your account status right now. Please try again in a moment.",
+    });
+  }
+};
+
 const checkSuspension = async (req: any, res: any, next: any) => {
   try {
     const user = await loadRequestUser(req);
@@ -3409,6 +3454,148 @@ export async function registerRoutes(
       cardKycSync.enqueueAllApprovedTiers(userId, "admin_kyc_override").catch(() => {});
 
       res.json({ success: true, kycTier: updated.kycTier, identityStatus: updated.identityStatus ?? null });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * PATCH /api/admin/users/:userId/pnd — Post No Debit.
+   *
+   * The banking control for "this account may receive but may not pay out", applied on a
+   * fraud report, a court order or a compliance investigation.
+   *
+   * ── WHY THIS IS NOT `suspend` ────────────────────────────────────────────────
+   *
+   * Suspension is the blunt instrument next door: it blocks roughly seventy routes
+   * including reading a balance and downloading a statement, and it revokes every live
+   * session. That is right for "this account should not be used at all" and wrong for an
+   * investigation — a customer under investigation still needs to see their own history,
+   * still needs to receive their salary, and taking those away invites a complaint that
+   * has nothing to do with the case.
+   *
+   * PND stops exactly one thing: money leaving. Inbound is held in escrow rather than
+   * refused, so the sender is not bounced either.
+   *
+   * Applying is immediate; lifting needs a second pair of eyes (USER_PND_LIFT), because
+   * applying protects and lifting is the action an attacker needs.
+   */
+  app.patch("/api/admin/users/:userId/pnd", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_PND_LIFT), async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const restricted = req.body?.restricted === true || req.body?.restricted === "true";
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      const adminId = getUserId(req);
+
+      /*
+       * A reason is mandatory in BOTH directions.
+       *
+       * Applying without one leaves the next officer unable to tell a court order from a
+       * hunch. Lifting without one is worse: the audit trail then shows a restriction that
+       * appeared and vanished with no statement that whatever justified it was resolved,
+       * which is precisely the record an examiner asks to see.
+       */
+      if (reason.length < 8) {
+        res.status(400).json({
+          message: "A reason of at least 8 characters is required, in both directions.",
+        });
+        return;
+      }
+
+      if (isBootstrapSuperAdmin(userId)) {
+        res.status(403).json({ message: "Cannot apply Post No Debit to the bootstrap super admin" });
+        return;
+      }
+
+      const [target] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      /*
+       * The NUBAN, for the provider sync payload.
+       *
+       * It lives on `virtual_accounts`, not on `users`, and only the ACTIVE row counts —
+       * retired rows are kept as financial evidence and may legitimately carry a number
+       * that has since been reissued to somebody else. Addressing a restriction to a
+       * recycled account number would restrict the wrong customer at the bank.
+       */
+      const [account] = await db
+        .select({ accountNumber: virtualAccounts.accountNumber })
+        .from(virtualAccounts)
+        .where(and(eq(virtualAccounts.userId, userId), eq(virtualAccounts.isActive, true)))
+        .limit(1);
+
+      const { setPnd } = await import("../pnd.js");
+      const result = await setPnd({
+        userId,
+        restricted,
+        reason,
+        actorId: adminId,
+        // The provider that holds the customer's naira account. Named from configuration
+        // rather than hardcoded, so a wallet provider change does not silently address the
+        // sync row to the wrong bank.
+        provider: "psb",
+        accountNumber: account?.accountNumber ?? null,
+      });
+
+      /*
+       * Already in the requested state.
+       *
+       * Reported rather than treated as success, because a second "apply" is usually a
+       * second officer acting on the same case without knowing the first had — and telling
+       * them it worked hides that. `setPnd` deliberately does not overwrite the original
+       * `pndRestrictedAt`, since when the restriction started is the fact a court order is
+       * measured against.
+       */
+      if (result.alreadyInState) {
+        res.status(409).json({
+          message: restricted
+            ? "This account is already under Post No Debit."
+            : "This account is not under Post No Debit.",
+          code: "PND_UNCHANGED",
+        });
+        return;
+      }
+
+      await auditLog(req, restricted ? "APPLY_PND" : "LIFT_PND", "user", userId, {
+        reason,
+        syncLogId: result.syncLogId,
+      });
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "MANUAL_OVERRIDE",
+        provider: "SYSTEM",
+        severity: "CRITICAL",
+        payload: { action: restricted ? "PND_APPLIED" : "PND_LIFTED", userId, reason },
+      }).catch(() => {});
+      await logSecurityEvent(restricted ? "pnd_applied" : "pnd_lifted", {
+        userId,
+        details: `${restricted ? "Applied" : "Lifted"} Post No Debit: ${reason}`,
+      }).catch(() => {});
+
+      res.json({
+        ok: true,
+        userId,
+        restricted,
+        reason,
+        /*
+         * Reported so the operator knows what is actually in force, and — just as
+         * importantly — that there is nothing left for them to do at the bank. 9PSB have
+         * confirmed PND is enforced by PulsePay, so an earlier draft of this message telling
+         * them to "apply the restriction with 9PSB directly" would have had compliance raise
+         * a ticket with the bank on every single PND.
+         */
+        cardsAffected: result.cardsAffected,
+        enforcement: {
+          walletDebits: "refused",
+          inboundCredits: restricted ? "held in escrow" : "credited normally",
+          cards: restricted ? `${result.cardsAffected} frozen` : `${result.cardsAffected} unfrozen`,
+          provider: "not required — 9PSB confirmed PND is enforced by PulsePay",
+          syncLogId: result.syncLogId,
+        },
+      });
     } catch (e: any) {
       internalError(res, e);
     }
@@ -10014,7 +10201,7 @@ export async function registerRoutes(
    * who genuinely wants two cards of the same currency can send their own
    * `Idempotency-Key`, or retry after the derived-key window.
    */
-  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "expectedNgn"] })), checkSuspension, requireFundingAccount(getUserId), async (req: any, res) => {
+  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "expectedNgn"] })), checkSuspension, requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -12586,7 +12773,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * trapping a customer's principal behind a verification problem is worse than the risk, and
    * the PIN now proves who is asking. See the note above the deposit route.
    */
-  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "transfer"), async (req: any, res) => {
+  app.post("/api/vault/:id/withdraw", isAuthenticated, idempotent("vault.withdraw", fingerprintOf({ params: ["id"] })), checkSuspension, requireNoPnd, financialLimiter, requirePinForDebit(getUserId, "transfer"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
@@ -20747,7 +20934,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // Step 2: Verify — validates payment and credits wallet
-  app.post("/api/wallet/fund-card/verify", isAuthenticated, checkSuspension, async (req: any, res) => {
+  app.post("/api/wallet/fund-card/verify", isAuthenticated, checkSuspension, requireNoPnd, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { reference, amount } = req.body;

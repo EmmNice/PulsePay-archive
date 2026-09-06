@@ -164,7 +164,11 @@ beforeAll(async () => {
       first_name text,
       last_name text,
       kyc_tier integer DEFAULT 2,
-      onboarding_step text DEFAULT 'COMPLETE'
+      onboarding_step text DEFAULT 'COMPLETE',
+      -- Post No Debit. Mirrors migrate_pnd.ts. Present because the inbound credit path now
+      -- reads it to decide whether to bank the money or hold it in escrow, so its absence
+      -- fails the query rather than the behaviour under test.
+      pnd_restricted_at timestamp
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
@@ -294,6 +298,62 @@ describe("a credit that CAN be attributed is credited exactly once", () => {
     const log = await client.query<{ status: string }>(`SELECT status FROM webhook_logs WHERE event_ref = 'NIP-OK-1'`);
     expect(log.rows[0].status).toBe("processed");
     expect(await storage.listQuarantinedCredits()).toHaveLength(0);
+  });
+
+  /*
+   * ── Post No Debit: inbound money is HELD, not banked and not refused ────────
+   *
+   * Crediting a PND'd wallet would be defensible — the outbound block would freeze the
+   * money there — and it is the wrong call. Once money is in the spendable balance it is
+   * commingled, and a later lawful payout, card auto-debit or maintenance fee would draw
+   * against funds that may have to be returned to the sender. Unpicking whose naira was
+   * whose after the fact is exactly the problem a suspense register exists to prevent.
+   */
+  it("holds an inbound credit in escrow instead of crediting a PND'd wallet", async () => {
+    await client.exec(`UPDATE users SET pnd_restricted_at = now() WHERE id = '${OWNER}'`);
+    const { provider } = stubProvider({ providerRef: "NIP-PND-1", accountNumber: OWNED_NUMBER, amount: "5000" });
+
+    const res = await deliver(provider);
+
+    // Acked, so the provider stops retrying — the money IS recorded, just not banked.
+    expect(res.statusCode).toBe(200);
+    expect(await balanceOf(OWNER)).toBe("1000.00");
+
+    const held = await storage.listQuarantinedCredits();
+    expect(held).toHaveLength(1);
+    expect(held[0].reason).toBe("pnd_restricted");
+    // The GROSS amount. No inbound fee is taken on money we are not crediting — charging a
+    // fee to hold somebody's own funds would be indefensible, and would need reversing on
+    // release.
+    expect(Number(held[0].amount)).toBe(5000);
+    // Attributable, so releasing it later is an action that already exists.
+    expect(held[0].accountNumber).toBe(OWNED_NUMBER);
+  });
+
+  it("marks the webhook skipped rather than failed, so it is not redelivered forever", async () => {
+    /*
+     * The opposite choice from the unattributable branch, which releases the ref precisely
+     * so the provider tries again. Here the money is durably in escrow, so there is nothing
+     * to retry and the ref stays locked.
+     */
+    await client.exec(`UPDATE users SET pnd_restricted_at = now() WHERE id = '${OWNER}'`);
+    const { provider } = stubProvider({ providerRef: "NIP-PND-2", accountNumber: OWNED_NUMBER, amount: "5000" });
+    await deliver(provider);
+
+    const log = await client.query<{ status: string }>(
+      `SELECT status FROM webhook_logs WHERE event_ref = 'NIP-PND-2'`,
+    );
+    expect(log.rows[0].status).toBe("skipped");
+  });
+
+  it("credits normally once PND is lifted", async () => {
+    await client.exec(`UPDATE users SET pnd_restricted_at = now() WHERE id = '${OWNER}'`);
+    await deliver(stubProvider({ providerRef: "NIP-PND-3", accountNumber: OWNED_NUMBER, amount: "5000" }).provider);
+    expect(await balanceOf(OWNER)).toBe("1000.00");
+
+    await client.exec(`UPDATE users SET pnd_restricted_at = NULL WHERE id = '${OWNER}'`);
+    await deliver(stubProvider({ providerRef: "NIP-PND-4", accountNumber: OWNED_NUMBER, amount: "5000" }).provider);
+    expect(await balanceOf(OWNER)).toBe("6000.00");
   });
 
   it("a redelivery of the same reference does not credit again", async () => {

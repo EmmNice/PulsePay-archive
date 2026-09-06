@@ -357,10 +357,34 @@ describe("the middleware", () => {
 });
 
 describe("the policy", () => {
-  it("covers the three actions the requirement names", () => {
-    // Manual ledger adjustment, unfreezing an account, and system limits.
+  it("covers every action under dual control, and nothing has been added silently", () => {
+    /*
+     * Manual ledger adjustment, unfreezing an account, system limits, and lifting Post No
+     * Debit.
+     *
+     * An exact list rather than a `toContain`, deliberately: this assertion's job is to
+     * make ADDING an action a visible decision. A new entry means a new route somebody
+     * decided needs two pairs of eyes — or, worse, an existing route that quietly acquired
+     * a second approver and now blocks in production until a second admin exists.
+     */
     expect(Object.keys(DUAL_CONTROL_ACTIONS).sort())
-      .toEqual(["USER_BALANCE_ADJUST", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+      .toEqual(["USER_BALANCE_ADJUST", "USER_PND_LIFT", "USER_UNSUSPEND", "VELOCITY_LIMITS_UPDATE"]);
+  });
+
+  it("controls only the LIFTING of Post No Debit, never the applying", () => {
+    /*
+     * The asymmetry that makes this safe. PND is applied at the moment somebody believes
+     * money is being stolen, so requiring a second approver to apply it would leave the
+     * account paying out while two people coordinate. Lifting is the action an attacker — or
+     * a compromised admin session — actually needs.
+     */
+    const action = DUAL_CONTROL_ACTIONS.USER_PND_LIFT;
+    expect(action.appliesWhen?.({ body: { restricted: false } } as any)).toBe(true);
+    expect(action.appliesWhen?.({ body: { restricted: "false" } } as any)).toBe(true);
+    expect(action.appliesWhen?.({ body: { restricted: true } } as any)).toBe(false);
+    // A compliance officer approves it, not a treasury approver: PND is applied on a fraud
+    // report or a court order, and judging whether that is resolved is a compliance call.
+    expect(action.approverRole).toBe("compliance");
   });
 
   it("resolves the approver role from one table, so the mount and the approval agree", () => {

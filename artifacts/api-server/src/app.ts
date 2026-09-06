@@ -10,8 +10,10 @@ import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
 import { registerClientErrorRoute } from "./clientErrors";
 import { runPushDevicesMigration } from "./migrate_push_devices";
 import { runEmailOutboxMigration } from "./migrate_email_outbox";
+import { runPndMigration } from "./migrate_pnd";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
+import { drainRestrictionSync } from "./pnd";
 import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
@@ -1058,6 +1060,26 @@ app.use("/api/", generalApiLimiter);
 
   try {
     /*
+     * users.pnd_* and compliance_sync_logs — Post No Debit.
+     *
+     * Non-fatal, and the reasoning is worth stating because unlike push and email this one
+     * guards money. `evaluateSpend` reads `pnd_restricted_at` through a SELECT that names
+     * the column, so if the migration failed that SELECT throws — and both readers fail
+     * CLOSED (`enforceKycLimits` answers 503, `assertSpendWithinLimits` rolls the debit
+     * back). A failed migration therefore stops outbound money entirely rather than opening
+     * a hole: loud, safe, and immediately obvious.
+     *
+     * Refusing to boot would achieve the same protection as a total outage instead of a
+     * payments outage, and would also take down the inbound path — the half a restricted
+     * account most needs to keep working.
+     */
+    await runPndMigration();
+  } catch (e) {
+    logger.error({ err: e }, "PND migration failed — outbound money movement will fail closed until this is fixed, continuing to serve");
+  }
+
+  try {
+    /*
      * email_outbox — durable queue for transactional email.
      *
      * Same category as push, and non-fatal for the same reason: an account that cannot
@@ -1354,6 +1376,18 @@ app.use("/api/", generalApiLimiter);
   scheduleCronJob("email-outbox-prune", 60 * 60_000, async () => {
     await pruneSentEmailOutbox();
   }, false);
+
+  /*
+   * Push queued account restrictions to their providers.
+   *
+   * Two minutes, and the interval is almost irrelevant: the local restriction is already
+   * in force before this job ever runs, so what it is racing is only how quickly the
+   * provider — and the compliance queue — learns about it. Runs on boot too, because a
+   * deploy in the middle of a restriction being applied must not leave the row unattempted.
+   */
+  scheduleCronJob("restriction-sync", 2 * 60_000, async () => {
+    await drainRestrictionSync();
+  });
 
   /*
    * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.

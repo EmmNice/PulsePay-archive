@@ -534,6 +534,23 @@ export type SecurityEventType =
   | "transfer_hold_enforced"
   /* A money-out request was refused by a velocity cap (count or volume). */
   | "velocity_limit_enforced"
+  /**
+   * An administrator applied or lifted Post No Debit.
+   *
+   * Recorded separately from the refusals it causes: one is a decision a named human
+   * made, the other is its consequence happening repeatedly. Conflating them would make
+   * "who restricted this account and when" a search through hundreds of refusal rows.
+   */
+  | "pnd_applied"
+  | "pnd_lifted"
+  /**
+   * A money-out request was refused because Post No Debit is in force.
+   *
+   * NOT logged as `velocity_limit_enforced`, which is what it would have been under the
+   * previous catch-all branch in enforceKycLimits. A compliance restriction filed under
+   * a velocity cap is a restriction nobody will find when they search for it.
+   */
+  | "pnd_enforced"
   /*
    * A money-out request was refused because the session had been idle too long to
    * authorise a payment without re-entering the PIN.
@@ -789,6 +806,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   device_recognised: "low",
   transfer_hold_applied: "medium",
   transfer_hold_enforced: "medium",
+  // An investigator's decision about a specific account, and the refusals that follow.
+  pnd_applied: "high",
+  pnd_lifted: "high",
+  pnd_enforced: "medium",
   velocity_limit_enforced: "medium",
   step_up_idle_reauth_required: "low",
   // See the note on the union member: low is what keeps this off the email channel.
