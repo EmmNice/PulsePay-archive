@@ -16159,6 +16159,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           cardId,
           feeAmount: req.body?.feeAmount !== undefined ? Number(req.body.feeAmount) : undefined,
           amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
+          /*
+           * The switch between the two decline branches. Omitted leaves the failure UNKNOWN
+           * and unbilled; a positive value makes it BILLABLE and charges the customer
+           * PulsePay's failed-transaction fee. Both need exercising, and only one of them
+           * takes money from anybody.
+           */
+          providerCharge:
+            req.body?.providerCharge !== undefined ? Number(req.body.providerCharge) : undefined,
           merchant: req.body?.merchant,
           currency: req.body?.currency,
         });

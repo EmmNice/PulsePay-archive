@@ -108,6 +108,19 @@ function cardTransactionPayload(args: {
   type: string;
   merchant?: string;
   reason?: string;
+  /**
+   * Swerv's `charges` — the provider fee ON THE TRANSACTION ITSELF, in the smallest unit.
+   *
+   * This is the field that decides whether a declined transaction is BILLABLE, and therefore
+   * whether the customer is charged PulsePay's failed-transaction fee. It is the ONLY route to
+   * that decision that works today: the `card.charges` event cannot name the transaction it
+   * charged for, so the correlation path stays dark until Swerv expose an originating id.
+   *
+   * Omitted rather than sent as 0 when there is no charge, because absent and zero mean
+   * different things to `determineBillability` — absent leaves the failure UNKNOWN and
+   * unbilled, which is the correct direction to be wrong in.
+   */
+  chargesWire?: number;
 }): Record<string, unknown> {
   return {
     event: "card.transaction",
@@ -120,6 +133,7 @@ function cardTransactionPayload(args: {
       category: args.category,
       status: args.status,
       type: args.type,
+      ...(args.chargesWire !== undefined ? { charges: args.chargesWire } : {}),
       ...(args.merchant ? { merchant: { name: args.merchant } } : {}),
       ...(args.reason ? { reason: args.reason } : {}),
     },
@@ -171,6 +185,19 @@ export async function simulateSwervCardWebhook(opts: {
   feeAmount?: number;
   /** Amount for `transaction_declined`, in the card's major unit. */
   amount?: number;
+  /**
+   * Provider fee on a declined transaction, in the card's major unit — Swerv's `charges`.
+   *
+   * The switch between the two branches that matter on a decline:
+   *
+   *   · omitted → the failure stays `UNKNOWN`, no customer fee, PulsePay absorbs the cost
+   *   · `0.5`   → the failure is `BILLABLE`, and the customer is charged PulsePay's
+   *               failed-transaction fee ($1.00 by default against Swerv's $0.50)
+   *
+   * Without this the simulator could only ever produce the unbilled branch, so the path that
+   * actually takes money from a customer was the one path still untested.
+   */
+  providerCharge?: number;
   merchant?: string;
   currency?: string;
   /** Injected for tests. */
@@ -291,6 +318,10 @@ export async function simulateSwervCardWebhook(opts: {
       type: "DEBIT",
       merchant: opts.merchant ?? "SIMULATED MERCHANT",
       reason: "Insufficient card balance",
+      chargesWire:
+        opts.providerCharge !== undefined && opts.providerCharge > 0
+          ? toWire(opts.providerCharge)
+          : undefined,
     });
     expectedIdempotencyBasis = `card.transaction|${transactionId}|DECLINED`;
   }
