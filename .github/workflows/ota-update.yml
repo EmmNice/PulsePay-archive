@@ -1,0 +1,154 @@
+# Publish a JavaScript change to phones that already have the app — no store review.
+#
+# ## Why this exists as a workflow rather than a command
+#
+# `eas update` is one line in a terminal, and that line was the only way to get a shipped
+# change onto a device. That is a problem when the person who needs to ship does not use a
+# terminal: every release then depends on someone else being available to type it, and the
+# Expo account token has to be handed around to whoever that is. A credential that gets
+# passed between people is a credential that ends up in a chat log.
+#
+# So this moves the whole operation into the browser. The token is stored once, encrypted,
+# in the repository's own secret store; publishing becomes Actions → this workflow → Run
+# workflow. Nobody ever holds the token again, and it can be revoked in one click without
+# needing to find everywhere it was pasted.
+#
+# ## What this can and cannot ship
+#
+# JavaScript, TypeScript and assets ONLY. It cannot ship a new or upgraded native module,
+# anything in app.json that affects the native project, or a version bump — those need
+# `mobile-build.yml`. See artifacts/pulsepay-mobile/docs/ota-updates.md.
+#
+# ## Setup, once (all in the browser)
+#
+#   1. Create a token at expo.dev → Account settings → Access tokens.
+#   2. Repository → Settings → Secrets and variables → Actions → New repository secret.
+#      Name: EXPO_TOKEN     Value: the token
+#   3. Actions → "Publish OTA update" → Run workflow.
+#
+# Nothing needs to be installed and nothing runs locally.
+name: Publish OTA update
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Which audience receives this update
+        required: true
+        default: production
+        # `runtimeVersion.policy` is "nativeVersion", so an update only reaches builds made
+        # from the same version + versionCode. Publishing to the wrong channel is the
+        # commonest way an update appears to succeed and reaches nobody: `preview` cannot
+        # reach a store build, and `production` cannot reach an internal APK.
+        type: choice
+        options:
+          - production
+          - preview
+          - development
+      message:
+        description: What changed (shown in the EAS dashboard)
+        required: true
+        default: JS update
+
+concurrency:
+  # One publish at a time per channel. Two overlapping publishes race to be the newest
+  # update on the same channel, and which one wins is decided by whichever finishes last.
+  group: ota-${{ github.event.inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: ${{ github.event.inputs.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # ── THE GATE ────────────────────────────────────────────────────────────
+      # An OTA update reaches installed phones within two launches and there is no
+      # review step in front of it, so it is the fastest possible way to break a
+      # payment app for every existing customer at once. A store build at least has
+      # a queue and a rollout; this does not.
+      #
+      # Same three checks as mobile-build.yml, in the same order, cheapest first.
+      - name: Typecheck (all packages)
+        run: pnpm run typecheck
+
+      - name: Unit tests (all packages)
+        run: pnpm -r --if-present run test
+
+      # Metro + Hermes over the real entry point. This is the check that matters most
+      # here: a typecheck cannot see a missing module, a bad require, or syntax Hermes
+      # rejects, and an OTA bundle carrying any of those white-screens the app on
+      # launch. Because updates apply AT launch, the app then crashes again on the
+      # retry — so a bad bundle is not merely a broken screen, it can lock customers
+      # out of the app entirely until a new update is published.
+      - name: Verify the bundle compiles (Metro + Hermes)
+        working-directory: artifacts/pulsepay-mobile
+        env:
+          EXPO_PUBLIC_API_URL: https://pulsepay.com.ng
+        run: |
+          pnpm exec expo export --platform android --output-dir .bundle-check
+          test -f "$(ls .bundle-check/_expo/static/js/android/*.hbc | head -1)"
+          echo "Hermes bundle produced:"
+          ls -la .bundle-check/_expo/static/js/android/*.hbc
+
+      # Checked through env, not `if: ${{ !secrets.EXPO_TOKEN }}`. The `secrets`
+      # context is not available in step-level `if` expressions, so that condition
+      # would evaluate as though the token were present and the failure would surface
+      # later as an opaque EAS auth error. Same reasoning as mobile-build.yml.
+      - name: Confirm the token is configured
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::EXPO_TOKEN is not set. Add it under Settings → Secrets and variables → Actions (name it exactly EXPO_TOKEN), then re-run this workflow."
+            exit 1
+          fi
+          echo "EXPO_TOKEN is present."
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      # `EAS_NO_VCS=1` because the runner's checkout is a shallow clone and EAS
+      # otherwise tries to resolve the git history to decide what to include.
+      # artifacts/pulsepay-mobile/docs/ota-updates.md records the same flag for local
+      # publishes, and the reason `runtimeVersion` is `nativeVersion` rather than
+      # `fingerprint`: with EAS_NO_VCS the local and server fingerprints see different
+      # file sets and never match.
+      - name: Publish the update
+        working-directory: artifacts/pulsepay-mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_NO_VCS: '1'
+        run: |
+          pnpm exec eas update \
+            --branch "${{ github.event.inputs.channel }}" \
+            --message "${{ github.event.inputs.message }}" \
+            --non-interactive
+
+      - name: What happens next
+        run: |
+          echo "Published to the '${{ github.event.inputs.channel }}' channel."
+          echo ""
+          echo "On a phone that already has the app:"
+          echo "  1. Open it once  - the update downloads in the background, old code still runs"
+          echo "  2. FULLY close it (swipe it away, not just background it)"
+          echo "  3. Open it again - the new code is now live"
+          echo ""
+          echo "Two launches is deliberate: fallbackToCacheTimeout is 0, so a bundle can"
+          echo "never swap mid-session under someone who is halfway through a transfer."
