@@ -174,9 +174,35 @@ describe("the handler does not rely on the schema alone", () => {
     expect(body).toContain("!Number.isFinite(amountNum) || amountNum <= 0");
   });
 
-  it("puts the sufficiency check in the WHERE clause", () => {
-    expect(body).toContain("${wallets.balance} >= ${amountNum.toFixed(2)}::numeric");
-    expect(body).toContain("if (!subWallet)");
+  it("no longer debits the wallet at all, so it cannot debit it wrongly", () => {
+    /*
+     * The create route used to charge the first cycle itself, and this test asserted the
+     * sufficiency guard was in its WHERE clause rather than in a JS comparison — because a JS-only
+     * check is exactly what let a negative and a NaN amount through: both make
+     * `currentBalance < amountNum` false.
+     *
+     * That debit is gone. It had two defects beyond this one: it charged regardless of
+     * `nextPaymentDate` (so switching on auto-renew debited a second time within the same second,
+     * which is the double charge lib/autoRenew.ts documents itself as preventing), and it never
+     * delivered the bill it had charged for. The route now creates the mandate and hands the cycle
+     * to `billSubscription`, which is the single implementation of "charge a subscription".
+     *
+     * So the property is asserted where the debit lives — see the group below. Here the assertion
+     * is the stronger one: this handler contains no wallet UPDATE.
+     */
+    expect(body).not.toMatch(/update\(wallets\)/);
+    expect(body).not.toMatch(/insert\(transactions\)/);
+    // And it must not have grown a second, unguarded balance comparison in place of one.
+    expect(body).toMatch(/await billSubscription\(sub\.id\)/);
+  });
+
+  it("only considers the first charge when the subscription actually starts today", () => {
+    /*
+     * The guard against the double charge. A future-dated subscription must touch no money — the
+     * biller pass owns it when it comes due.
+     */
+    expect(body).toContain("const startsNow = nextPaymentDate.getTime() <= Date.now()");
+    expect(body).toMatch(/if \(startsNow\) \{\s*try \{\s*await billSubscription/);
   });
 });
 
