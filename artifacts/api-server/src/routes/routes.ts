@@ -12944,6 +12944,61 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /**
+   * Withdrawals in flight, and the recent history of them.
+   *
+   * Needed because the vault row itself can no longer answer "where is my money": a withdrawn
+   * vault correctly reads ₦0.00, and for up to thirty minutes nothing in the wallet accounts for
+   * the difference. Without this list that gap looks exactly like the bug it replaced.
+   *
+   * Owner-scoped in the query. `cancellable` and `minutesRemaining` are computed server-side
+   * from `available_at` so a client with a skewed clock cannot show a Cancel button that will be
+   * refused, or hide one that would have worked.
+   *
+   * ── THIS MUST STAY ABOVE `GET /api/vault/:id`. DO NOT REORDER. ──────────────
+   *
+   * Express matches routes in REGISTRATION order, and `/api/vault/:id` matches the literal path
+   * `/api/vault/payouts` just as happily as it matches `/api/vault/7`. This route used to be
+   * declared after it, so every request for the payout list was answered by the `:id` handler,
+   * which did `parseInt("payouts", 10)` → `NaN` → **400 "Invalid vault id"**.
+   *
+   * That single line of misordering disabled the entire cancellation feature in the customer's
+   * hands. The route, the storage claim, the mobile panel and its "Cancel withdrawal" button all
+   * existed and were tested; the screen simply could never learn that a withdrawal was pending,
+   * so it fell through to "This vault has been closed." with no actions — while the email it had
+   * just sent instructed the customer to go and tap a button that was not rendered.
+   *
+   * Express 5 removed the `:id(\\d+)` path-regex syntax that would otherwise have constrained the
+   * parameter, so ORDER is the only guard available here. `vaultPayoutsRouteOrder.test.ts` pins it.
+   */
+  app.get("/api/vault/payouts", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await storage.getVaultPayouts(userId);
+      const now = new Date();
+      res.json(
+        rows.map((p) => ({
+          id: p.id,
+          vaultId: p.vaultId,
+          vaultName: p.vaultName,
+          gross: Number(p.grossAmount),
+          penalty: Number(p.penaltyAmount),
+          net: Number(p.netAmount),
+          status: p.status,
+          requestedAt: p.requestedAt,
+          availableAt: p.availableAt,
+          creditedAt: p.creditedAt,
+          cancelledAt: p.cancelledAt,
+          holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
+          minutesRemaining: minutesRemaining(p.availableAt, now),
+          cancellable: isCancellable(p, now),
+        })),
+      );
+    } catch (e: any) {
+      internalError(res, e, "Could not load your vault withdrawals");
+    }
+  });
+
+  /**
    * One vault.
    *
    * THIS ROUTE DID NOT EXIST, and the mobile Vault screen has been calling it all along:
@@ -13230,45 +13285,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const msg = e.message || "Failed to withdraw";
       const status = msg.includes("not found") || msg.includes("already withdrawn") ? 404 : 500;
       res.status(status).json({ message: msg });
-    }
-  });
-
-  /**
-   * Withdrawals in flight, and the recent history of them.
-   *
-   * Needed because the vault row itself can no longer answer "where is my money": a withdrawn
-   * vault correctly reads ₦0.00, and for up to thirty minutes nothing in the wallet accounts for
-   * the difference. Without this list that gap looks exactly like the bug it replaced.
-   *
-   * Owner-scoped in the query. `cancellable` and `minutesRemaining` are computed server-side
-   * from `available_at` so a client with a skewed clock cannot show a Cancel button that will be
-   * refused, or hide one that would have worked.
-   */
-  app.get("/api/vault/payouts", isAuthenticated, checkSuspension, async (req: any, res) => {
-    try {
-      const userId = getUserId(req);
-      const rows = await storage.getVaultPayouts(userId);
-      const now = new Date();
-      res.json(
-        rows.map((p) => ({
-          id: p.id,
-          vaultId: p.vaultId,
-          vaultName: p.vaultName,
-          gross: Number(p.grossAmount),
-          penalty: Number(p.penaltyAmount),
-          net: Number(p.netAmount),
-          status: p.status,
-          requestedAt: p.requestedAt,
-          availableAt: p.availableAt,
-          creditedAt: p.creditedAt,
-          cancelledAt: p.cancelledAt,
-          holdMinutes: VAULT_PAYOUT_HOLD_MINUTES,
-          minutesRemaining: minutesRemaining(p.availableAt, now),
-          cancellable: isCancellable(p, now),
-        })),
-      );
-    } catch (e: any) {
-      internalError(res, e, "Could not load your vault withdrawals");
     }
   });
 

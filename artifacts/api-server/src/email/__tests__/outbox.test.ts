@@ -174,11 +174,23 @@ describe("drainEmailOutbox", () => {
     expect(row.sent_at).not.toBeNull();
   });
 
-  it("fills in the transactional identity at send time", async () => {
+  it("fills in the transactional identity at send time, with no reply address", async () => {
+    /*
+     * `replyTo` used to be defaulted to the support mailbox here too, so a QUEUED notification
+     * was repliable into the support queue exactly like a direct one. Only what the row stored
+     * is honoured now.
+     */
     await queueEmail(input());
     await drainEmailOutbox();
     expect(sent[0].from).toContain("no-reply@");
-    expect(sent[0].replyTo).toContain("@");
+    expect(sent[0].replyTo, "a queued notification must not steer replies into support").toBeUndefined();
+  });
+
+  it("honours a Reply-To stored on the row", async () => {
+    // Support correspondence stores one at enqueue time; that must still reach the provider.
+    await queueEmail(input({ replyTo: "support@pulsepay.com.ng" }));
+    await drainEmailOutbox();
+    expect(sent[0].replyTo).toBe("support@pulsepay.com.ng");
   });
 
   it("honours an explicit sender stored on the row", async () => {
