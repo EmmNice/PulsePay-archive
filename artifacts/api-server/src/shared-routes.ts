@@ -76,8 +76,25 @@ export const api = {
       method: 'POST' as const,
       path: '/api/data/topup',
       input: z.object({
-        network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']),
-        phoneNumber: z.string().min(10),
+        /*
+         * MOBILE data: a network and a phone line. Optional only because this route also carries
+         * BROADBAND, which has neither — see the refinement below, which requires exactly one of the
+         * two shapes. Loosening these to optional without that check would let a caller send
+         * nothing identifying at all.
+         */
+        network: z.enum(['MTN', 'Glo', 'Airtel', '9mobile']).optional(),
+        phoneNumber: z.string().min(10).optional(),
+        /*
+         * BROADBAND: Smile or Spectranet, plus the account number or customer ID.
+         *
+         * On the same route, deliberately. A broadband bundle is a data purchase — it belongs on the
+         * path that already carries the idempotency mutex, PIN step-up, KYC and compliance limits,
+         * fraud controls and the `data_enabled` kill switch. A second route would be a second
+         * money-moving path for no gain. Broadband is separate in the UI and the catalogue; it is not
+         * separate in the ledger.
+         */
+        provider: z.enum(['Smile', 'Spectranet']).optional(),
+        customerId: z.string().min(4).max(32).optional(),
         planId: z.string(),
         /*
          * Optional, and IGNORED by the server.
@@ -92,6 +109,35 @@ export const api = {
          * send it, keeps working without a coordinated release.
          */
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+      }).superRefine((v, ctx) => {
+        /*
+         * EXACTLY ONE of the two shapes. Mobile data needs a network and a line; broadband needs a
+         * provider and an account. Making all four optional for one route is only safe if something
+         * insists on a coherent pair — otherwise `{ planId }` alone would parse, and the handler
+         * would be deciding what the customer meant.
+         *
+         * "Exactly one" rather than "at least one" on purpose: a request carrying both is ambiguous
+         * about which product is being bought, and guessing would put the wrong destination on a
+         * purchase the customer has already confirmed.
+         */
+        const mobile = v.network !== undefined || v.phoneNumber !== undefined;
+        const broadband = v.provider !== undefined || v.customerId !== undefined;
+        if (mobile && broadband) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'Send either a mobile data purchase (network + phoneNumber) or a broadband one (provider + customerId), not both.',
+          });
+          return;
+        }
+        if (broadband) {
+          if (!v.provider) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['provider'], message: 'provider is required for a broadband purchase' });
+          if (!v.customerId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['customerId'], message: 'customerId is required for a broadband purchase' });
+          return;
+        }
+        // Default shape: mobile data. Both halves required, as before this route grew broadband.
+        if (!v.network) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['network'], message: 'network is required' });
+        if (!v.phoneNumber) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['phoneNumber'], message: 'phoneNumber is required' });
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },

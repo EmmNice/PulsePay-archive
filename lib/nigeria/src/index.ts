@@ -113,6 +113,24 @@ export {
   type NetworkId,
 } from "./phone";
 
+/*
+ * Broadband providers — Smile and Spectranet.
+ *
+ * Exported from `./phone` but a separate concept from `NETWORK_IDS`, and the separation is the
+ * point: a broadband customer types an account number, not a mobile line, so nothing that detects a
+ * network from a prefix can ever produce one of these. See the block comment on
+ * `BROADBAND_PROVIDER_IDS` for why folding them into `NetworkId` would have re-created the bug that
+ * left broadband unreachable.
+ */
+export {
+  BROADBAND_PROVIDER_IDS,
+  broadbandAccountLabel,
+  broadbandProviderLabel,
+  isPlausibleBroadbandAccount,
+  normaliseBroadbandProvider,
+  type BroadbandProviderId,
+} from "./phone";
+
 
 /*
  * Electricity distribution companies.
