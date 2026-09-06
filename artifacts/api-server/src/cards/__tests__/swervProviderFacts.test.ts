@@ -21,6 +21,18 @@
  * (2) and (4) our code already agreed with — asserted here anyway, so a future change cannot
  * quietly reintroduce the correlation-by-reference bug or add a Tier 3 USD gate the provider
  * does not have.
+ *
+ * ## A second reply, 2026-09-05, restating four of these in writing
+ *
+ * Swerv re-sent clarifications covering webhook auth, withdrawal correlation, charge
+ * identifiers and USD card PINs. Every one confirmed behaviour already implemented — but two
+ * of them were not pinned by any test, so a refactor could have undone them and this file
+ * would still have passed. Those two are now facts 5 and 6 below.
+ *
+ * Their restatements added one thing that was not in the first reply, and it is the reason
+ * fact 2 keeps its hard line: on using card id, merchant details and timestamps to attribute a
+ * decline fee, they are now explicit that these "should not be treated as a definitive causal
+ * match", and that they "intend to expose the originating transaction ID/reference" later.
  */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
@@ -263,5 +275,125 @@ describe("the readiness report tells the truth about fabricated cards", () => {
     const readiness = code("readiness.ts");
     expect(readiness).not.toMatch(/allaweeMode:\s*env\.ALLOW_MOCK_CARDS/);
     expect(readiness).toMatch(/allaweeMode:\s*mockCardsAllowedIn\(env\)/);
+  });
+});
+
+
+/**
+ * ── fact 5 — a withdrawal response is not a settlement ────────────────────────
+ *
+ * Quoted from their 2026-09-05 reply:
+ *
+ *   "The successful Withdraw from Card response includes a transaction object containing
+ *    transaction.id and transaction.reference. The response indicates that processing has
+ *    started, not final settlement. For final confirmation, wait for a card.transaction
+ *    webhook where category is WITHDRAW, status is COMPLETED, and transaction_id matches the
+ *    transaction.id returned by the withdrawal API. The reference can be retained as a
+ *    secondary reconciliation identifier."
+ *
+ * Our code already does exactly this, and none of it was asserted anywhere. The property being
+ * protected is the one that costs money if it regresses: **nothing may credit a customer on the
+ * strength of the withdrawal call returning 200.** A future refactor that "simplified"
+ * `withdrawalSettlement` away, or that stopped reading `transaction.id`, would degrade
+ * settlement matching from an exact id to a card-and-amount guess — silently.
+ */
+describe("fact 5 — a withdrawal is confirmed by webhook, not by the call returning", () => {
+  const adapter = code("payment/adapters/SwervAdapter.ts");
+  const withdrawal = code("cards/withdrawal.ts");
+
+  it("declares the settlement model rather than leaving callers to assume", () => {
+    // `cards/withdrawal.ts` branches on this capability, not on the provider's name — which is
+    // what lets a second issuer declare a different model without editing the card service.
+    expect(adapter).toContain('withdrawalSettlement = "CONFIRMED_BY_WEBHOOK"');
+  });
+
+  it("reads the transaction envelope instead of discarding the response", () => {
+    /*
+     * This call once declared `SwervSuccessResponse` — `{ message }` — and threw the body away,
+     * so the only thing available to match a settlement against was card plus amount. The id
+     * Swerv names as authoritative was in the response the whole time.
+     */
+    expect(adapter).toContain("SwervTransactionEnvelope");
+    expect(adapter).not.toMatch(/withdraw`[\s\S]{0,200}SwervSuccessResponse/);
+  });
+
+  it("keeps a missing id null rather than substituting a placeholder", () => {
+    /*
+     * `SwervClient.request` returns undefined for an empty 200, which is legitimate for their
+     * message-only endpoints. A placeholder correlation key would later be indistinguishable
+     * from a real one and could match the next withdrawal that also came back empty.
+     */
+    expect(withdrawal).not.toMatch(/providerTransactionId:\s*["'`]/);
+  });
+
+  it("does not credit the customer from the withdrawal call itself", () => {
+    /*
+     * The load-bearing assertion, stated as the invariant that can actually fail.
+     *
+     * Swerv's withdraw moves funds card → BUSINESS account. Crediting the customer is a
+     * separate PulsePay ledger step that belongs after the confirming `card.transaction`
+     * webhook, so the adapter must do no ledger work at all.
+     *
+     * The first version of this scanned a 3,000-character window after
+     * `withdrawFromVirtualCard` for `db.insert(`/`db.update(`. It passed — but it could not
+     * have failed for the reason it claimed, because the adapter contains no database access
+     * anywhere, so the window was irrelevant and the character budget was arbitrary. An
+     * assertion that cannot fail for its stated reason is decoration.
+     *
+     * The real property is simpler and stronger: this adapter never touches the database. That
+     * fails the moment anyone adds ledger work to it, in the withdrawal path or any other.
+     */
+    expect(adapter).not.toMatch(/\bdb\s*\./);
+    expect(adapter).not.toMatch(/\bcardWithdrawals\b/);
+    expect(adapter).not.toMatch(/\bwallets\b/);
+  });
+});
+
+/**
+ * ── fact 6 — a USD virtual card has no issuer-side PIN ────────────────────────
+ *
+ * Quoted from their 2026-09-05 reply:
+ *
+ *   "There is no PIN-management API for USD Visa or Mastercard virtual cards… The documented
+ *    Set Card PIN endpoint applies only to NGN Verve cards… The contactless activation OTP is
+ *    separate and should not be treated as the card PIN."
+ *
+ * This matters more now than when it was first answered, because PulsePay's Swerv integration
+ * is **USD-only** — see `CONTRACTED_CURRENCIES` in the adapter. So in practice no card we issue
+ * through Swerv can carry an issuer PIN at all, and the UI must not offer one.
+ */
+describe("fact 6 — no USD card claims an issuer-side PIN", () => {
+  const adapter = code("payment/adapters/SwervAdapter.ts");
+  const shim = code("card_provider_adapter.ts");
+
+  it("declares NGN as the only PIN currency", () => {
+    expect(adapter).toContain('cardPinCurrencies = ["NGN"]');
+  });
+
+  it("USD is absent from that list, so the capability is false for every card we issue", () => {
+    /*
+     * Asserted as the intersection rather than by eyeballing the literal: PulsePay contracts
+     * USD only, and PIN support is NGN only, so the two sets do not overlap. If either side
+     * changes, this is the test that should be reconsidered.
+     */
+    expect(adapter).toContain('CONTRACTED_CURRENCIES: readonly string[] = ["USD"]');
+    expect(adapter).not.toMatch(/cardPinCurrencies\s*=\s*\[[^\]]*"USD"/);
+  });
+
+  it("the capability is read from the adapter, not hardcoded per call site", () => {
+    // `cardPinSupported` makes one declaration serve the API response, so a second issuer
+    // with different PIN behaviour needs no change outside its own adapter.
+    expect(shim).toContain("provider.cardPinCurrencies");
+  });
+
+  it("does not treat the contactless activation code as a PIN", () => {
+    /*
+     * Their reply calls this out specifically, and it is an easy conflation to make: both are
+     * short numeric secrets arriving from the issuer. The activation code is deliberately not
+     * stored, forwarded or logged — so there is nothing for a PIN path to pick up by accident.
+     */
+    const webhook = code("webhooks/swervWebhook.ts");
+    expect(webhook).toMatch(/card\.contactless\.activation/);
+    expect(webhook).not.toMatch(/contactless[\s\S]{0,400}?(cardPinHash|setCardPin)/);
   });
 });
