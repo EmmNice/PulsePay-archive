@@ -63,7 +63,8 @@ beforeAll(async () => {
       id serial PRIMARY KEY, from_wallet_id integer, to_wallet_id integer,
       amount numeric(10,2) NOT NULL, type text NOT NULL,
       status text NOT NULL DEFAULT 'completed', note text,
-      created_at timestamp NOT NULL DEFAULT now()
+      created_at timestamp NOT NULL DEFAULT now(),
+      bill_provider text
     );
     CREATE TABLE vault_savings (
       id serial PRIMARY KEY, user_id varchar NOT NULL, name text NOT NULL,

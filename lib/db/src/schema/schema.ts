@@ -51,6 +51,24 @@ export const transactions = pgTable("transactions", {
   createdAt: timestamp("created_at").defaultNow(),
   assignedAdminId: text("assigned_admin_id"),
   transferNote: text("transfer_note"),
+  /**
+   * Which bill provider handled this vend. NULL for anything that is not a bill, and for
+   * bills that predate this column.
+   *
+   * ── WHY THIS HAD TO EXIST BEFORE A THIRD PROVIDER ──────────────────────────
+   *
+   * `psb-bills.ts` asked for it: each provider's reconciler used to identify its own rows by
+   * recomputing its reference from `(kind, id)` and claiming a prefix namespace (`9P…` vs
+   * `FW…`). The sweep query selects on status and type, not on prefix, so every reconciler
+   * requeried every pending bill — harmless while refunds stayed idempotent, but it only
+   * worked because those references were pure functions of the transaction id.
+   *
+   * VTpass breaks that. Its `request_id` must begin with TODAY's date in Africa/Lagos, so a
+   * reference cannot be recomputed tomorrow — the stored value is the only copy, and a
+   * reconciler must know which rows are its own before it can requery them. Hence a column
+   * rather than a naming convention.
+   */
+  billProvider: text("bill_provider"),
 }, (t) => ({
   /**
    * The customer's ledger, in the order it is always read.

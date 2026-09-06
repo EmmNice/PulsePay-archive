@@ -81,7 +81,8 @@ beforeAll(async () => {
       note text,
       created_at timestamp NOT NULL DEFAULT now(),
       assigned_admin_id text,
-      transfer_note text
+      transfer_note text,
+      bill_provider text
     );
     CREATE TABLE vault_savings (
       id serial PRIMARY KEY,

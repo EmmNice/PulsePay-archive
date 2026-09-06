@@ -19,8 +19,9 @@
  */
 import { db } from "./db";
 import { bankControls, transactions } from "@workspace/db";
-import { eq, and, inArray, lt, sql } from "drizzle-orm";
+import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
+import { isDuplicateRefund } from "./refundGuard";
 import {
   psbVasEnabled,
   purchaseAirtime,
@@ -118,7 +119,16 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
 
 async function markTx(txId: number, status: string, providerRef?: string) {
   const set: Record<string, any> = { status };
-  if (providerRef) set.gatewayTransactionReference = providerRef; // shared generic column, name predates multi-provider support
+  if (providerRef) {
+    set.gatewayTransactionReference = providerRef; // shared generic column, name predates multi-provider support
+    /*
+     * Claim the row for 9PSB whenever a reference is stamped, so the sweep can scope itself and a
+     * third provider's reconciler can tell this row is not its own. Written alongside the
+     * reference rather than separately: the two facts are the same fact, and a reference without
+     * an owner is what made cross-provider requerying possible in the first place.
+     */
+    set.billProvider = "psb";
+  }
   await db.update(transactions).set(set).where(eq(transactions.id, txId));
 }
 
@@ -128,8 +138,15 @@ async function refundOnce(txId: number, walletId: number, amount: number, note: 
     await storage.creditWallet(walletId, amount, note, "bill_refund", { gatewayReference: refundRef });
     return true;
   } catch (err: any) {
-    const msg = String(err?.message || "");
-    if (err?.code === "23505" || /duplicate key|unique constraint/i.test(msg)) return false;
+    /*
+     * Was `err?.code === "23505" || /duplicate key|unique constraint/i.test(err.message)`, and
+     * NEITHER half could ever match: Drizzle wraps the driver error, so the code sits on
+     * `err.cause` and the message is only "Failed query: insert into …". A correctly prevented
+     * double refund therefore THREW — logged as "Error reconciling bill tx N" from a reconciler,
+     * and propagated to the customer as a 500 from `deliverBill` after their money had already
+     * been returned. `isDuplicateRefund` walks the cause chain; see refundGuard.ts.
+     */
+    if (isDuplicateRefund(err)) return false;
     throw err;
   }
 }
@@ -453,9 +470,37 @@ export async function reconcilePendingBills(): Promise<void> {
     eq(transactions.status, "processing"),
     inArray(transactions.type, BILL_TYPES as unknown as string[]),
     lt(transactions.createdAt, olderThan),
+    /*
+     * Only rows this provider owns, or legacy rows that predate `bill_provider`.
+     *
+     * NULL is deliberately INCLUDED. Excluding it would orphan every pending bill written before
+     * the column existed — they would stop being reconciled the moment this shipped, which is
+     * money left in limbo to fix a cosmetic inefficiency. Including it preserves exactly the
+     * previous behaviour for those rows.
+     *
+     * What this DOES exclude is a row another provider has claimed. That used to be merely noisy
+     * (a wasted requery against the wrong API, harmless because refunds are idempotent) but it is
+     * no longer safe: a VTpass reference is not recomputable, so `billReference(kind, tx.id)`
+     * would fabricate a 9PSB-shaped reference for a VTpass vend and requery a transaction 9PSB
+     * has never heard of — and a "not found" answer on somebody else's row must never reach the
+     * refund branch.
+     */
+    or(isNull(transactions.billProvider), eq(transactions.billProvider, "psb")),
   ));
-  if (!stale.length) return;
-  console.log(`[9PsbBillRecon] Checking ${stale.length} pending bill transaction(s)`);
+  /*
+   * NOT an early return any more.
+   *
+   * This was `if (!stale.length) return;`, which sat ABOVE the self-heal pass at the bottom of the
+   * function — so the self-heal only ran when there also happened to be a stuck `processing` bill
+   * to reconcile. In the steady state, which is most of the time, it never ran at all.
+   *
+   * That is precisely backwards. The self-heal exists to catch a row marked `refunded` whose credit
+   * never landed — a customer owed money — and it was gated on an unrelated fault being present at
+   * the same moment. A safety net must not be reachable only when something else is already broken.
+   */
+  if (stale.length) {
+    console.log(`[9PsbBillRecon] Checking ${stale.length} pending bill transaction(s)`);
+  }
 
   for (const tx of stale) {
     try {
@@ -517,7 +562,16 @@ export async function reconcilePendingBills(): Promise<void> {
     }
   }
 
-  // Self-heal pass, identical logic to flutterwave-bills.ts.
+  /*
+   * Self-heal pass: a row marked `refunded` with no matching `REFUND-<id>` credit means the status
+   * write landed and the money did not.
+   *
+   * This runs on EVERY pass now, including when there was nothing pending to reconcile — see the
+   * note above the loop. (The previous comment here claimed this was "identical logic to
+   * flutterwave-bills.ts"; that file has no self-heal pass at all, so the claim was wrong. Left as
+   * a known gap rather than fixed blind: Flutterwave is the last-resort provider and adding an
+   * untested money-moving pass there belongs in its own change.)
+   */
   try {
     const rows: any = await db.execute(sql`
       SELECT t.id, t.from_wallet_id AS "fromWalletId", t.amount, t.type

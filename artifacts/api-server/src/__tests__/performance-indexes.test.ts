@@ -45,7 +45,8 @@ const DDL = `
     from_wallet_id integer,
     to_wallet_id integer,
     status text NOT NULL DEFAULT 'completed',
-    created_at timestamp DEFAULT now()
+    created_at timestamp DEFAULT now(),
+    bill_provider text
   );
   CREATE TABLE notifications (
     id serial PRIMARY KEY, user_id varchar, created_at timestamp DEFAULT now()

@@ -39,6 +39,7 @@ const FLAGS: ProviderFlags = {
   psbWaasEnabled: false,
   psbVasEnabled: false,
   psbVasDebitAccountConfigured: false,
+  vtpassEnabled: false,
   allaweeEnabled: false,
   swervEnabled: false,
   flutterwaveEnabled: false,

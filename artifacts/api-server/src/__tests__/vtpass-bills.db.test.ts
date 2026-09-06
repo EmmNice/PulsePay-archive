@@ -1,0 +1,741 @@
+/**
+ * VTpass bill delivery, against a real Postgres and a stubbed VTpass.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The classification rules are pinned in vtpass-client.test.ts. This file asserts what happens to
+ * the CUSTOMER'S MONEY when each of those verdicts arrives — which is where the two failure modes
+ * actually bite:
+ *
+ *   a wrong refund   → the customer keeps the airtime AND the money
+ *   a second payment → the customer is charged twice for one top-up
+ *
+ * VTpass makes the second one uniquely easy to cause, because it deduplicates on `request_id` and
+ * insists that id begin with the current minute. A "retry" with a freshly minted id is a brand new
+ * purchase. So the tests that matter most here are the write-ahead and duplicate ones.
+ *
+ * PGlite is Postgres compiled to WASM in-process — the same harness refund-exactly-once.db.test.ts
+ * uses, and used for the same reason: the refund guarantee IS a partial unique index, so it is
+ * tested against a real index rather than a mock.
+ *
+ * VTpass itself is stubbed at `fetch`. Its documented sandbox behaviour is reproduced faithfully,
+ * including the magic phone numbers, so the shapes under test are the shapes their API sends. A
+ * script that runs the same scenarios against the REAL funded sandbox lives at
+ * `scripts/vtpass-sandbox-smoke.ts` — this file is what runs on every commit.
+ */
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+
+// Credentials must exist before the modules under test read them, and must point at a sandbox
+// host so the reconciler's sandbox policy is the one under test.
+process.env.VTPASS_API_KEY = "test-api-key";
+process.env.VTPASS_PUBLIC_KEY = "PK_test";
+process.env.VTPASS_SECRET_KEY = "SK_test";
+process.env.VTPASS_BASE_URL = "https://sandbox.vtpass.com";
+
+const schema = await import("@workspace/db");
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+
+vi.mock("../db", () => ({
+  get db() {
+    return testDb;
+  },
+  pool: {},
+}));
+
+const vtpassBills = await import("../vtpass-bills");
+const { realMargin } = await import("../billProviderCost");
+
+// ── The VTpass stub ──────────────────────────────────────────────────────────
+
+type StubReply = { status?: number; body?: unknown; throws?: "timeout" | "network" };
+let payQueue: StubReply[] = [];
+let requeryQueue: StubReply[] = [];
+let payCalls: Array<Record<string, unknown>> = [];
+let requeryCalls: string[] = [];
+
+/** The sandbox's documented success envelope for airtime: ₦20 face, 3.5%, ₦19.30 charged. */
+const delivered = (over: Record<string, unknown> = {}) => ({
+  code: "000",
+  response_description: "TRANSACTION SUCCESSFUL",
+  content: {
+    transactions: {
+      status: "delivered",
+      product_name: "MTN Airtime VTU",
+      amount: "20",
+      commission: 0.7,
+      total_amount: 19.3,
+      commission_details: { rate: "3.50", rate_type: "percent" },
+      ...over,
+    },
+  },
+});
+
+const bodyOf = (init: RequestInit | undefined): Record<string, unknown> =>
+  init?.body ? JSON.parse(String(init.body)) : {};
+
+beforeAll(async () => {
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+    const href = String(url);
+    const isPay = href.includes("/api/pay");
+    const queue = isPay ? payQueue : requeryQueue;
+    if (isPay) payCalls.push(bodyOf(init));
+    else requeryCalls.push(String(bodyOf(init).request_id ?? ""));
+
+    const next = queue.shift() ?? { status: 200, body: delivered() };
+    if (next.throws === "timeout") {
+      // What an AbortController abort actually looks like to the client.
+      const err = new Error("aborted");
+      err.name = "AbortError";
+      throw err;
+    }
+    if (next.throws === "network") throw new Error("ECONNRESET");
+    return new Response(JSON.stringify(next.body ?? {}), { status: next.status ?? 200 });
+  });
+
+  /*
+   * Literal DDL rather than a schema push, mirroring the other .db suites: a divergence between
+   * a migration and the model then fails HERE rather than in production. `bill_provider` is
+   * included because the write-ahead claim depends on it, and `uniq_bill_refund_ref` because the
+   * refund guarantee IS that index.
+   */
+  await client.exec(`
+    CREATE TABLE wallets (
+      id       serial PRIMARY KEY,
+      user_id  text NOT NULL,
+      balance  numeric(10,2) NOT NULL DEFAULT 0,
+      currency text NOT NULL DEFAULT 'NGN'
+    );
+    CREATE TABLE transactions (
+      id                            serial PRIMARY KEY,
+      wallet_transaction_reference  uuid NOT NULL DEFAULT gen_random_uuid(),
+      gateway_transaction_reference text,
+      from_wallet_id                integer,
+      to_wallet_id                  integer,
+      amount                        numeric(10,2) NOT NULL,
+      available_balance_before      numeric(10,2),
+      available_balance_after       numeric(10,2),
+      type                          text NOT NULL,
+      direction                     text,
+      status                        text NOT NULL,
+      note                          text,
+      created_at                    timestamp NOT NULL DEFAULT now(),
+      assigned_admin_id             text,
+      transfer_note                 text,
+      bill_provider                 text
+    );
+    CREATE UNIQUE INDEX uniq_bill_refund_ref
+      ON transactions (gateway_transaction_reference)
+      WHERE gateway_transaction_reference LIKE 'REFUND-%';
+    CREATE TABLE bank_controls (
+      id         serial PRIMARY KEY,
+      key        text NOT NULL UNIQUE,
+      value      text,
+      updated_at timestamp DEFAULT now()
+    );
+    CREATE TABLE platform_revenue (
+      id             serial PRIMARY KEY,
+      type           text NOT NULL,
+      amount         numeric(10,2) NOT NULL,
+      wholesale_cost numeric(10,2),
+      net_margin     numeric(10,2),
+      reference_id   text,
+      description    text,
+      created_at     timestamp DEFAULT now()
+    );
+  `);
+});
+
+afterAll(async () => {
+  await client.close();
+});
+
+beforeEach(async () => {
+  payQueue = [];
+  requeryQueue = [];
+  payCalls = [];
+  requeryCalls = [];
+  await client.exec(`
+    DELETE FROM platform_revenue; DELETE FROM transactions; DELETE FROM wallets;
+    DELETE FROM bank_controls;
+    ALTER SEQUENCE transactions_id_seq RESTART WITH 1;
+    ALTER SEQUENCE wallets_id_seq RESTART WITH 1;
+    INSERT INTO bank_controls (key, value) VALUES
+      ('bills_product_map_vtpass', '{"data":{"mtn:1001":"mtn-data:mtn-1gb-1000"}}');
+  `);
+});
+
+/** A wallet already debited for a bill, exactly as the routes leave it before deliverBill. */
+async function seedDebited(opts: { amount: string; type?: string; balance?: string }) {
+  const w = await client.query<{ id: number }>(
+    `INSERT INTO wallets (user_id, balance) VALUES ('u-1', $1) RETURNING id`,
+    [opts.balance ?? "5000.00"],
+  );
+  const walletId = w.rows[0]!.id;
+  const t = await client.query<{ id: number }>(
+    `INSERT INTO transactions (from_wallet_id, amount, type, status, direction, note)
+       VALUES ($1, $2, $3, 'completed', 'DEBIT', 'Airtime') RETURNING id`,
+    [walletId, opts.amount, opts.type ?? "airtime"],
+  );
+  return { walletId, txId: t.rows[0]!.id };
+}
+
+const opts = (over: Partial<vtpassBillsOpts> = {}): vtpassBillsOpts =>
+  ({
+    kind: "airtime",
+    transactionId: 1,
+    productKey: "mtn",
+    customerId: "08011111111",
+    amount: 20,
+    walletId: 1,
+    refundAmount: 19,
+    refundNote: "Refund: airtime failed",
+    needsValidation: false,
+    ...over,
+  }) as vtpassBillsOpts;
+type vtpassBillsOpts = Parameters<typeof vtpassBills.deliverBill>[0];
+
+const rowOf = async (txId: number) =>
+  (
+    await client.query<{
+      status: string;
+      gateway_transaction_reference: string | null;
+      bill_provider: string | null;
+    }>(`SELECT status, gateway_transaction_reference, bill_provider FROM transactions WHERE id = $1`, [txId])
+  ).rows[0]!;
+
+const balanceOf = async (walletId: number) =>
+  (await client.query<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]))
+    .rows[0]!.balance;
+
+const refundRows = async (txId: number) =>
+  (
+    await client.query(
+      `SELECT id FROM transactions WHERE gateway_transaction_reference = $1 AND type = 'bill_refund'`,
+      [`REFUND-${txId}`],
+    )
+  ).rows;
+
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe("success", () => {
+  it("delivers, completes the row and records the real cost", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: delivered() }];
+
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId, refundAmount: 19 }));
+
+    expect(r.status).toBe("delivered");
+    const row = await rowOf(txId);
+    expect(row.status).toBe("completed");
+    expect(row.bill_provider).toBe("vtpass");
+    expect(row.gateway_transaction_reference).toMatch(/^\d{12}VTA0*\d+$/);
+
+    /*
+     * The margin is measured, not estimated. The customer paid ₦19 and VTpass charged our prepaid
+     * wallet ₦19.30 — so this particular vend LOSES 30 kobo, and that is recorded as a negative
+     * margin rather than clamped. The whole point of reading the provider's own numbers is to make
+     * that visible; the pre-vend quote cannot know it because it is computed before the provider
+     * is chosen.
+     */
+    const rev = await client.query<{ type: string; wholesale_cost: string; net_margin: string }>(
+      `SELECT type, wholesale_cost, net_margin FROM platform_revenue WHERE reference_id = $1`,
+      [String(txId)],
+    );
+    expect(rev.rows).toHaveLength(1);
+    expect(rev.rows[0]!.type).toBe("bill_provider_cost");
+    expect(Number(rev.rows[0]!.wholesale_cost)).toBe(19.3);
+    expect(Number(rev.rows[0]!.net_margin)).toBeCloseTo(-0.3, 2);
+  });
+
+  it("records a positive margin when the provider's rate is good", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "1000.00", type: "data" });
+    // The documented GLO data reply: ₦100 face, 4%, ₦96 charged.
+    payQueue = [{ body: delivered({ amount: "1000", commission: 40, total_amount: 960 }) }];
+
+    await vtpassBills.deliverBill(
+      opts({ kind: "data", transactionId: txId, walletId, productKey: "mtn:1001", refundAmount: 1000, amount: 1000 }),
+    );
+
+    const rev = await client.query<{ net_margin: string }>(
+      `SELECT net_margin FROM platform_revenue WHERE reference_id = $1`,
+      [String(txId)],
+    );
+    expect(Number(rev.rows[0]!.net_margin)).toBe(40);
+  });
+
+  it("refunds nothing and leaves the balance alone", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(await balanceOf(walletId)).toBe("500.00");
+    expect(await refundRows(txId)).toHaveLength(0);
+  });
+
+  it("sends data on billersCode with its variation code, and no amount", async () => {
+    /*
+     * VTpass says `amount` is IGNORED for a variation product — the variation code fixes the
+     * price. Sending a figure that disagrees with the plan would be noise in a dispute.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "1000.00", type: "data" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(
+      opts({ kind: "data", transactionId: txId, walletId, productKey: "mtn:1001", customerId: "08031234567" }),
+    );
+    expect(payCalls[0]).toMatchObject({
+      serviceID: "mtn-data",
+      variation_code: "mtn-1gb-1000",
+      billersCode: "08031234567",
+      phone: "08031234567",
+    });
+    expect(payCalls[0]).not.toHaveProperty("amount");
+  });
+
+  it("sends airtime with an amount and the defaulted service id", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId, productKey: "9mobile", amount: 20 }));
+    // VTpass still calls 9mobile by its former name; airtime service ids are safe to default so
+    // the fallback works on the day it is first needed rather than after somebody maps mtn→mtn.
+    expect(payCalls[0]).toMatchObject({ serviceID: "etisalat", amount: 20, phone: "08011111111" });
+  });
+});
+
+describe("write-ahead: the reference exists before the call", () => {
+  it("has already persisted the request id by the time pay is invoked", async () => {
+    /*
+     * THE load-bearing test of this integration.
+     *
+     * psb-bills stamps its reference after it knows the outcome, and can afford to: the reference
+     * is a pure function of the row, so a crash mid-vend loses nothing. A VTpass request id embeds
+     * the minute it was minted, so a crash between `pay()` and a post-hoc stamp would leave a
+     * debited customer, a possibly-delivered top-up, and no string left to ask about it.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    let refAtCallTime: string | null = null;
+    payQueue = [{ body: delivered() }];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      refAtCallTime = (await rowOf(txId)).gateway_transaction_reference;
+      return realFetch(url, init);
+    });
+
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+
+    expect(refAtCallTime, "the reference was not committed before the HTTP call").toMatch(/^\d{12}VTA/);
+    vi.stubGlobal("fetch", realFetch);
+  });
+
+  it("keeps a requeryable reference when the call never returns", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    const row = await rowOf(txId);
+    expect(row.status).toBe("processing");
+    // The reconciler can still ask, because the reference survived.
+    expect(row.gateway_transaction_reference).toMatch(/^\d{12}VTA/);
+    expect(row.bill_provider).toBe("vtpass");
+  });
+});
+
+describe("duplicate: a second attempt asks, it never pays again", () => {
+  it("requeries the existing reference instead of minting a new one", async () => {
+    /*
+     * The double-charge trap. VTpass deduplicates on `request_id`, so re-paying with a fresh
+     * (necessarily different, because the minute has moved) id is a SECOND PURCHASE, not a retry.
+     * The claim is conditional on `bill_provider IS NULL`, so only one attempt can ever own a row.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    const firstRef = (await rowOf(txId)).gateway_transaction_reference!;
+    expect(payCalls).toHaveLength(1);
+
+    // Second delivery attempt for the same transaction.
+    requeryQueue = [{ body: delivered() }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+
+    expect(payCalls, "a second pay() would be a second purchase").toHaveLength(1);
+    expect(requeryCalls).toEqual([firstRef]);
+    expect(r.status).toBe("delivered");
+    expect((await rowOf(txId)).gateway_transaction_reference).toBe(firstRef);
+  });
+
+  it("stays pending when the requery on a duplicate is itself inconclusive", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    requeryQueue = [{ body: { code: "099" } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect(await refundRows(txId)).toHaveLength(0);
+    expect(payCalls).toHaveLength(1);
+  });
+
+  it("refuses to touch a row another provider already owns", async () => {
+    // Defensive: the chain should never reach us here. Touching nothing is the safe answer.
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    await client.query(
+      `UPDATE transactions SET bill_provider = 'psb', gateway_transaction_reference = '9PA000000000000001' WHERE id = $1`,
+      [txId],
+    );
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect(payCalls).toHaveLength(0);
+    expect(await refundRows(txId)).toHaveLength(0);
+    expect((await rowOf(txId)).gateway_transaction_reference).toBe("9PA000000000000001");
+  });
+
+  it("treats code 014 as evidence of an accepted request, not as a failure", async () => {
+    /*
+     * `014 REQUEST ID ALREADY EXIST` is VTpass's own duplicate guard reporting that a request with
+     * this id was already accepted. Refunding on it is how a delivered top-up gets given back.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: { code: "014", response_description: "REQUEST ID ALREADY EXIST" } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect(await refundRows(txId)).toHaveLength(0);
+    expect((await rowOf(txId)).status).toBe("processing");
+  });
+
+  it("treats code 019 the same way", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: { code: "019" } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect(await refundRows(txId)).toHaveLength(0);
+  });
+});
+
+describe("pending and indeterminate never move money", () => {
+  it.each([
+    ["099 processing", { code: "099" }],
+    ["089 previous request processing", { code: "089" }],
+    ["000 with a pending status", delivered({ status: "pending" })],
+    ["000 with an initiated status", delivered({ status: "initiated" })],
+    ["an unreadable body", { nonsense: true }],
+    ["an unknown code", { code: "777" }],
+  ])("parks %s as processing without refunding", async (_label, body) => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect((await rowOf(txId)).status).toBe("processing");
+    expect(await refundRows(txId)).toHaveLength(0);
+    expect(await balanceOf(walletId)).toBe("500.00");
+  });
+
+  it("parks a network failure too, because silence is not a verdict", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "network" }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("pending");
+    expect(await balanceOf(walletId)).toBe("500.00");
+  });
+
+  it("records no cost for a vend that has not been confirmed", async () => {
+    // A cost row for an unconfirmed vend would book a charge that may never happen.
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: { code: "099" } }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect((await client.query(`SELECT id FROM platform_revenue`)).rows).toHaveLength(0);
+  });
+});
+
+describe("failure refunds exactly once", () => {
+  it("refunds on a stated failure and marks the row refunded", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body: { code: "016", response_description: "TRANSACTION FAILED" } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId, refundAmount: 19 }));
+    expect(r.status).toBe("refunded");
+    expect((await rowOf(txId)).status).toBe("refunded");
+    expect(await balanceOf(walletId)).toBe("519.00");
+    expect(await refundRows(txId)).toHaveLength(1);
+  });
+
+  it("refunds on 091, where the provider says we were not charged", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body: { code: "091" } }];
+    expect((await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }))).status).toBe("refunded");
+    expect(await balanceOf(walletId)).toBe("519.00");
+  });
+
+  it("cannot double-credit when delivery is somehow attempted twice", async () => {
+    /*
+     * The guarantee is the partial unique index `uniq_bill_refund_ref` on `REFUND-<txId>`, not
+     * application logic — so it is asserted against the real index.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body: { code: "016" } }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    // Force a second refund attempt by clearing the claim, as a stuck retry might.
+    await client.query(`UPDATE transactions SET bill_provider = NULL, status = 'completed' WHERE id = $1`, [txId]);
+    payQueue = [{ body: { code: "016" } }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(await refundRows(txId)).toHaveLength(1);
+    expect(await balanceOf(walletId)).toBe("519.00");
+  });
+
+  it("explains an amount-limit refusal in the customer's terms", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: { code: "013" } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(r.status).toBe("refunded");
+    expect(r.message).toMatch(/below the minimum/i);
+  });
+});
+
+describe("a rejected request hands the row back to the chain", () => {
+  it.each([
+    ["018 low wallet balance", "018"],
+    ["028 product not whitelisted", "028"],
+    ["027 IP not whitelisted", "027"],
+    ["087 invalid credentials", "087"],
+  ])("releases the claim on %s so the next provider can serve", async (_label, code) => {
+    /*
+     * Without the release, a rejected VTpass attempt would leave a stored reference the
+     * reconciler requeried for ever against a request VTpass never accepted — and would block the
+     * next provider from claiming the row. `unconfigured` is what lets `runProviderChain` fall
+     * through, and it must leave no trace behind.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ body: { code } }];
+    const r = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+
+    expect(r.status).toBe("unconfigured");
+    const row = await rowOf(txId);
+    expect(row.bill_provider, "the claim must be released").toBeNull();
+    expect(row.gateway_transaction_reference, "the reference must be cleared").toBeNull();
+    // And nothing was refunded — that is deliberately the chain's decision, not ours.
+    expect(await balanceOf(walletId)).toBe("500.00");
+    expect(await refundRows(txId)).toHaveLength(0);
+  });
+
+  it("leaves a released row claimable by the next attempt", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ body: { code: "018" } }, { body: delivered() }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    const second = await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    expect(second.status).toBe("delivered");
+    expect(payCalls).toHaveLength(2);
+  });
+});
+
+describe("scope: only airtime and data", () => {
+  it.each(["electricity", "cable"])("reports %s unconfigured without calling VTpass", async (kind) => {
+    /*
+     * VTpass sells both, but `billerCatalogue.ts` and `verifyBillerCustomer` call 9PSB directly
+     * rather than through the chain — so a VTpass-served cable purchase would still be PRICED from
+     * 9PSB's catalogue. Out of scope until that coupling is resolved.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "5000.00", type: kind });
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: kind as any, transactionId: txId, walletId, productKey: "ikeja-electric:prepaid" }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls).toHaveLength(0);
+    expect((await rowOf(txId)).bill_provider).toBeNull();
+  });
+
+  it("reports an unmapped data plan unconfigured rather than guessing a bundle", async () => {
+    // Guessing a variation code would buy the customer a plan they did not choose.
+    const { walletId, txId } = await seedDebited({ amount: "1000.00", type: "data" });
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: "data", transactionId: txId, walletId, productKey: "mtn:not-mapped" }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls).toHaveLength(0);
+  });
+
+  it("treats a half-written data mapping as unmapped", async () => {
+    // `"mtn-data"` with no variation code would vend SOMETHING at MTN with no plan specified.
+    await client.query(`UPDATE bank_controls SET value = $1 WHERE key = 'bills_product_map_vtpass'`, [
+      '{"data":{"mtn:1001":"mtn-data"}}',
+    ]);
+    const { walletId, txId } = await seedDebited({ amount: "1000.00", type: "data" });
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: "data", transactionId: txId, walletId, productKey: "mtn:1001" }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls).toHaveLength(0);
+  });
+
+  it("disables itself on an unreadable product map rather than partly guessing", async () => {
+    await client.query(`UPDATE bank_controls SET value = 'not json' WHERE key = 'bills_product_map_vtpass'`);
+    const { walletId, txId } = await seedDebited({ amount: "1000.00", type: "data" });
+    expect(
+      (await vtpassBills.deliverBill(opts({ kind: "data", transactionId: txId, walletId, productKey: "mtn:1001" })))
+        .status,
+    ).toBe("unconfigured");
+  });
+});
+
+describe("the reconciler resolves what delivery could not", () => {
+  /** Age a row past the reconciler's 3-minute floor. */
+  const age = (txId: number, minutes: number) =>
+    client.query(`UPDATE transactions SET created_at = now() - ($2 || ' minutes')::interval WHERE id = $1`, [
+      txId,
+      String(minutes),
+    ]);
+
+  it("completes a vend the requery confirms, and records its cost", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 5);
+
+    requeryQueue = [{ body: delivered() }];
+    await vtpassBills.reconcilePendingBills();
+
+    expect((await rowOf(txId)).status).toBe("completed");
+    expect((await client.query(`SELECT id FROM platform_revenue WHERE reference_id = $1`, [String(txId)])).rows)
+      .toHaveLength(1);
+  });
+
+  it("refunds a vend the requery says failed", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 5);
+
+    requeryQueue = [{ body: { code: "016" } }];
+    await vtpassBills.reconcilePendingBills();
+
+    expect((await rowOf(txId)).status).toBe("refunded");
+    expect(await balanceOf(walletId)).toBe("519.00");
+    expect(await refundRows(txId)).toHaveLength(1);
+  });
+
+  it("requeries the STORED reference, never a recomputed one", async () => {
+    /*
+     * The reason `bill_provider` had to exist. A VTpass reference embeds the minute it was minted,
+     * so recomputing it — which is exactly what the other two reconcilers do — would produce a
+     * string VTpass has never seen and an answer of `015 INVALID REQUEST ID`.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    const stored = (await rowOf(txId)).gateway_transaction_reference!;
+    await age(txId, 5);
+
+    requeryQueue = [{ body: delivered() }];
+    await vtpassBills.reconcilePendingBills();
+    expect(requeryCalls).toEqual([stored]);
+  });
+
+  it("leaves an indeterminate answer alone, within the deadline", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 5);
+
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+
+    expect((await rowOf(txId)).status).toBe("processing");
+    expect(await balanceOf(walletId)).toBe("500.00");
+  });
+
+  it("does not refund on 015 either, even though we never got a confirmation", async () => {
+    // "VTpass has no record" is not the same as "nothing was vended" — see the client tests.
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 5);
+    requeryQueue = [{ body: { code: "015" } }];
+    await vtpassBills.reconcilePendingBills();
+    expect((await rowOf(txId)).status).toBe("processing");
+    expect(await balanceOf(walletId)).toBe("500.00");
+  });
+
+  it("releases a stuck row on the SANDBOX once its deadline passes", async () => {
+    /*
+     * Sandbox only, and correct there because nothing was really vended: the row is simply stuck
+     * and refunding it is unambiguous. Production escalates instead — that is a money-policy
+     * decision, and psb-bills documents why it is not made silently.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 60); // past the 30-minute sandbox deadline
+
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+
+    expect((await rowOf(txId)).status).toBe("refunded");
+    expect(await balanceOf(walletId)).toBe("519.00");
+  });
+
+  it("ignores rows belonging to another provider", async () => {
+    /*
+     * Scoped by `bill_provider`. Before that column, every reconciler swept every pending bill —
+     * wasteful but harmless while all references were recomputable. It stopped being harmless the
+     * moment one provider's reference could not be rebuilt.
+     */
+    const { txId } = await seedDebited({ amount: "19.00" });
+    await client.query(
+      `UPDATE transactions SET status = 'processing', bill_provider = 'psb',
+              gateway_transaction_reference = '9PA000000000000001',
+              created_at = now() - interval '90 minutes' WHERE id = $1`,
+      [txId],
+    );
+    await vtpassBills.reconcilePendingBills();
+    expect(requeryCalls).toHaveLength(0);
+    expect((await rowOf(txId)).status).toBe("processing");
+  });
+
+  it("does not sweep a row that is younger than the floor", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await vtpassBills.reconcilePendingBills();
+    expect(requeryCalls).toHaveLength(0);
+  });
+
+  it("re-issues a refund whose credit went missing", async () => {
+    // Self-heal: the status write landed and the credit did not.
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    await client.query(
+      `UPDATE transactions SET status = 'refunded', bill_provider = 'vtpass' WHERE id = $1`,
+      [txId],
+    );
+    await vtpassBills.reconcilePendingBills();
+    expect(await refundRows(txId)).toHaveLength(1);
+    expect(await balanceOf(walletId)).toBe("519.00");
+  });
+
+  it("will not requery a VTpass row whose reference was lost, and says so", async () => {
+    /*
+     * Should be impossible, since the reference is written before the call. If it happens there is
+     * NO way to ask VTpass about the vend, so a refund would be a guess with a customer's money
+     * and a re-pay would be a second purchase. Left alone, loudly.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    await client.query(
+      `UPDATE transactions SET status = 'processing', bill_provider = 'vtpass',
+              gateway_transaction_reference = NULL, created_at = now() - interval '90 minutes'
+       WHERE id = $1`,
+      [txId],
+    );
+    await vtpassBills.reconcilePendingBills();
+    expect(requeryCalls).toHaveLength(0);
+    expect((await rowOf(txId)).status).toBe("processing");
+    expect(await balanceOf(walletId)).toBe("500.00");
+  });
+});
+
+describe("the margin arithmetic itself", () => {
+  it("is what the customer paid less what the provider charged", () => {
+    expect(realMargin({ customerPaid: 1000, totalCharged: 960 })).toBe(40);
+  });
+
+  it("goes negative rather than being clamped", () => {
+    // A fallback vend is priced from the PRIMARY provider's economics. If the fallback costs more,
+    // the loss is the signal — hiding it would defeat the point of measuring cost at all.
+    expect(realMargin({ customerPaid: 19, totalCharged: 19.3 })).toBeCloseTo(-0.3, 5);
+  });
+});

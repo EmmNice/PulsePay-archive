@@ -28,11 +28,14 @@ import { db } from "./db";
 import { storage } from "./storage";
 import * as psb from "./psb-bills";
 import * as flw from "./flutterwave-bills";
+import * as vtpass from "./vtpass-bills";
+import * as vtpassApi from "./vtpass";
 import * as psbVas from "./psb-vas";
 import { flutterwaveEnabled } from "./flutterwave";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
 import { providersFor } from "./payment/config/ProviderCapabilities";
 import { runProviderChain } from "./payment/ProviderChain";
+import { isDuplicateRefund } from "./refundGuard";
 
 /**
  * The bill-vending implementations, keyed by provider.
@@ -57,6 +60,17 @@ const BILL_PROVIDERS: Partial<Record<ProviderName, BillProviderImpl>> = {
     deliverBill: (opts) => psb.deliverBill(opts),
     get enabled() { return psbVas.psbVasEnabled; },
   },
+  /*
+   * VTpass — airtime and data only. It answers `unconfigured` for electricity and cable, so the
+   * chain falls straight through to Flutterwave for those. See vtpass-bills.ts for why its
+   * reference is written BEFORE the call rather than after: a VTpass request id embeds its
+   * send-time date and cannot be recomputed, so it is the one provider whose reference the
+   * reconciler must read rather than rebuild.
+   */
+  vtpass: {
+    deliverBill: (opts) => vtpass.deliverBill(opts),
+    get enabled() { return vtpass.billProviderEnabled(); },
+  },
   flutterwave: {
     deliverBill: (opts) => flw.deliverBill(opts),
     get enabled() { return flutterwaveEnabled; },
@@ -67,12 +81,28 @@ function billProviderEligible(name: ProviderName): boolean {
   return BILL_PROVIDERS[name]?.enabled === true;
 }
 
-console.log(
-  `[Bills] chain: ${providersFor("bills").join(" → ")}` +
-    ` | configured: ${Object.entries(BILL_PROVIDERS)
-      .map(([name, impl]) => `${name}=${impl!.enabled ? "on" : "off"}`)
-      .join(" ")}`,
-);
+/**
+ * Log the resolved chain and each provider's credential state. Called at boot, not at import.
+ *
+ * This used to run as a module-load side effect, and that broke the moment a third provider
+ * arrived: reading `impl.enabled` touches every provider module, and `vtpass-bills` reaches
+ * `storage` → … → `subscriptions/engine` → back to this file. Whichever module the process
+ * happened to import first decided whether the others were finished initialising, so a test that
+ * imported `vtpass-bills` directly crashed on `billProviderEnabled is not a function` while the
+ * server booted fine.
+ *
+ * An import should not depend on the whole graph being resolved. Calling this explicitly at boot
+ * is both safer and a better place for it — the log is startup diagnostics, not a property of
+ * loading the module.
+ */
+export function logBillChain(): void {
+  console.log(
+    `[Bills] chain: ${providersFor("bills").join(" → ")}` +
+      ` | configured: ${Object.entries(BILL_PROVIDERS)
+        .map(([name, impl]) => `${name}=${impl!.enabled ? "on" : "off"}`)
+        .join(" ")}`,
+  );
+}
 
 /** Shared shape — both providers implement this identically. */
 export type DeliverBillOpts = psb.DeliverBillOpts;
@@ -136,16 +166,14 @@ async function refundUnvended(opts: DeliverBillOpts): Promise<boolean> {
  * "MANUAL ACTION REQUIRED", which is a false alarm that would wake somebody up for
  * a system behaving exactly as designed.
  */
-function isDuplicateRefund(err: unknown): boolean {
-  let e: any = err;
-  for (let depth = 0; depth < 5 && e != null; depth++) {
-    if (e.code === "23505") return true;                       // unique_violation
-    if (typeof e.constraint === "string" && e.constraint.includes("uniq_bill_refund_ref")) return true;
-    if (typeof e.message === "string" && /duplicate key|uniq_bill_refund_ref/i.test(e.message)) return true;
-    e = e.cause;
-  }
-  return false;
-}
+/*
+ * Moved to refundGuard.ts and shared with all three provider modules.
+ *
+ * The correct deep implementation lived HERE, with a comment explaining exactly why message
+ * matching cannot work — while three provider modules a directory away each kept a shallow copy
+ * that could not match a Drizzle-wrapped error. Re-exported so existing importers are unaffected.
+ */
+export { isDuplicateRefund } from "./refundGuard";
 
 export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
   const result = await dispatchBill(opts);
@@ -270,9 +298,24 @@ export const setProductMap = (map: psb.ProductMap) => psb.setProductMap(map);
 export const getFlutterwaveProductMap = () => flw.getProductMap();
 export const setFlutterwaveProductMap = (map: flw.ProductMap) => flw.setProductMap(map);
 
+export const getVtpassProductMap = () => vtpass.getProductMap();
+export const setVtpassProductMap = (map: vtpass.VtpassProductMap) => vtpass.setProductMap(map);
+/** VTpass's own plan catalogue, for building the data half of its product map. */
+export const getVtpassVariations = (serviceID: string) => vtpassApi.serviceVariations(serviceID);
+
 // ── Reconciliation ───────────────────────────────────────────────────────────
-// Each provider's reconciler claims only its own reference namespace
-// (`9P…` vs `FW…`), so running both is safe and non-overlapping.
+//
+// Each reconciler sweeps only its own rows, enforced by `transactions.bill_provider`.
+//
+// It used to rest on reference namespaces (`9P…` vs `FW…`) and the fact that both providers'
+// references are pure functions of `(kind, txId)` — so a reconciler could rebuild the reference
+// for ANY pending row and simply learn nothing useful about rows that were not its own. Wasteful
+// but harmless.
+//
+// VTpass cannot participate in that scheme: its request id embeds the send-time date and cannot
+// be rebuilt later, so it must be told which rows are its own. `bill_provider` is that answer,
+// and the 9PSB and Flutterwave sweeps now exclude rows another provider has claimed while still
+// picking up legacy rows where the column is NULL.
 
 /**
  * Reconcile pending vends across every configured bill provider.
@@ -287,6 +330,7 @@ export const setFlutterwaveProductMap = (map: flw.ProductMap) => flw.setProductM
  */
 const BILL_RECONCILERS: Partial<Record<ProviderName, () => Promise<void>>> = {
   psb: () => psb.reconcilePendingBills(),
+  vtpass: () => vtpass.reconcilePendingBills(),
   flutterwave: () => flw.reconcilePendingBills(),
 };
 

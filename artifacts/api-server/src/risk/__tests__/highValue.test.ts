@@ -91,7 +91,8 @@ beforeAll(async () => {
       amount numeric(14,2) NOT NULL,
       status text NOT NULL DEFAULT 'completed',
       note text,
-      created_at timestamp NOT NULL DEFAULT now()
+      created_at timestamp NOT NULL DEFAULT now(),
+      bill_provider text
     );
     CREATE TABLE card_transactions (
       id serial PRIMARY KEY,

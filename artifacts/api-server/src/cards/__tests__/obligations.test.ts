@@ -68,7 +68,8 @@ async function resetDb() {
       note text,
       created_at timestamp DEFAULT now(),
       assigned_admin_id text,
-      transfer_note text
+      transfer_note text,
+      bill_provider text
     );
     CREATE TABLE card_obligations (
       id serial PRIMARY KEY,

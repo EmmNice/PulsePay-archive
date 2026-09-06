@@ -66,7 +66,8 @@ beforeAll(async () => {
       gateway_transaction_reference text,
       available_balance_before numeric(14,2),
       available_balance_after numeric(14,2),
-      created_at timestamp DEFAULT now()
+      created_at timestamp DEFAULT now(),
+      bill_provider text
     );
     CREATE TABLE disputes (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

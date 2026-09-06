@@ -12,6 +12,7 @@ import { runPushDevicesMigration } from "./migrate_push_devices";
 import { runEmailOutboxMigration } from "./migrate_email_outbox";
 import { runPndMigration } from "./migrate_pnd";
 import { runHighValueMigration } from "./migrate_high_value";
+import { runBillProviderMigration } from "./migrate_bill_provider";
 import { runBroadcastMigration } from "./migrate_broadcasts";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
@@ -1125,6 +1126,23 @@ app.use("/api/", generalApiLimiter);
     await runEmailOutboxMigration();
   } catch (e) {
     logger.error({ err: e }, "Email outbox migration failed — transactional email will not be queued, continuing to serve");
+  }
+
+  try {
+    /*
+     * transactions.bill_provider — which provider vended a given bill.
+     *
+     * Non-fatal, and it fails CLOSED rather than open. Without the column the VTpass adapter's
+     * write-ahead claim throws BEFORE any HTTP call, and `runProviderChain` does not fall back on
+     * a thrown error — so the only consequence is that the airtime/data fallback does not vend.
+     * 9PSB is untouched; nothing in its path reads the column.
+     *
+     * Refusing to boot would turn a fallback-provider outage into a total outage, including the
+     * inbound money path, which is strictly worse than losing a redundancy.
+     */
+    await runBillProviderMigration();
+  } catch (e) {
+    logger.error({ err: e }, "bill_provider migration failed — the VTpass bill fallback will not vend, continuing to serve");
   }
 
   try {

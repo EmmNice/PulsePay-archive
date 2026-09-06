@@ -19,7 +19,7 @@ import type { WebhookEventDTO } from "./payment/types/dtos.js";
 import type { ProviderName } from "./payment/types/IPaymentProvider.js";
 
 export type ComplianceSeverity = "INFO" | "WARNING" | "CRITICAL";
-export type ComplianceProvider = "PSB" | "FLUTTERWAVE" | "CARD_PROVIDER" | "SYSTEM";
+export type ComplianceProvider = "PSB" | "FLUTTERWAVE" | "CARD_PROVIDER" | "VTPASS" | "SYSTEM";
 
 /**
  * Provider → the label stored in the compliance audit log.
@@ -51,6 +51,20 @@ const COMPLIANCE_LABELS: Record<ProviderName, ComplianceProvider> = {
   // exactly the case the doc above describes. Audit history for the card-issuer
   // role therefore stays in one vocabulary across a change of issuer.
   swerv: "CARD_PROVIDER",
+  /*
+   * Its own name, not a role label — which looks like it contradicts the note above, so the
+   * reasoning matters.
+   *
+   * `CARD_PROVIDER` exists because the card-issuer ROLE is filled by one vendor at a time, so a
+   * generic label keeps audit history in one vocabulary across a change of issuer. Bills are not
+   * like that: three providers vend bills CONCURRENTLY, and both incumbents are already recorded
+   * under their own names (`PSB`, `FLUTTERWAVE`). A shared `BILL_PROVIDER` label would make a
+   * regulatory record unable to say which of three companies handled a given vend — and for a
+   * bill dispute that is the whole question.
+   *
+   * So the precedent to follow here is the bills one, not the cards one.
+   */
+  vtpass: "VTPASS",
   mock: "SYSTEM",
 };
 

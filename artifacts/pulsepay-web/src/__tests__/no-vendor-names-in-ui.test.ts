@@ -42,7 +42,13 @@ const TREES = [
   { app: "mobile", root: join(MOBILE, "components") },
 ];
 
-const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave"];
+/*
+ * `VTpass` and `Swerv` join the list as they are contracted. The rule is about the customer's
+ * relationship, not about any one vendor: a customer buying airtime is buying it from PulsePay,
+ * and which of three providers actually vended it is our operational detail. Naming it on screen
+ * also hands the customer somebody else to blame and somebody else to chase.
+ */
+const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave", "VTpass", "Swerv"];
 
 /**
  * Round two: not naming the vendor is not enough.

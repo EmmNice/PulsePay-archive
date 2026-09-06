@@ -78,6 +78,55 @@ export const paymentConfig = Object.freeze({
     get webhookUnverifiable() { return !this.secretHash; },
   },
 
+  /**
+   * ── VTpass — bills fallback (airtime + data) ───────────────────────────────
+   *
+   * Three credentials, and all three are genuinely required, because VTpass splits them by
+   * HTTP verb: a GET (variation codes, wallet balance) is authenticated with `api-key` +
+   * `public-key`, and a POST (pay, requery) with `api-key` + `secret-key`. An integration
+   * holding only the POST pair can vend but cannot read the catalogue or check its own balance
+   * — which is a half-working provider, so `enabled` demands the full set rather than letting
+   * it fail later on one path.
+   *
+   * `VTPASS_BASE_URL` defaults to the SANDBOX host, deliberately and for the same reason the
+   * Swerv block does: an incomplete configuration must fail visibly against a test system
+   * rather than quietly touch production. Going live is one environment variable, no code
+   * change — which is also what makes `isLive` derivable from the host instead of a separate
+   * flag somebody can forget to flip.
+   */
+  vtpass: {
+    get apiKey()    { return process.env.VTPASS_API_KEY ?? ""; },
+    /** GET requests: api-key + public-key. */
+    get publicKey() { return process.env.VTPASS_PUBLIC_KEY ?? ""; },
+    /** POST requests: api-key + secret-key. */
+    get secretKey() { return process.env.VTPASS_SECRET_KEY ?? ""; },
+    get baseUrl() {
+      return (process.env.VTPASS_BASE_URL ?? "https://sandbox.vtpass.com").replace(/\/+$/, "");
+    },
+    get enabled() { return !!(this.apiKey && this.publicKey && this.secretKey); },
+    /**
+     * Live is the bare `vtpass.com` host; anything else (sandbox.vtpass.com, a local stub) is
+     * not. Derived from the URL actually in use so security reporting cannot be told one thing
+     * while the HTTP client does another.
+     */
+    get isLive() {
+      try {
+        return new URL(this.baseUrl).hostname.toLowerCase().replace(/^www\./, "") === "vtpass.com";
+      } catch {
+        return false;
+      }
+    },
+    /**
+     * VTpass is PREPAID: every vend is debited from a wallet we top up in advance, and response
+     * code 018 (LOW WALLET BALANCE) takes the whole provider down without warning. Surfaced so
+     * readiness and the diagnostic route can alarm on it before customers meet it.
+     */
+    get lowBalanceThreshold() {
+      const raw = Number.parseFloat(process.env.VTPASS_LOW_BALANCE_NGN ?? "");
+      return Number.isFinite(raw) && raw >= 0 ? raw : 10_000;
+    },
+  },
+
   // ── Allawee ────────────────────────────────────────────────────────────────
   allawee: {
     get apiKey()  { return process.env.ALLAWEE_API_KEY ?? ""; },

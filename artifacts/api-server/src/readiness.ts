@@ -37,6 +37,8 @@ export type ReadinessCheck =
   | "psbWaas"
   | "psbVas"
   | "psbVasDebitAccount"
+  /** VTpass — the airtime/data fallback. Non-blocking on its own; see `features.bills`. */
+  | "vtpass"
   | "psbInboundWebhook"
   | "allawee"
   | "swerv"
@@ -116,6 +118,22 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     envVars: ["PSB_VAS_DEBIT_ACCOUNT"],
     breaks: "Airtime, data, electricity and cable all throw at vend time, even though the VAS keys authenticate.",
     blocking: true,
+  },
+  /**
+   * VTpass — the airtime/data fallback.
+   *
+   * NOT blocking, and that is the same shape as the two card issuers: a missing fallback is a
+   * reduced-redundancy state, not an outage, so it must not read as one. What blocks is the
+   * `bills` feature rollup, which asks whether ANY provider can vend — see `features.bills`.
+   *
+   * All three keys are listed because VTpass splits authentication by verb (POST takes the secret
+   * key, GET the public one), so a deployment holding two of the three can vend but cannot read
+   * its own catalogue or balance.
+   */
+  vtpass: {
+    envVars: ["VTPASS_API_KEY", "VTPASS_PUBLIC_KEY", "VTPASS_SECRET_KEY"],
+    breaks: "The airtime/data fallback. 9PSB still vends; there is just nothing behind it.",
+    blocking: false,
   },
   psbInboundWebhook: {
     envVars: ["PSB_WEBHOOK_USERNAME", "PSB_WEBHOOK_PASSWORD"],
@@ -257,6 +275,8 @@ export interface ProviderFlags {
   psbWaasEnabled: boolean;
   psbVasEnabled: boolean;
   psbVasDebitAccountConfigured: boolean;
+  /** VTpass — the airtime/data fallback. All three keys present. */
+  vtpassEnabled: boolean;
   allaweeEnabled: boolean;
   /**
    * Swerv — the USD card issuer.
@@ -405,6 +425,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbWaas: flags.psbWaasEnabled,
     psbVas: flags.psbVasEnabled,
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
+    vtpass: flags.vtpassEnabled,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
     allawee: flags.allaweeEnabled,
     swerv: flags.swervEnabled,
@@ -618,7 +639,24 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     features: {
       walletsAndTransfers: configured.database && configured.psbWaas,
       inboundBankFunding: configured.psbWaas && configured.psbInboundWebhook,
-      bills: configured.psbVas && configured.psbVasDebitAccount,
+      /*
+       * ANY provider that can actually vend — not 9PSB specifically.
+       *
+       * This was `configured.psbVas && configured.psbVasDebitAccount`, which described one
+       * vendor's credentials rather than the feature it is named after. With a single provider
+       * those were the same statement; with three they are not, and the same mistake was already
+       * caught and fixed on `virtualCards` when Swerv arrived.
+       *
+       * 9PSB needs BOTH its VAS keys and a debit account, because the keys authenticate happily
+       * while a missing debit account throws at vend time. VTpass and Flutterwave need only their
+       * credentials. Note this reports whether bills work AT ALL: VTpass alone would cover airtime
+       * and data but not electricity or cable, which is why the per-provider checks stay visible
+       * rather than being collapsed into this one line.
+       */
+      bills:
+        (configured.psbVas && configured.psbVasDebitAccount) ||
+        configured.vtpass ||
+        configured.flutterwave,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       /*
        * Either issuer, not Allawee specifically.

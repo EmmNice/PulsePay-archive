@@ -64,7 +64,8 @@ beforeAll(async () => {
       amount numeric(12,2) NOT NULL,
       type text NOT NULL,
       status text NOT NULL DEFAULT 'completed',
-      note text
+      note text,
+      bill_provider text
     );
   `);
 });

@@ -85,7 +85,8 @@ beforeAll(async () => {
       note                          text,
       created_at                    timestamp NOT NULL DEFAULT now(),
       assigned_admin_id             text,
-      transfer_note                 text
+      transfer_note                 text,
+      bill_provider                 text
     );
     CREATE UNIQUE INDEX uniq_bill_refund_ref
       ON transactions (gateway_transaction_reference)

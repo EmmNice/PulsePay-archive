@@ -151,6 +151,7 @@ import {
   describeProvisioningGaps,
 } from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
+import * as vtpassApi from "../vtpass";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -961,6 +962,9 @@ export async function registerRoutes(
       psbWaasEnabled: psbWaas.psbWaasEnabled,
       psbVasEnabled: psbVas.psbVasEnabled,
       psbVasDebitAccountConfigured: psbVas.psbVasDebitAccountConfigured,
+      // Read from paymentConfig, like Swerv above, so readiness agrees with what the adapter and
+      // the boot-time chain log use rather than re-deriving it from the environment here.
+      vtpassEnabled: paymentConfig.vtpass.enabled,
       allaweeEnabled: allawee.allaweeEnabled,
       /*
        * Swerv, read from paymentConfig rather than the env directly, so this agrees with the
@@ -2886,6 +2890,13 @@ export async function registerRoutes(
    * resolved chains at boot.
    */
   logCapabilityRouting();
+  /*
+   * The bill chain and each bill provider's credential state, alongside the capability routing
+   * for the same reason. Called here rather than as an import side effect in bills.ts: reading a
+   * provider's `enabled` reaches into every provider module, and doing that during module
+   * initialisation made the result depend on which file the process imported first.
+   */
+  bills.logBillChain();
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
@@ -20593,19 +20604,89 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    try { res.json(await bills.getProductMap()); }
-    catch (err: any) { internalError(res, err, "Failed to load bills mapping"); }
+  /*
+   * The product maps, one per provider.
+   *
+   * `?provider=` rather than a route per provider, because each new endpoint is a new thing that
+   * has to be wired into the console or justified in the wiring audit — and these three are one
+   * operator task, not three. Defaults to 9PSB so every existing caller is unchanged.
+   *
+   * The maps cannot be merged: each provider identifies a product differently. 9PSB wants a
+   * billerId, Flutterwave a `billerCode:itemCode` pair, VTpass a `serviceID:variation_code` pair.
+   */
+  const BILL_MAP_PROVIDERS = {
+    psb: { get: () => bills.getProductMap(), set: (m: any) => bills.setProductMap(m) },
+    flutterwave: { get: () => bills.getFlutterwaveProductMap(), set: (m: any) => bills.setFlutterwaveProductMap(m) },
+    vtpass: { get: () => bills.getVtpassProductMap(), set: (m: any) => bills.setVtpassProductMap(m) },
+  } as const;
+
+  const billMapFor = (raw: unknown) => {
+    const key = String(raw ?? "psb").trim().toLowerCase();
+    const name = key === "9psb" ? "psb" : key === "flw" ? "flutterwave" : key;
+    return BILL_MAP_PROVIDERS[name as keyof typeof BILL_MAP_PROVIDERS] ?? null;
+  };
+
+  app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const target = billMapFor(req.query?.provider);
+      if (!target) { res.status(400).json({ message: `Unknown bill provider. Expected one of: ${Object.keys(BILL_MAP_PROVIDERS).join(", ")}.` }); return; }
+      res.json(await target.get());
+    } catch (err: any) { internalError(res, err, "Failed to load bills mapping"); }
   });
 
   app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
+      const target = billMapFor(req.query?.provider);
+      if (!target) { res.status(400).json({ message: `Unknown bill provider. Expected one of: ${Object.keys(BILL_MAP_PROVIDERS).join(", ")}.` }); return; }
       const map = req.body && typeof req.body === "object" ? req.body : {};
-      await bills.setProductMap(map);
-      res.json({ success: true, map: await bills.getProductMap() });
+      await target.set(map);
+      res.json({ success: true, provider: String(req.query?.provider ?? "psb"), map: await target.get() });
     } catch (err: any) {
       internalError(res, err, "Failed to save bills mapping");
     }
+  });
+
+  /*
+   * GET /api/diag/vtpass — can VTpass actually vend right now?
+   *
+   * READ-ONLY, like /api/diag/swerv and unlike the `psb-e2e-test` route that was removed for
+   * performing a write. It reports credentials, which host is in use, and the PREPAID BALANCE —
+   * that last one is the point. VTpass is prepaid: response code 018 takes the entire fallback
+   * offline the moment the float runs out, and without this the first sign would be a customer's
+   * failed top-up.
+   */
+  app.get("/api/diag/vtpass", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    const cfg = paymentConfig.vtpass;
+    const out: Record<string, unknown> = {
+      configured: cfg.enabled,
+      baseUrl: cfg.baseUrl,
+      mode: cfg.isLive ? "live" : "sandbox",
+      // Presence only. Never the values.
+      keys: { apiKey: !!cfg.apiKey, publicKey: !!cfg.publicKey, secretKey: !!cfg.secretKey },
+      lowBalanceThreshold: cfg.lowBalanceThreshold,
+    };
+    if (!cfg.enabled) {
+      out.hint = "Set VTPASS_API_KEY, VTPASS_PUBLIC_KEY and VTPASS_SECRET_KEY. All three are required — VTpass authenticates GET with the public key and POST with the secret key.";
+      res.json(out);
+      return;
+    }
+    try {
+      const balance = await vtpassApi.walletBalance();
+      out.balance = balance;
+      out.balanceReadable = balance !== null;
+      out.lowBalance = balance !== null && balance < cfg.lowBalanceThreshold;
+      if (out.lowBalance) {
+        out.warning = `VTpass wallet is below ₦${cfg.lowBalanceThreshold.toLocaleString("en-NG")}. Vends will start failing with code 018 (LOW WALLET BALANCE).`;
+      }
+    } catch (err: any) {
+      /*
+       * A failure here is diagnostic information, not a 500. "We could not reach VTpass" is
+       * precisely what an operator opened this route to find out.
+       */
+      out.balanceReadable = false;
+      out.error = String(err?.message ?? err);
+    }
+    res.json(out);
   });
 
   app.get("/api/admin/velocity", isAuthenticated, isAdminMiddleware, async (_req, res) => {
