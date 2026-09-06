@@ -260,6 +260,7 @@ import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTRO
 import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
+import { simulateSwervCardWebhook, SwervSimulationRefused } from "../swervWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
@@ -15984,6 +15985,100 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           return;
         }
         internalError(res, e, "Failed to simulate the upgrade webhook");
+      }
+    },
+  );
+
+  /*
+   * POST /api/admin/diag/swerv/simulate-card-webhook
+   *
+   * Replay one of Swerv's card webhooks against our own endpoint. Non-production only.
+   * See ../swervWebhookSimulator.ts for the full reasoning.
+   *
+   * Swerv's sandbox cannot trigger `card.transaction` or `card.charges`; their team injects
+   * test events on request, and their only self-service simulator is for collection accounts,
+   * which PulsePay does not integrate. That left the WITHDRAW settlement — the ONLY
+   * authoritative confirmation that a card withdrawal succeeded, and the thing that credits
+   * the customer — never executed against a real delivery. Same for the decline-fee charge and
+   * a declined transaction feeding the protective freeze.
+   *
+   * Body: { event, cardId, feeAmount?, amount?, merchant?, currency? }
+   *   event: "withdraw_completed" | "withdraw_failed" | "decline_fee" | "transaction_declined"
+   *
+   * Unlike the 9PSB simulator this DOES include a money event, and the reason it is safe is
+   * structural rather than a judgement: a WITHDRAW settlement cannot create value. The
+   * simulator looks the pending withdrawal up and refuses when there is not one, and
+   * `matchPendingWithdrawal` independently refuses an inflated amount or a mismatched issuer
+   * transaction. So it can only advance a withdrawal a real customer already authorised, at
+   * the amount already debited from their card.
+   */
+  const SIMULATABLE_SWERV_EVENTS = [
+    "withdraw_completed",
+    "withdraw_failed",
+    "decline_fee",
+    "transaction_declined",
+  ] as const;
+
+  app.post(
+    "/api/admin/diag/swerv/simulate-card-webhook",
+    isAuthenticated,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const event = String(req.body?.event ?? "");
+        if (!(SIMULATABLE_SWERV_EVENTS as readonly string[]).includes(event)) {
+          res.status(400).json({
+            code: "UNSUPPORTED_EVENT",
+            message: `event must be one of: ${SIMULATABLE_SWERV_EVENTS.join(", ")}.`,
+          });
+          return;
+        }
+
+        const cardId = String(req.body?.cardId ?? "").trim();
+        if (!cardId) {
+          res.status(400).json({ code: "CARD_ID_REQUIRED", message: "cardId is required." });
+          return;
+        }
+
+        /*
+         * Audited BEFORE the delivery, not after.
+         *
+         * This writes a row into `card_webhook_events` that looks like a genuine Swerv
+         * delivery. The audit entry is the only thing distinguishing "we replayed this" from
+         * "the issuer sent this", so it must exist even if the simulated delivery then fails.
+         */
+        await auditLog(req, "ADMIN_SWERV_WEBHOOK_SIMULATED", "card", cardId, {
+          event,
+          feeAmount: req.body?.feeAmount,
+          amount: req.body?.amount,
+        });
+
+        const result = await simulateSwervCardWebhook({
+          event: event as (typeof SIMULATABLE_SWERV_EVENTS)[number],
+          cardId,
+          feeAmount: req.body?.feeAmount !== undefined ? Number(req.body.feeAmount) : undefined,
+          amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
+          merchant: req.body?.merchant,
+          currency: req.body?.currency,
+        });
+
+        res.json({
+          ...result,
+          note:
+            "Delivered to this server's own /api/webhooks/swerv over the loopback with a real " +
+            "X-SWERV-SECRET, so the shared-secret check, the IP allowlist, the " +
+            "card_webhook_events idempotency mutex and the claim/release semantics all ran. " +
+            "Only the caller differs from a genuine Swerv delivery. Compare `payload` against " +
+            "the next real delivery to confirm the shape, and re-post the same body to verify " +
+            "it is deduplicated rather than processed twice.",
+        });
+      } catch (e: any) {
+        if (e instanceof SwervSimulationRefused) {
+          // A refusal is the guard working. It must not be a 500 that invites a retry.
+          res.status(403).json({ code: "SIMULATION_REFUSED", message: e.message });
+          return;
+        }
+        internalError(res, e, "Failed to simulate the Swerv card webhook");
       }
     },
   );
