@@ -29,13 +29,45 @@ import {
   type FailureCategory,
 } from "./declineReasons.js";
 
+// Declared below the imports so the two escalation defaults sit together; see their docs.
+
 type Executor = { select: (...args: any[]) => any };
 
 /** Customer-facing fee for a confirmed-billable failed card transaction, in USD. */
 export const DEFAULT_FAILED_TXN_FEE_USD = 1.0;
 
-/** Eligible billable failures within the window that trigger a protective freeze. */
+/**
+ * Consecutive protection-eligible declines that escalate a card to ADMIN REVIEW.
+ *
+ * Was the freeze threshold; the freeze now happens on the first decline (see
+ * `DEFAULT_FREEZE_AFTER_DECLINES`) and this is the second, higher escalation.
+ *
+ * It is deliberately NOT auto-termination. A frozen card still attracts the maintenance fee
+ * — `MAINTENANCE_ELIGIBLE_STATUSES` includes `frozen`, a terminated card is excluded — so
+ * terminating on the third decline would destroy the recurring revenue on that card to avoid
+ * declines PulsePay already nets a margin on, and would take the stored PAN and the
+ * customer's merchant tokens with it. Freezing already stops the retry loop, which is the
+ * actual harm. A human decides whether anything further is warranted.
+ */
 export const DEFAULT_PROTECTION_THRESHOLD = 3;
+
+/**
+ * Consecutive protection-eligible declines before the card is frozen. **One.**
+ *
+ * The protection exists to stop a merchant retrying a subscription against an empty card,
+ * and every retry costs a provider decline fee. Waiting for a third strike means paying for
+ * two declines that were entirely predictable after the first — the balance was empty and
+ * nothing about it changed.
+ *
+ * Safe to be this aggressive only because of what counts: `DEFAULT_PROTECTION_CATEGORIES` is
+ * `INSUFFICIENT_FUNDS` alone. A timeout, an unsupported merchant, a mistyped CVV and a fraud
+ * decline do not reach this, so PulsePay's own outages cannot freeze a customer's card. That
+ * scoping is what makes freeze-on-first a protection rather than a hair trigger.
+ *
+ * Reversible, and the customer is told: the freeze clears when they top up, and the
+ * notification says so.
+ */
+export const DEFAULT_FREEZE_AFTER_DECLINES = 1;
 
 /**
  * The rolling window the threshold is measured over, in hours.
@@ -58,8 +90,10 @@ export const MAX_FAILED_TXN_FEE_USD = 10;
 export interface CardFailurePolicy {
   /** Customer-facing fee for a confirmed-billable failure, in USD. */
   failedTxnFeeUsd: number;
-  /** How many eligible billable failures trigger a freeze. */
+  /** Consecutive eligible declines that escalate the card to admin review. */
   threshold: number;
+  /** Consecutive eligible declines that freeze the card. One, by default. */
+  freezeAfterDeclines: number;
   /** The rolling window, in hours. */
   windowHours: number;
   /** Which categories contribute to the counter. */
@@ -68,6 +102,7 @@ export interface CardFailurePolicy {
   source: {
     fee: "operator" | "fallback";
     threshold: "operator" | "fallback";
+    freezeAfter: "operator" | "fallback";
     window: "operator" | "fallback";
     categories: "operator" | "fallback";
   };
@@ -76,6 +111,7 @@ export interface CardFailurePolicy {
 const SETTING_KEYS = [
   "card_failed_txn_fee_usd",
   "card_failure_protection_threshold",
+  "card_failure_freeze_after_declines",
   "card_failure_protection_window_hours",
   "card_failure_protection_categories",
 ] as const;
@@ -105,17 +141,20 @@ export async function cardFailurePolicy(exec: Executor): Promise<CardFailurePoli
   const fee = feeRaw !== null && feeRaw <= MAX_FAILED_TXN_FEE_USD ? feeRaw : null;
 
   const thresholdRaw = parsePositiveInt(get("card_failure_protection_threshold"));
+  const freezeAfterRaw = parsePositiveInt(get("card_failure_freeze_after_declines"));
   const windowRaw = parsePositiveInt(get("card_failure_protection_window_hours"));
   const categoriesRaw = parseCategories(get("card_failure_protection_categories"));
 
   return {
     failedTxnFeeUsd: fee ?? DEFAULT_FAILED_TXN_FEE_USD,
     threshold: thresholdRaw ?? DEFAULT_PROTECTION_THRESHOLD,
+    freezeAfterDeclines: freezeAfterRaw ?? DEFAULT_FREEZE_AFTER_DECLINES,
     windowHours: windowRaw ?? DEFAULT_PROTECTION_WINDOW_HOURS,
     eligibleCategories: categoriesRaw ?? DEFAULT_PROTECTION_CATEGORIES,
     source: {
       fee: fee !== null ? "operator" : "fallback",
       threshold: thresholdRaw !== null ? "operator" : "fallback",
+      freezeAfter: freezeAfterRaw !== null ? "operator" : "fallback",
       window: windowRaw !== null ? "operator" : "fallback",
       categories: categoriesRaw !== null ? "operator" : "fallback",
     },
@@ -210,6 +249,27 @@ export function validateFailureSetting(
       }
       return { ok: true };
     }
+    case "card_failure_freeze_after_declines": {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 1) {
+        return {
+          ok: false,
+          error: "The freeze threshold must be a whole number of 1 or more. 1 freezes on the first decline.",
+        };
+      }
+      /*
+       * Capped BELOW the review threshold's cap on purpose. A freeze threshold higher than the
+       * review threshold would escalate a card to a human before it was ever frozen, which
+       * inverts the two escalations — the review exists for cards the freeze did not settle.
+       */
+      if (n > 10) {
+        return {
+          ok: false,
+          error: "Freezing only after more than 10 declines would mean paying for 10 avoidable decline fees.",
+        };
+      }
+      return { ok: true };
+    }
     case "card_failure_protection_window_hours": {
       const n = Number(value);
       if (!Number.isInteger(n) || n < 1) {
@@ -256,9 +316,16 @@ export const FAILURE_SETTING_SEEDS: ReadonlyArray<{
     description: "Customer fee (USD) for a failed card transaction Swerv confirms is billable. 0 disables it.",
   },
   {
+    key: "card_failure_freeze_after_declines",
+    value: String(DEFAULT_FREEZE_AFTER_DECLINES),
+    description:
+      "Consecutive funding declines before the card is frozen. 1 stops a merchant retrying against an empty card immediately.",
+  },
+  {
     key: "card_failure_protection_threshold",
     value: String(DEFAULT_PROTECTION_THRESHOLD),
-    description: "Eligible billable card failures within the window that trigger a protective freeze.",
+    description:
+      "Consecutive funding declines that escalate the card to admin review. Also the rolling-window count that triggers a freeze.",
   },
   {
     key: "card_failure_protection_window_hours",

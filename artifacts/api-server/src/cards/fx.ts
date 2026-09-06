@@ -55,6 +55,7 @@ export const FX_SETTING_KEYS = [
   /** Customer-facing fee for a CONFIRMED-BILLABLE failed card transaction, in USD. */
   "card_failed_txn_fee_usd",
   /** How many eligible billable failures trigger a protective freeze. */
+  "card_failure_freeze_after_declines",
   "card_failure_protection_threshold",
   /** The rolling window those failures are counted over, in hours. */
   "card_failure_protection_window_hours",

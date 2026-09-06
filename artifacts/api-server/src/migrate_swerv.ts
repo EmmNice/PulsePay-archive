@@ -331,6 +331,35 @@ export async function runSwervMigrations(): Promise<void> {
        ON card_failures (provider, provider_reference)`,
   );
 
+  /*
+   * ── The consecutive-decline streak, and the review it escalates to ──────────
+   *
+   * `DEFAULT 0 NOT NULL` so existing cards start from a clean streak rather than NULL. A
+   * NULL here would make `consecutive_declines + 1` evaluate to NULL and the streak would
+   * never advance — the kind of thing that looks fine until a card should have frozen and
+   * did not.
+   *
+   * The review column is deliberately nullable: null means "no review outstanding", and a
+   * timestamp means "waiting since". A boolean would have needed a second column to answer
+   * how long, and an operator triaging a queue asks that first.
+   */
+  await pool.query(
+    `ALTER TABLE virtual_cards
+       ADD COLUMN IF NOT EXISTS consecutive_declines integer NOT NULL DEFAULT 0`,
+  );
+  await pool.query(
+    `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS decline_review_required_at timestamp`,
+  );
+  /*
+   * Partial index: the review queue only ever reads the rows that HAVE a timestamp, and on a
+   * healthy platform that is a tiny fraction of the table.
+   */
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS virtual_cards_decline_review_idx
+       ON virtual_cards (decline_review_required_at)
+       WHERE decline_review_required_at IS NOT NULL`,
+  );
+
   // ── 7. Failure-policy settings ─────────────────────────────────────────────
   //
   // Seeded so the admin panel can edit them: its Save button is disabled for a key with

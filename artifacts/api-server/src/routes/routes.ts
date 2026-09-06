@@ -10885,7 +10885,28 @@ export async function registerRoutes(
        */
       const updated = await db.transaction(async (tx) => {
         const [u] = await tx.update(virtualCards)
-          .set({ balance: sql`${virtualCards.balance} + ${quote.amountUsd.toFixed(2)}::numeric`, updatedAt: new Date() })
+          .set({
+            balance: sql`${virtualCards.balance} + ${quote.amountUsd.toFixed(2)}::numeric`,
+            updatedAt: new Date(),
+            /*
+             * The funding problem is fixed, so the decline streak resets — in the SAME
+             * statement that credits the balance rather than in a follow-up call.
+             *
+             * Atomic on purpose: a separate write could fail after the money landed, leaving a
+             * funded card still carrying a streak that would freeze it again on the next
+             * decline and an admin-review flag nobody needs to action. Money arriving and the
+             * streak clearing are one event.
+             *
+             * The review flag clears with it — it was raised because the card kept declining
+             * with nothing changing, and this IS the change. A stale flag in an operator's
+             * queue trains them to ignore the queue.
+             *
+             * This does NOT unfreeze. Lifting a freeze is a lifecycle transition, and for a
+             * fee-arrears freeze `feeRecovery` first checks whether anything is still owed.
+             */
+            consecutiveDeclines: 0,
+            declineReviewRequiredAt: null,
+          })
           .where(eq(virtualCards.cardId, cardId))
           .returning();
         await tx.insert(cardTransactions).values({
