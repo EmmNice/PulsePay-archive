@@ -947,8 +947,49 @@ describe("the admin session is bound to one client", () => {
       routes.indexOf("const isAdminMiddleware"),
       routes.indexOf("const requireAdminRole"),
     );
-    const driftBlock = gate.slice(gate.indexOf("if (sessionResult.ipDrift)"));
+
+    /*
+     * Scoped to the drift branch by matching its braces, not by slicing to the end of the gate.
+     *
+     * The old version took everything from `if (sessionResult.ipDrift)` onwards, which worked only
+     * because that branch happened to be the last thing in the middleware. It stopped working when a
+     * suspension check was added after it — and that check DOES clear the cookie, correctly: a
+     * suspended admin's console credential should not survive the request that discovers it. The
+     * property being asserted was always about the drift branch alone, so it now says so.
+     */
+    const start = gate.indexOf("if (sessionResult.ipDrift)");
+    expect(start, "drift branch not found").toBeGreaterThan(-1);
+    let depth = 0;
+    let end = start;
+    for (let i = gate.indexOf("{", start); i < gate.length; i += 1) {
+      if (gate[i] === "{") depth += 1;
+      else if (gate[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    const driftBlock = gate.slice(start, end);
+    expect(driftBlock).toContain('logSecurityEvent("admin_session_ip_drift"');
     expect(driftBlock).not.toContain("clearAdminSessionCookie");
+  });
+
+  it("DOES clear the cookie for a suspended admin, which is a real termination", () => {
+    /*
+     * The other half of the same rule, so the exemption above cannot be read as "clearing the cookie
+     * is never right". A suspended staff record means console access has been revoked; leaving the
+     * credential in the browser would let the console keep retrying with something that can no longer
+     * work, and re-authenticating is exactly what should be required if the suspension is lifted.
+     */
+    const gate = routes.slice(
+      routes.indexOf("const isAdminMiddleware"),
+      routes.indexOf("const requireAdminRole"),
+    );
+    const suspension = gate.slice(gate.indexOf('profile?.status === "SUSPENDED"'));
+    expect(suspension.slice(0, 800)).toContain("clearAdminSessionCookie");
+    expect(suspension.slice(0, 800)).toContain("ADMIN_SUSPENDED");
   });
 
   it("binds at the moment two-factor completes", () => {

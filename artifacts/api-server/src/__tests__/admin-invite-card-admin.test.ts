@@ -37,8 +37,18 @@ describe("the role the invite panel offers is a role the server will create", ()
   });
 
   it("accept-invite already knew how to grant card_admin — this is the half that was missing", () => {
+    /*
+     * Bounded by the END of the handler rather than by a byte count.
+     *
+     * This read `slice(start, start + 2500)`, which stopped reaching the role flags as soon as anything
+     * was inserted above them — the staffing-record check, in this case. A magic window makes a source
+     * assertion fail for a reason that has nothing to do with the property it is testing, which is the
+     * fastest way to teach somebody to widen the number without reading why.
+     */
     const start = routes.indexOf('app.post("/api/admin/invites/accept"');
-    const block = routes.slice(start, start + 2500);
+    expect(start, "accept-invite handler not found").toBeGreaterThan(-1);
+    const nextRoute = routes.indexOf("\n  app.", start + 10);
+    const block = routes.slice(start, nextRoute > start ? nextRoute : undefined);
     expect(block).toContain('invite.role === "card_admin"');
     expect(block).toContain("isCardAdminRole");
   });

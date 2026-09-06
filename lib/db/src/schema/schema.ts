@@ -1721,6 +1721,19 @@ export const adminInvites = pgTable("admin_invites", {
   id: serial("id").primaryKey(),
   email: text("email").notNull(),
   role: text("role").notNull().default("admin"),
+  /**
+   * The staffing details the issuing officer sets, carried on the invitation.
+   *
+   * Set by the SUPER-ADMIN who sends the invite, not by the person accepting it. A staffing record
+   * is issued by the organisation: somebody assigning themselves to "EXECUTIVE" on a signup form is
+   * not a control, and the department is what a compliance export groups by. The invitee still types
+   * their own first/last name for their app profile — this is the name the audit trail resolves to.
+   *
+   * Nullable in the column so the migration could add it to a table with rows in it; the create
+   * route requires both, and an invitation issued without them cannot be accepted.
+   */
+  fullName: text("full_name"),
+  department: text("department"),
   token: text("token").notNull().unique(),
   invitedBy: text("invited_by").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
@@ -2570,7 +2583,31 @@ export const contactVerifications = pgTable(
 // Every admin action is recorded here. Immutable — no UPDATE/DELETE allowed.
 export const adminAuditLogs = pgTable("admin_audit_logs", {
   id: serial("id").primaryKey(),
-  adminId: text("admin_id").notNull(),       // who did the action
+  /**
+   * A stable, globally unique handle for one audit line.
+   *
+   * `id` is a serial, which is fine inside one database and useless outside it: two environments
+   * both have a row 41, so a log referenced in a regulator's correspondence or forwarded to an
+   * external SIEM cannot be identified by it. A uuid can be quoted in a report and looked up years
+   * later without ambiguity, which is the whole reason to reference a log line at all.
+   *
+   * Nullable only so the column could be added to a table that already had rows; every row written
+   * from now on has one, and the migration backfills the existing ones.
+   */
+  logId: uuid("log_id").defaultRandom(),
+  adminId: text("admin_id").notNull(),       // who did the action — the `users.id`
+  /**
+   * `PP-2026-0012` — the acting officer's staff ID, denormalised at write time.
+   *
+   * Copied in rather than joined for two reasons. The trail is immutable, so a line must stay true
+   * even if the profile is later edited or the person leaves and their row is removed — a join would
+   * silently turn a named action into an anonymous one. And it is the field a compliance export is
+   * grouped by, so it has to be present without a join to a table that may be restricted.
+   *
+   * Nullable because rows written before staff IDs existed have none, and inventing one for them
+   * would be fabricating evidence about who acted.
+   */
+  adminStaffId: text("admin_staff_id"),
   adminEmail: text("admin_email").notNull(), // denormalised for fast display
   adminRole: text("admin_role").notNull(),   // SUPER_ADMIN | SUPPORT | FINANCE | CARD | COMPLIANCE
   action: text("action").notNull(),          // e.g. "SUSPEND_USER", "UPDATE_FEE", "SEND_NOTIFICATION"
@@ -2585,6 +2622,76 @@ export const adminAuditLogs = pgTable("admin_audit_logs", {
 
 export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
 export type InsertAdminAuditLog = typeof adminAuditLogs.$inferInsert;
+
+// ── Admin Profiles ───────────────────────────────────────────────────────────
+/**
+ * The staffing record behind an admin account.
+ *
+ * ## Why a separate table and not more columns on `users`
+ *
+ * Admin privilege lives on `users` as six booleans, and that stays where it is — this table is
+ * about IDENTITY, not permission. Three reasons it is not simply five more columns there:
+ *
+ *   - `users` is the customer table. Every customer row would carry five permanently-null admin
+ *     columns, and `NOT NULL` on any of them would be impossible.
+ *   - An admin's corporate name is not their customer profile name. `users.firstName` is what the
+ *     person is called in the app and they can edit it; `fullName` here is the staffing record an
+ *     audit line resolves to, and it is not theirs to change.
+ *   - "Is this a registered admin with a staff ID?" becomes one row lookup instead of a test over
+ *     five nullable columns, which is what the audit writer and the admin gate both need.
+ *
+ * ## What is authoritative here and what is not
+ *
+ * `status` is authoritative for CONSOLE ACCESS and is enforced in the admin gate. It is deliberately
+ * not the same switch as `users.isSuspended`: an admin is also a customer in this model, so using
+ * that flag to revoke console access would freeze the person's own wallet as a side effect of an HR
+ * decision.
+ *
+ * Privilege is still `users.isAdmin` and friends. This table does not grant anything, and a row here
+ * for somebody whose flags are all false gives them no access — which is what makes it safe to
+ * backfill and to keep after an admin is demoted, so their staff ID keeps resolving in old audit
+ * rows for as long as those rows exist. That is the whole point of an immutable trail.
+ */
+export const adminProfiles = pgTable("admin_profiles", {
+  id: serial("id").primaryKey(),
+  /**
+   * `PP-2026-0012`. Unique for ever, and never reissued — an immutable audit row from three years
+   * ago still names this officer by it. See api-server/src/admin/staffId.ts for the format.
+   */
+  staffId: text("staff_id").notNull(),
+  /** The `users` row this record belongs to. One profile per admin. */
+  userId: varchar("user_id").notNull().references(() => users.id),
+  /** The staffing name an audit line resolves to. Not the customer-editable profile name. */
+  fullName: text("full_name").notNull(),
+  /** Work address the account was issued to. Kept even if the login email later changes. */
+  corporateEmail: text("corporate_email").notNull(),
+  /** Closed list — see ADMIN_DEPARTMENTS. Free text makes a compliance export un-groupable. */
+  department: text("department").notNull(),
+  /** ACTIVE | SUSPENDED. Console access, enforced in the admin gate. */
+  status: text("status").notNull().default("ACTIVE"),
+  /**
+   * The role recorded at issue, as a readable string (`SUPER_ADMIN`, `COMPLIANCE`, …).
+   *
+   * A snapshot for the staffing record, NOT the permission check — that reads the booleans on
+   * `users` every request. Two sources of truth for authority is how somebody keeps access after
+   * being demoted, so this one is deliberately advisory and is refreshed when the role changes.
+   */
+  roleId: text("role_id").notNull(),
+  /** The staff ID of the admin who created this record, when one did. Null for backfill. */
+  createdByStaffId: text("created_by_staff_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  // One staff ID, for ever. The audit trail's ability to name one officer depends on this.
+  uniqueIndex("admin_profiles_staff_id_idx").on(t.staffId),
+  // One profile per admin, so "the acting officer's staff ID" has a single answer.
+  uniqueIndex("admin_profiles_user_id_idx").on(t.userId),
+  index("admin_profiles_status_idx").on(t.status),
+  index("admin_profiles_department_idx").on(t.department),
+]);
+
+export type AdminProfile = typeof adminProfiles.$inferSelect;
+export type InsertAdminProfile = typeof adminProfiles.$inferInsert;
 
 // ── Admin Pricing Tiers ──────────────────────────────────────────────────────
 // Admin controls two fee rates per transfer amount range:

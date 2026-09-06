@@ -69,6 +69,7 @@ import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
+import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
@@ -813,6 +814,16 @@ app.use("/api/", generalApiLimiter);
     // Fail-closed: serving money routes with no fraud monitoring and a mutable
     // compliance trail is not an acceptable degraded mode for a regulated wallet.
     const fraud = await runFraudMigration();
+    /*
+     * Admin staff records, AFTER the fraud migration.
+     *
+     * Ordering is load-bearing: the fraud migration installs the UPDATE/DELETE-blocking trigger on
+     * `admin_audit_logs`, and this one briefly lifts it to stamp staff IDs onto historical rows. Run
+     * the other way round, the stamping would succeed and then the trigger would be installed over
+     * the top — which works, but only by accident, and would silently stop working if either
+     * migration were reordered.
+     */
+    await runAdminProfileMigration();
     if (fraud.createdTables.length) {
       logger.info({ tables: fraud.createdTables }, "Created fraud monitoring tables");
     }

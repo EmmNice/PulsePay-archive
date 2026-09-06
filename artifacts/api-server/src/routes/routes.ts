@@ -283,6 +283,24 @@ import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
+import {
+  ensureAdminProfile,
+  issueAdminProfile,
+  listAdminProfiles,
+  profileForUser,
+  refreshProfileRole,
+  roleIdForFlags,
+  setAdminStatus,
+  staffIdsForUsers,
+  updateAdminProfile,
+} from "../admin/adminProfile";
+import {
+  ASSIGNABLE_DEPARTMENTS,
+  isAdminStatus,
+  normaliseStaffId,
+  readDepartment,
+  readFullName,
+} from "../admin/staffId";
 import { runVerificationSuite } from "../verification";
 import { requireMutableTx, TerminalStateError, OwnershipError } from "../tx-guard";
 import { runAuditSuite } from "../audit-suite";
@@ -1107,10 +1125,19 @@ export async function registerRoutes(
       const userId = getUserId(req);
       if (!userId) return null;
       const user = await storage.getUserById(userId).catch(() => null);
+      /*
+       * The staff ID is what the audit line is FOR — see admin/staffId.ts. Resolved here, in the one
+       * resolver every audited admin request passes through, so no call site can forget it.
+       *
+       * `.catch(() => null)` because a missing profile must not stop the row being written. An audit
+       * line with a null staff ID is a finding somebody can act on; a missing audit line is not.
+       */
+      const profile = await profileForUser(userId).catch(() => null);
       return {
         id: userId,
         email: user?.email ?? "unknown",
         role: adminRoleOf(user),
+        staffId: profile?.staffId ?? null,
       };
     }),
   );
@@ -2819,6 +2846,69 @@ export async function registerRoutes(
       }
     }
 
+    /*
+     * ── The staffing record's own kill switch ────────────────────────────────
+     *
+     * `admin_profiles.status = SUSPENDED` revokes the console, and it is checked HERE so that it
+     * actually does. A status column that is only rendered on a screen is worse than no column: it
+     * reads as a control, so somebody suspends an account, sees the badge change, and believes
+     * access is gone.
+     *
+     * Deliberately separate from `users.isSuspended`. In this data model an admin is also a
+     * customer — the privilege booleans sit on their `users` row — so suspending that would freeze
+     * the person's own wallet as a side effect of an HR decision. This revokes the console and
+     * touches nothing else.
+     *
+     * The profile is looked up on every admin request. That is one indexed read on a primary key
+     * against a table with as many rows as there are staff, on a surface whose traffic is a handful
+     * of operators — the cost is irrelevant next to a revocation that takes effect only on the next
+     * login.
+     *
+     * A MISSING profile is not a refusal. Admins predate this table, `ensureAdminProfile` fills the
+     * gap on the way through, and refusing until it exists would lock every operator out of the
+     * console on the deploy that introduced staff IDs. Absent means "not yet recorded"; only an
+     * explicit SUSPENDED means "not allowed".
+     */
+    try {
+      const profile = await profileForUser(userId);
+      if (profile?.status === "SUSPENDED") {
+        logSecurityEvent("admin_forbidden", {
+          userId,
+          ipAddress: getClientIp(req),
+          endpoint: req.path,
+          severity: "high",
+          details: `Suspended admin ${profile.staffId} attempted an admin route`,
+        }).catch(() => {});
+        clearAdminSessionCookie(res);
+        return res.status(403).json({
+          code: "ADMIN_SUSPENDED",
+          message: "Your admin access has been suspended. Contact a super administrator.",
+        });
+      }
+      /*
+       * No profile — issue one, in the background.
+       *
+       * Not awaited, and failures are swallowed: this is a backfill convenience, and an admin must
+       * not be held up or refused because a staffing record could not be written. The audit row for
+       * THIS request will carry a null staff ID, which is honest; the next one will carry the id.
+       */
+      if (!profile) {
+        void ensureAdminProfile(adminUser).catch((err: any) =>
+          console.error(`[AdminProfiles] could not issue a profile for ${userId}: ${err?.message}`),
+        );
+      }
+    } catch (err: any) {
+      /*
+       * The lookup itself failed — a database blip. Fail OPEN, loudly.
+       *
+       * Failing closed here would mean a transient error on this one table locks every operator out
+       * of the console, including during the incident they would be responding to. Suspension is an
+       * HR control, not a security boundary: the boundaries above it (admin flags, the 2FA cookie,
+       * its IP binding, the allowlist) have all already passed by this point.
+       */
+      console.error(`[AdminProfiles] status check failed for ${userId}: ${err?.message}`);
+    }
+
     // Real activity, so the idle window moves. A status poll must not do this — see
     // the comment on GET /api/admin/session.
     touchAdminSessionCookie(res, claim);
@@ -3213,6 +3303,18 @@ export async function registerRoutes(
        * all.
        */
       if (!["admin", "super_admin", "finance_admin", "support_admin", "card_admin"].includes(role)) { res.status(400).json({ message: "Invalid role" }); return; }
+      /*
+         * Both required, and validated with the same functions the profile writer uses — so an
+         * invitation cannot be issued that will fail at acceptance time, which would leave a
+         * super-admin believing they had onboarded somebody.
+         */
+      const nameRead = readFullName(req.body?.fullName);
+      if ("error" in nameRead) { res.status(400).json({ message: nameRead.error }); return; }
+      const deptRead = readDepartment(req.body?.department);
+      if ("error" in deptRead) { res.status(400).json({ message: deptRead.error }); return; }
+      const inviteName = nameRead.fullName;
+      const inviteDepartment = deptRead.department;
+
       const invitedBy = getUserId(req);
       const inviterRecord = await storage.getUserById(invitedBy);
       const inviterName = `${inviterRecord?.firstName || ""} ${inviterRecord?.lastName || ""}`.trim() || "The Admin Team";
@@ -3224,7 +3326,23 @@ export async function registerRoutes(
       await db.update(adminInvites).set({ usedAt: new Date() }).where(and(eq(adminInvites.email, normalizedEmail), isNull(adminInvites.usedAt)));
       const token = randomBytes(32).toString("hex");
       const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
-      await db.insert(adminInvites).values({ email: normalizedEmail, role, token, invitedBy, expiresAt });
+      await db.insert(adminInvites).values({
+        email: normalizedEmail,
+        role,
+        token,
+        invitedBy,
+        expiresAt,
+        /*
+         * The staffing details, set here by the issuing super-admin.
+         *
+         * Deliberately not collected on the acceptance form. A staffing record is issued BY the
+         * organisation — a person choosing their own department on a signup page is not a control,
+         * and department is what a compliance export groups by. The invitee still supplies their own
+         * first/last name for their app profile; this is the name the audit trail resolves to.
+         */
+        fullName: inviteName,
+        department: inviteDepartment,
+      });
       const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol;
       const host = (req.headers["x-forwarded-host"] as string) || req.get("host");
       const inviteLink = `${proto}://${host}/admin/accept-invite?token=${token}`;
@@ -3298,15 +3416,49 @@ export async function registerRoutes(
          WHERE token = ${token}
            AND used_at IS NULL
            AND expires_at > now()
-        RETURNING id, email, role
+        RETURNING id, email, role, full_name, department, invited_by
       `);
-      const invite = claimed.rows[0] as { id: number; email: string; role: string } | undefined;
+      const invite = claimed.rows[0] as
+        | {
+            id: number;
+            email: string;
+            role: string;
+            full_name: string | null;
+            department: string | null;
+            invited_by: string | null;
+          }
+        | undefined;
       if (!invite) {
         // Unknown, expired or already claimed — all answered the same way, so the
         // response cannot be used to probe which tokens exist.
         res.status(410).json({ message: "This invitation link is invalid, expired or has already been used." });
         return;
       }
+      /*
+       * ── NO ADMIN WITHOUT A STAFFING RECORD ────────────────────────────────
+       *
+       * An invitation issued before the department and staffing name were required has neither, and
+       * accepting it would mint an admin who acts with no staff ID — the exact gap this whole feature
+       * closes. Refused with an instruction, rather than accepted with `UNASSIGNED` silently
+       * substituted: the invitation was already claimed by the UPDATE above, so the link is now spent
+       * either way, and a super-admin re-issuing it takes seconds.
+       *
+       * `UNASSIGNED` exists for the migration's backfill of admins who predate the field. It is not a
+       * value a new admin may be created with, and honouring it here would make the requirement
+       * optional in practice.
+       */
+      const inviteFullName = readFullName(invite.full_name);
+      const inviteDept = readDepartment(invite.department);
+      if ("error" in inviteFullName || "error" in inviteDept) {
+        res.status(409).json({
+          code: "INVITE_MISSING_STAFF_DETAILS",
+          message:
+            "This invitation predates staff records and cannot be completed. Ask a super " +
+            "administrator to send a new invitation.",
+        });
+        return;
+      }
+
       const passwordHash = await bcrypt.hash(password, 12);
       const isNewSuperAdmin = invite.role === "super_admin";
       const isFinanceAdminRole = invite.role === "finance_admin";
@@ -3344,15 +3496,35 @@ export async function registerRoutes(
           })
           .where(eq(users.id, existingUser.id));
 
+        /*
+         * Issue the staff ID in the same breath as the privilege.
+         *
+         * AWAITED, unlike most of the side effects around here. If this fails the admin must not
+         * exist yet — an admin with privilege and no staffing record is precisely the state that made
+         * the audit trail anonymous, and it is far easier to re-send an invitation than to notice
+         * months later that one operator's actions were never attributable.
+         */
+        const grantedProfile = await issueAdminProfile({
+          userId: existingUser.id,
+          fullName: inviteFullName.fullName,
+          corporateEmail: invite.email,
+          department: inviteDept.department,
+          roleId: roleIdForFlags(roleFlags),
+          // Who issued it, by staff ID — so the staffing record says who onboarded whom.
+          createdByStaffId:
+            (await profileForUser(String(invite.invited_by ?? "")).catch(() => null))?.staffId ?? null,
+        });
+
         logSecurityEvent("admin_privilege_bootstrapped", {
           userId: existingUser.id,
           ipAddress: getClientIp(req),
           severity: "high",
           endpoint: "/api/admin/invites/accept",
-          details: `Existing account granted role ${invite.role} by invitation${needsPassword ? " (password set — account had none)" : " (existing password kept)"}`,
+          details: `Existing account granted role ${invite.role} by invitation as ${grantedProfile.staffId}${needsPassword ? " (password set — account had none)" : " (existing password kept)"}`,
         }).catch(() => {});
 
         res.json({
+          staffId: grantedProfile.staffId,
           message: needsPassword
             ? "Account activated. You can now log in to the admin console."
             : "Admin access granted. Sign in with your existing PulsePay password.",
@@ -3364,8 +3536,149 @@ export async function registerRoutes(
       const newUserId = `admin_${randomBytes(8).toString("hex")}`;
       await db.insert(users).values({ id: newUserId, email: invite.email, firstName: cleanFirst, lastName: cleanLast, passwordHash, ...roleFlags, authProvider: "local", isVerified: true });
       await storage.createWallet(newUserId);
-      res.json({ message: "Account activated. You can now log in to the admin console." });
+      /*
+       * The staffing record, awaited. See the note in the existing-account branch: an admin without
+       * one acts unattributably, so it is not an optional trailing side effect.
+       */
+      const newProfile = await issueAdminProfile({
+        userId: newUserId,
+        fullName: inviteFullName.fullName,
+        corporateEmail: invite.email,
+        department: inviteDept.department,
+        roleId: roleIdForFlags(roleFlags),
+      });
+      res.json({
+        staffId: newProfile.staffId,
+        message: `Account activated as ${newProfile.staffId}. You can now log in to the admin console.`,
+      });
     } catch (e: any) { internalError(res, e, "Failed to accept invitation"); }
+  });
+
+  /*
+   * ══ Admin staff records ═══════════════════════════════════════════════════
+   *
+   * The staffing roll behind the audit trail. Super-admin only: a staff ID is the handle an audit
+   * line is attributed by, and letting any admin edit the mapping from ids to people would let
+   * somebody rewrite who appears to have done what — without touching the immutable table at all.
+   */
+  app.get("/api/admin/staff", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const profiles = await listAdminProfiles();
+      res.json({
+        staff: profiles.map((p) => ({
+          staff_id: p.staffId,
+          user_id: p.userId,
+          full_name: p.fullName,
+          corporate_email: p.corporateEmail,
+          login_email: p.loginEmail,
+          department: p.department,
+          status: p.status,
+          role_id: p.roleId,
+          /*
+           * The live privilege, next to the staffing status, because the two can legitimately
+           * disagree: a profile is KEPT after a demotion so old audit lines still resolve. A screen
+           * showing only `status` would present a demoted admin as ACTIVE.
+           */
+          has_admin_access: p.isAdminNow,
+          created_by_staff_id: p.createdByStaffId,
+          created_at: p.createdAt,
+        })),
+        departments: ASSIGNABLE_DEPARTMENTS,
+        /* How many records the backfill left incomplete, so the console can prompt for them. */
+        incomplete: profiles.filter((p) => p.department === "UNASSIGNED" && p.isAdminNow).length,
+      });
+    } catch (e: any) { internalError(res, e, "Failed to load admin staff"); }
+  });
+
+  /*
+   * Complete or correct a staffing record.
+   *
+   * `staff_id` and `user_id` are deliberately NOT patchable. The staff ID is the identity an
+   * immutable audit row already carries — reassigning it would silently re-attribute every historical
+   * action taken under it, which is the one thing the audit table's UPDATE trigger exists to prevent,
+   * achieved by editing a different table instead.
+   */
+  app.patch("/api/admin/staff/:userId", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const existing = await profileForUser(userId);
+      if (!existing) { res.status(404).json({ message: "No staff record for that admin." }); return; }
+
+      const patch: { fullName?: string; department?: any; corporateEmail?: string } = {};
+      if (req.body?.fullName !== undefined) {
+        const read = readFullName(req.body.fullName);
+        if ("error" in read) { res.status(400).json({ message: read.error }); return; }
+        patch.fullName = read.fullName;
+      }
+      if (req.body?.department !== undefined) {
+        const read = readDepartment(req.body.department);
+        if ("error" in read) { res.status(400).json({ message: read.error }); return; }
+        patch.department = read.department;
+      }
+      if (req.body?.corporateEmail !== undefined) {
+        const email = String(req.body.corporateEmail).trim().toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+          res.status(400).json({ message: "Enter a valid corporate email address." }); return;
+        }
+        patch.corporateEmail = email;
+      }
+      if (Object.keys(patch).length === 0) {
+        res.status(400).json({ message: "Nothing to update." }); return;
+      }
+
+      await updateAdminProfile(userId, patch);
+      const updated = await profileForUser(userId);
+      res.json({ staff_id: updated?.staffId, department: updated?.department, full_name: updated?.fullName });
+    } catch (e: any) { internalError(res, e, "Failed to update the staff record"); }
+  });
+
+  /*
+   * Suspend or restore CONSOLE access.
+   *
+   * Enforced in the admin gate, so this is a real revocation and not a badge. It deliberately does not
+   * touch `users.isSuspended`: an admin is also a customer here, so that flag would freeze the
+   * person's own wallet as a side effect of an HR decision.
+   *
+   * `assertNotLastSuperAdmin` is applied to a suspension for the same reason it guards a role change —
+   * suspending the last super-admin locks the platform out of its own console, and this route would
+   * otherwise be a way around that protection.
+   */
+  app.patch("/api/admin/staff/:userId/status", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { userId } = req.params;
+      const status = String(req.body?.status ?? "").trim().toUpperCase();
+      if (!isAdminStatus(status)) {
+        res.status(400).json({ message: "Status must be ACTIVE or SUSPENDED." }); return;
+      }
+      const existing = await profileForUser(userId);
+      if (!existing) { res.status(404).json({ message: "No staff record for that admin." }); return; }
+
+      const requesterId = String(getUserId(req) ?? "");
+      if (userId === requesterId && status === "SUSPENDED") {
+        /*
+         * Refuse self-suspension. Not paternalism: the operator would be locked out by their own
+         * next request, and restoring it needs the console they just lost.
+         */
+        res.status(400).json({ message: "You cannot suspend your own admin access." }); return;
+      }
+
+      if (status === "SUSPENDED") {
+        const [target] = await db.select().from(users).where(eq(users.id, userId));
+        if (target?.isSuperAdmin) {
+          const others = await countOtherActiveAdmins(userId, "super");
+          if (others < 1) {
+            res.status(400).json({
+              code: "LAST_SUPER_ADMIN",
+              message: "This is the last active super administrator — suspending them would lock everyone out.",
+            });
+            return;
+          }
+        }
+      }
+
+      await setAdminStatus(userId, status);
+      res.json({ staff_id: existing.staffId, status });
+    } catch (e: any) { internalError(res, e, "Failed to update admin status"); }
   });
 
   // ── End Admin Invite System ──────────────────────────────────────────────────
@@ -3502,9 +3815,53 @@ export async function registerRoutes(
       }
       
       await storage.setAdminRole(id, !!makeAdmin);
+
+      /*
+       * ── THE STAFFING RECORD FOLLOWS THE PRIVILEGE ─────────────────────────
+       *
+       * Granting admin from here is the second way somebody becomes an administrator, and it used to
+       * be the one that produced an operator with no staff ID — invitations at least collect a name.
+       *
+       * Granting: issue a profile if there is none. The department is `UNASSIGNED` because nobody was
+       * asked for one on this route, and inventing "OPERATIONS" would put a fabricated fact into a
+       * compliance record. It shows on the admin staff screen as needing completion, which is the
+       * honest state — this route promotes an existing customer, and the paperwork follows.
+       *
+       * Revoking: the profile is NOT deleted, and status becomes SUSPENDED. Deleting it would break
+       * every historical audit line and every queue entry that names this officer by staff ID, which
+       * would quietly make the trail less complete over time — the opposite of what an immutable
+       * audit trail is for. The privilege is gone; the identity remains resolvable.
+       *
+       * Both are best-effort with a loud failure: the privilege change has already committed, and
+       * throwing here would report a failure for something that succeeded.
+       */
+      let grantedStaffId: string | null = null;
+      try {
+        if (makeAdmin) {
+          const refreshed = await db.select().from(users).where(eq(users.id, id));
+          const profile = await ensureAdminProfile({ ...(refreshed[0] ?? targetUser), id });
+          grantedStaffId = profile?.staffId ?? null;
+          if (profile) {
+            await refreshProfileRole(id, roleIdForFlags(refreshed[0] ?? { isAdmin: true }));
+            // Re-activate: a re-granted admin whose profile was suspended by an earlier revoke.
+            await setAdminStatus(id, "ACTIVE");
+          }
+        } else {
+          const existing = await profileForUser(id);
+          if (existing) {
+            grantedStaffId = existing.staffId;
+            await setAdminStatus(id, "SUSPENDED");
+          }
+        }
+      } catch (profileErr: any) {
+        console.error(
+          `[AdminProfiles] role change for ${id} committed but the staffing record did not update: ${profileErr?.message}`,
+        );
+      }
+
       const action = makeAdmin ? "GRANT_ADMIN" : "REVOKE_ADMIN";
-      await auditLog(req, action, "user", id, { targetEmail: targetUser.email });
-      res.json({ success: true, action: makeAdmin ? "granted" : "revoked" });
+      await auditLog(req, action, "user", id, { targetEmail: targetUser.email, staffId: grantedStaffId });
+      res.json({ success: true, action: makeAdmin ? "granted" : "revoked", staffId: grantedStaffId });
     } catch (err: any) {
       // A refused escalation is the caller's answer, not a server fault — and it must say so
       // rather than being flattened into a 500 by internalError.
@@ -8215,6 +8572,18 @@ export async function registerRoutes(
           .orderBy(status === "PENDING" ? profileChangeRequests.createdAt : desc(profileChangeRequests.createdAt))
           .limit(200);
 
+        /*
+         * The reviewing officer's staff ID for every decided request on this page, in one query.
+         *
+         * `reviewedBy` holds a `users.id`, which is exactly what a compliance queue must not display —
+         * it identifies nobody to a reviewer and cannot be reconciled with a staffing record. The staff
+         * ID is the handle the audit trail uses for the same action, so showing it here is what lets an
+         * auditor line up "who approved this name change" in the queue with the audit row for it.
+         */
+        const reviewerStaffIds = await staffIdsForUsers(
+          rows.map((r) => r.reviewedBy).filter((id): id is string => !!id),
+        ).catch(() => new Map());
+
         res.json({
           requests: rows.map((row) => {
             const { documentKey, ...rest } = row;
@@ -8222,6 +8591,8 @@ export async function registerRoutes(
               ...rest,
               changes: safeParseChanges(row.changes),
               waitingDays: waitingDays(row.createdAt),
+              /* Null while PENDING, and null for a decision taken before staff IDs existed. */
+              reviewedByStaffId: row.reviewedBy ? reviewerStaffIds.get(row.reviewedBy) ?? null : null,
               /*
                * Surfaced so the reviewer knows the stakes without opening another screen. A
                * BVN-verified customer's name is the one 9PSB and the card issuer already hold,
@@ -14836,6 +15207,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .orderBy(desc(adminAuditTrails.createdAt))
         .limit(limit);
 
+      /*
+       * The acting officer's staff ID, resolved in ONE query for the whole page.
+       *
+       * A lookup per row is the N+1 that made the security queue time out once already. `staffIdsForUsers`
+       * de-duplicates, so a page where one admin took forty actions is still a single query.
+       */
+      const trailStaffIds = await staffIdsForUsers(trails.map((t) => t.adminId)).catch(() => new Map());
+
       // Shape the response: resolve actor display name, strip internal identifiers
       const INTERNAL_DETAIL_FIELDS = ["reviewedBy", "adminId", "userId", "targetId", "updatedBy"];
       const shaped = trails.map(t => {
@@ -14861,6 +15240,18 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           actorName: fullName || null,
           // Only expose email when we have a real resolved name so it pairs correctly
           actorEmail: fullName ? (t.actorEmail || t.adminEmail || null) : null,
+          /*
+           * The staff ID, which is the identifier this view should lead with.
+           *
+           * `INTERNAL_DETAIL_FIELDS` above strips `adminId` and `reviewedBy` out of the details blob,
+           * and correctly — a raw uuid tells a reviewer nothing and an email is personal data. A staff
+           * ID is the identifier designed to be shown: stable, non-personal, and the same handle the
+           * immutable `admin_audit_logs` row carries, so the two can be reconciled.
+           *
+           * Null for an action taken before staff IDs existed. That is a true statement about an old
+           * row, and better than substituting the uuid this view deliberately removes.
+           */
+          actorStaffId: trailStaffIds.get(t.adminId) ?? null,
         };
       });
 
@@ -16400,7 +16791,32 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        * Activity is now recorded only by isAdminMiddleware, i.e. only when an
        * admin actually does something. A status poll is not activity.
        */
-      { res.json({ ok: otpVerified, isSuperAdmin, userId, reason, ipDrift: adminSession.ipDrift === true }); return; }
+      /*
+       * The staff ID travels with the session state.
+       *
+       * This is the one call the console already makes on mount to decide whether to render, so it is
+       * where the identity badge in the top bar gets its value from — no second request, and no way
+       * for the console to show a stale id after a re-login as somebody else.
+       *
+       * `.catch(() => null)` because a missing staffing record must not stop an admin signing in. The
+       * badge then shows nothing, which is a visible gap somebody can act on, rather than a locked
+       * console.
+       */
+      const sessionProfile = await profileForUser(userId).catch(() => null);
+      {
+        res.json({
+          ok: otpVerified,
+          isSuperAdmin,
+          userId,
+          reason,
+          ipDrift: adminSession.ipDrift === true,
+          staffId: sessionProfile?.staffId ?? null,
+          fullName: sessionProfile?.fullName ?? null,
+          department: sessionProfile?.department ?? null,
+          adminStatus: sessionProfile?.status ?? null,
+        });
+        return;
+      }
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }
@@ -20000,15 +20416,83 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ══ Admin Audit Log ══════════════════════════════════════════════════════════
+  /*
+   * GET /api/admin/audit-log — the immutable trail, newest first.
+   *
+   * ## The paging was broken, and broken in the worst direction
+   *
+   * It read `orderBy(createdAt)` — ASCENDING — then `.limit(limit + offset)`, then reversed the
+   * result in JavaScript. So it fetched the OLDEST `limit + offset` rows and reversed those. With a
+   * hundred thousand rows and a limit of 100 the endpoint returned rows 1–100 for ever: the audit
+   * viewer showed the oldest activity on the platform and no amount of paging reached anything
+   * recent. The one question an audit log is opened to answer — "what just happened?" — was the one
+   * it could not answer.
+   *
+   * `desc` in SQL with a real `offset` fixes both the order and the paging, and stops pulling
+   * `limit + offset` rows into memory to throw most of them away.
+   *
+   * ## The response shape is the mandated audit payload
+   *
+   * Field names follow the compliance structure rather than the column names, because this is the
+   * shape a reviewer and an external system are told to expect: `log_id`, `admin_id` (the STAFF id,
+   * which is what identifies an officer), `target_user_id`, `timestamp`, and `metadata` as a real
+   * object rather than the JSON string the column holds.
+   *
+   * `admin_user_id` is carried alongside as the internal `users.id`. Dropping it would make a row
+   * un-joinable to the account that acted, and for a row written before staff IDs existed it is the
+   * only attribution there is.
+   */
   app.get("/api/admin/audit-log", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      const limit = Math.min(Number(req.query.limit) || 100, 500);
-      const offset = Number(req.query.offset) || 0;
-      const rows = await db.select().from(adminAuditLogs)
-        .orderBy(adminAuditLogs.createdAt)
-        .limit(limit + offset);
-      const paged = rows.reverse().slice(offset, offset + limit);
-      return res.json({ logs: paged });
+      const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+      const offset = Math.max(Number(req.query.offset) || 0, 0);
+
+      /*
+       * Optional filter by officer. This is the query a compliance review actually runs — "everything
+       * PP-2026-0012 did" — and `admin_audit_logs_staff_id_idx` exists for it.
+       */
+      const staffFilter = normaliseStaffId(req.query.staffId as string | undefined);
+
+      const rows = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(staffFilter ? eq(adminAuditLogs.adminStaffId, staffFilter) : undefined)
+        .orderBy(desc(adminAuditLogs.createdAt), desc(adminAuditLogs.id))
+        .limit(limit)
+        .offset(offset);
+
+      const logs = rows.map((row) => {
+        /*
+         * `details` is a JSON string in the column. Parsed here so `metadata` is an object, and
+         * tolerated as a raw string when it is not parseable — an old row with a plain-text detail
+         * must still be readable rather than breaking the page it appears on.
+         */
+        let metadata: unknown = {};
+        if (row.details) {
+          try {
+            metadata = JSON.parse(row.details);
+          } catch {
+            metadata = { detail: row.details };
+          }
+        }
+        return {
+          log_id: row.logId,
+          admin_id: row.adminStaffId,
+          admin_user_id: row.adminId,
+          admin_email: row.adminEmail,
+          admin_role: row.adminRole,
+          action: row.action,
+          category: row.category,
+          target_user_id: row.targetId,
+          target_type: row.targetType,
+          ip_address: row.ipAddress,
+          user_agent: row.userAgent,
+          timestamp: row.createdAt,
+          metadata,
+        };
+      });
+
+      return res.json({ logs, limit, offset, hasMore: rows.length === limit });
     } catch (e: any) { return internalError(res, e); }
   });
 
