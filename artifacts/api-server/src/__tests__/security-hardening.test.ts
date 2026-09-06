@@ -134,11 +134,29 @@ describe("every money-out endpoint is behind the PIN gate", () => {
     // gate: the idle step-up was added there later, and this assertion is about the
     // ORDER of lockout → limiter → PIN, not about nothing ever being inserted
     // between them.
+    //
+    // FIVE, not four. `POST /api/subscriptions` joined them: it charges the first cycle
+    // immediately, up to ₦1,000,000, and had NO PIN gate — the only customer-initiated debit
+    // route of that size in the app without one. It also establishes a standing mandate for a
+    // background job to debit the wallet every cycle, which is strictly more than a single
+    // payment, so authorising it with less than a single payment required was exactly backwards.
     const billRoutes =
       routes.match(
         /requireNoLockout, financialLimiter, (?:requireRecentActivity, )?requirePinForDebit\(getUserId\)/g,
       ) ?? [];
-    expect(billRoutes.length).toBe(4);
+    expect(billRoutes.length).toBe(5);
+  });
+
+  it("gates the subscription route specifically, since it also creates a standing mandate", () => {
+    /*
+     * Pinned by name rather than left to the count above. A count catches the route being removed
+     * from the gate only if nothing else is added in the same change, and this is the one that was
+     * missing for the longest.
+     */
+    const line = routes.split("\n").find((l) => l.includes("api.subscriptions.create.path"));
+    expect(line).toBeTruthy();
+    expect(line).toContain("requirePinForDebit(getUserId)");
+    expect(line).toContain("requireRecentActivity");
   });
 
   it("routes card funding through requirePinForDebit", () => {

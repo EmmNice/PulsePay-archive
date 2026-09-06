@@ -206,7 +206,24 @@ describe("the recurring biller will not bill a poisoned row", () => {
   });
 
   it("guards its debit in SQL too", () => {
-    expect(body).toContain("${wallets.balance} >= ${amount.toFixed(2)}::numeric");
+    /*
+     * Matched on the SHAPE of the guard rather than on the exact variable name.
+     *
+     * It used to pin the literal `${amount.toFixed(2)}`, and that broke the moment recurring
+     * charges started being re-priced from the provider's catalogue and carrying the admin
+     * convenience fee: the debited figure became `chargeTotal`, not the stored `amount`. The guard
+     * was still there and still correct, but the assertion said otherwise — a test that fails on a
+     * rename teaches people to edit tests rather than to read them.
+     *
+     * What actually matters is that sufficiency is asserted in the WHERE clause against whatever
+     * is being debited, so that zero rows returned IS the insufficient-funds answer and no JS
+     * comparison can disagree with it.
+     */
+    expect(body).toMatch(/\$\{wallets\.balance\} >= \$\{\w+\.toFixed\(2\)\}::numeric/);
+    // And the figure guarded must be the one actually subtracted, not a different variable.
+    const guarded = body.match(/\$\{wallets\.balance\} >= \$\{(\w+)\.toFixed\(2\)\}::numeric/)?.[1];
+    expect(guarded).toBeTruthy();
+    expect(body).toContain(`balance: sql\`\${wallets.balance} - \${${guarded}.toFixed(2)}::numeric\``);
   });
 
   it("still delegates from storage, so existing callers reach the guarded path", () => {

@@ -191,12 +191,29 @@ function detailRow(label: string, value: string): string {
   </tr>`;
 }
 
-function formatNaira(amount: number | string): string {
+/**
+ * Naira, for display.
+ *
+ * Exported so the subscription pre-debit sweep can use it for the PUSH body as well as the email.
+ * The alternative was a fourth private copy of this one-liner — `routes.ts` already has its own
+ * `formatAmount` doing the same job — and two formatters drifting would mean the email and the
+ * push quoted the same figure differently, which is exactly the kind of detail that makes a
+ * customer distrust both.
+ */
+export function formatNaira(amount: number | string): string {
   return `₦${parseFloat(String(amount)).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function formatDate(): string {
-  return new Date().toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+/**
+ * A timestamp for a receipt row.
+ *
+ * Takes an optional instant, defaulting to now. It used to take none at all, which was fine while
+ * every caller was describing something that had just happened — but a FORWARD-looking email (a
+ * subscription renewing tomorrow) needs to state that date, and with no parameter the only options
+ * were to format it inline at the call site or to print today's date under the label "Renews".
+ */
+function formatDate(at: Date = new Date()): string {
+  return at.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
 }
 
 // ─── Email Templates ──────────────────────────────────────────────────────────
@@ -359,6 +376,112 @@ export function billPaidEmailHtml(opts: {
     </table>
     <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
       If you did not authorise this transaction, please contact support immediately.
+    </p>
+  </td></tr>`);
+}
+
+/**
+ * "Your subscription renews tomorrow and you are short."
+ *
+ * ## Why an email as well as a push
+ *
+ * This is the one subscription message that asks the customer to DO something before a deadline.
+ * A push is an interruption that is easy to swipe away and impossible to find again; the email
+ * survives in an inbox they can return to, and it is where the exact figures belong.
+ *
+ * ## Why it states the shortfall, not just the amount due
+ *
+ * "You are ₦1,500 short" is actionable. "Your ₦5,000 subscription is due" leaves the customer to
+ * find their balance and do the subtraction, which is the step at which they give up. The
+ * shortfall is computed by the sweep against the balance observed at that moment, so it can be
+ * stale by the time it is read — which is why the copy frames it as "top up to at least" rather
+ * than quoting it as their current balance.
+ *
+ * ## Why it names the retry window
+ *
+ * So the message is a warning rather than a threat. A customer who cannot top up today needs to
+ * know the charge will be retried for 48 hours before anything stops, and that nothing is locked
+ * or frozen if it fails — that reassurance is the difference between a nudge and a fright.
+ */
+export function subscriptionTopUpEmailHtml(opts: {
+  firstName: string;
+  name: string;
+  amount: number;
+  balance: number;
+  shortfall: number;
+  dueAt: Date;
+  retryWindowHours: number;
+}): string {
+  const { firstName, name, amount, balance, shortfall, dueAt, retryWindowHours } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⏰ Top up for ${name}</h1>
+    ${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
+          for an upcoming charge reads as a decline that already happened. */
+      amountBadge("Top up at least", formatNaira(shortfall), "#d97706")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Subscription", name)}
+      ${detailRow("Amount due", formatNaira(amount))}
+      ${detailRow("Your balance", formatNaira(balance))}
+      ${detailRow("Renews", formatDate(dueAt))}
+    </table>
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+      We will try to charge this automatically. If your wallet is short at that moment we will keep
+      trying for up to ${retryWindowHours} hours, then pause the subscription so it stops asking.
+      <strong>Nothing is locked or frozen</strong> if a payment cannot go through, and you can
+      restart a paused subscription at any time.
+    </p>
+    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
+      If you no longer want this subscription, you can pause or cancel it in the PulsePay app under
+      Scheduled payments — you will not be charged again.
+    </p>
+  </td></tr>`);
+}
+
+/**
+ * "We stopped trying, and nothing is locked."
+ *
+ * ## Why the reassurance is the point of this email
+ *
+ * The brief is explicit that a failed subscription must NOT lock or freeze the account, and this
+ * template is where that promise is actually kept in front of the customer. A message that says
+ * only "payment failed" to somebody who banks on their phone invites the worst assumption — that
+ * their account is restricted, that they owe something, that a debt is accruing. None of which is
+ * true: one subscription stopped, and the wallet is untouched.
+ *
+ * So it states what happened, that the account is fine, and exactly how to restart. It asks for
+ * nothing and threatens nothing.
+ */
+export function subscriptionPausedEmailHtml(opts: {
+  firstName: string;
+  name: string;
+  amount: number;
+  attempts: number;
+  windowHours: number;
+}): string {
+  const { firstName, name, amount, attempts, windowHours } = opts;
+  return emailWrapper(`
+  <tr><td style="padding:40px 48px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⏸️ ${name} is paused</h1>
+    ${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
+          stopped, and a red badge here would read as a decline or a penalty. */
+      amountBadge("Could not collect", formatNaira(amount), "#6b7280")}
+    <table width="100%" cellpadding="0" cellspacing="0">
+      ${detailRow("Subscription", name)}
+      ${detailRow("Attempts made", String(attempts))}
+      ${detailRow("Tried over", `${windowHours} hours`)}
+      ${detailRow("Status", "⏸️ Paused — not cancelled")}
+    </table>
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+      <strong>Your account is not locked or restricted</strong>, no fee has been charged, and you do
+      not owe anything. We simply stopped retrying so we were not asking repeatedly.
+    </p>
+    <p style="margin:16px 0 0;font-size:14px;color:#374151;line-height:1.7;">
+      To start it again: open PulsePay, go to <strong>Scheduled payments</strong>, and tap
+      <strong>Resume</strong>. Your amount and schedule are exactly as you left them — you will not
+      need to set it up again.
     </p>
   </td></tr>`);
 }

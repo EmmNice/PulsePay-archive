@@ -12,10 +12,50 @@ import {
   MAX_ATTEMPTS_PER_CYCLE,
   advanceDueDate,
   cycleKeyFor,
+  DUNNING_WINDOW_HOURS,
+  isPausable,
+  isResumable,
   isSupportedFrequency,
   nextRetryAfter,
+  SUBSCRIPTION_STATUS,
   SUPPORTED_FREQUENCIES,
 } from "../policy";
+
+describe("pause and resume are distinct from suspend and cancel", () => {
+  it("a customer can pause something that is billing", () => {
+    expect(isPausable(SUBSCRIPTION_STATUS.ACTIVE)).toBe(true);
+    expect(isPausable(SUBSCRIPTION_STATUS.PAST_DUE)).toBe(true);
+  });
+
+  it("a customer cannot pause what is already stopped", () => {
+    expect(isPausable(SUBSCRIPTION_STATUS.PAUSED)).toBe(false);
+    expect(isPausable(SUBSCRIPTION_STATUS.SUSPENDED)).toBe(false);
+    expect(isPausable(SUBSCRIPTION_STATUS.CANCELLED)).toBe(false);
+  });
+
+  it("BOTH a customer pause and an engine suspend can be resumed", () => {
+    /*
+     * The bug this closes. `resumeSubscription` accepted only SUSPENDED, and the mobile toggle's
+     * OFF position called CANCEL — so "skip this month" destroyed the subscription and turning the
+     * toggle back on was impossible. The customer had to create a new one and pay a fresh first
+     * cycle to undo a pause they never meant to be permanent.
+     */
+    expect(isResumable(SUBSCRIPTION_STATUS.PAUSED)).toBe(true);
+    expect(isResumable(SUBSCRIPTION_STATUS.SUSPENDED)).toBe(true);
+  });
+
+  it("cancelled is terminal, and what is already running is not resumable", () => {
+    expect(isResumable(SUBSCRIPTION_STATUS.CANCELLED)).toBe(false);
+    expect(isResumable(SUBSCRIPTION_STATUS.ACTIVE)).toBe(false);
+    expect(isResumable(SUBSCRIPTION_STATUS.PAST_DUE)).toBe(false);
+  });
+
+  it("pausing and resuming are disjoint, so no status is both", () => {
+    for (const status of Object.values(SUBSCRIPTION_STATUS)) {
+      expect(isPausable(status) && isResumable(status), `${status} is both pausable and resumable`).toBe(false);
+    }
+  });
+});
 
 describe("the dunning ladder", () => {
   const from = new Date("2026-03-01T09:00:00.000Z");
@@ -26,11 +66,16 @@ describe("the dunning ladder", () => {
   });
 
   it("schedules each retry at its stated interval from the failure", () => {
+    /*
+     * Iterated rather than written out per rung. The previous version indexed `[0]`…`[3]`
+     * literally, so shortening the ladder to the specified two retries broke it as a TYPE error
+     * (`no element at index '2'`) rather than as a failed assertion — which is a poor way to find
+     * out that a policy change was intentional.
+     */
     const hours = (d: Date) => (d.getTime() - from.getTime()) / 3_600_000;
-    expect(hours(nextRetryAfter(1, from)!)).toBe(DUNNING_SCHEDULE_HOURS[0]);
-    expect(hours(nextRetryAfter(2, from)!)).toBe(DUNNING_SCHEDULE_HOURS[1]);
-    expect(hours(nextRetryAfter(3, from)!)).toBe(DUNNING_SCHEDULE_HOURS[2]);
-    expect(hours(nextRetryAfter(4, from)!)).toBe(DUNNING_SCHEDULE_HOURS[3]);
+    DUNNING_SCHEDULE_HOURS.forEach((rung, i) => {
+      expect(hours(nextRetryAfter(i + 1, from)!)).toBe(rung);
+    });
   });
 
   it("returns null once the ladder is spent, which is the signal to give up", () => {
@@ -41,16 +86,34 @@ describe("the dunning ladder", () => {
   });
 
   it("front-loads the schedule", () => {
-    // Most failures are a customer who has not topped up yet, so the early retries
-    // are close together and the interval widens rather than hammering a wallet that
-    // is plainly not going to be funded.
+    // Most failures are a customer who has not topped up yet, so the first retry is close and
+    // the interval then widens rather than hammering a wallet that is plainly not going to be
+    // funded.
     expect(DUNNING_SCHEDULE_HOURS[0]).toBeLessThan(DUNNING_SCHEDULE_HOURS[1]);
     expect(DUNNING_SCHEDULE_HOURS.at(-1)).toBeGreaterThan(DUNNING_SCHEDULE_HOURS[0]);
   });
 
-  it("spans several days in total, so a payday is likely to fall inside it", () => {
-    const total = DUNNING_SCHEDULE_HOURS.reduce((a, b) => a + b, 0);
-    expect(total).toBeGreaterThanOrEqual(72);
+  it("gives up after two retries spanning exactly 48 hours", () => {
+    /*
+     * The specified policy: "a max of 2 retry attempts over 48 hours before auto-pausing the
+     * subscription to avoid spamming provider APIs".
+     *
+     * This was `[6, 24, 48, 72]` — FOUR retries, with the last landing at T+150h. Six and a
+     * quarter days is too long to leave a customer's cable subscription indeterminate, and it is
+     * six days of failing calls into a provider for a wallet that has been empty since the first
+     * attempt.
+     *
+     * Asserted as the cumulative window, because that is the promise made to the customer; the
+     * individual rungs can move as long as the total does not.
+     */
+    expect(DUNNING_SCHEDULE_HOURS).toHaveLength(2);
+    expect(MAX_ATTEMPTS_PER_CYCLE).toBe(3);
+    expect(DUNNING_WINDOW_HOURS).toBe(48);
+  });
+
+  it("the quoted window is derived from the ladder, not written down beside it", () => {
+    // So the sentence in the customer copy cannot drift from the schedule that produces it.
+    expect(DUNNING_WINDOW_HOURS).toBe(DUNNING_SCHEDULE_HOURS.reduce((a, b) => a + b, 0));
   });
 });
 

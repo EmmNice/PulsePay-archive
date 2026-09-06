@@ -93,6 +93,15 @@ beforeAll(async () => {
       -- them fails the claiming SELECT before any charge is even attempted.
       biller_kind text,
       biller_params jsonb,
+      -- Customer pause, and the MANDATE: evidence the customer authorised this standing debit,
+      -- plus the ceiling it may not exceed. Nullable exactly as in the migration, so these rows
+      -- exercise the grandfathering path — a null ceiling must never be re-priced upward.
+      paused_at timestamp,
+      authorised_at timestamp,
+      authorisation_method text,
+      authorised_max_amount numeric(12,2),
+      -- The cycle already warned about by the pre-debit sweep.
+      last_warned_cycle_key text,
       updated_at timestamp DEFAULT now()
     );
     CREATE TABLE subscription_billing_attempts (

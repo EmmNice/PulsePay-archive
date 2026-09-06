@@ -22,6 +22,7 @@ import {
   attemptOutcomeLabel,
   attemptSucceeded,
   canCancel,
+  canPause,
   canResume,
   describeSubscriptionBiller,
   frequencyLabel,
@@ -85,6 +86,27 @@ export default function SubscriptionDetailScreen() {
 
   const resume = useMutation({
     mutationFn: () => api.post(`/api/subscriptions/${subId}/resume`),
+    onSuccess: () => {
+      setActionError(null);
+      invalidate();
+    },
+    onError,
+  });
+
+  /**
+   * Stop billing, reversibly.
+   *
+   * This is what the toggle's OFF position should always have done. It used to call `cancel`,
+   * because the server had no pause — so a customer who meant "skip this month" ended the
+   * subscription, and could not restart it because resume refused a cancelled row. They had to
+   * create a new one and pay a fresh first cycle.
+   *
+   * No confirmation modal, deliberately: pausing is reversible in one tap and asking "are you
+   * sure?" for a reversible action is what trains people to dismiss the dialogue that appears for
+   * the irreversible one.
+   */
+  const pause = useMutation({
+    mutationFn: () => api.post(`/api/subscriptions/${subId}/pause`),
     onSuccess: () => {
       setActionError(null);
       invalidate();
@@ -272,10 +294,22 @@ export default function SubscriptionDetailScreen() {
           and then complain about being charged.
 
           So the switch expresses the state (auto-debit on or off), and ending the
-          subscription outright stays available as a quiet secondary link. Turning the
-          switch off IS the cancel call — there is no separate "pause" on the server, and
-          inventing one in the UI would mean a toggle that claims a state the backend does
-          not have.
+          subscription outright stays available as a quiet secondary link.
+
+          ── The switch now PAUSES. It used to CANCEL. ────────────────────────────
+          The note that used to sit here said turning the switch off "IS the cancel call —
+          there is no separate pause on the server, and inventing one in the UI would mean
+          a toggle that claims a state the backend does not have." That reasoning was
+          sound and the conclusion was still wrong for the customer: a control that looks
+          like a reversible toggle was performing an irreversible delete, and because
+          resume only accepted SUSPENDED, flipping it back on was impossible. Somebody who
+          meant "skip this month" had to create a new subscription and pay a fresh first
+          cycle.
+
+          The server has PAUSED now, so the toggle finally means what it looks like. The
+          mandate survives a pause — the customer authorised this standing debit once, and
+          pausing does not withdraw that consent, so resuming needs no new PIN. Cancelling
+          does withdraw it, which is why it stays a separate, confirmed action.
         */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.toggleRow}>
@@ -284,21 +318,32 @@ export default function SubscriptionDetailScreen() {
               <Text style={[styles.toggleHint, { color: colors.mutedForeground }]}>
                 {autoDebitOn
                   ? `We'll debit your wallet ${frequencyLabel(sub.frequency).toLowerCase()} and pay this automatically.`
-                  : 'Stopped. Nothing further will be debited for this subscription.'}
+                  : sub.status === 'CANCELLED'
+                    ? 'Ended. Nothing further will be debited for this subscription.'
+                    : /*
+                       * Names the state as reversible, and says so in the same breath. "Stopped"
+                       * read as final for something that is one tap from running again.
+                       */
+                      'Paused. Nothing will be debited until you turn this back on.'}
               </Text>
             </View>
             <Switch
               value={autoDebitOn}
               /*
-                Off → cancel. On → resume, but only when the server considers it
-                resumable; `canResume` is false for an ACTIVE row, so the switch is
-                disabled rather than firing a call that would 409.
+                Off → PAUSE, not cancel: reversible, no confirmation, mandate intact. On → resume,
+                which the server accepts for a customer pause and for a dunning suspension alike.
+                The switch is disabled rather than firing a call that would 409.
               */
               onValueChange={(next) => {
-                if (!next) { setShowCancel(true); return; }
+                if (!next) { if (canPause(sub)) pause.mutate(); return; }
                 if (canResume(sub)) resume.mutate();
               }}
-              disabled={cancel.isPending || resume.isPending || (!autoDebitOn && !canResume(sub))}
+              disabled={
+                cancel.isPending ||
+                resume.isPending ||
+                pause.isPending ||
+                (autoDebitOn ? !canPause(sub) : !canResume(sub))
+              }
               trackColor={{ false: colors.muted, true: colors.primary }}
               thumbColor={colors.background}
               ios_backgroundColor={colors.muted}
@@ -309,6 +354,12 @@ export default function SubscriptionDetailScreen() {
           {/*
             Why the switch cannot be turned back on. Without this the control is simply
             dead and the customer has no idea whether it is broken or refusing.
+          */}
+          {/*
+            Only for a CANCELLED row now. It used to appear for every switched-off subscription,
+            because every switched-off subscription had been cancelled — which is precisely the
+            behaviour that has changed. Showing "this has ended, create a new one" to somebody who
+            merely paused would send them to pay a first cycle they do not owe.
           */}
           {!autoDebitOn && !canResume(sub) && (
             <Text style={[styles.toggleHint, { color: colors.mutedForeground }]}>

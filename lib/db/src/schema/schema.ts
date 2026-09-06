@@ -127,14 +127,68 @@ export const subscriptions = pgTable("subscriptions", {
    *
    * ACTIVE      — billing normally.
    * PAST_DUE    — a charge failed for want of funds; retries are scheduled.
+   * PAUSED      — stopped BY THE CUSTOMER. Intact and resumable.
    * SUSPENDED   — retries exhausted. Billing stops; the customer can resume it.
    * CANCELLED   — ended by the customer.
    *
-   * `isActive` is kept in step (false for SUSPENDED and CANCELLED) because
+   * PAUSED and SUSPENDED both stop billing and differ in who decided: SUSPENDED is the engine
+   * giving up after dunning and is a problem to report; PAUSED is a choice and must never be
+   * shown as a failure. PAUSED did not exist, and the mobile toggle's OFF position therefore
+   * called CANCEL — so "skip a month" destroyed the subscription, irreversibly, because resume
+   * only accepted SUSPENDED.
+   *
+   * `isActive` is kept in step (false for PAUSED, SUSPENDED and CANCELLED) because
    * existing queries and the cancel route read it, and a second source of truth
    * that could disagree with this one would be worse than the duplication.
    */
   status: text("status").default("ACTIVE").notNull(),
+  /** When the customer paused it. Null unless `status = 'PAUSED'`. Support/dispute evidence. */
+  pausedAt: timestamp("paused_at"),
+
+  /*
+   * ── THE MANDATE: why a background job is allowed to take this money ────────
+   *
+   * A recurring debit has no customer present to authorise it, so the authority has to have been
+   * captured once, up front, and recorded. Before these columns the authority was purely
+   * implicit — "a row exists, therefore debit it, forever" — and worse, `POST /api/subscriptions`
+   * took its first payment (up to ₦1,000,000) with NO PIN gate at all, the only customer-initiated
+   * debit route of that size in the app without one.
+   *
+   * ## Why this is a RECORD and not a stored token
+   *
+   * The brief asked for "authorization tokens stored securely so cron jobs can process debits".
+   * Storing a replayable credential is the one design to avoid here: it would be a bearer token
+   * for someone else's wallet, sitting in a table, valid indefinitely, and the cron does not
+   * actually need one. A background job authenticates as nobody — there is no session to attach a
+   * token to and nothing to present it to. What it needs is *evidence that consent was given* and
+   * *a ceiling it must not exceed*, both of which are data, not secrets.
+   *
+   * So: no token to leak, nothing to rotate, and the same properties the brief wanted —
+   * authorised once with a PIN or biometric, replayable by the scheduler, auditable afterwards.
+   */
+  /** When the customer authorised this mandate. Null only on rows predating it. */
+  authorisedAt: timestamp("authorised_at"),
+  /** How: `pin` | `biometric` | `webauthn`. What the customer actually satisfied. */
+  authorisationMethod: text("authorisation_method"),
+  /**
+   * The MOST this mandate may ever debit in one cycle.
+   *
+   * Set from the amount shown on the authorisation screen. It is the reason live re-pricing
+   * (which the brief also asks for) is safe: a provider tariff rise can move the charge, but
+   * never past a figure the customer agreed to. A cycle that would exceed it is refused and the
+   * customer asked to re-authorise, rather than silently charged more than they consented to.
+   */
+  authorisedMaxAmount: numeric("authorised_max_amount", { precision: 12, scale: 2 }),
+
+  /**
+   * The cycle we have already warned about, as `YYYY-MM-DD`.
+   *
+   * The pre-debit sweep runs hourly, so without this it would send "please top up" every hour
+   * for a day. Keyed by cycle rather than a timestamp so a retry, a restart or a second instance
+   * all compute the same value and cannot re-warn.
+   */
+  lastWarnedCycleKey: text("last_warned_cycle_key"),
+
   /** Consecutive failed charges for the CURRENT cycle. Reset on success. */
   retryCount: integer("retry_count").default(0).notNull(),
   /** When the next dunning attempt becomes eligible. Null when not in dunning. */

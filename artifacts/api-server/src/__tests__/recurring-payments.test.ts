@@ -102,6 +102,14 @@ beforeAll(async () => {
       -- them fails the claiming SELECT before any charge is even attempted.
       biller_kind text,
       biller_params jsonb,
+      -- Customer pause, plus the MANDATE (evidence of authorisation and the ceiling it may not
+      -- exceed) and the pre-debit sweep's per-cycle warning key. Same reason as above: drizzle
+      -- selects every declared column, so omitting them fails the claiming SELECT.
+      paused_at timestamp,
+      authorised_at timestamp,
+      authorisation_method text,
+      authorised_max_amount numeric(12,2),
+      last_warned_cycle_key text,
       updated_at timestamp DEFAULT now()
     );
     CREATE TABLE subscription_billing_attempts (

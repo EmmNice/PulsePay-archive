@@ -11,6 +11,7 @@ import {
   payoutAvailableAt,
 } from "./vault/payoutPolicy";
 import { processSubscriptionQueue } from "./subscriptions/engine";
+import { SUBSCRIPTION_STATUS } from "./subscriptions/policy";
 import {
   supportTickets,
   wallets,
@@ -716,11 +717,45 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(subscriptions).where(eq(subscriptions.walletId, walletId)).orderBy(desc(subscriptions.createdAt));
   }
 
+  /**
+   * End a subscription for good.
+   *
+   * ## The bug this had
+   *
+   * It set `isActive: false` and nothing else — not `status`, not `updatedAt`. Billing did stop,
+   * because the engine's due-set requires `isActive = true`, so the money side was never wrong.
+   * The customer-facing side was:
+   *
+   *   - `subscriptionStatusPresentation` (mobile) prefers `status` over `isActive`, so a cancelled
+   *     subscription rendered **"Active", in green, permanently**. The one thing the customer
+   *     wanted confirmed was the one thing the screen denied.
+   *   - `status` stayed `ACTIVE` in the database, so every report, support query and metric
+   *     counted cancelled subscriptions as live.
+   *
+   * `CANCELLED` is terminal: unlike `PAUSED` and `SUSPENDED` it is not in `RESUMABLE_STATUSES`, so
+   * writing it here is also what makes the distinction between "stopped" and "ended" real rather
+   * than a label.
+   *
+   * Scoped to rows that are not already cancelled so a second call is a no-op rather than
+   * rewriting `updatedAt` and making the audit trail claim it was cancelled twice.
+   */
   async cancelSubscription(id: number, walletId: number): Promise<boolean> {
     const rows = await db
       .update(subscriptions)
-      .set({ isActive: false })
-      .where(and(eq(subscriptions.id, id), eq(subscriptions.walletId, walletId)))
+      .set({
+        isActive: false,
+        status: SUBSCRIPTION_STATUS.CANCELLED,
+        // Dunning state is meaningless once ended; leaving a retry armed would be misleading.
+        nextRetryAt: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(subscriptions.id, id),
+          eq(subscriptions.walletId, walletId),
+          ne(subscriptions.status, SUBSCRIPTION_STATUS.CANCELLED),
+        ),
+      )
       .returning({ id: subscriptions.id });
     return rows.length > 0;
   }
