@@ -791,6 +791,112 @@ describe("transaction recording", () => {
     expect(String(txn.description)).toContain("CARD_DECLINE_FEE");
   });
 
+  it("records a fee from Swerv's REAL card.charges payload, nested card and all", async () => {
+    /*
+     * The payload below is Swerv's published sample, pasted unchanged. This is the test that was
+     * missing, and its absence is why the defect it covers lived in production.
+     *
+     * `handleCardCharge` resolved the card with `data.card_id ?? data.id`. The real payload has no
+     * top-level `card_id`, and `data.id` is the FEE transaction's id (`txn_…`) — so every live
+     * delivery looked up a card by a transaction id, found nothing, and returned
+     * `{ status: "ignored", note: "card txn_… is not in virtual_cards" }`. Every decline fee and
+     * cross-border fee Swerv charged us went unrecorded, behind a log line that reads like a
+     * legitimate skip.
+     *
+     * The eleven tests around this handler all passed, because every one of them invented a
+     * top-level `card_id`. They asserted our assumption about the format rather than the format.
+     */
+    await handleSwervWebhook(
+      makeReq({
+        event: "card.charges",
+        id: "evt_123456789",
+        data: {
+          id: "txn_123456789",
+          reference: "ref_mviuNSMKi74vTY8yvfP6nQ",
+          amount: 0.3,
+          charges: 0,
+          fiat_rate: 0,
+          detail: "Card transaction charges",
+          category: "CARD",
+          type: "DEBIT",
+          status: "COMPLETED",
+          created_at: "2026-07-20T15:30:00Z",
+          updated_at: "2026-07-20T15:30:00Z",
+          card: {
+            id: CARD_ID,
+            business_id: "bus_mviuNSMKi74vTY8yvfP6nQ",
+            status: "ACTIVE",
+            balance: 10,
+            created_at: "2026-07-01T09:00:00Z",
+            updated_at: "2026-07-20T15:30:00Z",
+          },
+          charge_type: "CARD_DECLINE_FEE",
+          funding_source: "BUSINESS_WALLET",
+        },
+      }),
+      makeRes().res,
+    );
+
+    const [txn] = await rows("SELECT * FROM card_transactions");
+    expect(txn, "the fee was dropped — the card id was not resolved").toBeDefined();
+    expect(txn.type).toBe("FEE");
+    expect(txn.card_id).toBe(CARD_ID);
+    expect(String(txn.description)).toContain("CARD_DECLINE_FEE");
+    expect(String(txn.description)).toContain("BUSINESS_WALLET");
+
+    /*
+     * Thirty cents, not three thousandths of one.
+     *
+     * Card amounts are minor units — Swerv confirmed it twice — so the old path divided by 100 and
+     * would have written 0.0030 here. A minor unit is indivisible by definition, so a fractional
+     * value is proof this field is major units. See amounts.ts.
+     */
+    expect(Number(txn.amount)).toBeCloseTo(0.3, 4);
+
+    /*
+     * And the raw wire value is preserved, so a wrong reading stays correctable if Swerv ever states
+     * this field is minor units after all.
+     */
+    expect(String(txn.description)).toContain("wire 0.3");
+  });
+
+  it("acknowledges an authorisation without recording a spend", async () => {
+    /*
+     * `card.authorization` fires before settlement and is deliberately not acted on: the ledger moves
+     * on `card.transaction`. Recording here would double-count every transaction that then settles,
+     * and an authorisation that is reversed or never settles would leave a charge nobody made.
+     *
+     * It has its own case rather than falling through the default, so "ignored on purpose" is a
+     * statement in the code instead of the side effect of an incomplete event list.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(
+      makeReq({
+        event: "card.authorization",
+        data: { id: CARD_ID, card_id: CARD_ID, amount: 1000, status: "APPROVED" },
+      }),
+      res,
+    );
+    expect(captured.status).toBeLessThan(300);
+    expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
+  });
+
+  it("reconciles a card whose issuance failed instead of leaving it pending", async () => {
+    /*
+     * `card.created.failed` is in Swerv's published event list and had no case, so it was
+     * acknowledged as "no handler". A card whose creation failed then stays in whatever pending state
+     * issuance left it in, indefinitely, while the customer waits for something that is never coming.
+     */
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(
+      makeReq({ event: "card.created.failed", data: { id: CARD_ID, card_id: CARD_ID } }),
+      res,
+    );
+    expect(captured.status).toBeLessThan(300);
+    // Routed to the reconciler rather than ignored — the note the default branch would have set.
+    expect(JSON.stringify(captured.body ?? {})).not.toContain("unhandled event");
+  });
+
   it("never promotes a failure from a decline fee that does not name its source transaction", async () => {
     /*
      * The defect this pins, and it was a live one.

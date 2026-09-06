@@ -65,7 +65,8 @@ import {
   mapSwervTransactionStatus,
   mapSwervTransactionType,
 } from "../payment/adapters/swerv/status.js";
-import { fromWireAmount } from "../payment/adapters/swerv/amounts.js";
+import { fromWireAmount, readSwervAmount } from "../payment/adapters/swerv/amounts.js";
+import { chargeCardId, isBusinessWalletCharge } from "../payment/adapters/swerv/chargeEvent.js";
 import type {
   SwervCardChargeEventData,
   SwervCardTransactionEventData,
@@ -384,6 +385,46 @@ export async function processSwervEvent(
 
     case "card.charges":
       return handleCardCharge(envelope);
+
+    /*
+     * ── Issuance failed ──────────────────────────────────────────────────────
+     *
+     * This event is in Swerv's published list and had no case, so it landed on `default:` and was
+     * acknowledged as "no handler". That is not a harmless omission: a card whose creation failed
+     * stays in whatever pending state issuance left it in, indefinitely, while the customer waits
+     * for something that is never arriving.
+     *
+     * Reconciled rather than force-written to a failed status, for the same reason the other state
+     * events are: Swerv's own record of the card is a better statement of what it now is than a
+     * payload whose documented sample carries `"status": "STATUS"`. If the card does not exist at the
+     * provider, `reconcileCard` is the code that already knows what to do about that.
+     */
+    case "card.created.failed":
+      return handleCardStateEvent(eventName, envelope);
+
+    /*
+     * ── Authorisation ────────────────────────────────────────────────────────
+     *
+     * Fires when a merchant seeks authorisation, BEFORE `card.transaction` settles. Acknowledged and
+     * not acted on, and that is a decision rather than an oversight — which is why it has a case
+     * instead of falling through the default.
+     *
+     * The ledger moves on settlement. Recording a spend at authorisation time would double-count
+     * every transaction that then settles, and an authorisation that is reversed or never settles
+     * would leave a charge the customer never made. `card.transaction` carries the status ladder
+     * (APPROVED / DECLINED / COMPLETED / FAILED / REVERSE) that this integration already follows.
+     *
+     * It is logged, because "did an authorisation even reach us" is the first question when a
+     * customer says a payment was refused and nothing appears anywhere.
+     */
+    case "card.authorization": {
+      const authData = (envelope.data ?? {}) as { id?: string; card_id?: string; status?: string };
+      console.log(
+        `[Swerv Webhook] card.authorization for ${authData.card_id ?? authData.id ?? "unknown card"} ` +
+          `status=${authData.status ?? "unstated"} — recorded on settlement, not here`,
+      );
+      return { status: "ignored", note: "authorisation acknowledged; the ledger moves on settlement" };
+    }
 
     case "card.contactless.activation":
       // The payload contains a one-time activation code. It is deliberately NOT
@@ -1129,14 +1170,73 @@ async function settlePendingWithdrawal(args: {
  */
 async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<ProcessOutcome> {
   const data = (envelope.data ?? {}) as SwervCardChargeEventData;
-  const providerCardId = data.card_id ?? data.id;
-  if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
+
+  /*
+   * ── THE CARD IS NESTED, AND THIS EVENT WAS BEING DROPPED ─────────────────
+   *
+   * This read `data.card_id ?? data.id`. Swerv's real `card.charges` payload has no top-level
+   * `card_id`, and its `data.id` is the FEE transaction's id (`txn_…`) — so on every live delivery
+   * this resolved a transaction id, looked for a card by it, found none, and returned
+   * `{ status: "ignored", note: "card txn_… is not in virtual_cards" }`.
+   *
+   * Every decline fee and cross-border fee Swerv charged us went unrecorded, behind a log line that
+   * reads like a legitimate skip. The tests did not catch it because every fixture supplied a
+   * top-level `card_id` — they asserted our assumption about the payload rather than the payload.
+   *
+   * `data.card.id` first, then the flat form for any charge payload that does carry one. `data.id` is
+   * deliberately NOT a fallback any more: it is a fee transaction id, and using it as a card id is
+   * either a miss or, if it ever collided with a real provider card id, a fee booked against the
+   * wrong customer's card.
+   */
+  const providerCardId = chargeCardId(data);
+  if (!providerCardId) {
+    /*
+     * Louder than an ignore. A charge we cannot attribute is a cost we are paying and not recording,
+     * and the shape of this payload is the thing that just went wrong once.
+     */
+    console.error(
+      `[Swerv Webhook] card.charges carried no card id — keys present: ${Object.keys(data).join(", ")}`,
+    );
+    return { status: "ignored", note: "event carried no card id" };
+  }
 
   const card = await findLocalCard(providerCardId);
   if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
 
+  /*
+   * The charge payload carries no `currency` of its own in Swerv's sample, so the card's is the
+   * answer — a fee on a USD card is charged in USD.
+   */
   const currency = (data.currency ?? card.currency ?? "USD").toUpperCase();
-  const amount = fromWireAmount(data.amount, currency);
+
+  /*
+   * `readSwervAmount`, not `fromWireAmount`.
+   *
+   * Swerv's sample carries `"amount": 0.3`, and a minor-unit amount cannot be fractional — the minor
+   * unit is by definition indivisible. Passing that through the confirmed ÷100 rule recorded a
+   * thirty-cent fee as $0.003. See amounts.ts: a fractional value is proof of major units, and an
+   * integer keeps the confirmed interpretation because nothing in the payload settles it.
+   */
+  /*
+   * Swerv's docs state this event "is not emitted when the fee is successfully taken directly from
+   * the card" — so its arrival means the fee landed on PulsePay's business wallet. A payload saying
+   * otherwise contradicts the documented contract, which is worth noticing rather than assuming.
+   */
+  if (!isBusinessWalletCharge(data)) {
+    console.warn(
+      `[Swerv Webhook] card.charges arrived with funding_source=${data.funding_source} — the docs ` +
+        `say this event is only emitted for BUSINESS_WALLET fees. Recorded as a provider cost anyway.`,
+    );
+  }
+
+  const read = readSwervAmount(data.amount, currency);
+  const amount = read.major;
+  if (read.inferred) {
+    console.warn(
+      `[Swerv Webhook] card.charges amount ${read.raw} is fractional, so it was read as ` +
+        `${currency} ${amount} (major units) rather than divided by 100. See amounts.ts.`,
+    );
+  }
 
   await db.insert(cardTransactions).values({
     cardId: providerCardId,
@@ -1145,8 +1245,16 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
     currency,
     type: "FEE",
     status: mapSwervTransactionStatus(data.status ?? "COMPLETED"),
+    /*
+     * The RAW wire amount is kept in the description.
+     *
+     * If Swerv ever states that this field is minor units after all, these rows can be recomputed —
+     * because the number they actually sent was never discarded. Keeping only a converted value is
+     * what makes a unit error permanent.
+     */
     description: `Provider charge: ${data.charge_type ?? "unspecified"}` +
-      (data.funding_source ? ` (from ${data.funding_source})` : ""),
+      (data.funding_source ? ` (from ${data.funding_source})` : "") +
+      (read.raw !== null ? ` [wire ${read.raw} read as ${read.unit}]` : ""),
     providerRef: data.reference || data.id || null,
   });
 

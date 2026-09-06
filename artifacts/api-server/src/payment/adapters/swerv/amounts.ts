@@ -146,3 +146,92 @@ export function describeAmountUnit(): string {
     ? "minor units (÷100 on read, ×100 on write) — Swerv-confirmed default"
     : "major units (1:1) — OVERRIDDEN via SWERV_AMOUNT_UNIT=major, contrary to Swerv's confirmation";
 }
+
+
+/**
+ * Read an amount whose unit the payload itself settles.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## The observation this is built on
+ *
+ * Swerv's published `card.charges` sample carries `"amount": 0.3`.
+ *
+ * A minor-unit amount cannot be fractional. There is no such thing as three tenths of a cent — the
+ * minor unit is the indivisible one, which is what makes `OpenapiFundCardRequest.amount` an
+ * `integer` in their own spec. So a fractional value is not an ambiguity to weigh up, it is
+ * PROOF that this particular field is expressed in major units.
+ *
+ * That is a different kind of statement from the one in the header of this file. The minor-unit rule
+ * is a vendor confirmation about card amounts, given twice. This is an arithmetic fact about one
+ * value, and where the two disagree the value wins — because if `0.3` were minor units,
+ * `fromWireAmount` would divide it by a hundred and record a thirty-cent fee as $0.003, understating
+ * a real cost by a factor of a hundred.
+ *
+ * ## What it deliberately does NOT do
+ *
+ * It does not guess about integers. `1` could be one cent or one dollar and nothing in the payload
+ * settles it, so an integer keeps the confirmed minor-unit interpretation. The rule only fires where
+ * the evidence is conclusive, which is the only way a heuristic on a money field is defensible.
+ *
+ * ## Why the raw value comes back with it
+ *
+ * The caller records `raw` alongside the interpretation. If Swerv later states that this field is
+ * minor units after all — however implausible — the stored rows can be recomputed, because the
+ * number Swerv actually sent was never thrown away. Losing the source value and keeping only a
+ * converted one is what makes a unit error permanent.
+ */
+export interface ReadAmountResult {
+  /** The amount in PulsePay's major units, ready for the ledger. */
+  major: number;
+  /** Exactly what Swerv sent, so a wrong interpretation stays correctable. */
+  raw: number | null;
+  /** Which reading was applied, and why. */
+  unit: "major" | "minor";
+  /**
+   * True when the payload itself settled the unit rather than the configured default.
+   *
+   * Surfaced so the caller can say so in the record and, once, in the log — a heuristic that fires
+   * silently is one nobody can audit.
+   */
+  inferred: boolean;
+}
+
+/**
+ * Interpret a Swerv amount, letting a fractional value override the configured unit.
+ *
+ * Returns zero for an absent amount rather than throwing: a charge payload with no amount is a
+ * malformed event to record and move past, not a reason to fail the delivery and have Swerv retry it
+ * three times.
+ */
+export function readSwervAmount(
+  amountWire: number | null | undefined,
+  currency: string,
+): ReadAmountResult {
+  if (amountWire === null || amountWire === undefined) {
+    return { major: 0, raw: null, unit: swervAmountUnit(), inferred: false };
+  }
+  assertFiniteAmount(amountWire, "readSwervAmount");
+
+  /*
+   * Fractional ⇒ major units, whatever the configured default says.
+   *
+   * `Number.isInteger` and not a tolerance check: the question is whether the value has a fractional
+   * part at all, and `0.3` does. A value like `1000.0000001` from a float round-trip would also be
+   * caught here and treated as major — which is the safe direction, because it is a hundred times
+   * smaller than the alternative and cannot overstate a cost.
+   */
+  if (!Number.isInteger(amountWire)) {
+    return {
+      major: Math.round(amountWire * 100) / 100,
+      raw: amountWire,
+      unit: "major",
+      inferred: true,
+    };
+  }
+
+  return {
+    major: fromWireAmount(amountWire, currency),
+    raw: amountWire,
+    unit: swervAmountUnit(),
+    inferred: false,
+  };
+}
