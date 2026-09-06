@@ -51,7 +51,16 @@ export type { OutboundEmail, SendResult } from "./email/types";
  * MUST stay in step with `--primary` and friends in
  * artifacts/pulsepay-web/src/index.css. If the brand moves, move it there first.
  */
-const BRAND = {
+/*
+ * Exported, because keeping it private is what let the brand drift.
+ *
+ * The comment above records that the old blue `#0052FF` was cleaned out of fourteen places
+ * — and indigo `#4F46E5` then survived in six more, including four inside THIS file and the
+ * device-verification OTP email in device-auth.ts, which is customer-facing and rendered a
+ * purple masthead with a different wordmark. A module that cannot import the palette writes
+ * its own hexes, and the next retheme misses it exactly as this one did.
+ */
+export const EMAIL_BRAND = {
   /** #D86552 — Pulse Coral, the brand colour. */
   coral: "#D86552",
   /** Deeper coral, for text on a light surface where the brand colour is too pale. */
@@ -64,7 +73,19 @@ const BRAND = {
   surface: "#FBE8E5",
   /** Warm border, mirroring --border. */
   line: "#E7CAC5",
+  /**
+   * Coral lightened for a DARK surface.
+   *
+   * `coral` and `coralInk` are both tuned for the light card and neither is legible on the
+   * near-black panels two emails use — the admin OTP and the inline admin page. Those two
+   * previously reached for periwinkle `#818CF8` from the retired palette for exactly this
+   * reason: the brand had no on-dark variant, so they invented one off-brand.
+   */
+  coralOnDark: "#F0A090",
 } as const;
+
+/** Local alias, so the ~80 existing `BRAND.x` references are untouched. */
+const BRAND = EMAIL_BRAND;
 
 /**
  * The masthead lock-up.
@@ -601,7 +622,7 @@ export function profileChangeApprovedEmailHtml(firstName: string, summary: strin
       If you hold a PulsePay card, it will be updated with your new name automatically.
     </p>
     <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
-      If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:#4F46E5;">contact support immediately</a>.
+      If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">contact support immediately</a>.
     </p>
   </td></tr>`);
 }
@@ -627,7 +648,7 @@ export function profileChangeRejectedEmailHtml(
     </div>
     <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
       Nothing on your account has changed. You can submit a new request once you have what is
-      needed, or <a href="https://pulsepay.com.ng/support" style="color:#4F46E5;">talk to support</a>.
+      needed, or <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">talk to support</a>.
     </p>
   </td></tr>`);
 }
@@ -1004,6 +1025,58 @@ export function cardDeclineFeeEmailHtml(opts: {
   );
 }
 
+/**
+ * The brand shell for an ad-hoc notice.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Nine call sites in routes.ts sent naked HTML — literally `<p>Hi there,</p><p>…</p>` with
+ * no masthead, no card, no footer and no support link. Among them: the card maintenance
+ * NSF ladder, which is the sequence that ends in a card being permanently terminated;
+ * the Allawee Tier 2 KYC decision; two business-verification decisions; and the device
+ * compromise notice that tells a customer their cards have been frozen and their sessions
+ * revoked.
+ *
+ * Those are the highest-stakes emails PulsePay sends, and they were the ones that looked
+ * least like they came from a bank. An unstyled email announcing that your account has been
+ * locked and asking you to sign in again is indistinguishable from a phishing attempt — so
+ * the customer most in need of acting on it is the one most right to ignore it.
+ *
+ * `heading` is the subject, reused. The call sites do not carry a separate title, and
+ * inventing one per site would be nine copy decisions made in a formatting change; using
+ * the subject also means the headline and the inbox line cannot drift apart.
+ */
+export function brandedNoticeEmailHtml(opts: {
+  heading: string;
+  bodyHtml: string;
+  preheader?: string;
+}): string {
+  const { heading, bodyHtml, preheader } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 32px;">
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#111827;line-height:1.35;">${heading}</h1>
+    <div style="font-size:15px;color:#374151;line-height:1.7;">
+      ${bodyHtml}
+    </div>
+  </td></tr>`,
+    preheader ?? stripTags(bodyHtml).slice(0, 140),
+  );
+}
+
+/**
+ * First readable sentence of an HTML fragment, for the inbox preview.
+ *
+ * Crude by design — it handles the `<p>`/`<ul>` fragments these call sites actually pass and
+ * nothing more. A real parser here would be a dependency and a new failure mode for a
+ * preview line, and the fallback if it produces something odd is a slightly worse preview.
+ */
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function lowFloatAlertEmailHtml(opts: {
   adminName: string;
   currentBalance: number;
@@ -1084,10 +1157,10 @@ export function adminInviteEmailHtml(opts: { inviterName: string; email: string;
     .hdr-logo{color:#fff;font-size:20px;font-weight:700;letter-spacing:-.5px;}
     .hdr-logo span{color:#818cf8;}
     .body{padding:32px;}
-    .badge{display:inline-block;background:#eef2ff;color:#4f46e5;border-radius:999px;font-size:11px;font-weight:700;padding:4px 12px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:18px;}
+    .badge{display:inline-block;background:${BRAND.surface};color:${BRAND.coralInk};border-radius:999px;font-size:11px;font-weight:700;padding:4px 12px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:18px;}
     h2{margin:0 0 10px;font-size:22px;color:#0f172a;font-weight:700;}
     p{margin:0 0 16px;color:#475569;font-size:15px;line-height:1.65;}
-    .cta{display:block;margin:24px 0;padding:15px 24px;background:#4f46e5;color:#fff !important;border-radius:12px;text-align:center;font-weight:700;font-size:15px;text-decoration:none;}
+    .cta{display:block;margin:24px 0;padding:15px 24px;background:${BRAND.coral};color:#fff !important;border-radius:12px;text-align:center;font-weight:700;font-size:15px;text-decoration:none;}
     .cta:hover{background:#4338ca;}
     .note{font-size:13px;color:#94a3b8;line-height:1.6;}
     .ftr{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;}

@@ -215,7 +215,7 @@ import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
-import { sendEmail, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
+import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
@@ -414,7 +414,43 @@ import * as fraudEngine from "../fraud/engine";
 async function emailUser(userId: string, subject: string, html: string) {
   try {
     const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
-    if (u?.email) sendEmail({ to: u.email, subject, html }).catch(() => {});
+    if (!u?.email) return;
+
+    /*
+     * Branded here rather than at each call site.
+     *
+     * All nine callers pass a bare fragment — `<p>Hi there,</p><p>…</p>` — so every one of
+     * them sent unstyled HTML with no masthead, no footer and no support link. That included
+     * the NSF ladder that ends in a card being terminated, the Tier 2 KYC decision, and the
+     * device-compromise notice telling a customer their cards are frozen and their sessions
+     * revoked. An unstyled email saying "your account is locked, sign in again" is
+     * indistinguishable from phishing, so the customer most needing to act on it is the one
+     * most right to ignore it.
+     *
+     * Wrapping at the choke point fixes all nine at once and every future caller by default,
+     * which is the same reason the transactional sender identity is a default rather than an
+     * opt-in: the failure mode of forgetting is invisible.
+     *
+     * The guard is for a caller that legitimately supplies a complete document — none do
+     * today, and double-wrapping one would produce a `<html>` inside a `<td>`.
+     */
+    const body = /^\s*<!DOCTYPE|^\s*<html/i.test(html)
+      ? html
+      : brandedNoticeEmailHtml({ heading: subject, bodyHtml: html });
+
+    /*
+     * Deliberately a direct send, not `enqueueEmail`.
+     *
+     * The queue needs a dedupe key derived from the event, and this helper does not know what
+     * the event was — it receives a user, a subject and a string. The only key derivable here
+     * is `userId + subject`, which would silently swallow a legitimate repeat: the NSF ladder
+     * sends the same subject to the same customer on a later cycle, and losing the second
+     * notice in a sequence that ends in termination is worse than losing durability.
+     *
+     * Already non-blocking, so nothing here delays a response. Call sites that want
+     * durability should queue with their own key, as the card and KYC paths now do.
+     */
+    sendEmail({ to: u.email, subject, html: body }).catch(() => {});
   } catch (_) {}
 }
 
@@ -14735,7 +14771,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const otpHtml = `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;background:#0a0a12;border-radius:16px;padding:32px;color:#fff">
           <div style="text-align:center;margin-bottom:24px">
-            <div style="width:56px;height:56px;background:#4f46e5;border-radius:14px;display:inline-flex;align-items:center;justify-content:center">
+            <div style="width:56px;height:56px;background:${EMAIL_BRAND.coral};border-radius:14px;display:inline-flex;align-items:center;justify-content:center">
               <span style="font-size:28px">🛡️</span>
             </div>
             <h1 style="margin:12px 0 4px;font-size:20px;font-weight:700">Admin Access OTP</h1>
@@ -14743,7 +14779,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           </div>
           <p style="color:#ffffff90;font-size:14px;margin-bottom:8px">Your one-time verification code is:</p>
           <div style="background:#ffffff10;border:1px solid #ffffff20;border-radius:12px;padding:20px;text-align:center;margin-bottom:20px">
-            <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:#818cf8">${code}</span>
+            <span style="font-size:36px;font-weight:800;letter-spacing:12px;color:${EMAIL_BRAND.coralOnDark}">${code}</span>
           </div>
           <p style="color:#ffffff50;font-size:12px;text-align:center">Expires in 5 minutes. Do not share this code with anyone.</p>
         </div>`;
@@ -19710,14 +19746,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           sendEmail({
             to: userRow.email,
             subject: `PulsePay — ${notif.title}`,
-            html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;padding:24px">
-              <h2 style="color:#4f46e5">PulsePay</h2>
-              <p>Hello ${userRow.firstName || "Customer"},</p>
-              <p>${notif.body}</p>
-              <p style="font-size:12px;color:#888;margin-top:24px">Transaction Reference: <strong>${updated.transactionRef}</strong></p>
-              <p style="font-size:12px;color:#888">Dispute ID: ${updated.id}</p>
-              <p style="font-size:11px;color:#aaa;margin-top:16px">PulsePay · pulsepay.com.ng</p>
-            </div>`,
+            /*
+             * Branded, and no longer hand-rolled.
+             *
+             * This was a bare `<div>` with an indigo `<h2>PulsePay</h2>` — the abandoned brand
+             * colour — no masthead, no footer and no support link, sent to a customer about a
+             * DISPUTE. That is the correspondence where looking legitimate matters most: a
+             * customer who has already reported a transaction they do not recognise is
+             * precisely the customer primed to treat an unstyled email as another attempt.
+             *
+             * The dispute reference stays in the body because it is what support asks for.
+             */
+            html: brandedNoticeEmailHtml({
+              heading: notif.title,
+              bodyHtml:
+                `<p>Hello ${userRow.firstName || "Customer"},</p>` +
+                `<p>${notif.body}</p>` +
+                `<p style="font-size:13px;color:#6b7280;margin-top:20px">Transaction reference: <strong>${updated.transactionRef}</strong><br>` +
+                `Dispute ID: ${updated.id}</p>`,
+              preheader: notif.body.slice(0, 120),
+            }),
           }).catch(() => {});
         }
       }

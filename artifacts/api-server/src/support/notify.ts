@@ -28,7 +28,7 @@
 import { eq } from "drizzle-orm";
 import { notifications, supportTicketMessages, users } from "@workspace/db";
 import { db } from "../db";
-import { sendEmail } from "../email";
+import { sendEmail, EMAIL_BRAND } from "../email";
 import { emailConfig } from "../email/config";
 import { lastOutboundMessageId } from "./threading";
 import { slaFor, customerSlaMessage } from "./sla";
@@ -61,7 +61,7 @@ function shell(title: string, bodyHtml: string, reference: string): string {
       </div>
       <p style="font-size:13px;color:#6B7280;margin:16px 0 0">
         You can follow this case any time at
-        <a href="https://pulsepay.com.ng/support" style="color:#4F46E5">pulsepay.com.ng/support</a>.
+        <a href="https://pulsepay.com.ng/support" style="color:${EMAIL_BRAND.coralInk}">pulsepay.com.ng/support</a>.
       </p>
       <p style="font-size:12px;color:#9CA3AF;margin:14px 0 0">
         PulsePay staff will never ask for your PIN, password or one-time codes.
@@ -226,7 +226,7 @@ export async function notifyAgentReply(ticket: NotifiableTicket, preview: string
       title,
       `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
        <p style="font-size:14px;line-height:1.6">We've replied to your case about "${ticket.subject}":</p>
-       <blockquote style="margin:12px 0;padding:10px 14px;border-left:3px solid #4F46E5;background:#F9FAFB;font-size:14px;line-height:1.6">${trimmed}</blockquote>`,
+       <blockquote style="margin:12px 0;padding:10px 14px;border-left:3px solid ${EMAIL_BRAND.coral};background:#F9FAFB;font-size:14px;line-height:1.6">${trimmed}</blockquote>`,
       ticket.reference,
     ),
   );

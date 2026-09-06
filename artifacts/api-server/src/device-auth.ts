@@ -14,6 +14,7 @@ import { db } from "./db";
 import { users, activeSessions } from "@workspace/db";
 import { sessions } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
+import { EMAIL_BRAND } from "./email";
 import { sendEmail } from "./email";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 
@@ -49,10 +50,10 @@ export function deviceVerificationEmailHtml(
     : "";
 
   return `
-    <div style="font-family:sans-serif;max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,0.08)">
-      <div style="background:linear-gradient(135deg,#4F46E5,#7C3AED);padding:32px 32px 24px">
-        <div style="font-size:28px;font-weight:800;color:#fff;letter-spacing:-0.5px">⚡ PulsePay</div>
-        <p style="color:#c7d2fe;margin:8px 0 0;font-size:14px">New Device Verification</p>
+    <div style="font-family:'Inter','Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,0.08)">
+      <div style="background:${EMAIL_BRAND.coral};background-image:linear-gradient(135deg,${EMAIL_BRAND.coral} 0%,${EMAIL_BRAND.ink} 140%);padding:32px 32px 24px">
+        <div style="font-size:28px;font-weight:800;color:#fff;letter-spacing:-0.5px">PulsePay</div>
+        <p style="color:rgba(255,255,255,0.85);margin:8px 0 0;font-size:14px">New Device Verification</p>
       </div>
       <div style="padding:32px">
         <p style="color:#111827;font-size:16px;margin:0 0 8px">Hi ${firstName},</p>
@@ -60,15 +61,15 @@ export function deviceVerificationEmailHtml(
           Your PulsePay account was flagged for <strong>enhanced verification</strong> after a device switch was detected.
           To protect your funds, please enter the code below to verify your identity and log in on your new device.
         </p>
-        <div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:12px;padding:20px;text-align:center;margin:0 0 24px">
+        <div style="background:${EMAIL_BRAND.surface};border:1px solid ${EMAIL_BRAND.line};border-radius:12px;padding:20px;text-align:center;margin:0 0 24px">
           <p style="color:#6B7280;font-size:12px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;margin:0 0 8px">Your Verification Code</p>
-          <p style="color:#4F46E5;font-size:40px;font-weight:800;letter-spacing:0.15em;margin:0;font-family:monospace">${otp}</p>
+          <p style="color:${EMAIL_BRAND.coralInk};font-size:40px;font-weight:800;letter-spacing:0.15em;margin:0;font-family:monospace">${otp}</p>
           <p style="color:#9CA3AF;font-size:12px;margin:8px 0 0">Expires in ${OTP_EXPIRY_MINUTES} minutes</p>
         </div>
         ${cbnNotice}
         <p style="color:#6B7280;font-size:12px;line-height:1.5;margin:0">
           If you did not attempt to log in, your account may be compromised.
-          <a href="https://pulsepay.com.ng/support" style="color:#4F46E5">Contact support immediately</a>.
+          <a href="https://pulsepay.com.ng/support" style="color:${EMAIL_BRAND.coralInk}">Contact support immediately</a>.
         </p>
       </div>
     </div>
