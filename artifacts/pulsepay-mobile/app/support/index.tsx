@@ -54,6 +54,7 @@ import {
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
+import { SUPPORT_CATEGORIES } from '@/lib/dashboardQueries';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -117,9 +118,17 @@ export default function SupportHomeScreen() {
    * new category does not need an app release.
    */
   const taxonomyQ = useQuery({
-    queryKey: ['support', 'categories'],
-    queryFn: () => api.get<{ categories: SupportCategory[] }>('/api/support/categories'),
-    staleTime: 60 * 60 * 1000,
+    /*
+     * Key, path and staleness all come from the shared spec.
+     *
+     * The key is what `isPersistableKey` matches against, so a hardcoded copy here that drifted
+     * from the allowlist would silently stop this screen persisting — and the failure would be
+     * invisible: everything still works, just slowly, exactly as it did before. Reading the spec
+     * means the screen and the allowlist cannot disagree.
+     */
+    queryKey: [...SUPPORT_CATEGORIES.key],
+    queryFn: () => api.get<{ categories: SupportCategory[] }>(SUPPORT_CATEGORIES.path),
+    staleTime: SUPPORT_CATEGORIES.staleTime,
     retry: 1,
   });
 

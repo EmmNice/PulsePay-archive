@@ -120,6 +120,34 @@ export const DASHBOARD_QUERIES = {
     persist: false,
     prefetch: false,
   },
+  /*
+   * ── The support taxonomy: persisted, NOT prefetched ────────────────────────
+   *
+   * The nine categories and ~45 issues behind Help & support. Both `app/support/index.tsx` and
+   * `app/support/create.tsx` already request it under this exact key with a one-hour staleTime —
+   * but that cache is in memory only, so it died with the process. Every cold start therefore
+   * opened the support screen on a spinner and waited for the network, which on a poor connection
+   * is the "slow secondary screen" that was reported. The data had been fetched dozens of times
+   * and never once survived a restart.
+   *
+   * Persisting is honest here in a way it is not for the banners above. This is a reference list,
+   * not a claim about the customer's money or a campaign that can end overnight: a category list
+   * from this morning is still true, and the immediate revalidation picks up a new one within a
+   * frame or two. The worst case is that a category added in the last twelve hours is missing from
+   * the very first paint of one screen.
+   *
+   * Deliberately NOT prefetched. The launch reveal is about two seconds of idle time on a mobile
+   * connection, and it belongs to the first viewport — spending part of it on a screen most
+   * customers will not open today would slow down the one they will. Persist and prefetch are
+   * separate flags precisely so this combination is expressible.
+   */
+  supportCategories: {
+    key: ['support', 'categories'],
+    path: '/api/support/categories',
+    staleTime: 60 * 60_000,
+    persist: true,
+    prefetch: false,
+  },
 } as const satisfies Record<string, DashboardQuerySpec>;
 
 export type DashboardQueryName = keyof typeof DASHBOARD_QUERIES;
@@ -172,3 +200,14 @@ export function isPersistableKey(key: readonly unknown[] | undefined): boolean {
   if (!key.every((part) => typeof part === 'string')) return false;
   return PERSISTED_KEYS.has((key as readonly string[]).join('/'));
 }
+
+
+/**
+ * The support taxonomy spec, named for the two screens that read it.
+ *
+ * Exported separately so `app/support/index.tsx` and `app/support/create.tsx` do not reach into a
+ * constant called DASHBOARD_QUERIES for something that is not on the dashboard. The list outgrew
+ * its name once `persist` and `prefetch` became independent — this is the first entry that is
+ * persisted without being prefetched.
+ */
+export const SUPPORT_CATEGORIES = DASHBOARD_QUERIES.supportCategories;
