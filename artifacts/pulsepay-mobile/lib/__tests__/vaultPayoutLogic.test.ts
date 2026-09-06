@@ -215,7 +215,14 @@ describe('the screens wire it up', () => {
       .replace(/^\s*\/\/.*$/gm, '');
 
   const detail = src('app/vault-detail.tsx');
-  const more = src('app/(tabs)/more.tsx');
+  /*
+   * The vault LIST, which used to be embedded in the Services tab (`app/(tabs)/more.tsx`) and now
+   * has its own screen. It was moved because the embedded version had to be capped at
+   * `.slice(0, 2)` to keep Services a sensible height, and since withdrawn vaults are never
+   * deleted those two slots filled with dead "Closed" rows and hid the live ones.
+   */
+  const list = src('app/vault.tsx');
+  const services = src('app/(tabs)/more.tsx');
   const create = src('app/vault-create.tsx');
   const item = src('components/VaultItem.tsx');
 
@@ -257,8 +264,25 @@ describe('the screens wire it up', () => {
   });
 
   it('the vault list shows the countdown without needing a tap', () => {
-    expect(more).toMatch(/withPendingPayouts/);
-    expect(more).toMatch(/payoutEtaLabel/);
+    expect(list).toMatch(/withPendingPayouts/);
+    expect(list).toMatch(/payoutEtaLabel/);
+  });
+
+  it('the vault list is NOT truncated, now that it has its own screen', () => {
+    /*
+     * The reason the move mattered. `.slice(0, 2)` was a workaround for living on a menu, and it
+     * is how a customer's active vault became invisible behind two withdrawn ones.
+     */
+    expect(list, 'a hub must show every vault').not.toMatch(/\.slice\(0, ?2\)/);
+  });
+
+  it('the Services tab no longer embeds the vault list', () => {
+    /*
+     * Asserted as an absence so the section cannot creep back. It also means opening Services
+     * costs two fewer requests: it fetches neither /api/vault nor /api/vault/payouts.
+     */
+    expect(services).not.toMatch(/VaultItem/);
+    expect(services).not.toMatch(/\/api\/vault/);
   });
 
   it('VaultItem actually reads vault.status', () => {

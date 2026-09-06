@@ -58,7 +58,16 @@ afterEach(() => {
 });
 
 describe("transactional sender identity", () => {
-  it("sends from no-reply and replies to support when the caller specifies neither", async () => {
+  it("sends from no-reply with NO reply address at all", async () => {
+    /*
+     * This asserted `reply_to === DEFAULT_SUPPORT_ADDRESS`, and that behaviour was removed
+     * deliberately. Defaulting the header made every automated alert repliable straight into
+     * the support queue, so system notifications arrived as replies among real tickets.
+     *
+     * Automated mail is now genuinely no-reply. The route to a human is the "Email us" and
+     * "Support" links in the footer of the branded shell — on every template, and a deliberate
+     * click rather than a reflex. See `email/send.ts` for the accepted cost.
+     */
     const fetchMock = okFetch();
     vi.stubGlobal("fetch", fetchMock);
 
@@ -67,7 +76,44 @@ describe("transactional sender identity", () => {
     const body = sentBody(fetchMock);
     expect(body.from).toBe(DEFAULT_TRANSACTIONAL_FROM);
     expect(body.from).toContain("no-reply@");
-    expect(body.reply_to).toBe(DEFAULT_SUPPORT_ADDRESS);
+    expect(body.reply_to, "automated mail must not steer replies into support").toBeUndefined();
+  });
+
+  it("never puts the support address in the Reply-To of system mail", async () => {
+    /*
+     * The regression guard, kept separate because it is the thing the owner reported: a
+     * customer could hit Reply on an account notification and reach support.
+     */
+    process.env.SUPPORT_EMAIL = "care@pulsepay.com.ng";
+    process.env.EMAIL_REPLY_TO = "help@pulsepay.com.ng";
+    const fetchMock = okFetch();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendEmail({ to: "c@example.com", subject: "Vault withdrawal", html: "<p>x</p>" });
+
+    const body = sentBody(fetchMock);
+    expect(body.reply_to).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("care@pulsepay.com.ng");
+    expect(JSON.stringify(body)).not.toContain("help@pulsepay.com.ng");
+  });
+
+  it("still honours a Reply-To the caller sets explicitly", async () => {
+    /*
+     * Support correspondence must keep working: `support/notify.ts` passes `replyTo` so a
+     * customer can answer a ticket, and `support/inboundEmail.ts` threads the reply back onto
+     * the case. Removing the DEFAULT must not remove the capability.
+     */
+    const fetchMock = okFetch();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendEmail({
+      to: "c@example.com",
+      subject: "Re: your case",
+      html: "<p>x</p>",
+      replyTo: "support@pulsepay.com.ng",
+    });
+
+    expect(sentBody(fetchMock).reply_to).toBe("support@pulsepay.com.ng");
   });
 
   it("does NOT fall back to EMAIL_FROM for system mail", async () => {
@@ -105,7 +151,12 @@ describe("transactional sender identity", () => {
     expect(body.reply_to).toBe("support@pulsepay.com.ng");
   });
 
-  it("honours EMAIL_FROM_TRANSACTIONAL and EMAIL_REPLY_TO", async () => {
+  it("honours EMAIL_FROM_TRANSACTIONAL for the sender", async () => {
+    /*
+     * `EMAIL_REPLY_TO` is no longer applied as a header — it remains the deployment's human
+     * mailbox, used by the support layer and by the email self-test, which needs an address an
+     * operator can actually open. Asserted on the config getter below rather than here.
+     */
     process.env.EMAIL_FROM_TRANSACTIONAL = "PulsePay <notifications@pulsepay.com.ng>";
     process.env.EMAIL_REPLY_TO = "help@pulsepay.com.ng";
     const fetchMock = okFetch();
@@ -115,7 +166,7 @@ describe("transactional sender identity", () => {
 
     const body = sentBody(fetchMock);
     expect(body.from).toBe("PulsePay <notifications@pulsepay.com.ng>");
-    expect(body.reply_to).toBe("help@pulsepay.com.ng");
+    expect(body.reply_to).toBeUndefined();
   });
 
   it("steers replies to SUPPORT_EMAIL when EMAIL_REPLY_TO is unset", () => {

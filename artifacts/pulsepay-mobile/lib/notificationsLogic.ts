@@ -127,7 +127,16 @@ export const NOTIFICATION_ROUTES: Readonly<Record<string, string>> = {
    */
   '/fin': '/(tabs)/fin',
   '/money-ai': '/(tabs)/fin',
-  '/vaults': '/(tabs)/more',
+  /*
+   * `/vaults` used to land on the Services tab, because that was the only screen that rendered
+   * vaults at all. A vault notification — "your withdrawal is on its way", "your vault matured" —
+   * therefore dropped the customer on a settings menu and left them to find it.
+   *
+   * Kept as an alias rather than renamed: notifications already delivered to a phone cannot be
+   * rewritten, so this key has to keep resolving.
+   */
+  '/vaults': '/vault',
+  '/vault': '/vault',
   '/referrals': '/referrals',
   '/settings': '/settings',
   '/kyc': '/kyc',

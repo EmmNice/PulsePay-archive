@@ -109,7 +109,14 @@ export async function drainEmailOutbox(
       html: row.html,
       ...(row.textBody ? { text: row.textBody } : {}),
       from: row.fromAddress ?? emailConfig.transactionalFrom,
-      replyTo: row.replyTo ?? emailConfig.transactionalReplyTo,
+      /*
+       * Only what the row actually asked for — no fallback to the support mailbox. This
+       * used to default to `emailConfig.transactionalReplyTo`, which put support in the
+       * Reply-To of every queued notification; see the note in `send.ts`. A row that
+       * genuinely needs a reply address (support correspondence) stored one at enqueue
+       * time, and that is still honoured.
+       */
+      ...(row.replyTo ? { replyTo: row.replyTo } : {}),
     });
 
     const disposition = dispositionForSend(result);

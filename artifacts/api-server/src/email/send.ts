@@ -76,13 +76,31 @@ export async function sendEmail(message: OutboundEmail): Promise<SendResult> {
    * Inverted, forgetting is harmless. Ticket correspondence, the one category that
    * genuinely needs a replyable human sender, lives in a single module
    * (support/notify.ts) that says so explicitly by passing `from`.
+   *
+   * ── NO DEFAULT Reply-To. ────────────────────────────────────────────────────
+   *
+   * `replyTo` used to be defaulted to `emailConfig.transactionalReplyTo` here, which
+   * put the support mailbox in the Reply-To of every automated message. A customer
+   * looking at an account alert saw a Reply button that worked, so system
+   * notifications came back as replies into a queue that expects tickets.
+   *
+   * `no-reply@` is now the whole identity: From is a mailbox nobody reads, and there
+   * is no Reply-To steering the customer around it. The route to a human is the
+   * "Email us" link and the Support link in the footer of every branded template,
+   * which is a deliberate click rather than a reflex.
+   *
+   * The cost is real and accepted: a customer who hits Reply anyway is answering a
+   * mailbox nobody reads. That is why the footer links exist in the shell rather
+   * than per template, and why `no-reply@` should be configured to BOUNCE rather
+   * than silently accept — a bounce tells the customer to look for another route,
+   * silence does not.
+   *
+   * `support/notify.ts` still sets `replyTo` explicitly and must keep doing so:
+   * ticket correspondence is a conversation, and inbound replies are threaded back
+   * onto the case by `support/inboundEmail.ts`.
    */
-  if (message.from === undefined || message.replyTo === undefined) {
-    message = {
-      ...message,
-      from: message.from ?? emailConfig.transactionalFrom,
-      replyTo: message.replyTo ?? emailConfig.transactionalReplyTo,
-    };
+  if (message.from === undefined) {
+    message = { ...message, from: emailConfig.transactionalFrom };
   }
 
   const provider = activeEmailProvider();

@@ -129,11 +129,26 @@ export const emailConfig: EmailConfigShape = {
   },
 
   /**
-   * Where a reply to a no-reply message is steered.
+   * The human mailbox for this deployment.
    *
-   * A `From` nobody reads and no `Reply-To` at all means a customer answering
-   * "Didn't authorise this?" with "no I did not" is heard by no one. That is worse
-   * than mailing from the support address, so this address always resolves.
+   * ## No longer a default Reply-To header
+   *
+   * This used to be injected as the `Reply-To` on every transactional email, on the
+   * reasoning that a `From` nobody reads plus no `Reply-To` means a customer
+   * answering "Didn't authorise this?" is heard by no one.
+   *
+   * That reasoning was overruled deliberately: it made every automated alert
+   * repliable straight into the support queue, so system notifications arrived as
+   * replies among real tickets. Automated mail is now genuinely no-reply, and the
+   * route to a human is the "Email us" and "Support" links in the footer of the
+   * branded shell — present on every template, and a deliberate click.
+   *
+   * It still resolves, because it is a real address and two things use it: the
+   * support layer, which sets Reply-To explicitly for ticket correspondence, and the
+   * email self-test, which needs a mailbox an operator can actually open (sending a
+   * deliverability probe to `no-reply@` would report success into a void).
+   *
+   * See `email/send.ts` for the full account, including the accepted cost.
    */
   get transactionalReplyTo(): string {
     return env("EMAIL_REPLY_TO") ?? env("SUPPORT_EMAIL") ?? DEFAULT_SUPPORT_ADDRESS;

@@ -1,54 +1,19 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
-import { api } from '@/lib/api';
-import { VaultItem } from '@/components/VaultItem';
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
 import { TIER_DISPLAY } from '@/lib/kyc';
-import {
-  payoutEtaLabel,
-  pendingPayoutFor,
-  toVaultPayouts,
-  toVaults,
-  withPendingPayouts,
-} from '@/lib/vaultLogic';
 import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
   const colors = useColors();
   const { user, logout } = useAuth();
   const { topPad, tabBarClearance } = useScreenLayout();
-
-  const vaultQ = useQuery({
-    queryKey: ['vaults'],
-    // Normalised at the boundary — see lib/vaultLogic.ts for why the raw row's
-    // `savedAmount`/`targetAmount` cannot be read directly.
-    queryFn: async () => toVaults(await api.get<unknown>('/api/vault')),
-    retry: 1,
-  });
-
-  /*
-   * Withdrawals in flight.
-   *
-   * A vault mid-withdrawal reads ₦0.00 and is `is_broken = true`, which is byte-for-byte what a
-   * vault that has already been paid out looks like. Without this the list would show the
-   * customer's savings as gone thirty minutes before the money arrives, with no explanation —
-   * the same "where is my money" the hold was built to answer.
-   */
-  const payoutsQ = useQuery({
-    queryKey: ['vault-payouts'],
-    queryFn: async () => toVaultPayouts(await api.get<unknown>('/api/vault/payouts')),
-    retry: 1,
-  });
-
-  const payouts = payoutsQ.data ?? [];
-  const vaults = withPendingPayouts(vaultQ.data ?? [], payouts).slice(0, 2);
 
   /*
    * The rows come from `lib/homeActions.ts`, which also owns the Home grid.
@@ -112,49 +77,24 @@ export default function MoreScreen() {
         <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
       </TouchableOpacity>
 
-      {/* Pulse Vault */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Pulse Vault</Text>
-          <TouchableOpacity onPress={() => router.push('/vault-create')}>
-            <Feather name="plus" size={20} color={colors.primary} />
-          </TouchableOpacity>
-        </View>
+      {/*
+        ── NO INLINE VAULT LIST ────────────────────────────────────────────────
+        Pulse Vault is one row in the Services list below, pointing at `/vault`.
 
-        {vaultQ.isLoading ? (
-          <View style={[styles.vaultSkeleton, { backgroundColor: colors.muted, borderRadius: colors.radius }]} />
-        ) : vaults.length === 0 ? (
-          <TouchableOpacity
-            style={[styles.emptyVault, { backgroundColor: colors.muted, borderRadius: colors.radius }]}
-            onPress={() => router.push('/vault-create')}
-          >
-            <Feather name="target" size={22} color={colors.mutedForeground} />
-            <Text style={[styles.emptyVaultText, { color: colors.mutedForeground }]}>
-              Start saving towards a goal
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.vaultList}>
-            {vaults.map((v) => (
-              <VaultItem
-                key={v.id}
-                vault={v}
-                /*
-                  The countdown, on the row itself. Tapping through to see why a vault reads zero
-                  is one tap too many when the answer is "your money is arriving in 12 minutes".
-                */
-                footnote={(() => {
-                  const p = pendingPayoutFor(payouts, v.id);
-                  return p ? `${payoutEtaLabel(p)} — tap to cancel` : undefined;
-                })()}
-                onPress={() =>
-                  router.push({ pathname: '/vault-detail', params: { id: String(v.id) } })
-                }
-              />
-            ))}
-          </View>
-        )}
-      </View>
+        Every vault used to be rendered here as a card. Two things were wrong with that, and
+        neither was cosmetic:
+
+          - the section grew as the customer saved, so it was capped at `.slice(0, 2)` to keep
+            this screen a sensible height. Withdrawn vaults are never deleted (they cannot be —
+            `vault_payouts.vault_id` references them for the audit trail), so those two slots
+            filled with dead "₦0.00 · Closed" rows and HID the vaults being actively saved into.
+            Truncating a list is the wrong fix for a list that does not belong on the screen.
+          - it made Services structurally inconsistent with itself: Airtime is a row you tap,
+            while the vault list was a whole feature embedded in a menu.
+
+        The queries that fed it are gone with it. This screen no longer fetches `/api/vault` or
+        `/api/vault/payouts` at all, so opening Services costs two fewer requests.
+      */}
 
       {/* Services rows */}
       <View style={styles.section}>
@@ -207,12 +147,7 @@ const styles = StyleSheet.create({
   tierBadge: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 20, marginTop: 4 },
   tierText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
   section: { gap: 12 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   sectionTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
-  vaultSkeleton: { height: 80 },
-  emptyVault: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
-  emptyVaultText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
-  vaultList: { gap: 10 },
   settingsCard: { borderWidth: StyleSheet.hairlineWidth },
   settingRow: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12 },
   settingIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
