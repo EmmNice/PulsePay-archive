@@ -332,7 +332,7 @@ export class DatabaseStorage implements IStorage {
      */
     await assertNotUnderRecoveryRestriction(db, { walletId, type });
 
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       /*
        * BINDING daily-limit check, in the same transaction as the debit.
        *
@@ -385,6 +385,32 @@ export class DatabaseStorage implements IStorage {
       }).returning();
       return { wallet: updated, transaction: record };
     });
+
+    /*
+     * ── High-value monitoring, at the chokepoint every wallet debit passes ──────
+     *
+     * Placed here rather than in a route middleware for the same reason the recovery check
+     * above is: a route added later without the middleware is still covered. It also picks up
+     * the debits that have no Express request at all — the subscription cron, the maintenance
+     * fee sweep, a recurring card charge.
+     *
+     * AFTER the transaction has committed and fire-and-forget. This is monitoring: it never
+     * blocks a lawful payment, and a threshold check that could fail a completed debit would
+     * be a strictly worse product for no compliance benefit. `assessHighValue` swallows its
+     * own failures for the same reason.
+     *
+     * The debit's own amount is passed as `singleNgn` so the single-transaction threshold is
+     * measured against what actually moved, rather than re-derived from a ledger read that
+     * would also pick up the customer's previous payments.
+     */
+    const debitedUserId = result.wallet?.userId;
+    if (debitedUserId) {
+      void import("./risk/highValue.js")
+        .then((risk) => risk.assessHighValue({ userId: debitedUserId, singleNgn: amount }))
+        .catch(() => {});
+    }
+
+    return result;
   }
 
   /**
