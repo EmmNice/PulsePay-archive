@@ -93,18 +93,41 @@ describe('recent activity on Home', () => {
 });
 
 describe('the Services tab is not a second copy of Home', () => {
-  it('repeats none of Home’s quick actions', () => {
+  it('repeats none of Home’s quick actions, except the one management screen', () => {
+    /*
+     * The rule stands; the exception is named rather than the rule dropped.
+     *
+     * The duplication this was written against was five of nine Services rows being Home tiles,
+     * which left Services with nothing of its own. Subscriptions is different in kind: since
+     * creation moved to the bill screens it starts no payment, so it is a management screen like
+     * Transactions and Pulse Vault — and on Home it sits at index 6, behind "View more", where
+     * nobody finds it.
+     *
+     * Listed explicitly so a SECOND overlap still fails. That is the whole value of this test: it
+     * is not "overlap is allowed now", it is "this one overlap is a decision somebody made".
+     */
     const homeRoutes = new Set(homeActionRoutes());
     const overlap = SERVICE_ROWS.filter((s) => homeRoutes.has(s.route)).map((s) => s.label);
-    expect(overlap).toEqual([]);
+    expect(overlap).toEqual(['Subscriptions']);
   });
 
   it('no longer lists the bills and top-ups', () => {
-    // These five were the duplication: five of nine Services rows were Home tiles.
+    // These four were the duplication: bill tiles repeated as menu rows.
     const labels = SERVICE_ROWS.map((s) => s.label);
-    for (const gone of ['Airtime', 'Data', 'Electricity', 'Cable TV', 'Subscriptions']) {
+    for (const gone of ['Airtime', 'Data', 'Electricity', 'Cable TV']) {
       expect(labels, `${gone} is still duplicated in Services`).not.toContain(gone);
     }
+  });
+
+  it('offers Subscriptions, which is where a recurring charge is stopped', () => {
+    /*
+     * Reachability, which this feature did not have. It was a Home tile behind "View more" and
+     * nothing else — so a customer who wanted to cancel a standing instruction had no route to it
+     * they would find. Same class of defect as broadband shipping with no entry point.
+     */
+    const row = SERVICE_ROWS.find((s) => s.route === '/subscriptions');
+    expect(row, 'Subscriptions must be reachable from Services').toBeDefined();
+    expect(row!.label).toBe('Subscriptions');
   });
 
   it('keeps what Home does not offer', () => {
@@ -121,6 +144,7 @@ describe('the Services tab is not a second copy of Home', () => {
       'Broadband',
       'Request limit upgrade',
       'Referrals',
+      'Subscriptions',
       'Help & support',
     ]);
   });

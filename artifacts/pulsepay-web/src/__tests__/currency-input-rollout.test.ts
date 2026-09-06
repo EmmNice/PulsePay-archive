@@ -50,13 +50,21 @@ const codeOf = (rel: string) =>
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-/** Screens where a customer moves their own money. */
+/**
+ * Screens where a customer moves their own money.
+ *
+ * `pages/Subscriptions.tsx` was here and is not any more: it no longer has an amount field, because
+ * it no longer creates subscriptions. Its dialog collected a free-text name ("Netflix, Spotify,
+ * etc.") and an amount and posted no biller fields, so everything it made was charged by the engine
+ * with `toWalletId: null` and vended nothing — a recurring debit that bought nothing. `billerKind`
+ * is now required by the shared contract, which that form could not satisfy. See the group at the
+ * bottom of this file, which asserts the field stays gone.
+ */
 const CUSTOMER_SCREENS = [
   "pages/AddFunds.tsx",
   "pages/FundWallet.tsx",
   "pages/Vault.tsx",
   "pages/VirtualCards.tsx",
-  "pages/Subscriptions.tsx",
 ];
 
 /** The one place an operator moves a customer's money. */
@@ -94,6 +102,8 @@ describe("no screen hand-positions its own currency glyph any more", () => {
      * `CurrencyInput` renders the symbol inside the field as a flex sibling.
      */
     for (const rel of ["pages/AddFunds.tsx", "pages/Subscriptions.tsx"]) {
+      // Subscriptions has no amount field at all now, so this holds there trivially — kept in the
+      // list because the assertion is about the trick, and the trick must not come back with one.
       expect(codeOf(rel)).not.toMatch(/absolute left-3[.\d]*\s+top-1\/2[^>]*>₦/);
     }
   });
@@ -141,18 +151,33 @@ describe("a non-naira field never claims naira", () => {
   });
 });
 
-describe("the react-hook-form field is still validated", () => {
-  it("Subscriptions drives the field through setValue with validation on", () => {
+describe("the subscriptions page collects no amount", () => {
+  it("has no amount field, and no form to hold one", () => {
     /*
-     * `CurrencyInput` owns a clean string and hands it back directly rather than emitting a DOM
-     * change event, so `form.register("amount")` cannot drive it. `shouldValidate` is what
-     * keeps the zod resolver firing per keystroke exactly as `register` did — without it the
-     * submit button's error state would only update on submit.
+     * This used to assert the opposite — that the amount was driven through `setValue` with
+     * `shouldValidate: true`, because `CurrencyInput` hands back a clean string rather than emitting
+     * a DOM change event, so `register` could not drive it. All true, and all about a form that
+     * should not have existed.
+     *
+     * An amount typed on this page had no biller attached to it, and a subscription with no biller
+     * is debited with `toWalletId: null` and delivers nothing. So the field is not missing here, it
+     * is refused: creating a recurring bill needs the provider, package and account-number flow the
+     * bill screens have, and this app has no counterpart for it yet.
+     *
+     * If a form comes back on this page, so has the bug.
      */
     const code = codeOf("pages/Subscriptions.tsx");
-    expect(code).toContain('form.watch("amount")');
-    expect(code).toContain("shouldValidate: true");
-    expect(code).not.toContain('form.register("amount")');
+    expect(code).not.toContain("<CurrencyInput");
+    expect(code).not.toContain("useForm");
+    expect(code).not.toContain("zodResolver");
+    expect(code).not.toContain("useCreateSubscription");
+  });
+
+  it("still lets a customer stop one", () => {
+    // Removing creation must not remove the only control that stops money moving.
+    const code = codeOf("pages/Subscriptions.tsx");
+    expect(code).toContain("useCancelSubscription");
+    expect(code).toContain("ConfirmDialog");
   });
 });
 

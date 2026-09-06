@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -26,7 +26,7 @@ import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import {
@@ -115,6 +115,18 @@ export default function CableScreen() {
 
   const [planName, setPlanName] = useState('');
   const [planAmount, setPlanAmount] = useState(0);
+  /**
+   * What the commit button is allowed to claim, or null when it must not claim anything.
+   *
+   * Null when no package is chosen, and null when the fee could not be quoted — there the package
+   * price is known but the debit is not, and naming the wrong one on the button that spends the
+   * money is the failure this guards against.
+   */
+  const payableTotal = useMemo(() => {
+    if (!planAmount || planAmount <= 0) return null;
+    if (!canQuoteTotal(utilityFee.fee)) return null;
+    return utilityCharge(planAmount, utilityFee.fee).total;
+  }, [planAmount, utilityFee.fee]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
@@ -128,7 +140,6 @@ export default function CableScreen() {
   const [pinError, setPinError] = useState('');
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
   /*
@@ -153,8 +164,8 @@ export default function CableScreen() {
     if (!smartcardNumber.trim()) { setError('Enter smartcard number'); return; }
     if (!planName) { setError('Select a package'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     setReviewOpen(true);
   };
 
@@ -227,15 +238,15 @@ export default function CableScreen() {
        *
        * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
         return;
       }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');
@@ -502,8 +513,17 @@ export default function CableScreen() {
           theirs. Deliberately NOT disabled when verification is merely unavailable — see the
           note on `verificationBlocks`.
         */}
+        {/*
+          The charge, not a bare "Pay". Every bill screen answers the same question differently —
+          data stated an amount, electricity stated a label, this stated a verb — and the amount is
+          the one thing a customer wants confirmed at the moment of pressing.
+
+          The TOTAL, fee included, because that is what leaves the wallet. When the fee cannot be
+          quoted this falls back to the bare label rather than naming the package price: "Pay
+          ₦2,150" above a ₦2,350 debit is worse than no figure. See lib/utilityFee.ts.
+        */}
         <Button
-          title="Pay"
+          title={payableTotal !== null ? `Pay ₦${payableTotal.toLocaleString()}` : 'Pay'}
           onPress={handlePay}
           loading={loading}
           size="lg"

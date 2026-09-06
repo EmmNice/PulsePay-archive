@@ -32,7 +32,7 @@ import {
 } from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import {
@@ -167,7 +167,6 @@ export default function DataPlansScreen() {
   const [pinError, setPinError] = useState('');
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
   /** The bundle picker. See components/DataBundleSheet.tsx. */
@@ -289,8 +288,8 @@ export default function DataPlansScreen() {
     if (!network) { setError('Choose the network for this number'); return; }
     if (!planId) { setError('Select a data plan'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     setReviewOpen(true);
   };
 
@@ -372,15 +371,15 @@ export default function DataPlansScreen() {
        *
        * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
         return;
       }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');
@@ -630,7 +629,21 @@ export default function DataPlansScreen() {
           <Button
             title={
               chosenPlan
-                ? `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`
+                ? /*
+                   * The amount and nothing else.
+                   *
+                   * This was `Pay ₦50 · ${chosenPlan.size}`, and `size` is whatever the provider
+                   * calls the bundle. For the social packs that is a list — "WhatsApp, Twitter,
+                   * Facebook" — so the commit button became a paragraph, truncated by the button
+                   * at whatever width the device happened to be, which is the one control that
+                   * must be unambiguous at a glance.
+                   *
+                   * The bundle has not stopped being shown: it is named on the plan tile the
+                   * customer just tapped, repeated in the caption directly below this, and listed
+                   * again on the review sheet before any PIN is asked for. Three places, none of
+                   * them load-bearing for the decision to press.
+                   */
+                  `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()}`
                 : /*
                    * "Check the phone number" rather than "Enter phone number" once something has
                    * been typed. Telling a customer who has just typed eleven digits to enter a
@@ -649,8 +662,16 @@ export default function DataPlansScreen() {
             disabled={!phoneReady}
           />
           {chosenPlan ? (
-            <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
-              {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
+            /*
+             * The bundle name moved here from the button. `numberOfLines={2}` because the social
+             * packs name every app they cover and this bar is pinned above the navigation inset —
+             * an unbounded wrap would push the button it is meant to describe off the screen.
+             */
+            <Text
+              style={[styles.ctaCaption, { color: colors.mutedForeground }]}
+              numberOfLines={2}
+            >
+              {chosenPlan.size} · {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
             </Text>
           ) : null}
         </View>

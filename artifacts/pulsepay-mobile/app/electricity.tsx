@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -24,11 +24,11 @@ import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew'
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
-import { isTransportFailure } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
-import { canQuoteTotal } from '@/lib/utilityFee';
+import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import {
   describePurchaseOutcome,
   shouldCelebrate,
@@ -86,6 +86,19 @@ export default function ElectricityScreen() {
   const [amount, setAmount] = useState('');
   /** The fee the server ADDS to this bill. Display only — see lib/utilityFee.ts. */
   const utilityFee = useUtilityFee('electricity', disco);
+  /**
+   * What the commit button is allowed to claim, or null when it must not claim anything.
+   *
+   * Null in two cases, and both matter: a meter amount that is not yet a usable number, and a fee
+   * that could not be quoted. In the second the base is known but the debit is not, and a button
+   * reading "Pay ₦5,000" above a ₦5,100 charge is a worse failure than one that names no figure.
+   */
+  const payableTotal = useMemo(() => {
+    const base = parseFloat(amount);
+    if (!Number.isFinite(base) || base <= 0) return null;
+    if (!canQuoteTotal(utilityFee.fee)) return null;
+    return utilityCharge(base, utilityFee.fee).total;
+  }, [amount, utilityFee.fee]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
@@ -99,7 +112,6 @@ export default function ElectricityScreen() {
   const [pinError, setPinError] = useState('');
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
   /*
@@ -127,8 +139,8 @@ export default function ElectricityScreen() {
     const amt = parseFloat(amount);
     if (!amt || amt < 500) { setError('Minimum amount is ₦500'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     setReviewOpen(true);
   };
 
@@ -206,15 +218,15 @@ export default function ElectricityScreen() {
        *
        * Three outcomes, not two: succeeded, failed, unknown. See components/UnconfirmedDebit.
        */
-      if (isTransportFailure(err)) {
+      if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
         return;
       }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');
@@ -404,8 +416,20 @@ export default function ElectricityScreen() {
           theirs. Deliberately NOT disabled when verification is merely unavailable — see the
           note on `verificationBlocks`.
         */}
+        {/*
+          The button states the charge, like every other bill screen. It read "Pay Electricity
+          Bill" — a label, not a figure — while cable said a bare "Pay" and data said the amount.
+          Three different answers to the same question on three screens that do the same thing.
+
+          The amount shown is the TOTAL, fee included, because that is what leaves the wallet.
+          When the fee cannot be quoted the button deliberately falls back to a bare label rather
+          than naming the base: "Pay ₦5,000" above a ₦5,100 debit is worse than no figure at all.
+          See lib/utilityFee.ts for why the fee is fetched and never computed here.
+        */}
         <Button
-          title="Pay Electricity Bill"
+          title={
+            payableTotal !== null ? `Pay ₦${payableTotal.toLocaleString()}` : 'Pay Electricity Bill'
+          }
           onPress={handlePay}
           loading={loading}
           size="lg"

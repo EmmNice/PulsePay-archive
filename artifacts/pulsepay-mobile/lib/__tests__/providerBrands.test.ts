@@ -24,6 +24,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ALL_BRANDS,
+  BROADBAND_BRANDS,
   CABLE_BRANDS,
   DISCO_BRANDS,
   NETWORK_BRANDS,
@@ -145,12 +146,25 @@ describe('looking a biller up', () => {
   });
 
   it('returns null for a biller we do not carry', () => {
-    expect(brandFor('spectranet')).toBeNull();
+    /*
+     * Was `spectranet`, which we now DO carry — the grey `SPE` tile on the broadband screen was
+     * this assertion passing. Swapped for a provider that is genuinely absent so the case is still
+     * covered: Starlink is a real Nigerian ISP and deliberately not sold here.
+     */
+    expect(brandFor('starlink')).toBeNull();
+  });
+
+  it('carries the broadband providers, case- and separator-insensitively', () => {
+    // The ids the broadband screen renders and `POST /api/data/topup` accepts as `provider`.
+    expect(brandFor('Spectranet')?.id).toBe('Spectranet');
+    expect(brandFor('spectranet')?.id).toBe('Spectranet');
+    expect(brandFor('SMILE')?.id).toBe('Smile');
   });
 
   it('groups by kind', () => {
     expect(brandsOfKind('network')).toEqual(NETWORK_BRANDS);
     expect(brandsOfKind('cable')).toEqual(CABLE_BRANDS);
+    expect(brandsOfKind('broadband')).toEqual(BROADBAND_BRANDS);
     expect(brandsOfKind('disco')).toEqual(DISCO_BRANDS);
   });
 });
@@ -159,9 +173,23 @@ describe('the fallback', () => {
   it('always produces a drawable mark, so a row of tiles never has a hole', () => {
     // A gap in a row of marks is indistinguishable from a broken screen, on the screen where
     // a customer chooses who to pay.
-    const f = fallbackBrand('Spectranet');
-    expect(f.mark).toBe('SPE');
+    const f = fallbackBrand('Starlink');
+    expect(f.mark).toBe('STA');
     expect(f.bg).toMatch(/^#[0-9A-Fa-f]{6}$/);
+  });
+
+  it('is no longer what the broadband screen renders', () => {
+    /*
+     * The point of the whole change. `fallbackBrand` is a floor, not a destination — a customer
+     * seeing `SPE` on neutral slate is being told, accurately, that the app does not know who
+     * Spectranet is. Both broadband providers must now resolve to a real brand.
+     */
+    for (const id of ['Smile', 'Spectranet']) {
+      const brand = brandFor(id);
+      expect(brand, id).not.toBeNull();
+      expect(brand!.bg, id).not.toBe(fallbackBrand(id).bg);
+      expect(brand!.mark, id).not.toBe(fallbackBrand(id).mark);
+    }
   });
 
   it('copes with an id that has no letters at all', () => {
@@ -216,9 +244,19 @@ describe('the ids sent to the API are byte-for-byte what they were before', () =
     ]);
   });
 
+  it('broadband providers', () => {
+    /*
+     * Exactly `BROADBAND_PROVIDER_IDS`. A tidied spelling here would not break the tile — the
+     * lookup is separator- and case-insensitive — but it WOULD stop matching the remote logo row,
+     * which is keyed on the id verbatim.
+     */
+    expect(BROADBAND_BRANDS.map((b) => b.id)).toEqual(['Smile', 'Spectranet']);
+  });
+
   it('carries no biller beyond the ones the screens already offered', () => {
     // Adding a disco or a network here without adding it to the API is how a tile appears for
     // something the server refuses. Growth needs a deliberate change to this number.
-    expect(ALL_BRANDS.length).toBe(4 + 3 + 8);
+    // 4 networks + 3 cable + 2 broadband + 8 discos.
+    expect(ALL_BRANDS.length).toBe(4 + 3 + 2 + 8);
   });
 });

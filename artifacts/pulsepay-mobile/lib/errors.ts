@@ -29,6 +29,18 @@ const INTERNAL_MARKERS: RegExp[] = [
   /\b(SQL|syntax error|constraint|relation ".*" does not exist)/i,
   /\b(axios|fetch|TypeError|ReferenceError|SyntaxError)\b/,
   /request (id|reference) must be/i,
+  /*
+   * `Request failed (502)` — the string `lib/api.ts` builds when a response carried no readable
+   * body. Customers were shown it verbatim on failed data and broadband purchases, because none
+   * of the markers above match it: there is no colon after "failed", and the bare `(502)` is not
+   * followed by "status" or "response".
+   *
+   * It is the worst possible thing to show for a bill payment. It names an HTTP code the customer
+   * cannot act on and says nothing about the one question they have, which is where their money
+   * is. Matching it here sends them to the context fallback instead — and for a debit, to
+   * `isUnansweredByApi` below, which is more precise still.
+   */
+  /^request failed \(\d{3}\)$/i,
   /\bmust be between \d+ and \d+ characters\b/i,
   /^\s*\{[\s\S]*\}\s*$/,
   /<\/?[a-z][\s\S]*>/i,
@@ -93,6 +105,55 @@ export function isTransportFailure(err: unknown): boolean {
     err.name === 'TimeoutError' ||
     /network request failed|timed? ?out|aborted|connection/i.test(err.message)
   );
+}
+
+/**
+ * Did a gateway answer instead of our API?
+ *
+ * ## Why a 502 is not automatically a decline
+ *
+ * Our bill routes DO return 502, and when they do the body is ours and says exactly what
+ * happened: `{ message: "Data bundle could not be delivered. You have been refunded.",
+ * refunded: true }`. That is a known outcome and `toUserMessage` shows it as written.
+ *
+ * A 502 can also come from the infrastructure in front of the API — a proxy that gave up, a
+ * process that restarted mid-request. Then the body is an HTML error page, `readBody` in
+ * `lib/api.ts` discards it as unparseable, and the error arrives with a status but no message,
+ * no error and no code. Our API never does that on a 5xx.
+ *
+ * The two cases are indistinguishable by status code and completely different in meaning. The
+ * first says the vend failed and the wallet was put back. The second says nothing at all: the
+ * request may have debited, vended, and completed before the answer was lost. That is the same
+ * three-state problem `INDETERMINATE_DEBIT_MESSAGE` exists for, arriving one layer higher up.
+ *
+ * Deliberately narrow — 502, 503 and 504 are the statuses a gateway emits on its own behalf. A
+ * 500 comes from our own handler, which always sends a body, so a bodyless 500 is a bug to fix
+ * rather than an outcome to describe. Duck-typed for the same reason as `isTransportFailure`:
+ * importing `ApiError` from here would close an import cycle.
+ */
+export function isUnansweredByApi(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; data?: Record<string, unknown> };
+  if (e.status !== 502 && e.status !== 503 && e.status !== 504) return false;
+  const body = e.data ?? {};
+  // Any one of these means our API wrote the response, so the outcome is known.
+  return (
+    typeof body.message !== 'string' &&
+    typeof body.error !== 'string' &&
+    typeof body.code !== 'string'
+  );
+}
+
+/**
+ * Is the outcome of a money-moving request genuinely unknown?
+ *
+ * The predicate the debit screens should branch on. `isTransportFailure` alone was not enough:
+ * it covers a request that never got an HTTP response, but not one that got a response from
+ * something other than our API, and both leave the customer's balance in the same unknown
+ * state. A screen that handles only the first shows "Request failed (502)" for the second.
+ */
+export function isIndeterminateOutcome(err: unknown): boolean {
+  return isTransportFailure(err) || isUnansweredByApi(err);
 }
 
 const FALLBACKS: Record<ErrorContext, string> = {
@@ -220,6 +281,46 @@ export function toUserMessage(
   if (looksInternal(message)) return FALLBACKS[context];
 
   return message;
+}
+
+/**
+ * The sentence to put on the PIN keypad, attempts included.
+ *
+ * ## Why the count has to be in the message
+ *
+ * `attemptsLeft` was captured into its own `useState` on airtime, data, electricity and cable —
+ * and never read. Four screens stored the single most consequential number on the screen and
+ * dropped it: the account locks for 24 hours after the fourth wrong PIN, and a customer on their
+ * last try saw the same flat "That Payment PIN is incorrect." as on their first.
+ *
+ * It had a second effect nobody would predict. `CheckoutSheet` cleared its PIN boxes when the
+ * error STRING changed, and `WRONG_PIN` resolves to a constant sentence — so a second consecutive
+ * wrong PIN changed nothing, the boxes stayed full, and the keypad refused further input.
+ * `broadband.tsx` was the only screen that appended the count, which made its message differ each
+ * time, which is why broadband alone never locked up. The sheet no longer depends on the copy for
+ * that, but the coincidence is why this is one shared function rather than a fifth hand-written
+ * variant.
+ *
+ * ## Why it lives here and not next to `describePinOutcome`
+ *
+ * `lib/pinOutcome.ts` imports `ApiError` from `lib/api.ts`, which reaches React Native — whose
+ * Flow-typed source the test runner cannot parse, so nothing importing it is unit-testable. See
+ * this file's header: staying free of those imports is the whole reason this module is testable,
+ * and copy is exactly what belongs in it.
+ *
+ * The parameter is structural rather than `PinOutcome` for the same reason: it needs two fields,
+ * so requiring the type would reintroduce the import it exists to avoid.
+ */
+export function pinErrorText(outcome: { message: string; attemptsLeft: number | null }): string {
+  if (outcome.attemptsLeft === null) return outcome.message;
+  /*
+   * Zero adds nothing, deliberately. The server returns ACCOUNT_LOCKED once no attempts remain —
+   * that carries its own copy and closes the keypad — so reaching here with zero would mean the
+   * two disagree, and counting down to a lock that has already been applied is worse than silence.
+   */
+  if (outcome.attemptsLeft <= 0) return outcome.message;
+  const tries = outcome.attemptsLeft === 1 ? 'try' : 'tries';
+  return `${outcome.message} ${outcome.attemptsLeft} ${tries} left.`;
 }
 
 /** Logs the real error and returns the safe string, so detail is never lost. */

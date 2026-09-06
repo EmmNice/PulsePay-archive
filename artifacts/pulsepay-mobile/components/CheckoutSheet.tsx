@@ -256,6 +256,13 @@ export function CheckoutSheet({
   const anim = useRef(new Animated.Value(0)).current;
   /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
   const spin = useRef(new Animated.Value(0)).current;
+  /**
+   * Whether this authorisation attempt's failure has already been reacted to.
+   *
+   * A ref rather than state because reacting must not itself cause a render, and because it is
+   * read in the same effect that sets it. See the two effects below the reset.
+   */
+  const handledFailure = useRef(false);
 
   useEffect(() => {
     Animated.timing(anim, {
@@ -275,13 +282,48 @@ export function CheckoutSheet({
     if (!visible) {
       setMode('review');
       setPin('');
+      // Otherwise a failure handled just before dismissal would suppress the next one's reaction.
+      handledFailure.current = false;
     }
   }, [visible]);
 
-  /** A rejected PIN empties the boxes so the next attempt starts clean. */
+  /*
+   * ── A REJECTED PIN, EVERY TIME AND NOT JUST THE FIRST ──────────────────────
+   *
+   * This was `useEffect(() => { if (error) setPin(''); }, [error])`, which cleared the boxes only
+   * when the error STRING changed. For a wrong PIN it does not: `describePinOutcome` resolves
+   * `WRONG_PIN` through `CODE_MESSAGES`, which is the same constant sentence on every attempt.
+   *
+   * So the second consecutive wrong PIN left four filled boxes on screen with `pin` still four
+   * digits long — and `handleKey` refuses input at `PIN_LENGTH`. Every key press did nothing. The
+   * customer could not retry, could not see why, and had no reason to guess that four presses of
+   * the delete key were what stood between them and a second attempt. Reported as the sheet
+   * hanging, which is exactly what it looks like.
+   *
+   * The one screen this never affected is broadband, which appends "2 tries left" to the sentence
+   * and therefore changed the string on every attempt. That accident is the proof of the mechanism.
+   *
+   * Keyed on the ATTEMPT rather than on the message, so it cannot depend on the copy again:
+   * `processing` rising marks a new attempt, and the first render after it falls with an error is
+   * the failure. It also covers an error raised without any request going out, because the ref
+   * starts false.
+   */
   useEffect(() => {
-    if (error) setPin('');
-  }, [error]);
+    if (processing) handledFailure.current = false;
+  }, [processing]);
+
+  useEffect(() => {
+    if (processing || !error || handledFailure.current) return;
+    handledFailure.current = true;
+    setPin('');
+    /*
+     * The error buzz the brief asked for — and, more to the point, the one that replaces a buzz
+     * that actively lied. See `handleKey`: a Success notification used to fire the instant the
+     * fourth digit landed, before anything had been sent, so a wrong PIN was confirmed to the
+     * customer's hand as a completed payment.
+     */
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+  }, [processing, error]);
 
   /*
    * Leave the keypad if the payment stops being affordable while it is open.
@@ -342,8 +384,20 @@ export function CheckoutSheet({
            * The boxes are left FILLED and the processing state takes over the sheet, so
            * there is never a frame that looks like nothing was entered. A short delay
            * lets the fourth box paint first.
+           *
+           * ── NO SUCCESS HAPTIC HERE ─────────────────────────────────────────
+           *
+           * There was one, and it fired on the fourth keystroke — before the request was
+           * sent, before the PIN was checked, before anything was known. A wrong PIN and a
+           * completed payment produced the identical confirming buzz, so the one channel
+           * that reaches a customer who is not looking at the screen was telling them their
+           * money had moved when it had not.
+           *
+           * Success is signalled by the screens, from the provider's actual verdict
+           * (`shouldCelebrate` in lib/purchaseOutcome.ts); failure by the error effect
+           * above. Both know something. This point in the flow does not, and the Medium impact
+           * already fired for this keystroke is the right feedback for "key registered".
            */
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           setTimeout(() => onAuthorize(next), 140);
         }
         return next;

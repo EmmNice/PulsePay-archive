@@ -209,7 +209,7 @@ describe('the broadband screen can complete a purchase', () => {
      * Three outcomes, not two. A transport failure may have debited the wallet, so telling the
      * customer it failed invites the retry that debits twice.
      */
-    expect(screen).toMatch(/isTransportFailure/);
+    expect(screen).toMatch(/isIndeterminateOutcome/);
     expect(screen).toMatch(/UnconfirmedDebit/);
   });
 });

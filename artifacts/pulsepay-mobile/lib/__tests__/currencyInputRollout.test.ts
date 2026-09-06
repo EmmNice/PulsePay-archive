@@ -47,20 +47,48 @@ const codeOf = (rel: string) =>
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
 
-/** Screens that must use the shared component outright. */
+/**
+ * Screens that must use the shared component outright.
+ *
+ * `app/subscriptions.tsx` was here and is not any more, because it no longer has an amount field.
+ * Its create form asked for a free-text name and an amount and posted no biller, so every
+ * subscription it made was charged with `toWalletId: null` and vended nothing — a monthly debit
+ * that bought nothing. Creation moved to the bill screens, which are on this list, so the amount is
+ * still entered through the shared component; it is just entered somewhere that can spend it.
+ */
 const COMPONENT_SCREENS = [
   'app/airtime.tsx',
   'app/electricity.tsx',
   'app/send-internal.tsx',
   'app/card-detail.tsx',
-  'app/subscriptions.tsx',
   'app/vault-create.tsx',
   'app/vault-detail.tsx',
   'app/qr/request.tsx',
 ];
 
+/**
+ * Screens that must NOT grow an amount field back.
+ *
+ * The subscriptions screen is the one case where an amount input would be a defect rather than a
+ * missing feature: an amount typed there has no biller attached to it, which is the whole bug.
+ */
+const NO_AMOUNT_SCREENS = ['app/subscriptions.tsx'];
+
 /** Screens that compose the field themselves but must still use the shared formatter. */
 const FORMATTER_SCREENS = ['app/add-money.tsx', 'app/send-external.tsx'];
+
+describe('the subscriptions screen has no amount field to get wrong', () => {
+  it.each(NO_AMOUNT_SCREENS)('%s collects no amount', (rel) => {
+    /*
+     * Not a style rule. An amount on this screen is money with no destination — the create form
+     * that used to be here produced subscriptions the biller charged and could not deliver. If an
+     * amount field reappears, so has the bug.
+     */
+    const code = codeOf(rel);
+    expect(code).not.toContain('<CurrencyInput');
+    expect(code).not.toMatch(/buildCreatePayload/);
+  });
+});
 
 describe('every amount screen uses the shared component', () => {
   it.each(COMPONENT_SCREENS)('%s renders CurrencyInput', (rel) => {

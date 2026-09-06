@@ -5,28 +5,22 @@ import {
   Modal,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { Button } from '@/components/Button';
-import { CurrencyInput } from '@/components/CurrencyInput';
-import { SelectField } from '@/components/SelectField';
-import { api, ApiError, formatDate, formatNaira, newIdempotencyKey } from '@/lib/api';
+import { api, formatDate, formatNaira } from '@/lib/api';
 import {
-  buildCreatePayload,
-  datePresetOptions,
   frequencyLabel,
   subscriptionStatusPresentation,
-  SUPPORTED_FREQUENCIES,
-  validateSubscriptionDraft,
+  SUBSCRIPTION_SETUP_ROUTES,
   type Subscription,
   type SubscriptionTone,
 } from '@/lib/subscriptionsLogic';
@@ -108,7 +102,7 @@ export default function SubscriptionsScreen() {
             onPress={() => setShowCreate(true)}
             hitSlop={10}
             accessibilityRole="button"
-            accessibilityLabel="Add subscription"
+            accessibilityLabel="Automate a bill"
             style={[styles.addBtn, { backgroundColor: colors.primaryFill }]}
           >
             <Feather name="plus" size={20} color={colors.primaryForeground} />
@@ -242,145 +236,110 @@ export default function SubscriptionsScreen() {
               <Feather name="zap" size={40} color={colors.mutedForeground} />
               <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No subscriptions yet</Text>
               <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                Track a recurring payment and we'll deduct it automatically.
+                Have PulsePay pay a bill for you on repeat — airtime, data, cable TV or
+                electricity.
               </Text>
-              <Button title="Add subscription" onPress={() => setShowCreate(true)} style={{ marginTop: 6 }} />
+              <Button title="Automate a bill" onPress={() => setShowCreate(true)} style={{ marginTop: 6 }} />
             </View>
           )
         }
       />
 
-      <CreateSubscriptionModal visible={showCreate} onClose={() => setShowCreate(false)} />
+      <SetUpSubscriptionSheet visible={showCreate} onClose={() => setShowCreate(false)} />
     </View>
   );
 }
 
 /**
- * Create a subscription.
+ * Choose which bill to automate.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## What this replaces
  *
- * The first cycle is charged immediately by the server, so the confirm copy says
- * so — a customer who does not expect an instant debit reads it as an error.
- * Sends an Idempotency-Key because this moves money: a retried create must not
- * charge twice.
+ * A form. Its first field was a `TextInput` placeholdered "Netflix, Spotify, rent…", then an
+ * amount, a frequency and a start date — and it posted no biller fields at all.
+ *
+ * So every subscription created here had `billerKind = null`, and the biller charges such a
+ * subscription with `toWalletId: null` and vends nothing. PulsePay cannot pay Netflix. The form
+ * took money on a schedule and bought nothing with it, and the copy underneath it — "Track a
+ * recurring payment. We'll deduct it automatically." — described that accurately without anybody
+ * noticing what it meant.
+ *
+ * ## Why a chooser rather than a bigger form
+ *
+ * The flow a recurring bill needs is provider → package → account number → schedule, and those
+ * screens already exist, one per biller. They hold the live catalogue, the authoritative price, the
+ * name lookup that confirms a meter or smartcard belongs to who the customer thinks it does, the
+ * PIN step-up and the fraud controls — and each already ends in an auto-renew toggle whose
+ * frequency IS the schedule.
+ *
+ * Rebuilding four provider pickers here would be a second, unaudited description of the same
+ * purchase, and the second one drifts. This screen manages subscriptions; the bill screens create
+ * them.
  */
-function CreateSubscriptionModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+function SetUpSubscriptionSheet({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}) {
   const colors = useColors();
-  const { bottomPad } = useScreenLayout();
-  const qc = useQueryClient();
-
-  const presets = useMemo(() => datePresetOptions(), [visible]);
-  const [name, setName] = useState('');
-  const [amount, setAmount] = useState('');
-  const [frequency, setFrequency] = useState<string>('monthly');
-  const [dateIso, setDateIso] = useState(presets[0]?.value ?? new Date().toISOString());
-  const [error, setError] = useState<string | null>(null);
-  // Idempotency key is generated once per open intent, reused across retries.
-  const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey());
-
-  const reset = () => {
-    setName('');
-    setAmount('');
-    setFrequency('monthly');
-    setDateIso(presets[0]?.value ?? new Date().toISOString());
-    setError(null);
-    setIdempotencyKey(newIdempotencyKey());
-  };
-
-  const close = () => {
-    reset();
-    onClose();
-  };
-
-  const draft = { name, amount, frequency, nextPaymentDate: dateIso };
-  const validation = validateSubscriptionDraft(draft);
-
-  const create = useMutation({
-    mutationFn: () => api.post<Subscription>('/api/subscriptions', buildCreatePayload(draft), { idempotencyKey }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: SUBS_KEY });
-      qc.invalidateQueries({ queryKey: ['wallet'] });
-      close();
-    },
-    onError: (e) => {
-      setError(e instanceof ApiError ? e.message : 'Could not create subscription. Please try again.');
-    },
-  });
-
-  const freqOptions = SUPPORTED_FREQUENCIES.map((f) => ({ value: f, label: frequencyLabel(f) }));
-  const dateOptions = presets.map((p) => ({ value: p.value, label: p.label }));
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <View style={styles.modalBackdrop}>
-        <View style={[styles.modalSheet, { backgroundColor: colors.background, paddingBottom: bottomPad + 16 }]}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+      <View style={styles.sheetFill}>
+        <TouchableOpacity style={styles.sheetScrim} onPress={onClose} accessibilityLabel="Dismiss" />
+        <View style={[styles.sheet, { backgroundColor: colors.background }]}>
           <View style={styles.modalHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.modalTitle, { color: colors.foreground }]}>Add subscription</Text>
-              <Text style={[styles.modalSub, { color: colors.mutedForeground }]}>
-                Track a recurring payment. We'll deduct it automatically.
-              </Text>
-            </View>
-            <TouchableOpacity onPress={close} hitSlop={10} accessibilityLabel="Close">
-              <Feather name="x" size={20} color={colors.mutedForeground} />
+            <Text style={[styles.modalTitle, { color: colors.foreground }]}>Automate a bill</Text>
+            <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
+              <Feather name="x" size={22} color={colors.mutedForeground} />
             </TouchableOpacity>
           </View>
 
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: colors.mutedForeground }]}>Name</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="Netflix, Spotify, rent…"
-              placeholderTextColor={colors.mutedForeground}
-              maxLength={120}
-              style={[styles.input, { backgroundColor: colors.card, borderColor: colors.border, color: colors.foreground }]}
-            />
-          </View>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: colors.mutedForeground }]}>Amount</Text>
-            {/*
-              The shared amount field — see components/CurrencyInput.tsx. This screen had
-              hand-rolled the whole thing: its own bordered row, its own `₦` glyph, its own
-              `TextInput` and `t.replace(/[^0-9.]/g, '')`.
-
-              A recurring amount is the worst place to get a digit wrong, because the mistake
-              repeats every month without anyone re-reading it. It now groups as the customer
-              types and spells the figure out underneath.
-            */}
-            <CurrencyInput
-              value={amount}
-              onChangeValue={setAmount}
-              showSymbol
-              testID="subscription-amount"
-            />
-          </View>
-
-          <View style={styles.field}>
-            <SelectField label="Frequency" value={frequency} options={freqOptions} onChange={setFrequency} />
-          </View>
-
-          <View style={styles.field}>
-            <SelectField label="First payment" value={dateIso} options={dateOptions} onChange={setDateIso} />
-          </View>
-
-          <Text style={[styles.chargeNote, { color: colors.mutedForeground }]}>
-            The first payment of {amount ? formatNaira(Number(amount) || 0) : 'this amount'} is charged now.
-            Later cycles are deducted automatically.
+          {/*
+            Says what happens next, because tapping a row leaves this screen. Without it the
+            navigation reads as the app losing the customer's place.
+          */}
+          <Text style={[styles.sheetIntro, { color: colors.mutedForeground }]}>
+            Pick what you want paid on repeat. You will choose the package and enter the number on
+            the next screen, then switch on auto-renew before you pay.
           </Text>
 
-          {error && <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text>}
+          {SUBSCRIPTION_SETUP_ROUTES.map((option) => (
+            <TouchableOpacity
+              key={option.kind}
+              onPress={() => {
+                onClose();
+                router.push(option.route as any);
+              }}
+              style={[styles.setupRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+              accessibilityRole="button"
+              accessibilityLabel={`${option.label}. ${option.detail}`}
+              testID={`setup-subscription-${option.kind}`}
+            >
+              <View style={[styles.setupIcon, { backgroundColor: colors.primaryFill }]}>
+                <Feather name={option.icon as any} size={18} color={colors.primaryForeground} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={[styles.setupLabel, { color: colors.foreground }]}>{option.label}</Text>
+                <Text style={[styles.setupDetail, { color: colors.mutedForeground }]}>{option.detail}</Text>
+              </View>
+              <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+            </TouchableOpacity>
+          ))}
 
-          <Button
-            title="Create subscription"
-            onPress={() => {
-              setError(null);
-              create.mutate();
-            }}
-            loading={create.isPending}
-            disabled={!validation.valid || create.isPending}
-            style={{ marginTop: 6 }}
-          />
+          {/*
+            The one thing a customer cannot do from here, stated rather than left to be discovered.
+            Netflix and Spotify bill a CARD, not the wallet — those appear in the "Tracked" section
+            of this screen when they charge a PulsePay card, and PulsePay does not hold the mandate
+            for them. Saying so is what stops the removal of the free-text field reading as a
+            capability that was taken away.
+          */}
+          <Text style={[styles.sheetFoot, { color: colors.mutedForeground }]}>
+            Netflix, Spotify and other card subscriptions are billed by the merchant to your card.
+            They show under "On your cards" below once they charge.
+          </Text>
         </View>
       </View>
     </Modal>
@@ -389,6 +348,23 @@ function CreateSubscriptionModal({ visible, onClose }: { visible: boolean; onClo
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  /* ── "Automate a bill" sheet ─────────────────────────────────────────────── */
+  sheetFill: { flex: 1, justifyContent: 'flex-end' },
+  sheetScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)' },
+  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, paddingBottom: 34, gap: 10 },
+  sheetIntro: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginBottom: 4 },
+  sheetFoot: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 6 },
+  setupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  setupIcon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  setupLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  setupDetail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
   addBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   list: { paddingHorizontal: 20, paddingTop: 4 },
   /* ── Card subscriptions (informational) ──────────────────────────────────── */

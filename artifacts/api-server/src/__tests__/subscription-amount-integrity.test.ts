@@ -114,12 +114,22 @@ describe("Postgres semantics that made this exploitable", () => {
 });
 
 describe("the request contract rejects both values", () => {
+  /*
+   * A valid biller target is now part of a valid body, so these fixtures carry one.
+   *
+   * It used to be optional, and absent meant "debit only, deliver nothing" — which is a charge with
+   * no counterparty, not a feature. The name is no longer "Netflix" either: PulsePay cannot pay
+   * Netflix, and a fixture that says otherwise teaches the next reader the wrong thing about what
+   * this endpoint is for.
+   */
   const parse = (amount: string) =>
     api.subscriptions.create.input.safeParse({
-      name: "Netflix",
+      name: "MTN airtime",
       amount,
       frequency: "monthly",
       nextPaymentDate: "2026-09-01",
+      billerKind: "airtime",
+      billerParams: { network: "MTN", phoneNumber: "08031234567" },
     });
 
   it("refuses a negative amount", () => {
@@ -147,6 +157,36 @@ describe("the request contract rejects both values", () => {
     expect(money.length).toBeGreaterThanOrEqual(8);
   });
 
+  it("refuses a body with no biller to pay", () => {
+    /*
+     * The whole point of the restructure. A subscription with no `billerKind` is charged by the
+     * engine with `toWalletId: null` and vends nothing — money out of the wallet, nothing bought.
+     * Both creation forms used to produce exactly that: a free-text name, an amount, a frequency,
+     * and no biller.
+     */
+    expect(
+      api.subscriptions.create.input.safeParse({
+        name: "Netflix",
+        amount: "2500",
+        frequency: "monthly",
+        nextPaymentDate: "2026-09-01",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a biller kind PulsePay cannot vend", () => {
+    expect(
+      api.subscriptions.create.input.safeParse({
+        name: "Rent",
+        amount: "2500",
+        frequency: "monthly",
+        nextPaymentDate: "2026-09-01",
+        billerKind: "rent",
+        billerParams: {},
+      }).success,
+    ).toBe(false);
+  });
+
   it("constrains the billing frequency it switches on", () => {
     // The handler advances the date with if/else on this string and silently did
     // nothing for an unrecognised value, leaving nextPaymentDate in the past —
@@ -158,6 +198,8 @@ describe("the request contract rejects both values", () => {
         amount: "100",
         frequency: "every-minute",
         nextPaymentDate: "2026-09-01",
+        billerKind: "airtime",
+        billerParams: { network: "MTN", phoneNumber: "08031234567" },
       }).success,
     ).toBe(false);
   });
@@ -174,9 +216,35 @@ describe("the handler does not rely on the schema alone", () => {
     expect(body).toContain("!Number.isFinite(amountNum) || amountNum <= 0");
   });
 
-  it("puts the sufficiency check in the WHERE clause", () => {
-    expect(body).toContain("${wallets.balance} >= ${amountNum.toFixed(2)}::numeric");
-    expect(body).toContain("if (!subWallet)");
+  it("no longer debits the wallet at all, so it cannot debit it wrongly", () => {
+    /*
+     * The create route used to charge the first cycle itself, and this test asserted the
+     * sufficiency guard was in its WHERE clause rather than in a JS comparison — because a JS-only
+     * check is exactly what let a negative and a NaN amount through: both make
+     * `currentBalance < amountNum` false.
+     *
+     * That debit is gone. It had two defects beyond this one: it charged regardless of
+     * `nextPaymentDate` (so switching on auto-renew debited a second time within the same second,
+     * which is the double charge lib/autoRenew.ts documents itself as preventing), and it never
+     * delivered the bill it had charged for. The route now creates the mandate and hands the cycle
+     * to `billSubscription`, which is the single implementation of "charge a subscription".
+     *
+     * So the property is asserted where the debit lives — see the group below. Here the assertion
+     * is the stronger one: this handler contains no wallet UPDATE.
+     */
+    expect(body).not.toMatch(/update\(wallets\)/);
+    expect(body).not.toMatch(/insert\(transactions\)/);
+    // And it must not have grown a second, unguarded balance comparison in place of one.
+    expect(body).toMatch(/await billSubscription\(sub\.id\)/);
+  });
+
+  it("only considers the first charge when the subscription actually starts today", () => {
+    /*
+     * The guard against the double charge. A future-dated subscription must touch no money — the
+     * biller pass owns it when it comes due.
+     */
+    expect(body).toContain("const startsNow = nextPaymentDate.getTime() <= Date.now()");
+    expect(body).toMatch(/if \(startsNow\) \{\s*try \{\s*await billSubscription/);
   });
 });
 

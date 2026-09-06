@@ -168,6 +168,25 @@ export const SERVICE_ROWS: ServiceRow[] = [
    */
   { icon: 'trending-up', label: 'Request limit upgrade', route: '/limit-upgrade' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
+  /*
+   * Subscriptions — deliberately in BOTH places, and the only row that is.
+   *
+   * It is also a Home quick action, which every other row here is forbidden from being. The
+   * exception is made on purpose:
+   *
+   *   - On Home it is a shortcut at index 6, behind "View more", after the four bill tiles and
+   *     Transfer and Cards. In practice that is invisible, which is why nobody could find it.
+   *   - Here it is what it actually is. Since creation moved to the bill screens, this screen
+   *     starts no payment at all — it lists standing instructions and lets a customer pause or
+   *     cancel them. That is the same kind of thing as Transactions, Pulse Vault and Request
+   *     limit upgrade, which is exactly what this list holds.
+   *
+   * The duplication the no-overlap rule was written against was five of nine Services rows being
+   * Home tiles, which left Services with no reason to exist. One management screen reachable from
+   * two places is a different thing — and it is the first place somebody looks when they want a
+   * recurring charge to stop, which is not a moment to make them hunt.
+   */
+  { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
   { icon: 'help-circle', label: 'Help & support', route: '/support' },
 ];
 

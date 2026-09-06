@@ -381,7 +381,7 @@ import {
   validateTierLimitSetting,
 } from "../limits";
 import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
-import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import { quoteVaultBreak, readLockDays, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { settleDuePayouts } from "../vault/settle";
 import {
@@ -389,7 +389,7 @@ import {
   isCancellable,
   minutesRemaining,
 } from "../vault/payoutPolicy";
-import { processSubscriptionQueue, billingHistory, pauseSubscription, resumeSubscription } from "../subscriptions/engine";
+import { billSubscription, processSubscriptionQueue, billingHistory, pauseSubscription, resumeSubscription } from "../subscriptions/engine";
 import {
   deactivateFundingCard,
   forgetFundingCard,
@@ -2315,32 +2315,69 @@ export async function registerRoutes(
        * validators with two definitions of "valid" is how a target passes creation and then
        * fails for ever at billing time.
        *
-       * Omitting the target entirely stays legal: that is a standing commitment the customer
-       * wants tracked, not a bill for us to pay.
+       * A target is now REQUIRED — the zod contract enforces its presence and this enforces that
+       * it is usable. It used to be optional, with absence meaning "debit only, deliver nothing";
+       * see the note on `billerKind` in shared-routes.ts for why that was a charge with no
+       * counterparty rather than a feature.
        */
-      if (input.billerKind) {
-        const target = resolveBillerTarget(input.billerKind, input.billerParams);
-        if (!target.ok) {
-          { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
-        }
+      const target = resolveBillerTarget(input.billerKind, input.billerParams);
+      if (!target.ok) {
+        { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
       }
 
-      // Same helper the biller uses, so the first cycle and every later one are
-      // spaced by identical arithmetic.
-      const nextDate = advanceDueDate(nextPaymentDate, input.frequency);
+      /*
+       * ── THE FIRST CYCLE IS THE BILLER'S JOB, NOT THIS ROUTE'S ─────────────
+       *
+       * This handler used to debit the wallet itself, write a `subscription` ledger row and an
+       * attempt row marked "First cycle charged at sign-up", then advance the due date past the
+       * date the customer had asked for. Two things were wrong with that, and both cost money.
+       *
+       * **It charged regardless of when the subscription was due.** `nextPaymentDate` was
+       * written to the row and then ignored: a subscription starting next month was debited
+       * immediately anyway. That is precisely the double charge `lib/autoRenew.ts` says it
+       * exists to prevent — its own docblock reads "the first cycle is the purchase they just
+       * made — so the subscription's first due date is one interval away, not today, or they
+       * would be charged twice within a minute." The client did its half correctly and sent a
+       * future date. The server charged anyway. So switching auto-renew on after a ₦500 bundle
+       * debited a second ₦500 within the same second, and `createAutoRenew` swallows errors, so
+       * the customer was never told.
+       *
+       * **And that second charge delivered nothing.** There is no `deliverBill` call anywhere in
+       * this handler, so even with a valid `billerKind` the money left the wallet and no airtime,
+       * data, bouquet or electricity token was ever bought. It also skipped
+       * `priceRecurringCharge`, so no live re-pricing and no convenience fee — meaning cycle 1
+       * could be charged at a different price from every cycle after it.
+       *
+       * The fix is to stop having two implementations of "charge a subscription". `billSubscription`
+       * already prices the cycle, checks it against the mandate ceiling, debits with the
+       * sufficiency guard in the WHERE clause, records the attempt under the partial unique index
+       * that makes double-charging impossible, advances the due date, AND delivers through
+       * `bills.deliverBill` with refunds owned by the same code the interactive bill routes use.
+       * This route now creates the mandate and hands over.
+       *
+       * So: create only. Then, only if the customer asked to start today, bill it once through the
+       * engine. A future start date creates a subscription and touches no money.
+       */
+      const startsNow = nextPaymentDate.getTime() <= Date.now();
 
-      // All three writes (create sub + debit wallet + advance date) in a single
-      // atomic transaction. If the debit throws "Insufficient balance", the
-      // subscription row is never committed — no orphaned records.
       let sub: any;
       await db.transaction(async (tx) => {
-        // Lock wallet row
-        await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
-        // Check balance first to throw a clean error before inserting the sub
-        const [currentWallet] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, wallet.id));
-        const currentBalance = parseFloat(currentWallet?.balance ?? "0");
-        if (currentBalance < amountNum) {
-          throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
+        /*
+         * The balance pre-check stays, and only for a subscription starting today.
+         *
+         * It is not the guard — the engine's debit has sufficiency in its WHERE clause — but it
+         * keeps the common "you cannot afford this" case a clean 4xx that creates nothing, rather
+         * than a subscription that exists and immediately enters the dunning ladder. A future-dated
+         * subscription is deliberately NOT balance-checked: what the wallet holds today says
+         * nothing about what it will hold next month, and refusing on it would be inventing a rule.
+         */
+        if (startsNow) {
+          await tx.execute(sql`SELECT id FROM wallets WHERE id = ${wallet.id} FOR UPDATE`);
+          const [currentWallet] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, wallet.id));
+          const currentBalance = parseFloat(currentWallet?.balance ?? "0");
+          if (currentBalance < amountNum) {
+            throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
+          }
         }
         /*
          * Create the subscription, WITH its mandate.
@@ -2368,63 +2405,57 @@ export async function registerRoutes(
         }]).returning();
         sub = newSub;
         /*
-         * Debit with the sufficiency guard in the WHERE clause, like every other
-         * debit in the codebase (see storage.debitWallet).
+         * `currentCycleKey` claims the cycle this subscription is due for.
          *
-         * This was `.where(eq(wallets.id, wallet.id))` — the only debit UPDATE
-         * without it, relying entirely on the JS comparison above. That made the
-         * JS read the sole line of defence, which is what let a negative and a
-         * NaN amount through: both make `currentBalance < amountNum` false.
+         * Set here rather than left null so the cycle has an identity from the moment the
+         * mandate exists. `billSubscription` recomputes it from `nextPaymentDate` and the
+         * partial unique index on (subscription, cycle) is what actually prevents a second
+         * CHARGED row — this is the label, not the lock.
          */
-        const [subWallet] = await tx.update(wallets)
-          .set({ balance: sql`${wallets.balance} - ${amountNum.toFixed(2)}::numeric` })
-          .where(and(
-            eq(wallets.id, wallet.id),
-            sql`${wallets.balance} >= ${amountNum.toFixed(2)}::numeric`,
-          ))
-          .returning();
-        if (!subWallet) {
-          throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
-        }
-        // Log the transaction
-        const [ledger] = await tx.insert(transactions).values({
-          fromWalletId: wallet.id, toWalletId: null,
-          amount: amountNum.toFixed(2), type: "subscription", status: "completed",
-          note: `Paid ${input.name} subscription`,
-          // Module 5B: running-balance snapshot for statement reconciliation.
-          ...runningBalance(subWallet.balance, amountNum.toFixed(2), "DEBIT"),
-        }).returning();
-        /*
-         * Record the first cycle as a billing attempt, exactly as the biller does.
-         *
-         * Without this the attempt history would start at the second cycle, so a
-         * customer's first charge would be the one entry support could not explain.
-         * It also claims the cycle key: if the biller somehow found this
-         * subscription due for the same cycle, the unique index would stop it
-         * charging again.
-         */
-        await tx.insert(subscriptionBillingAttempts).values({
-          subscriptionId: newSub.id,
-          walletId: wallet.id,
-          cycleKey: cycleKeyFor(nextPaymentDate),
-          attemptNumber: 1,
-          outcome: "CHARGED",
-          amount: amountNum.toFixed(2),
-          balanceAtAttempt: currentWallet?.balance ?? null,
-          transactionId: ledger.id,
-          detail: "First cycle charged at sign-up",
-        });
-        // Advance next payment date
         await tx.update(subscriptions).set({
-          nextPaymentDate: nextDate,
-          status: "ACTIVE",
-          lastChargedAt: new Date(),
-          currentCycleKey: cycleKeyFor(nextDate),
+          currentCycleKey: cycleKeyFor(nextPaymentDate),
           updatedAt: new Date(),
         }).where(eq(subscriptions.id, newSub.id));
       });
 
-      res.status(201).json(sub);
+      /*
+       * Bill the first cycle through the engine, and only when it is actually due.
+       *
+       * After the commit, so the subscription is durable before any money is considered — and
+       * outside the transaction because `billSubscription` opens its own, claims the row with
+       * `FOR UPDATE SKIP LOCKED`, and performs network I/O to price the cycle.
+       *
+       * Everything the old inline debit did not do happens here: the charge is priced from the
+       * provider's live catalogue for data and cable, the convenience fee is added for cable and
+       * electricity, the total is checked against the mandate ceiling, and — the part that was
+       * simply missing — the bill is actually DELIVERED, with `deliverBill` owning the refund if
+       * the provider declines.
+       *
+       * A failure is not fatal to the request. The subscription is created either way; the
+       * customer's mandate is real and the biller pass will pick it up within fifteen minutes,
+       * with the dunning ladder behind it. Throwing here would leave a committed subscription
+       * behind a 500 and tell the customer nothing was created.
+       */
+      if (startsNow) {
+        try {
+          await billSubscription(sub.id);
+        } catch (billErr: any) {
+          console.warn(
+            `[Subscriptions] created #${sub.id} but the first cycle did not bill: ${billErr?.message}`,
+          );
+        }
+      }
+
+      /*
+       * Re-read, so the response describes the row as it now stands.
+       *
+       * `sub` is the row as inserted, before `billSubscription` advanced the due date and stamped
+       * `lastChargedAt`. Returning that would tell the client the next payment is due today when
+       * it has just been paid — the same class of staleness `billPurchaseResponse` was introduced
+       * to fix on the bill routes.
+       */
+      const [fresh] = await db.select().from(subscriptions).where(eq(subscriptions.id, sub.id));
+      res.status(201).json(fresh ?? sub);
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to create subscription");
     }
@@ -13554,16 +13585,53 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { name, targetAmount, lockDays } = req.body;
       if (!name || !targetAmount) { res.status(400).json({ message: "Name and target amount required" }); return; }
 
+      /*
+       * ── VALIDATE, DO NOT COERCE ──────────────────────────────────────────
+       *
+       * These three values went into the database exactly as they arrived. The lock period was
+       * the dangerous one: `lockDays > 0 ? new Date(Date.now() + lockDays * 86400000)` is happy
+       * to build a date centuries out, and once a vault is locked the only way back to the money
+       * is the 2.5% early-break penalty. It also silently downgraded — a negative or
+       * unparseable value made `> 0` false, so a customer who asked for a commitment got an
+       * unlocked vault and was told nothing.
+       *
+       * That was survivable while the client offered exactly four fixed choices. It is not now
+       * that a calendar picker can send any number of days. See `readLockDays`.
+       */
+      const lock = readLockDays(lockDays);
+      if ("error" in lock) { res.status(400).json({ message: lock.error }); return; }
+
+      /*
+       * `parseFloat` returned NaN for a non-numeric target and the row was written with it — a
+       * savings goal that no deposit can ever reach, and arithmetic against it yields NaN
+       * forever after. A target is also the one figure on the create screen the customer is
+       * held to for the whole lock period, so it is worth refusing rather than rounding.
+       */
+      const target = parseFloat(String(targetAmount));
+      if (!Number.isFinite(target) || target <= 0) {
+        res.status(400).json({ message: "Enter a savings target greater than zero." }); return;
+      }
+
+      /*
+       * The name is rendered in the app, on the vault list, in transaction notes ("Deposit to
+       * vault: …") and in email. Unbounded input there is a display problem in five places at
+       * once; 60 characters is comfortably more than "Emergency fund" and less than a paragraph.
+       */
+      const vaultName = String(name).trim();
+      if (!vaultName || vaultName.length > 60) {
+        res.status(400).json({ message: "Give this vault a name of up to 60 characters." }); return;
+      }
+
       const wallet = await getOrCreateWallet(userId);
-      const lockUntil = lockDays > 0 ? new Date(Date.now() + lockDays * 86400000) : undefined;
+      const lockUntil = lock.days > 0 ? new Date(Date.now() + lock.days * 86400000) : undefined;
 
       const vault = await storage.createVaultSaving({
         userId,
         walletId: wallet.id,
-        name,
-        targetAmount: parseFloat(targetAmount),
+        name: vaultName,
+        targetAmount: target,
         lockUntil,
-        isLocked: !!lockDays && lockDays > 0,
+        isLocked: lock.days > 0,
       });
       res.status(201).json(vault);
     } catch (e: any) {

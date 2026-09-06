@@ -235,18 +235,42 @@ export async function billSubscription(
     /*
      * Resolve the delivery target BEFORE any money moves.
      *
-     * A subscription with no `billerKind` delivers nothing — the historic behaviour, and
-     * still correct for a standing commitment like rent. One WITH a target must be able to
-     * produce a valid delivery from it, and the only safe moment to discover that it cannot
-     * is before the debit. Validating afterwards would mean taking the money and then
-     * finding there is nowhere to send it, which is the failure this whole change exists to
-     * remove.
+     * The only safe moment to discover that a target cannot produce a delivery is before the
+     * debit. Validating afterwards would mean taking the money and then finding there is
+     * nowhere to send it.
+     *
+     * ── A MISSING TARGET IS NOW REFUSED, NOT TREATED AS "DELIVERS NOTHING" ────
+     *
+     * This was `sub.billerKind ? resolveBillerTarget(...) : null`, and a null meant "charge,
+     * deliver nothing" — described as the historic behaviour and as still correct for a
+     * standing commitment like rent.
+     *
+     * It is not correct, and the refusal branch immediately below says why in its own words:
+     * "charging on the hope that delivery works anyway would be theft." A subscription with no
+     * target debits the wallet with `toWalletId: null` and buys nothing whatsoever. For rent
+     * that is worse than useless — PulsePay does not pay anybody's landlord, so the money
+     * simply leaves the customer's wallet. There is no version of that which is a feature, and
+     * the same paragraph that forbids charging an unusable target cannot permit charging no
+     * target at all.
+     *
+     * So both take the one path: nothing charged, `SUSPENDED`, and a reason the customer can
+     * act on. That covers rows created before subscriptions became biller-only — they stop
+     * taking money on their next due date instead of continuing to, and a customer who wants
+     * the commitment back re-creates it against a real biller.
+     *
+     * Tracking a commitment PulsePay does not pay is a reminder, not a debit. If that product
+     * is wanted it needs its own thing that moves no money.
      */
     const target = sub.billerKind
       ? resolveBillerTarget(sub.billerKind, sub.billerParams)
-      : null;
+      : {
+          ok: false as const,
+          reason:
+            "This subscription has no biller attached, so there is nothing for us to pay. " +
+            "Set it up again from the Airtime, Data, Cable TV or Electricity screen.",
+        };
 
-    if (target && !target.ok) {
+    if (!target.ok) {
       /*
        * Terminal, and NOT charged. Same treatment as an unchargeable amount just below: a
        * malformed target will not repair itself, so retrying every fifteen minutes for ever
@@ -541,15 +565,21 @@ export async function billSubscription(
       balanceAtAttempt: wallet.balance,
       transactionId: ledger.id,
       /*
-       * `pending` the moment the charge commits, for subscriptions that deliver something.
+       * `pending` the moment the charge commits.
        *
        * Written INSIDE this transaction on purpose. Between the commit and the provider
        * answering there is a window where the customer has paid and we do not yet know what
        * they received, and if the process dies in that window this row is the only evidence
        * that a delivery was owed. Setting it after the fact would leave nothing to
        * reconcile from — a charge with no trace of an unfulfilled obligation.
+       *
+       * Unconditional, where it used to be `target?.ok ? "pending" : null`. That ternary
+       * expressed "a charge might owe no delivery", which is no longer reachable: the refusal
+       * above returns before any money moves for a subscription without a usable target. Every
+       * subscription charge now owes a delivery, and saying so plainly is what stops the null
+       * branch from looking like a supported state.
        */
-      deliveryStatus: target?.ok ? "pending" : null,
+      deliveryStatus: "pending",
     });
 
     /*
@@ -560,27 +590,25 @@ export async function billSubscription(
      * that latency. Worse, its refund path writes to this same wallet and this same ledger
      * row, so it would deadlock against the transaction that is still open around it.
      */
-    if (target?.ok) {
-      pendingDelivery = {
-        attemptId,
-        target: target.target,
-        ledgerId: ledger.id,
-        walletId: sub.walletId,
-        /*
-         * The PRODUCT price goes to the provider — never the total. The convenience fee is ours,
-         * and sending it as part of the vend would ask the biller to deliver ₦200 more of service
-         * than the customer bought.
-         */
-        amount: charge.base,
-        /*
-         * But a refund returns the TOTAL. The wallet was debited base + fee, so refunding only the
-         * base would quietly keep our fee for a service that was never delivered — which is the
-         * one thing a failed renewal must not do.
-         */
-        refundAmount: chargeTotal,
-        subscriptionName: sub.name,
-      };
-    }
+    pendingDelivery = {
+      attemptId,
+      target: target.target,
+      ledgerId: ledger.id,
+      walletId: sub.walletId,
+      /*
+       * The PRODUCT price goes to the provider — never the total. The convenience fee is ours,
+       * and sending it as part of the vend would ask the biller to deliver ₦200 more of service
+       * than the customer bought.
+       */
+      amount: charge.base,
+      /*
+       * But a refund returns the TOTAL. The wallet was debited base + fee, so refunding only the
+       * base would quietly keep our fee for a service that was never delivered — which is the
+       * one thing a failed renewal must not do.
+       */
+      refundAmount: chargeTotal,
+      subscriptionName: sub.name,
+    };
 
     const nextDue = advanceDueDate(new Date(sub.nextPaymentDate), sub.frequency);
     await tx

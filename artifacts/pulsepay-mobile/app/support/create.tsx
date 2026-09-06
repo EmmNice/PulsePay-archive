@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { SUPPORT_CATEGORIES } from '@/lib/dashboardQueries';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
@@ -49,9 +50,14 @@ export default function CreateTicketScreen() {
   });
 
   const taxonomyQ = useQuery({
-    queryKey: ['support', 'categories'],
-    queryFn: () => api.get<{ categories: SupportCategory[] }>('/api/support/categories'),
-    staleTime: 60 * 60 * 1000,
+    /*
+     * The same spec the help screen reads, so both share one cache entry and one allowlist key.
+     * See lib/dashboardQueries.ts — a hardcoded key that drifted would silently stop this
+     * persisting to disk, and the only symptom would be a slower screen.
+     */
+    queryKey: [...SUPPORT_CATEGORIES.key],
+    queryFn: () => api.get<{ categories: SupportCategory[] }>(SUPPORT_CATEGORIES.path),
+    staleTime: SUPPORT_CATEGORIES.staleTime,
     retry: 1,
   });
   const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
