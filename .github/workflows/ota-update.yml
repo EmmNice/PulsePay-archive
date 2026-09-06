@@ -35,15 +35,26 @@ on:
       channel:
         description: Which audience receives this update
         required: true
-        default: production
-        # `runtimeVersion.policy` is "nativeVersion", so an update only reaches builds made
-        # from the same version + versionCode. Publishing to the wrong channel is the
-        # commonest way an update appears to succeed and reaches nobody: `preview` cannot
-        # reach a store build, and `production` cannot reach an internal APK.
+        # `preview`, NOT `production`, and this default is load-bearing.
+        #
+        # The project has exactly ONE update branch — `preview`, carrying every update
+        # published so far. There is no `production` branch at all. So a publish to
+        # `production` succeeds, prints "Published!", creates a branch nobody's app is
+        # subscribed to, and reaches ZERO devices — the most misleading possible outcome,
+        # because nothing about it looks like a failure.
+        #
+        # `runtimeVersion.policy` is "nativeVersion", so an update also only reaches builds
+        # made from the same version + versionCode (currently `1.0.0(22)`). Between the
+        # channel and the runtime there are two independent ways to publish into a void,
+        # neither of which reports an error.
+        #
+        # Change this default only alongside a store release, when a `production` branch
+        # exists and real builds are subscribed to it.
+        default: preview
         type: choice
         options:
-          - production
           - preview
+          - production
           - development
       message:
         description: What changed (shown in the EAS dashboard)
