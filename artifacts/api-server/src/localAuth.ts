@@ -526,7 +526,7 @@ export function registerLocalAuthRoutes(app: Express) {
                * pretending otherwise would be security theatre over a bypass whose
                * whole purpose is to be known.
                *
-               * Null the moment TERMII_API_KEY is set.
+               * Null the moment any SMS provider is configured.
                */
               sandboxCode: phoneIssue?.sandboxCode ?? sandboxPhoneCode(),
             },

@@ -67,6 +67,7 @@ import {
   isVtpassRequestId,
   isVtpassTimeout,
   pay,
+  purchasedTokenOf,
   requery,
   vtpassCodeOf,
   vtpassConfigured,
@@ -75,6 +76,12 @@ import {
   type VtpassBillKind,
   type VtpassReply,
 } from "./vtpass.js";
+import {
+  priceMatches,
+  resolveVtpassPackage,
+  serviceIdFor,
+  vtpassPriceToleranceNgn,
+} from "./billers/vtpassCatalogue.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -83,8 +90,25 @@ const PRODUCT_MAP_KEY = "bills_product_map_vtpass";
 
 export type BillKind = "airtime" | "data" | "electricity" | "cable";
 
-/** The two kinds this provider serves. Everything else falls through to the next provider. */
-const SERVED_KINDS: readonly BillKind[] = ["airtime", "data"];
+/**
+ * Every kind this provider serves.
+ *
+ * All four of PulsePay's bill kinds. Broadband (Smile, Spectranet) is served through the `data`
+ * kind rather than a new one: it IS a data bundle, and `BillKind` is threaded through control keys,
+ * permission flags, fraud scopes, fee kinds, transaction types and both client apps, so adding a
+ * fifth value would be a far larger change than the feature warrants. `dataPlans.ts` already records
+ * that Smile fails today because 9PSB does not sell it — 9PSB answers `unconfigured` for those
+ * networks and the chain now falls through to here, which is exactly what the chain is for.
+ */
+const SERVED_KINDS: readonly BillKind[] = ["airtime", "data", "electricity", "cable"];
+
+/**
+ * Which kinds need a customer lookup before money moves, and are priced from a catalogue.
+ *
+ * These are the ones where VTpass's catalogue must be consulted rather than 9PSB's — the coupling
+ * that kept electricity and cable out of scope until now.
+ */
+const CATALOGUE_KINDS: readonly BillKind[] = ["electricity", "cable"];
 
 export interface DeliverBillOpts {
   kind: BillKind;
@@ -128,6 +152,13 @@ export const billProviderEnabled = () => vtpassConfigured();
 export type VtpassProductMap = {
   airtime?: Record<string, string>;
   data?: Record<string, string>;
+  /** `{ "dstv:compact": "dstv:dstv79" }` — pins an exact bouquet when a price is ambiguous. */
+  cable?: Record<string, string>;
+  /**
+   * `{ "ikeja-electric:prepaid": "ikeja-electric" }` — only overrides the serviceID. Electricity has
+   * no package to pin: the customer chooses the amount and the variation is just the meter register.
+   */
+  electricity?: Record<string, string>;
 };
 
 /**
@@ -181,6 +212,73 @@ export async function setProductMap(map: VtpassProductMap): Promise<void> {
 export interface ResolvedProduct {
   serviceID: string;
   variationCode?: string;
+  /** TV only: whether this is a bouquet change or a renewal of the current one. */
+  subscriptionType?: "change" | "renew";
+  /** What VTpass says this package costs, when it comes from a catalogue. */
+  catalogueAmount?: number;
+}
+
+/**
+ * The request body for one vend, per kind.
+ *
+ * Kept as a pure function so every product's exact payload can be asserted without a network. The
+ * four shapes genuinely differ, and getting one wrong is a silent mis-vend rather than an error:
+ *
+ *   airtime      amount + phone. No `billersCode` — the phone IS the destination.
+ *   data         `billersCode` (the MSISDN or broadband account) + `variation_code`. NO amount:
+ *                the variation fixes the price and VTpass ignores anything sent alongside it.
+ *   electricity  `billersCode` (meter) + `variation_code` (prepaid|postpaid) + amount. The amount is
+ *                MANDATORY here and free-form — this is why the transport layer no longer decides
+ *                whether to send one.
+ *   cable        `billersCode` (smartcard) + `subscription_type`, plus `variation_code` for a
+ *                bouquet CHANGE, or an amount for a RENEWAL (VTpass's own `Renewal_Amount`, which
+ *                may be discounted below the list price).
+ */
+export function buildPayInput(
+  kind: VtpassBillKind | BillKind,
+  requestId: string,
+  product: ResolvedProduct,
+  opts: Pick<DeliverBillOpts, "customerId" | "amount" | "phoneNumber">,
+): Parameters<typeof pay>[0] {
+  const phone = opts.phoneNumber?.trim() || opts.customerId;
+  const base = { requestId, serviceID: product.serviceID, phone };
+
+  switch (kind) {
+    case "airtime":
+      return { ...base, amount: opts.amount };
+
+    case "data":
+      return { ...base, billersCode: opts.customerId, variationCode: product.variationCode };
+
+    case "electricity":
+      return {
+        ...base,
+        billersCode: opts.customerId,
+        // The meter register, not a price. Defaults to prepaid, which is the overwhelming majority
+        // of Nigerian meters and what the customer-facing screens default to.
+        variationCode: product.variationCode ?? "prepaid",
+        amount: opts.amount,
+      };
+
+    case "cable":
+      return product.subscriptionType === "renew"
+        ? {
+            ...base,
+            billersCode: opts.customerId,
+            subscriptionType: "renew",
+            // A renewal has no variation code; the amount IS the product.
+            amount: opts.amount,
+          }
+        : {
+            ...base,
+            billersCode: opts.customerId,
+            variationCode: product.variationCode,
+            subscriptionType: "change",
+          };
+
+    default:
+      return { ...base, amount: opts.amount };
+  }
 }
 
 /**
@@ -218,6 +316,92 @@ export function resolveProduct(
     return null;
   }
   return { serviceID: serviceID.trim(), variationCode };
+}
+
+/**
+ * Resolve the product to vend, consulting VTpass's OWN catalogue for the kinds that need it.
+ *
+ * ══ THE PRICE GUARD ═════════════════════════════════════════════════════════
+ *
+ * This is the check that made electricity and cable safe to enable.
+ *
+ * PulsePay prices a bill BEFORE the chain picks a provider — deliberately, so a customer's debit
+ * does not vary with which provider happens to be available. That means the amount already taken
+ * came from the PRIMARY provider's catalogue (9PSB's). VTpass publishes its own catalogue, with its
+ * own package codes and its own prices for the same bouquets.
+ *
+ * So before vending, the package VTpass would actually sell is priced from VTpass, and compared
+ * against what the customer was charged. A mismatch returns `unconfigured` — the vend does not
+ * happen here and the chain moves on — because the alternative is charging somebody for a ₦7,900
+ * bouquet and buying them a ₦12,400 one, or the reverse. Neither is recoverable afterwards: the
+ * decoder has what it has.
+ *
+ * Airtime and data are exempt. Airtime has no packages at all, and a data bundle is selected by an
+ * explicit plan the customer picked, whose code is either mapped or matched on the same amount.
+ */
+async function resolveProductForKind(
+  kind: VtpassBillKind,
+  opts: DeliverBillOpts,
+): Promise<ResolvedProduct | null> {
+  const map = await getProductMap();
+
+  if (!CATALOGUE_KINDS.includes(kind as BillKind)) {
+    // airtime / data (including broadband) — the existing mapping path.
+    return resolveProduct(kind, opts.productKey, map);
+  }
+
+  const catalogueKind = kind as "electricity" | "cable";
+  const serviceID = serviceIdFor(catalogueKind, opts.productKey);
+  if (!serviceID) return null;
+
+  if (catalogueKind === "electricity") {
+    /*
+     * Electricity is not catalogue-priced: the customer chooses the amount and the "variation" is
+     * only the meter register. So there is no package price to compare against, and the guard that
+     * matters instead is `merchant-verify` — which the route has already run through
+     * `bills.verifyBillerCustomer`, now provider-aware.
+     */
+    const meterType = String(opts.productKey).split(":")[1]?.trim().toLowerCase();
+    return {
+      serviceID,
+      variationCode: meterType === "postpaid" ? "postpaid" : "prepaid",
+    };
+  }
+
+  // ── Cable ────────────────────────────────────────────────────────────────
+  const mappedValue = map.cable?.[opts.productKey] ?? map.cable?.[opts.productKey.toLowerCase()];
+  const pkg = await resolveVtpassPackage({
+    kind: "cable",
+    productKey: opts.productKey,
+    amount: opts.amount,
+    mappedValue,
+  });
+  if (!pkg) return null;
+
+  if (!priceMatches(opts.amount, pkg.amount)) {
+    /*
+     * Loud, and refused. This is the cross-provider price drift the guard exists for, and it is
+     * worth an error rather than a warning: it means the two catalogues disagree about a live
+     * product, which somebody needs to reconcile.
+     */
+    console.error(
+      `[VtpassBills] PRICE MISMATCH for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
+        `debited ₦${opts.amount} but VTpass prices "${pkg.name}" (${pkg.variationCode}) at ` +
+        `₦${pkg.amount} (tolerance ₦${vtpassPriceToleranceNgn()}). Refusing to vend a package the ` +
+        `customer did not pay for — leaving it to the next provider.`,
+    );
+    return null;
+  }
+
+  return {
+    serviceID: pkg.serviceID,
+    variationCode: pkg.variationCode,
+    // Always a bouquet CHANGE. A renewal needs VTpass's own `Renewal_Amount`, which is only known
+    // after merchant-verify and can be discounted below list — so it cannot be reconciled against a
+    // debit that was computed from the primary provider's catalogue. Renewals stay with 9PSB.
+    subscriptionType: "change",
+    catalogueAmount: pkg.amount,
+  };
 }
 
 // ── Ledger helpers ───────────────────────────────────────────────────────────
@@ -324,11 +508,11 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   }
   const kind = opts.kind as VtpassBillKind;
 
-  const product = resolveProduct(kind, opts.productKey, await getProductMap());
+  const product = await resolveProductForKind(kind, opts);
   if (!product) {
     console.log(
-      `[VtpassBills] ${kind}/${opts.productKey} is not mapped for VTpass (tx ${opts.transactionId}) ` +
-        `— leaving it to the next provider.`,
+      `[VtpassBills] ${kind}/${opts.productKey} is not mapped or not priceable for VTpass ` +
+        `(tx ${opts.transactionId}) — leaving it to the next provider.`,
     );
     return { status: "unconfigured" };
   }
@@ -370,15 +554,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
   let reply: VtpassReply;
   try {
-    reply = await pay({
-      requestId,
-      serviceID: product.serviceID,
-      phone: opts.customerId,
-      // Data lands on `billersCode`; the variation code fixes the price.
-      ...(kind === "data"
-        ? { billersCode: opts.customerId, variationCode: product.variationCode }
-        : { amount: opts.amount }),
-    });
+    reply = await pay(buildPayInput(kind, requestId, product, opts));
   } catch (err: any) {
     /*
      * Silence, not a verdict. A timeout or a socket failure says nothing about whether VTpass
@@ -394,10 +570,19 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   }
 
   switch (reply.verdict) {
-    case "DELIVERED":
+    case "DELIVERED": {
       await markTx(opts.transactionId, "completed");
       await captureCost(opts, reply);
-      return { status: "delivered", providerRef: requestId };
+      /*
+       * A prepaid electricity vend the customer cannot use is a failed vend from their point of
+       * view, so the token is read on every path that can conclude DELIVERED — here and in
+       * `settleVend`. It arrives in `purchased_code`, the same field that is an empty string for
+       * airtime, data and TV.
+       */
+      const token = purchasedTokenOf(reply.envelope);
+      if (token) console.log(`[VtpassBills] ${kind} ${requestId} returned a token for the customer`);
+      return { status: "delivered", providerRef: requestId, ...(token ? { token } : {}) };
+    }
 
     case "FAILED":
       console.warn(
@@ -485,6 +670,195 @@ async function resolveExisting(
 const SANDBOX_TERMINAL_MS = Number.parseInt(process.env.VTPASS_SANDBOX_STUCK_MS ?? "1800000", 10);
 const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
 
+export type SettleOutcome =
+  | "completed"
+  | "refunded"
+  | "unresolved"
+  | "no_reference"
+  | "not_pending"
+  | "not_ours";
+
+/**
+ * Settle ONE pending VTpass vend by asking VTpass what happened.
+ *
+ * ── THIS IS THE ONLY PLACE A VTPASS VEND IS SETTLED ──────────────────────────
+ *
+ * Extracted so the reconciler sweep and the inbound callback share it literally, rather than each
+ * having its own copy of "requery, then decide". A callback that settled independently would be a
+ * second money-moving path by definition — and this provider's callbacks are UNAUTHENTICATED (see
+ * webhooks/vtpassCallback.ts), so it is the one place where a second path would also be
+ * attacker-reachable.
+ *
+ * The callback therefore contributes nothing but a nudge: it names a reference, and everything
+ * that follows is this function requerying VTpass over an authenticated server-to-server call and
+ * applying exactly the same rules the sweep would have applied minutes later.
+ *
+ * `allowTerminalResolution` is the sweep's age-based policy and is off for a callback: a callback
+ * arriving about a vend nobody can confirm must not trigger a terminal refund, because a forged
+ * callback would then be a way to make PulsePay pay out.
+ */
+export async function settleVend(
+  tx: {
+    id: number;
+    type: string;
+    amount: unknown;
+    status: string | null;
+    fromWalletId: number | null;
+    billProvider: string | null;
+    gatewayTransactionReference: string | null;
+    createdAt: Date | string | null;
+  },
+  opts: { allowTerminalResolution?: boolean; source: string },
+): Promise<SettleOutcome> {
+  const tag = `[VtpassSettle:${opts.source}]`;
+
+  if (tx.billProvider !== VTPASS_PROVIDER) {
+    console.warn(`${tag} tx ${tx.id} is not a VTpass vend (bill_provider=${tx.billProvider ?? "null"}) — ignoring.`);
+    return "not_ours";
+  }
+  if (tx.status !== "processing") {
+    // Already settled. Not an error: a callback and the sweep can legitimately race.
+    return "not_pending";
+  }
+
+  const ref = tx.gatewayTransactionReference;
+  if (!isVtpassRequestId(ref)) {
+    /*
+     * No usable reference. This should be impossible — the reference is written before the call —
+     * so it means something cleared the column, and there is NO way to ask VTpass about this vend.
+     * Loud, and left alone: a refund here would be a guess with a customer's money, and a re-pay
+     * would be a second purchase.
+     */
+    console.error(
+      `${tag} CRITICAL: tx ${tx.id} is marked VTpass but its reference ("${ref ?? "none"}") is not ` +
+        `a VTpass request id — cannot requery. Needs manual review.`,
+    );
+    return "no_reference";
+  }
+
+  const reply = await requery(ref!);
+
+  if (reply.verdict === "DELIVERED") {
+    await db
+      .update(transactions)
+      .set({ status: "completed" })
+      .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")));
+    if (reply.cost) {
+      await recordProviderCost({
+        provider: VTPASS_PROVIDER,
+        kind: tx.type,
+        transactionId: tx.id,
+        faceValue: reply.cost.faceValue,
+        commission: reply.cost.commission,
+        totalCharged: reply.cost.totalCharged,
+        // The debit on the row IS what the customer paid.
+        customerPaid: Number(tx.amount),
+        rate: reply.cost.rate,
+      });
+    }
+    console.log(`${tag} tx ${tx.id} confirmed DELIVERED → completed`);
+    return "completed";
+  }
+
+  if (reply.verdict === "FAILED") {
+    // Conditional claim, so a concurrent pass or a late confirmation cannot double refund.
+    const claimed = await db
+      .update(transactions)
+      .set({ status: "refunded" })
+      .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
+      .returning({ id: transactions.id });
+    if (claimed.length && tx.fromWalletId) {
+      const did = await refundOnce(
+        tx.id,
+        tx.fromWalletId,
+        Number(tx.amount),
+        `Auto-refund: ${tx.type} #${tx.id} failed at provider`,
+      );
+      console.log(`${tag} tx ${tx.id} FAILED → refunded=${did}`);
+    }
+    return claimed.length ? "refunded" : "not_pending";
+  }
+
+  /*
+   * Still unknown. `015 INVALID REQUEST ID` lands here deliberately: it means VTpass has no record
+   * of the reference, which — because we write the reference BEFORE the call — genuinely can mean
+   * the request never arrived. It can equally mean their records are lagging. Since "never
+   * arrived" is not provable, it is NOT auto-refunded; it ages into the deadline branch below.
+   */
+  if (!opts.allowTerminalResolution) {
+    console.log(`${tag} tx ${tx.id} still unresolved (${reply.reason}) — leaving it to the sweep.`);
+    return "unresolved";
+  }
+
+  const sandbox = vtpassSandboxMode();
+  const terminalAfterMs = sandbox ? SANDBOX_TERMINAL_MS : PRODUCTION_ESCALATE_MS;
+  const escalateBefore = new Date(Date.now() - terminalAfterMs);
+  if (!tx.createdAt || new Date(tx.createdAt) >= escalateBefore) return "unresolved";
+
+  if (!sandbox) {
+    console.error(
+      `${tag} ESCALATION: tx ${tx.id} (${tx.type}) still unresolved after 24h — VTpass says ` +
+        `${reply.reason}. Needs manual reconciliation.`,
+    );
+    return "unresolved";
+  }
+
+  /*
+   * TERMINAL RESOLUTION — sandbox only, same policy as psb-bills.ts. Nothing was really vended, so
+   * a row the test server will not confirm is simply stuck and releasing it is unambiguous. On
+   * production this is a money-policy decision and is escalated rather than made silently.
+   */
+  const claimed = await db
+    .update(transactions)
+    .set({ status: "refunded" })
+    .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
+    .returning({ id: transactions.id });
+  if (claimed.length && tx.fromWalletId) {
+    const did = await refundOnce(
+      tx.id,
+      tx.fromWalletId,
+      Number(tx.amount),
+      `Auto-refund: ${tx.type} #${tx.id} unconfirmed by VTpass sandbox`,
+    );
+    console.warn(
+      `${tag} SANDBOX: tx ${tx.id} (${tx.type}) unconfirmed after ` +
+        `${Math.round(terminalAfterMs / 60000)}m — released, refunded=${did}`,
+    );
+    return "refunded";
+  }
+  if (claimed.length) {
+    console.warn(`${tag} SANDBOX: tx ${tx.id} marked refunded but has no source wallet to credit`);
+    return "refunded";
+  }
+  return "unresolved";
+}
+
+/**
+ * Settle whatever vend a VTpass reference belongs to.
+ *
+ * The callback's entry point. Looks the reference up in OUR ledger first, which is the security
+ * boundary: a reference we did not mint and store resolves to nothing and does nothing, so an
+ * unauthenticated callback naming an arbitrary string cannot move money or even reach VTpass.
+ */
+export async function settleByReference(
+  reference: string,
+  source: string,
+): Promise<{ outcome: SettleOutcome; transactionId: number | null }> {
+  if (!isVtpassRequestId(reference)) return { outcome: "not_ours", transactionId: null };
+  const [tx] = await db
+    .select()
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.gatewayTransactionReference, reference),
+        eq(transactions.billProvider, VTPASS_PROVIDER),
+      ),
+    )
+    .limit(1);
+  if (!tx) return { outcome: "not_ours", transactionId: null };
+  return { outcome: await settleVend(tx, { source }), transactionId: tx.id };
+}
+
 export async function reconcilePendingBills(): Promise<void> {
   if (!vtpassConfigured()) return;
 
@@ -517,102 +891,7 @@ export async function reconcilePendingBills(): Promise<void> {
 
   for (const tx of stale) {
     try {
-      const ref = tx.gatewayTransactionReference;
-      if (!isVtpassRequestId(ref)) {
-        /*
-         * No usable reference. This should be impossible — the reference is written before the
-         * call — so it means something cleared the column, and there is NO way to ask VTpass
-         * about this vend. Loud, and left alone: a refund here would be a guess with a customer's
-         * money, and a re-pay would be a second purchase.
-         */
-        console.error(
-          `[VtpassBillRecon] CRITICAL: tx ${tx.id} is marked VTpass but its reference ` +
-            `("${ref ?? "none"}") is not a VTpass request id — cannot requery. Needs manual review.`,
-        );
-        continue;
-      }
-
-      const reply = await requery(ref!);
-
-      if (reply.verdict === "DELIVERED") {
-        await db
-          .update(transactions)
-          .set({ status: "completed" })
-          .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")));
-        const cost = reply.cost;
-        if (cost) {
-          await recordProviderCost({
-            provider: VTPASS_PROVIDER,
-            kind: tx.type,
-            transactionId: tx.id,
-            faceValue: cost.faceValue,
-            commission: cost.commission,
-            totalCharged: cost.totalCharged,
-            // The debit on the row IS what the customer paid.
-            customerPaid: Number(tx.amount),
-            rate: cost.rate,
-          });
-        }
-        console.log(`[VtpassBillRecon] tx ${tx.id} confirmed DELIVERED → completed`);
-        continue;
-      }
-
-      if (reply.verdict === "FAILED") {
-        // Conditional claim, so a concurrent pass or a late confirmation cannot double refund.
-        const claimed = await db
-          .update(transactions)
-          .set({ status: "refunded" })
-          .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
-          .returning({ id: transactions.id });
-        if (claimed.length && tx.fromWalletId) {
-          const did = await refundOnce(
-            tx.id,
-            tx.fromWalletId,
-            Number(tx.amount),
-            `Auto-refund: ${tx.type} #${tx.id} failed at provider`,
-          );
-          console.log(`[VtpassBillRecon] tx ${tx.id} FAILED → refunded=${did}`);
-        }
-        continue;
-      }
-
-      /*
-       * Still unknown. Note that `015 INVALID REQUEST ID` lands here deliberately: it means
-       * VTpass has no record of the reference, which — because we write the reference BEFORE the
-       * call — genuinely can mean the request never arrived. It can equally mean their records
-       * are lagging. Since "never arrived" is not provable, it is NOT auto-refunded; it ages into
-       * the deadline branch below under the same policy as any other unconfirmed vend.
-       */
-      if (tx.createdAt && new Date(tx.createdAt) < escalateBefore) {
-        if (sandbox) {
-          const claimed = await db
-            .update(transactions)
-            .set({ status: "refunded" })
-            .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
-            .returning({ id: transactions.id });
-          if (claimed.length && tx.fromWalletId) {
-            const did = await refundOnce(
-              tx.id,
-              tx.fromWalletId,
-              Number(tx.amount),
-              `Auto-refund: ${tx.type} #${tx.id} unconfirmed by VTpass sandbox`,
-            );
-            console.warn(
-              `[VtpassBillRecon] SANDBOX: tx ${tx.id} (${tx.type}) unconfirmed after ` +
-                `${Math.round(terminalAfterMs / 60000)}m — released, refunded=${did}`,
-            );
-          } else if (claimed.length) {
-            console.warn(
-              `[VtpassBillRecon] SANDBOX: tx ${tx.id} marked refunded but has no source wallet to credit`,
-            );
-          }
-        } else {
-          console.error(
-            `[VtpassBillRecon] ESCALATION: tx ${tx.id} (${tx.type}) still unresolved after 24h — ` +
-              `VTpass says ${reply.reason}. Needs manual reconciliation.`,
-          );
-        }
-      }
+      await settleVend(tx, { allowTerminalResolution: true, source: "reconciler" });
     } catch (err: any) {
       console.error(`[VtpassBillRecon] Error reconciling tx ${tx.id}: ${err?.message}`);
     }

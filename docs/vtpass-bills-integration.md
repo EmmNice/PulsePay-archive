@@ -200,3 +200,147 @@ Also: the `[Bills] chain` log moved from a module-load side effect to an explici
 called at boot. Reading a provider's `enabled` touches every provider module, and doing that
 during initialisation made the result depend on which file the process imported first — a third
 provider turned that latent fragility into a crash.
+
+
+---
+
+# Part 2 — callback, full product scope, and the SMS seam
+
+## 8. The callback URL
+
+Register this on the **VTpass dashboard** (Callback URL). It is a server endpoint — never a mobile
+or frontend URL:
+
+```
+https://pulsepay.com.ng/api/webhooks/vtpass
+```
+
+`pulsepay.com.ng` serves the API and the web app from one Railway service (`docs/deployments.md`).
+There is no working `api.pulsepay.com.ng` — it returns 000 and must not be used. Confirm reachability
+before you register it:
+
+```
+curl https://pulsepay.com.ng/api/webhooks/vtpass/ping     →  {"ok":true,"provider":"vtpass"}
+```
+
+`GET /api/diag/vtpass` also prints the exact string to paste, derived from the deployment's own
+`APP_URL` rather than from this document.
+
+### Why it is safe despite having no authentication
+
+VTpass publishes **no signature, no shared secret and no source IP range** for callbacks — their
+integration notes cover only the URL, the method, the retry count (5) and the required
+acknowledgement (`{"response":"success"}`). So this endpoint is an open POST, and the design assumes
+exactly that:
+
+1. a candidate `request_id` is extracted from the body;
+2. it is validated against **our own** reference format, then looked up in **our own** ledger — a
+   reference we did not mint and store resolves to nothing;
+3. VTpass is requeried over the authenticated server-to-server API using our keys;
+4. settlement runs through `settleVend` — **the same function the reconciler sweep calls**.
+
+The worst a forged request can achieve is to make us requery a reference we already own, i.e. ask a
+question we were going to ask anyway a few minutes early. It cannot credit, debit, refund or
+complete anything, because it decides none of those things. `allowTerminalResolution` is `false` for
+callbacks specifically so the sweep's age-based "give up and refund" policy is not reachable from an
+unauthenticated request.
+
+Registered **above** `/api/webhooks/:provider` in `routes.ts`, and deliberately **not** added to
+`webhooks/registry.ts`: that generic route is the inbound **bank credit** pipeline, and a bill-vend
+notification must never reach it. Both facts are test-enforced.
+
+The callback is a latency improvement, not a correctness one — it changes *when* the authoritative
+check happens, never *what* it concludes. The reconciler remains the authority.
+
+## 9. Full product scope
+
+| Product | Status | Notes |
+|---|---|---|
+| Airtime | ✅ | Service IDs defaulted (`mtn`, `airtel`, `glo`, `etisalat` for 9mobile) |
+| Data | ✅ | Needs a product map: our `productId` has no relation to a VTpass `variation_code` |
+| Electricity | ✅ | Meter type is the `variation_code`; amount is free-form and **mandatory**; prepaid token read from `purchased_code` |
+| Cable (DStv/GOtv/Startimes) | ✅ | Bouquet resolved from **VTpass's own catalogue**, `subscription_type: "change"` |
+| Broadband (Smile, Spectranet) | ✅ | Served through the existing **`data`** kind — no new `BillKind` |
+| Education, insurance | ❌ | Outside PulsePay's product scope |
+
+**Broadband needed no new bill kind.** `dataPlans.ts` already recorded that Smile fails today
+because 9PSB VAS only sells MTN/Airtel/Glo/9mobile. VTpass sells `smile-direct` and `spectranet`, so
+9PSB reports `unconfigured` for those networks and the chain falls through — which is what the chain
+is for. Adding a fifth `BillKind` would have meant new control keys, permission flags, fraud scopes,
+fee kinds, transaction types and screens in both clients.
+
+**TV renewals stay with 9PSB.** A renewal is priced from VTpass's own `Renewal_Amount`, which can be
+discounted below list at DStv's discretion and is only known after `merchant-verify`. That cannot be
+reconciled against a debit computed from the primary provider's catalogue, so VTpass only serves
+bouquet **changes**.
+
+## 10. The catalogue is now provider-aware
+
+`billerCatalogue.ts` is fed exclusively by 9PSB. That was fine while 9PSB was the only provider
+serving electricity and cable; it is not fine once VTpass can, because the two publish different
+biller identifiers, different package codes and their own prices for the same bouquet.
+
+`billers/vtpassCatalogue.ts` reads VTpass's own `/api/service-variations`, caches per service with a
+TTL, and is invalidated by VTpass's "variation codes update" callback. `verifyBillerCustomer` in
+`bills.ts` now walks the chain **in the same order a vend would take** and lets the first provider
+that can actually answer, answer — asking 9PSB about a meter VTpass is about to serve answers the
+wrong question twice over.
+
+### The price guard
+
+The last line of defence, and what made these products safe to enable. PulsePay prices a bill
+*before* the chain picks a provider, so the amount already debited came from the **primary**
+provider's catalogue. Before vending, the package VTpass would actually sell is priced from VTpass
+and compared against what the customer was charged. A mismatch beyond
+`VTPASS_PRICE_TOLERANCE_NGN` (default ₦1) returns `unconfigured` — nothing is vended here and the
+chain moves on.
+
+Bouquets are matched **by price**, not by name: our key is `dstv:compact`, VTpass's code is
+`dstv79`, and string-matching "compact" also matches "Compact Plus" — a ₦12,400 bouquet sold for
+₦7,900. The admin map pins an exact code when a price is ambiguous.
+
+## 11. SMS — the seam is in, the switch is not thrown
+
+`sms.ts` was the Termii integration: a module-level `const TERMII_API_KEY`, an inline `fetch` to
+`v3.api.termii.com`, and **seven other modules reading that env var directly** to decide things that
+had nothing to do with Termii — whether phone verification could complete, whether the sandbox OTP
+was armed, what readiness reported. "Change the SMS provider" was therefore not a configuration
+change; it was an edit to the signup flow, the readiness report and the security telemetry.
+
+That is now a provider seam modelled on `email/`:
+
+```
+sms/types.ts              the port (templates deliberately NOT on it)
+sms/config.ts             getters, never module-load constants
+sms/registry.ts           selection; an unresolvable name returns null, never a fallback
+sms/phone.ts              masking + MSISDN normalisation, shared so two providers cannot diverge
+sms/providers/TermiiProvider.ts
+```
+
+`smsDeliverable()` now asks the **capability**, and `sandboxPhoneCode()` and readiness both consult
+it instead of a vendor variable. Switching provider is `SMS_PROVIDER=<name>`.
+
+### VTpass SMS is NOT implemented, and that is deliberate
+
+Two findings, and the second is the blocker:
+
+1. **VTpass Messaging is a separate product from the bills API.** It authenticates with `X-Token`
+   (public key) and `X-Secret` (secret key) obtained from a distinct **Messaging Dashboard** — not
+   the `api-key`/`public-key`/`secret-key` triple the bills integration uses. So "use the same
+   VTpass account/wallet, no separate SMS funding flow" may not be available; that needs confirming
+   with VTpass.
+2. **Their send endpoint and request body are not published.** Only the authentication page is.
+
+Guessing an OTP transport is unusually dangerous here, and not for the obvious reason.
+`sandboxPhoneCode()` disarms the fixed sandbox code the moment a provider reports `enabled`, and
+phone verification is mandatory. So a provider that claims to be configured while its body shape is
+wrong does not merely fail to send — **it also removes the fallback**, and nobody can sign up. A
+delivery bug becomes a total signup outage at the one step a customer cannot work around.
+
+So `vtpass` is registered as **announced, not supported**: `SMS_PROVIDER=vtpass` produces a specific,
+actionable message rather than silently continuing on Termii. To finish it I need three facts from
+your Messaging Dashboard — the send endpoint URL, the request body, and what a success response looks
+like — or a link to its documentation.
+
+**Termii is untouched and still the active provider**, which is your own instruction: remove it only
+after VTpass SMS is implemented and proven in sandbox.

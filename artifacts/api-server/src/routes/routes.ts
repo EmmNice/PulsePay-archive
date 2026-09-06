@@ -152,6 +152,8 @@ import {
 } from "@workspace/onboarding-profile";
 import * as psbVas from "../psb-vas";
 import * as vtpassApi from "../vtpass";
+import { handleVtpassCallback } from "../webhooks/vtpassCallback";
+import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -230,7 +232,14 @@ import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidE
 } from "../email";
 import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/registry";
 import { registerInboundEmailRoutes } from "../email/inboundRoute";
-import { sendSms, smsCreditAlert, smsKycApproved, smsConfigured } from "../sms";
+import {
+  sendSms,
+  smsCreditAlert,
+  smsKycApproved,
+  smsDeliverable,
+  activeSmsProviderName,
+  activeSmsProviderProblem,
+} from "../sms";
 import {
   financialLimiter,
   otpLimiter,
@@ -977,7 +986,14 @@ export async function registerRoutes(
       inboundEmailConfigured: inboundEmailEnabled(),
       emailProvider: activeEmailProviderName(),
       emailProviderProblem: activeEmailProviderProblem(),
-      smsConfigured,
+      /*
+       * Read live and by capability. This was a bare `smsConfigured` — an import-time boolean that
+       * could not change without a restart and named one vendor. Now it asks whether the configured
+       * courier can actually deliver, whichever one that is.
+       */
+      smsConfigured: smsDeliverable(),
+      smsProvider: activeSmsProviderName(),
+      smsProviderProblem: activeSmsProviderProblem(),
       expoPushConfigured: pushConfig.configured,
       androidAppLinksConfigured: deepLinkConfig.androidConfigured,
       appleUniversalLinksConfigured: deepLinkConfig.appleConfigured,
@@ -8934,6 +8950,46 @@ export async function registerRoutes(
       res.json({ ok: true, provider: wp.name, server: "pulsepay", timestamp: new Date().toISOString() });
     });
   }
+
+  /*
+   * POST /api/webhooks/vtpass — VTpass bill-vend status callbacks.
+   *
+   * ── REGISTERED ABOVE THE GENERIC ROUTE, DELIBERATELY ───────────────────────
+   *
+   * Express matches in registration order, and `/api/webhooks/:provider` below resolves its slug
+   * through `webhooks/registry.ts` — which is the INBOUND BANK CREDIT pipeline. A VTpass callback is
+   * not an inbound credit, and letting it reach `handleInboundWebhook` would point a bill-vend
+   * notification at the wallet-crediting path. Same ordering constraint as the Swerv and Allawee
+   * routes above, for a more serious reason.
+   *
+   * ── WHY THIS IS SAFE DESPITE HAVING NO AUTHENTICATION ──────────────────────
+   *
+   * VTpass publishes no signature, no shared secret and no source IP range for callbacks — only a
+   * URL, a method and the acknowledgement shape. So the body is treated as carrying no authority
+   * whatsoever: it names a reference, we look that reference up in our OWN ledger, and then we ask
+   * VTpass what happened over the authenticated API using our own keys. Settlement runs through
+   * `settleVend`, the same function the reconciler sweep calls.
+   *
+   * The worst a forged request can therefore do is make us requery a reference we already own — a
+   * question we were going to ask anyway, a few minutes early. `webhookIpAllowlist` is applied for
+   * the same defence-in-depth reason as the other providers, and is a no-op until enabled.
+   */
+  app.post("/api/webhooks/vtpass", webhookIpAllowlist, async (req: any, res) => {
+    try {
+      await handleVtpassCallback(req, res);
+    } catch (e: any) {
+      // The handler acks before doing any work and records its own failures, so reaching here means
+      // it threw before responding. Answer in VTpass's required shape rather than letting the
+      // delivery hang until they time out and retry five times.
+      console.error("[VTpass Callback] handler threw:", e?.message ?? e);
+      if (!res.headersSent) res.status(200).json({ response: "success" });
+    }
+  });
+
+  /** Reachability probe, matching the pattern used by the other providers' `/ping` endpoints. */
+  app.get("/api/webhooks/vtpass/ping", (_req, res) => {
+    res.json({ ok: true, provider: "vtpass" });
+  });
 
   // The single generic inbound webhook route.
   app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
@@ -20664,6 +20720,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       // Presence only. Never the values.
       keys: { apiKey: !!cfg.apiKey, publicKey: !!cfg.publicKey, secretKey: !!cfg.secretKey },
       lowBalanceThreshold: cfg.lowBalanceThreshold,
+      /*
+       * The callback URL to register on the VTpass dashboard, rendered from the deployment's own
+       * origin rather than written down in a doc that can drift. An operator reading this route gets
+       * the exact string to paste.
+       */
+      callbackUrl: `${(process.env.APP_URL ?? "https://pulsepay.com.ng").replace(/\/+$/, "")}/api/webhooks/vtpass`,
+      catalogue: vtpassCatalogueStatus(),
     };
     if (!cfg.enabled) {
       out.hint = "Set VTPASS_API_KEY, VTPASS_PUBLIC_KEY and VTPASS_SECRET_KEY. All three are required — VTpass authenticates GET with the public key and POST with the secret key.";

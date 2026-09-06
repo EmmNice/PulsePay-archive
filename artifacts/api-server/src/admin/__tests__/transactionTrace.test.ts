@@ -284,6 +284,52 @@ describe("the timeline distinguishes the three ways a payment can be stuck", () 
 });
 
 describe("evidence the platform does not hold is stated, not left blank", () => {
+  it("says 'Not captured/stored' for data the platform genuinely never recorded", () => {
+    /*
+     * The exact phrasing is the requirement: an investigator has to be able to tell "we hold this and
+     * it is empty" from "we never recorded this" without knowing the schema, and any other wording
+     * invites the reader to assume evidence was withheld.
+     *
+     * Two entries are deliberately NOT worded this way, and the distinction is the point:
+     *
+     *   9PSB NIP session ID  — IS stored. It is the provider reference, under another name. Calling
+     *                          it "not captured" would be false, and would send somebody looking for
+     *                          a value that is already on the screen.
+     *   Inbound confirmation — a fact about the PROVIDER (nothing arrived), not about our storage.
+     */
+    const STORED_UNDER_ANOTHER_NAME = ["9PSB NIP session ID"];
+    const PROVIDER_SIDE_ABSENCE = ["Inbound confirmation"];
+    const gaps = describeEvidenceGaps({ hasCardLeg: false, walletWebhookCount: 0 });
+
+    for (const g of gaps) {
+      if (STORED_UNDER_ANOTHER_NAME.includes(g.field) || PROVIDER_SIDE_ABSENCE.includes(g.field)) continue;
+      expect(g.reason, `"${g.field}" does not say it was not captured/stored`).toMatch(
+        /Not captured\/stored/i,
+      );
+    }
+    // And the two exceptions must actually be present, or this test is silently vacuous.
+    const fields = gaps.map((g) => g.field);
+    for (const f of [...STORED_UNDER_ANOTHER_NAME, ...PROVIDER_SIDE_ABSENCE]) {
+      expect(fields, `${f} is missing — the exemption above is describing nothing`).toContain(f);
+    }
+  });
+
+  it("does not claim the session ID is missing, because it is not", () => {
+    // Preserving the existing mapping was the explicit instruction: the reference IS the session id.
+    const gaps = describeEvidenceGaps({ hasCardLeg: true, walletWebhookCount: 1 });
+    const session = gaps.find((g) => /session ID/i.test(g.field))!;
+    expect(session.reason).not.toMatch(/Not captured\/stored/i);
+    expect(session.reason).toMatch(/already is the session ID/);
+  });
+
+  it("never invents an HTTP code, and says so", () => {
+    // Provider HTTP codes were never persisted per transaction. Reconstructing a plausible one would
+    // be the single most misleading thing this screen could do.
+    const gaps = describeEvidenceGaps({ hasCardLeg: true, walletWebhookCount: 1 });
+    const http = gaps.find((g) => /HTTP status codes/.test(g.field))!;
+    expect(http.reason).toMatch(/Nothing here is reconstructed or inferred/);
+  });
+
   it("says raw bank-webhook JSON is not stored, and why", () => {
     /*
      * There genuinely is none: webhook_logs has no payload column, and webhook_queue.payload is
@@ -295,6 +341,8 @@ describe("evidence the platform does not hold is stated, not left blank", () => 
     const raw = gaps.find((g) => /Raw provider webhook JSON/.test(g.field));
     expect(raw).toBeTruthy();
     expect(raw!.reason).toMatch(/no payload column/);
+    // And it states the receipt IS held, so the absence is scoped rather than total.
+    expect(raw!.reason).toMatch(/receipt itself/);
   });
 
   it("does not claim that gap for a card transaction, which does keep a raw payload", () => {
@@ -315,14 +363,19 @@ describe("evidence the platform does not hold is stated, not left blank", () => 
      * evidence for a value that is already on the screen under another name.
      */
     const gaps = describeEvidenceGaps({ hasCardLeg: true, walletWebhookCount: 1 });
-    expect(gaps.find((g) => /session ID/i.test(g.field))!.reason).toMatch(/IS the provider/);
+    const session = gaps.find((g) => /session ID/i.test(g.field))!;
+    expect(session.reason).toMatch(/IS the provider reference/);
+    // The mapping is named, so a reader can verify the claim rather than take it on trust.
+    expect(session.reason).toMatch(/PsbInboundWebhook/);
+    // And it is explicit that nothing is fabricated when there is no session id to show.
+    expect(session.reason).toMatch(/none is shown rather than one being invented/);
   });
 
   it("separates 'we never stored it' from 'nothing arrived'", () => {
     const none = describeEvidenceGaps({ hasCardLeg: true, walletWebhookCount: 0 });
     const absence = none.find((g) => g.field === "Inbound confirmation");
     expect(absence).toBeTruthy();
-    expect(absence!.reason).toMatch(/genuine absence, not/);
+    expect(absence!.reason).toMatch(/genuine absence rather than a storage gap/);
     // And it is not claimed when a receipt was in fact found.
     const some = describeEvidenceGaps({ hasCardLeg: true, walletWebhookCount: 2 });
     expect(some.some((g) => g.field === "Inbound confirmation")).toBe(false);

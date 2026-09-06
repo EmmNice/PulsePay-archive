@@ -30,6 +30,7 @@ import * as psb from "./psb-bills";
 import * as flw from "./flutterwave-bills";
 import * as vtpass from "./vtpass-bills";
 import * as vtpassApi from "./vtpass";
+import { verifyVtpassCustomer } from "./billers/vtpassCatalogue";
 import * as psbVas from "./psb-vas";
 import { flutterwaveEnabled } from "./flutterwave";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
@@ -278,19 +279,97 @@ export const getFlutterwaveElectricityBillers = () => flw.getElectricityBillers(
 /**
  * Verify a meter / smartcard holder before the money moves.
  *
- * 9PSB-only, deliberately: the Flutterwave path has no equivalent lookup, and
- * `verifyBillerCustomer` already answers `unsupported` when it cannot ask — which the
- * client treats as silence rather than as a verdict. So a deployment on the fallback
- * provider simply gets no name shown, exactly as before, instead of a spurious warning
- * that a valid meter is wrong.
+ * ── NOW PROVIDER-AWARE, AND WHY THAT MATTERED ────────────────────────────────
+ *
+ * This used to be `psb.verifyBillerCustomer(opts)` — 9PSB only, with the note that the fallback had
+ * no equivalent lookup so a deployment on the fallback simply showed no name.
+ *
+ * That reasoning held while the fallback was Flutterwave, which genuinely has no lookup. It does not
+ * hold for VTpass, which has `POST /api/merchant-verify` and its own set of supported billers. Asking
+ * 9PSB about a meter that VTpass is going to serve answers the wrong question twice over: 9PSB may
+ * not carry that disco at all, and a name confirmed at 9PSB says nothing about whether VTpass will
+ * accept the number.
+ *
+ * So the chain is walked in the SAME ORDER a vend would take, and the first provider that can
+ * actually answer, answers. `unsupported` from a provider means "I cannot ask", not "this customer is
+ * wrong", so it moves to the next one rather than being reported to the customer.
+ *
+ * The order is deliberately identical to `providersFor("bills")`. A verification that consulted a
+ * different provider from the one that will vend would be worse than none: it would confirm a name
+ * against a biller nobody is about to pay.
  */
 export type VerifyCustomerResult = psb.VerifyCustomerResult;
-export const verifyBillerCustomer = (opts: {
+
+export async function verifyBillerCustomer(opts: {
   kind: "electricity" | "cable";
   productKey: string;
   customerId: string;
   itemId?: string;
-}) => psb.verifyBillerCustomer(opts);
+}): Promise<VerifyCustomerResult> {
+  const verifiers: Partial<Record<ProviderName, () => Promise<VerifyCustomerResult>>> = {
+    psb: () => psb.verifyBillerCustomer(opts),
+    vtpass: async () => {
+      const r = await verifyVtpassCustomer({
+        kind: opts.kind,
+        productKey: opts.productKey,
+        customerId: opts.customerId,
+      });
+      switch (r.outcome) {
+        case "ok":
+          return {
+            status: "ok",
+            customerName: r.customerName ?? "",
+            /*
+             * The extra facts VTpass returns, folded into the one field the client already renders.
+             * A customer about to renew DStv benefits from seeing the amount VTpass will actually
+             * charge — it can be discounted below the list price — and an address confirms a meter
+             * belongs to the right building before ₦20,000 goes into it.
+             */
+            detail:
+              [
+                r.address,
+                r.currentPackage ? `Current: ${r.currentPackage}` : null,
+                r.renewalAmount ? `Renewal ₦${r.renewalAmount.toLocaleString("en-NG")}` : null,
+                r.dueDate ? `Due ${String(r.dueDate).slice(0, 10)}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined,
+          };
+        case "not_found":
+          return { status: "not_found" };
+        case "unavailable":
+          return { status: "unavailable", reason: "The biller could not be reached to check that number." };
+        default:
+          return { status: "unsupported" };
+      }
+    },
+    // Flutterwave has no customer lookup. Stated rather than omitted, so the gap is visible here
+    // instead of being inferred from an absence.
+    flutterwave: async () => ({ status: "unsupported" }),
+  };
+
+  let lastUnavailable: VerifyCustomerResult | null = null;
+  for (const name of providersFor("bills")) {
+    if (!billProviderEligible(name)) continue;
+    const verify = verifiers[name];
+    if (!verify) continue;
+    const result = await verify().catch(
+      (err: any): VerifyCustomerResult => ({
+        status: "unavailable",
+        reason: String(err?.message ?? "lookup failed"),
+      }),
+    );
+    if (result.status === "ok" || result.status === "not_found") return result;
+    // Remember an outage, but keep looking — the next provider may be able to answer.
+    if (result.status === "unavailable") lastUnavailable = result;
+  }
+  /*
+   * Nobody could answer. `unavailable` is preferred over `unsupported` when at least one provider
+   * TRIED and failed, because those mean different things to the customer: "we could not check right
+   * now" invites a retry, "we cannot check this" does not.
+   */
+  return lastUnavailable ?? { status: "unsupported" };
+}
 
 export const getProductMap = () => psb.getProductMap();
 export const setProductMap = (map: psb.ProductMap) => psb.setProductMap(map);

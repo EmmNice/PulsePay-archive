@@ -47,12 +47,15 @@ vi.mock("../db", () => ({
 
 const vtpassBills = await import("../vtpass-bills");
 const { realMargin } = await import("../billProviderCost");
+const { invalidateVtpassCatalogue } = await import("../billers/vtpassCatalogue");
 
 // ── The VTpass stub ──────────────────────────────────────────────────────────
 
 type StubReply = { status?: number; body?: unknown; throws?: "timeout" | "network" };
 let payQueue: StubReply[] = [];
 let requeryQueue: StubReply[] = [];
+let variationsQueue: StubReply[] = [];
+let verifyQueue: StubReply[] = [];
 let payCalls: Array<Record<string, unknown>> = [];
 let requeryCalls: string[] = [];
 
@@ -80,9 +83,12 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     const href = String(url);
     const isPay = href.includes("/api/pay");
-    const queue = isPay ? payQueue : requeryQueue;
+    const isVariations = href.includes("/api/service-variations");
+    const isVerify = href.includes("/api/merchant-verify");
+
+    const queue = isPay ? payQueue : isVariations ? variationsQueue : isVerify ? verifyQueue : requeryQueue;
     if (isPay) payCalls.push(bodyOf(init));
-    else requeryCalls.push(String(bodyOf(init).request_id ?? ""));
+    else if (!isVariations && !isVerify) requeryCalls.push(String(bodyOf(init).request_id ?? ""));
 
     const next = queue.shift() ?? { status: 200, body: delivered() };
     if (next.throws === "timeout") {
@@ -155,8 +161,13 @@ afterAll(async () => {
 beforeEach(async () => {
   payQueue = [];
   requeryQueue = [];
+  variationsQueue = [];
+  verifyQueue = [];
   payCalls = [];
   requeryCalls = [];
+  // The catalogue caches per service for 6 hours, so a test that seeded one list would otherwise
+  // decide what the next test sees.
+  invalidateVtpassCatalogue();
   await client.exec(`
     DELETE FROM platform_revenue; DELETE FROM transactions; DELETE FROM wallets;
     DELETE FROM bank_controls;
@@ -525,21 +536,191 @@ describe("a rejected request hands the row back to the chain", () => {
   });
 });
 
-describe("scope: only airtime and data", () => {
-  it.each(["electricity", "cable"])("reports %s unconfigured without calling VTpass", async (kind) => {
+describe("electricity", () => {
+  it("vends against the meter, with the meter type as the variation and a real amount", async () => {
     /*
-     * VTpass sells both, but `billerCatalogue.ts` and `verifyBillerCustomer` call 9PSB directly
-     * rather than through the chain — so a VTpass-served cable purchase would still be PRICED from
-     * 9PSB's catalogue. Out of scope until that coupling is resolved.
+     * Electricity is the one kind where `variation_code` is NOT a price — it is the meter register —
+     * and the amount is mandatory and free-form. A rule like "omit the amount when a variation code
+     * is present", which is correct for data and TV, would vend electricity for nothing here.
      */
-    const { walletId, txId } = await seedDebited({ amount: "5000.00", type: kind });
+    const { walletId, txId } = await seedDebited({ amount: "5000.00", type: "electricity" });
+    payQueue = [{ body: delivered({ amount: "5000", total_amount: 4950, purchased_code: "Token : 1234-5678-9012-3456" }) }];
+
     const r = await vtpassBills.deliverBill(
-      opts({ kind: kind as any, transactionId: txId, walletId, productKey: "ikeja-electric:prepaid" }),
+      opts({
+        kind: "electricity" as any,
+        transactionId: txId,
+        walletId,
+        productKey: "ikeja-electric:prepaid",
+        customerId: "1111111111111",
+        amount: 5000,
+        refundAmount: 5000,
+      }),
+    );
+
+    expect(r.status).toBe("delivered");
+    expect(payCalls[0]).toMatchObject({
+      serviceID: "ikeja-electric",
+      billersCode: "1111111111111",
+      variation_code: "prepaid",
+      amount: 5000,
+    });
+    // The token is the whole point of a prepaid vend — dropping it means the customer cannot use it.
+    expect(r.token).toBe("1234-5678-9012-3456");
+  });
+
+  it("sends postpaid when the product key says postpaid", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "5000.00", type: "electricity" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(
+      opts({ kind: "electricity" as any, transactionId: txId, walletId, productKey: "eko-electric:postpaid", amount: 5000 }),
+    );
+    expect(payCalls[0]).toMatchObject({ serviceID: "eko-electric", variation_code: "postpaid" });
+  });
+
+  it("falls through for a disco VTpass does not carry", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "5000.00", type: "electricity" });
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: "electricity" as any, transactionId: txId, walletId, productKey: "atlantic-power:prepaid", amount: 5000 }),
     );
     expect(r.status).toBe("unconfigured");
     expect(payCalls).toHaveLength(0);
     expect((await rowOf(txId)).bill_provider).toBeNull();
   });
+});
+
+describe("cable, and the cross-provider price guard", () => {
+  /** VTpass's own DStv catalogue, as their docs return it. */
+  const dstvVariations = {
+    response_description: "000",
+    content: {
+      ServiceName: "DSTV Subscription",
+      serviceID: "dstv",
+      variations: [
+        { variation_code: "dstv79", name: "DStv Compact N7900", variation_amount: "7900.00", fixedPrice: "Yes" },
+        { variation_code: "dstv7", name: "DStv Compact Plus N12,400", variation_amount: "12400.00", fixedPrice: "Yes" },
+      ],
+    },
+  };
+
+  beforeEach(() => {
+    variationsQueue = [{ body: dstvVariations }];
+  });
+
+  it("resolves the bouquet from VTpass's own catalogue by the amount debited", async () => {
+    /*
+     * PulsePay's product key is `dstv:compact` and VTpass's code is `dstv79` — there is no
+     * relationship between them, and name-matching "compact" would also match "Compact Plus", i.e.
+     * sell a ₦12,400 bouquet for ₦7,900. The debited amount is the only reliable signal.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "7900.00", type: "cable" });
+    payQueue = [{ body: delivered({ amount: "7900", commission: 118.5, total_amount: 7781.5 }) }];
+
+    const r = await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any,
+        transactionId: txId,
+        walletId,
+        productKey: "dstv:compact",
+        customerId: "1212121212",
+        amount: 7900,
+        refundAmount: 7900,
+      }),
+    );
+
+    expect(r.status).toBe("delivered");
+    expect(payCalls[0]).toMatchObject({
+      serviceID: "dstv",
+      billersCode: "1212121212",
+      variation_code: "dstv79",
+      subscription_type: "change",
+    });
+    // A bouquet's price is fixed by its variation code, so no amount is sent.
+    expect(payCalls[0]).not.toHaveProperty("amount");
+  });
+
+  it("REFUSES to vend when VTpass prices the bouquet differently from what we charged", async () => {
+    /*
+     * THE guard that made cable safe to enable. The debit was computed from the PRIMARY provider's
+     * catalogue, before the chain chose anyone. If VTpass prices the same bouquet differently,
+     * vending anyway gives the customer a package worth more or less than they paid — and a decoder
+     * has what it has, so no later reconciliation can undo it.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "8500.00", type: "cable" });
+    const r = await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any,
+        transactionId: txId,
+        walletId,
+        productKey: "dstv:compact",
+        customerId: "1212121212",
+        amount: 8500, // no VTpass bouquet costs this
+        refundAmount: 8500,
+      }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls, "nothing may be vended on a price mismatch").toHaveLength(0);
+    expect((await rowOf(txId)).bill_provider).toBeNull();
+  });
+
+  it("honours an explicit admin mapping over the price match", async () => {
+    // An operator's decision wins — that is what the mapping table is for.
+    await client.query(`UPDATE bank_controls SET value = $1 WHERE key = 'bills_product_map_vtpass'`, [
+      '{"cable":{"dstv:compact":"dstv:dstv7"}}',
+    ]);
+    const { walletId, txId } = await seedDebited({ amount: "12400.00", type: "cable" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(
+      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact", customerId: "1212121212", amount: 12400, refundAmount: 12400 }),
+    );
+    expect(payCalls[0]).toMatchObject({ serviceID: "dstv", variation_code: "dstv7" });
+  });
+
+  it("falls through when VTpass's catalogue cannot be read at all", async () => {
+    // An empty catalogue must never mean "vend something plausible".
+    variationsQueue = [{ body: { code: "083" } }];
+    const { walletId, txId } = await seedDebited({ amount: "7900.00", type: "cable" });
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact", customerId: "1212121212", amount: 7900, refundAmount: 7900 }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls).toHaveLength(0);
+  });
+
+  it("serves GOtv from the same path", async () => {
+    variationsQueue = [{
+      body: { content: { variations: [{ variation_code: "gotv-jinja", name: "GOtv Jinja", variation_amount: "3900.00", fixedPrice: "Yes" }] } },
+    }];
+    const { walletId, txId } = await seedDebited({ amount: "3900.00", type: "cable" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(
+      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "gotv:jinja", customerId: "1212121212", amount: 3900, refundAmount: 3900 }),
+    );
+    expect(payCalls[0]).toMatchObject({ serviceID: "gotv", variation_code: "gotv-jinja" });
+  });
+});
+
+describe("broadband rides on the data kind, not a new one", () => {
+  it("serves Smile through the data path", async () => {
+    /*
+     * `dataPlans.ts` records that Smile fails today because 9PSB VAS only sells MTN, Airtel, Glo and
+     * 9mobile. VTpass sells `smile-direct`, so 9PSB reports `unconfigured` for that network and the
+     * chain falls through here — which is exactly what the chain is for, and needs no fifth BillKind.
+     */
+    await client.query(`UPDATE bank_controls SET value = $1 WHERE key = 'bills_product_map_vtpass'`, [
+      '{"data":{"smile:2gb":"smile-direct:smile-2gb"}}',
+    ]);
+    const { walletId, txId } = await seedDebited({ amount: "2000.00", type: "data" });
+    payQueue = [{ body: delivered() }];
+    const r = await vtpassBills.deliverBill(
+      opts({ kind: "data", transactionId: txId, walletId, productKey: "smile:2gb", customerId: "08031234567", amount: 2000, refundAmount: 2000 }),
+    );
+    expect(r.status).toBe("delivered");
+    expect(payCalls[0]).toMatchObject({ serviceID: "smile-direct", variation_code: "smile-2gb", billersCode: "08031234567" });
+  });
+});
+
+describe("scope", () => {
 
   it("reports an unmapped data plan unconfigured rather than guessing a bundle", async () => {
     // Guessing a variation code would buy the customer a plan they did not choose.

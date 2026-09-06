@@ -132,29 +132,122 @@ describe("the production CSP is actually the production CSP", () => {
   });
 });
 
+/**
+ * The whole SMS layer, as one corpus.
+ *
+ * These rules used to be checked against `sms.ts` alone, which was the entire integration. Now that
+ * the vendor sits behind `sms/providers/`, checking one file would leave the actual `fetch` and the
+ * actual log lines unexamined — so the corpus is every file in the layer, and a NEW provider is
+ * covered the moment it is added rather than when somebody remembers to extend this test.
+ */
+const smsLayer = (() => {
+  const dir = path.resolve(__dirname, "../sms");
+  const walk = (d: string): string[] =>
+    fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) return e.name === "__tests__" ? [] : walk(p);
+      return /\.ts$/.test(e.name) ? [p] : [];
+    });
+  const files = [path.resolve(__dirname, "../sms.ts"), ...walk(dir)];
+  return files.map((f) => ({ file: path.relative(path.resolve(__dirname, ".."), f), src: fs.readFileSync(f, "utf8") }));
+})();
+
+/** Every file that actually posts to a courier. */
+const smsProviderFiles = smsLayer.filter((f) => f.file.includes("sms/providers/"));
+
 describe("no part of an SMS body reaches a log", () => {
-  it("does not slice the message into a log line", () => {
-    expect(sms).not.toContain("message.slice(0, 50)");
-    expect(sms).not.toContain("message.slice(0, 40)");
+  it("has at least one provider, so this suite is not vacuous", () => {
+    expect(smsProviderFiles.length).toBeGreaterThan(0);
+  });
+
+  it("does not slice the message into a log line, anywhere in the layer", () => {
+    /*
+     * The original bug: `message.slice(0, 50)`. `smsOtp()` renders a 35-character prefix before the
+     * code, so a 50-character slice contained the COMPLETE six-digit OTP next to the phone number it
+     * was issued for — on the branch taken whenever the provider was unconfigured.
+     */
+    for (const { file, src } of smsLayer) {
+      // Comments stripped: the fix DOCUMENTS the old `message.slice(0, 50)` to explain what leaked,
+      // and matching prose about a bug as though it were the bug makes this test lie.
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(code, `${file} slices the message`).not.toMatch(/message\.slice\(/);
+      expect(code, `${file} slices the body`).not.toMatch(/body\.slice\(/);
+    }
+  });
+
+  it("never interpolates the message or body into a log call", () => {
+    // Stronger than the slice check: a whole-body log is worse than a truncated one.
+    for (const { file, src } of smsLayer) {
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(code, `${file} logs the message body`).not.toMatch(
+        /console\.(log|warn|error)\([^)]*\$\{\s*(message|body|message\.body)\s*\}/,
+      );
+    }
   });
 
   it("logs a length and a masked number instead", () => {
-    expect(sms).toContain("maskPhoneForLog(phone)");
-    expect(sms).toContain("maskPhoneForLog(normalized)");
-    expect(sms).toContain("${message.length} chars");
+    /*
+     * The positive half of the rule: what a log line IS allowed to contain. A character count tells
+     * an operator a truncated template from a missing one, which is the only thing the old slice was
+     * genuinely useful for.
+     *
+     * Checked across the layer rather than in `sms.ts`, because the skip-branch log now lives in the
+     * provider and the facade has its own.
+     */
+    const corpus = smsLayer.map((f) => f.src).join("\n");
+    expect(corpus).toMatch(/maskPhoneForLog\(/);
+    expect(corpus).toMatch(/\$\{message\.length\} chars|\$\{message\.body\.length\} chars/);
+    // And every log line that reports a length must be reporting a LENGTH, not the text.
+    expect(corpus).not.toMatch(/chars\)`[^`]*\$\{message\}/);
   });
 
-  it("masks enough of the number to be useless as a list", async () => {
-    const { default: _ } = { default: null };
-    // The helper is module-private, so assert on its definition.
-    expect(sms).toContain('return `${digits.slice(0, 3)}•••${digits.slice(-3)}`;');
-    expect(sms).toContain('if (digits.length < 6) return "•••";');
+  it("masks enough of the number to be useless as a list", () => {
+    /*
+     * One shared helper now, in `sms/phone.ts`. It was module-private to `sms.ts`, which was safe
+     * with one courier and a latent divergence with two — a masking rule that differs between
+     * providers leaks from whichever one got it wrong.
+     */
+    const phone = smsLayer.find((f) => f.file.endsWith("sms/phone.ts"));
+    expect(phone, "sms/phone.ts is missing").toBeTruthy();
+    expect(phone!.src).toContain('return `${digits.slice(0, 3)}•••${digits.slice(-3)}`;');
+    expect(phone!.src).toContain('if (digits.length < 6) return "•••";');
   });
 
-  it("checks the HTTP status as well as the body before reporting success", () => {
-    // A non-2xx Termii response whose body happened to carry a message_id was
-    // reported as delivered, and sendVerificationCode believes this return value.
-    expect(sms).toContain("if (res.ok && (data.code === \"ok\" || data.message_id))");
+  it("every provider masks the number it logs, rather than logging it raw", () => {
+    for (const { file, src } of smsProviderFiles) {
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      const logs = [...code.matchAll(/console\.(log|warn|error)\(([\s\S]{0,240}?)\);/g)];
+      for (const [, , args] of logs) {
+        if (!/\$\{/.test(args)) continue;
+        // Any interpolated destination must go through the mask.
+        const mentionsDestination = /\b(to|phone|normalized|message\.to)\b/.test(args);
+        if (mentionsDestination) {
+          expect(args, `${file} logs a destination without masking it`).toMatch(/maskPhoneForLog\(/);
+        }
+      }
+    }
+  });
+
+  it("every provider checks the HTTP status as well as the body before reporting success", () => {
+    /*
+     * A non-2xx response whose body happened to carry a `message_id` was reported as delivered, and
+     * `sendVerificationCode` believes the return value. Asserted per provider, because this is the
+     * kind of check a second adapter is written without.
+     */
+    for (const { file, src } of smsProviderFiles) {
+      expect(src, `${file} does not check res.ok before reporting success`).toMatch(/res\.ok\s*&&/);
+    }
+  });
+
+  it("no provider puts its credential into a log line", () => {
+    for (const { file, src } of smsProviderFiles) {
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      // Termii takes its key in the BODY, so a request dump would leak it.
+      expect(code, `${file} may log its request body`).not.toMatch(
+        /console\.\w+\([^)]*JSON\.stringify\(\s*\{[\s\S]{0,200}api_key/,
+      );
+      expect(code, `${file} logs an apiKey`).not.toMatch(/console\.\w+\([^)]*\$\{\s*apiKey\s*\}/);
+    }
   });
 });
 
