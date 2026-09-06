@@ -1,0 +1,601 @@
+/**
+ * Forensic trace for one ledger row.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS EXISTS
+ *
+ * Customers deal with PulsePay, not with 9PSB or the card issuer. So when somebody disputes a
+ * transaction, the answer has to be assembled here — and until now that meant an engineer with
+ * a psql prompt joining six tables by hand, from memory, under time pressure. The correlation
+ * keys are not obvious and two of them need string surgery (see `webhook_logs` below), which is
+ * exactly the kind of thing that gets done differently each time.
+ *
+ * ── THIS MODULE IS READ-ONLY, AND THAT IS ENFORCED, NOT ASSERTED ─────────────
+ *
+ * It contains no INSERT, no UPDATE and no call into `storage.creditWallet`,
+ * `storage.debitWallet`, `updateBankTransferStatus`, `flagTransferForRefund`,
+ * `approveTransferRefund` or `confirmWithdrawal`. A test greps this file for exactly those
+ * names, because a trace view is the most tempting place in the codebase to add a "just fix it
+ * while I'm here" button — and a second path that can settle a transaction is how the same
+ * money moves twice.
+ *
+ * The admin ACTIONS the trace page offers are all existing endpoints:
+ *
+ *   Requery provider  → POST /api/admin/transfers/:id/requery
+ *                       Reads the provider, then feeds the outcome to
+ *                       `updateBankTransferStatus` / `flagTransferForRefund`. It never credits.
+ *   Force reconcile   → PATCH /api/admin/users/:userId/balance
+ *                       Already dual-controlled (USER_BALANCE_ADJUST), already audited, already
+ *                       cap-checked inside its locked UPDATE.
+ *   Approve refund    → POST /api/admin/transfers/:id/approve-refund
+ *                       The single authoritative path that returns a failed transfer's money.
+ *
+ * Nothing here duplicates any of them.
+ *
+ * ── WHY THE TRACE DOES NOT CALL THE PROVIDER ─────────────────────────────────
+ *
+ * It renders stored evidence only. Probing 9PSB on every page load would make opening a
+ * customer's record a rate-limited network call, and it would mean a read view could change what
+ * it is describing — a requery response can move a transfer to `completed`. Live status is a
+ * button the admin presses deliberately, and it goes through the route that owns that transition.
+ */
+
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import {
+  bankTransfers,
+  cardTransactions,
+  cardWithdrawals,
+  idempotencyKeys,
+  inboundCreditQuarantine,
+  transactions,
+  users,
+  wallets,
+  webhookLogs,
+  webhookQueue,
+} from "@workspace/db";
+// Bare specifier, matching the majority of `src/**` and — more importantly — matching the
+// `vi.mock("../../db")` the PGlite integration test uses to swap the handle.
+import { db } from "../db";
+
+// ── Provider reference correlation ───────────────────────────────────────────
+
+/**
+ * Strip the prefixes `webhook_logs.event_ref` can carry.
+ *
+ * Two shapes exist and neither equals a transaction's `gateway_transaction_reference`:
+ *
+ *   `receipt_<ref>`            — written before the payload is understood, so a delivery is
+ *                                recorded even if parsing then fails.
+ *   `released:<epochMs>:<ref>` — a DELIBERATE mutex release. On a failure path the ref is
+ *                                renamed out of the way so the provider's retry is not answered
+ *                                "duplicate, success" and the money silently dropped.
+ *
+ * A trace that matched on the raw column would therefore find nothing for exactly the
+ * transactions most likely to be disputed — the ones that failed. This is the string surgery
+ * that made the manual version unreliable.
+ */
+export function normaliseEventRef(eventRef: string | null | undefined): string | null {
+  if (!eventRef) return null;
+  const released = /^released:\d+:(.+)$/.exec(eventRef);
+  if (released) return released[1];
+  if (eventRef.startsWith("receipt_")) return eventRef.slice("receipt_".length);
+  return eventRef;
+}
+
+/** Every provider reference worth searching for, given a ledger row and its transfer. */
+export function correlationKeys(input: {
+  gatewayReference: string | null;
+  bankTransferId?: number | null;
+}): string[] {
+  const keys = new Set<string>();
+  if (input.gatewayReference) keys.add(input.gatewayReference);
+  /*
+   * The deterministic fallback the transfer path uses when the provider returned no reference.
+   * Without it, a transfer that never got a provider ref has no correlation key at all — and
+   * "the provider never acknowledged it" is precisely the case a dispute is about.
+   */
+  if (input.bankTransferId) keys.add(`PP-XFER-${input.bankTransferId}`);
+  return [...keys];
+}
+
+// ── The trace ────────────────────────────────────────────────────────────────
+
+export interface TraceTimelineStep {
+  /** `initiated` | `ledger` | `provider_called` | `webhook` | `settled` */
+  stage: string;
+  label: string;
+  at: string | null;
+  /** `done` | `pending` | `failed` | `unknown` */
+  state: string;
+  detail?: string;
+}
+
+/**
+ * Build the lifecycle timeline.
+ *
+ * Pure, so the ordering and the "unknown vs pending" judgement can be asserted without a
+ * database. That distinction is the point of the timeline: an admin looking at a stuck payment
+ * needs to know whether the provider was never called, was called and never answered, or
+ * answered and we failed to record it — and those three look identical in a status column.
+ */
+export function buildTimeline(input: {
+  createdAt: Date | string | null;
+  ledgerStatus: string | null;
+  direction: string | null;
+  gatewayReference: string | null;
+  transferStatus?: string | null;
+  transferCreatedAt?: Date | string | null;
+  webhookAt?: Date | string | null;
+  webhookStatus?: string | null;
+  settledAt?: Date | string | null;
+}): TraceTimelineStep[] {
+  const iso = (v: Date | string | null | undefined) =>
+    v ? (v instanceof Date ? v.toISOString() : String(v)) : null;
+
+  const steps: TraceTimelineStep[] = [];
+
+  steps.push({
+    stage: "initiated",
+    label: "User initiated",
+    at: iso(input.createdAt),
+    state: input.createdAt ? "done" : "unknown",
+  });
+
+  /*
+   * The ledger row EXISTS, so the debit or credit was written. Stated as a fact rather than
+   * inferred from status: a `pending` ledger row still means we recorded the intent, and
+   * conflating "we have not settled" with "we never wrote it down" is the error that sends an
+   * investigator looking in the wrong place.
+   */
+  steps.push({
+    stage: "ledger",
+    label: input.direction === "CREDIT" ? "Local ledger credited" : "Local ledger debited",
+    at: iso(input.createdAt),
+    state: "done",
+    detail: `Internal status: ${input.ledgerStatus ?? "unknown"}`,
+  });
+
+  const providerCalled = !!input.gatewayReference || !!input.transferStatus;
+  steps.push({
+    stage: "provider_called",
+    label: "Provider API called",
+    at: iso(input.transferCreatedAt ?? input.createdAt),
+    state: providerCalled ? "done" : "unknown",
+    detail: input.gatewayReference
+      ? `Provider reference ${input.gatewayReference}`
+      : /*
+         * No reference is genuinely ambiguous and is labelled as such. It means either the call
+         * was never made, or it was made and the response was lost — and an admin adjustment
+         * legitimately has no provider leg at all. Guessing "not called" here would invite a
+         * refund for money that may already be in flight.
+         */
+        "No provider reference recorded — either never dispatched, or the response was lost",
+  });
+
+  steps.push({
+    stage: "webhook",
+    label: "Webhook received",
+    at: iso(input.webhookAt),
+    state: input.webhookAt ? (input.webhookStatus === "failed" ? "failed" : "done") : "pending",
+    detail: input.webhookAt
+      ? `Receipt status: ${input.webhookStatus ?? "unknown"}`
+      : "No inbound confirmation recorded for this reference",
+  });
+
+  const settled = ["completed", "failed", "refunded"].includes(
+    String(input.ledgerStatus ?? "").toLowerCase(),
+  );
+  steps.push({
+    stage: "settled",
+    label: "Final status settlement",
+    at: settled ? iso(input.settledAt ?? input.createdAt) : null,
+    state: settled ? (input.ledgerStatus === "completed" ? "done" : "failed") : "pending",
+    detail: settled ? `Settled as ${input.ledgerStatus}` : "Not yet settled",
+  });
+
+  return steps;
+}
+
+export interface TransactionTrace {
+  ledger: Record<string, unknown>;
+  counterparties: { fromWallet: unknown; toWallet: unknown };
+  idempotency: unknown[];
+  transfer: Record<string, unknown> | null;
+  cardLeg: { withdrawal: unknown; cardTransaction: unknown } | null;
+  webhooks: unknown[];
+  queue: unknown[];
+  cardWebhookEvents: unknown[];
+  quarantine: unknown[];
+  timeline: TraceTimelineStep[];
+  /** Actions the console may offer, and the EXISTING endpoint each one uses. */
+  availableActions: Array<{ action: string; endpoint: string; method: string; note: string }>;
+  /**
+   * Evidence this platform does NOT hold, stated explicitly.
+   *
+   * The difference between "the provider never sent it" and "we never stored it" is the whole
+   * argument in a dispute, and an empty panel says the first while meaning the second. An
+   * investigator who reads a blank Raw Payload box as "no webhook arrived" will refund money
+   * that was in fact delivered.
+   */
+  evidenceGaps: Array<{ field: string; reason: string }>;
+}
+
+/**
+ * The gaps, derived from the row rather than hardcoded, so the trace only claims a gap it
+ * actually has. Exported so a test can assert each one still describes the schema.
+ */
+export function describeEvidenceGaps(input: {
+  hasCardLeg: boolean;
+  walletWebhookCount: number;
+}): Array<{ field: string; reason: string }> {
+  const gaps: Array<{ field: string; reason: string }> = [];
+
+  if (!input.hasCardLeg) {
+    /*
+     * There is genuinely no raw bank-webhook body in this database. `webhook_logs` stores only
+     * (provider, event_ref, event_type, status, processed_at) — no payload column at all — and
+     * `webhook_queue.payload` is deliberately trimmed to { ref, kind, amount, accountNumber }
+     * with headers redacted, because an inbound credit body carries a third party's name and
+     * NUBAN. Only `card_webhook_events.raw_payload` holds a full body.
+     */
+    gaps.push({
+      field: "Raw provider webhook JSON",
+      reason:
+        "Not stored for bank/wallet events. webhook_logs has no payload column, and the replay " +
+        "queue keeps only { ref, kind, amount, accountNumber } with headers redacted, because an " +
+        "inbound credit body contains a third party's name and account number. The receipt itself " +
+        "(reference, type, status, timestamp) is recorded and shown above. Card events do carry a " +
+        "full raw payload.",
+    });
+  }
+
+  gaps.push({
+    field: "Provider HTTP status codes",
+    reason:
+      "Not recoverable per transaction. Upstream failures go to an in-memory, bounded, " +
+      "digit-scrubbed buffer (GET /api/admin/diag/provider-errors) that is not linked to a " +
+      "transaction and does not survive a restart. Use the transfer's own status and the requery " +
+      "outcome instead.",
+  });
+
+  gaps.push({
+    field: "9PSB NIP session ID",
+    reason:
+      "Not a separate column. On an inbound credit, 9PSB's `nipsessionid` IS the provider " +
+      "reference we store — so the reference shown above already is the session ID. Outbound " +
+      "payouts are correlated by PulsePay's own reference; 9PSB returns no session ID we persist.",
+  });
+
+  if (input.walletWebhookCount === 0) {
+    gaps.push({
+      field: "Inbound confirmation",
+      reason:
+        "No webhook receipt matched this transaction's references. That is a genuine absence, not " +
+        "a storage gap — the prefixed `receipt_` and `released:<ts>:` forms were both searched.",
+    });
+  }
+
+  return gaps;
+}
+
+/**
+ * Assemble everything known about one transaction. Read-only.
+ *
+ * Returns null when the id does not exist, so the route can 404 rather than render an empty
+ * shell that looks like "no evidence found" for a transaction that was never there.
+ */
+export async function traceTransaction(txId: number): Promise<TransactionTrace | null> {
+  const [ledger] = await db.select().from(transactions).where(eq(transactions.id, txId));
+  if (!ledger) return null;
+
+  const gatewayReference = ledger.gatewayTransactionReference ?? null;
+
+  // ── Wallet owners, for both legs ────────────────────────────────────────────
+  const walletIds = [ledger.fromWalletId, ledger.toWalletId].filter(
+    (v): v is number => typeof v === "number",
+  );
+  const walletRows = walletIds.length
+    ? await db
+        .select({
+          id: wallets.id,
+          userId: wallets.userId,
+          balance: wallets.balance,
+          email: users.email,
+          firstName: users.firstName,
+          lastName: users.lastName,
+        })
+        .from(wallets)
+        .leftJoin(users, eq(users.id, wallets.userId))
+        .where(inArray(wallets.id, walletIds))
+    : [];
+  const walletById = new Map(walletRows.map((w) => [w.id, w]));
+
+  // ── The outbound transfer leg, if this is one ───────────────────────────────
+  let transfer: any = null;
+  if (gatewayReference) {
+    [transfer] = await db
+      .select()
+      .from(bankTransfers)
+      .where(eq(bankTransfers.gatewayReference, gatewayReference))
+      .limit(1);
+  }
+  if (!transfer && ledger.fromWalletId) {
+    /*
+     * Fall back to the deterministic `PP-XFER-<id>` shape by matching the wallet and amount.
+     *
+     * Needed because a transfer the provider never acknowledged has a null `gateway_reference`,
+     * and that is exactly the transfer somebody disputes. Bounded to one row and ordered newest
+     * first rather than guessing across many: this is evidence to show an investigator, so a
+     * probable match is useful and a silent wrong match is not — which is why the response
+     * labels it (see `matchedBy` below).
+     */
+    const candidates = await db
+      .select()
+      .from(bankTransfers)
+      .where(and(eq(bankTransfers.walletId, ledger.fromWalletId), eq(bankTransfers.amount, ledger.amount)))
+      .orderBy(desc(bankTransfers.createdAt))
+      .limit(1);
+    if (candidates.length) transfer = { ...candidates[0], matchedBy: "wallet+amount (probable)" };
+  }
+
+  const keys = correlationKeys({ gatewayReference, bankTransferId: transfer?.id ?? null });
+
+  // ── The card leg, via the hard link ────────────────────────────────────────
+  let cardLeg: TransactionTrace["cardLeg"] = null;
+  const [withdrawal] = await db
+    .select()
+    .from(cardWithdrawals)
+    .where(eq(cardWithdrawals.walletTransactionId, ledger.id))
+    .limit(1);
+  if (withdrawal) {
+    const [cardTx] = withdrawal.cardTransactionId
+      ? await db
+          .select()
+          .from(cardTransactions)
+          .where(eq(cardTransactions.id, withdrawal.cardTransactionId))
+          .limit(1)
+      : [];
+    cardLeg = { withdrawal, cardTransaction: cardTx ?? null };
+  }
+
+  // ── Provider receipts ──────────────────────────────────────────────────────
+  /*
+   * Matched on the RAW column with the prefixed shapes included explicitly, rather than
+   * normalising in SQL. Postgres cannot use the unique index on (provider, event_ref) through a
+   * regexp_replace, and this table grows with every webhook the platform ever receives.
+   */
+  const refCandidates = keys.flatMap((k) => [k, `receipt_${k}`]);
+  const webhooks = keys.length
+    ? await db
+        .select()
+        .from(webhookLogs)
+        .where(
+          or(
+            inArray(webhookLogs.eventRef, refCandidates),
+            // The released shape carries a timestamp, so it needs a pattern rather than equality.
+            ...keys.map((k) => sql`${webhookLogs.eventRef} LIKE ${"released:%:" + k}`),
+          ),
+        )
+        .orderBy(desc(webhookLogs.id))
+        .limit(50)
+    : [];
+
+  /*
+   * The replay queue stores a TRIMMED payload — `{ ref, kind, amount, accountNumber }` — with
+   * headers redacted, because the raw bank-credit body is third-party PII. So there is no raw
+   * provider JSON for wallet events anywhere in the database, and the trace says so rather than
+   * showing an empty panel that reads like missing evidence.
+   */
+  const queue = keys.length
+    ? await db
+        .select()
+        .from(webhookQueue)
+        .where(or(...keys.map((k) => sql`${webhookQueue.payload} LIKE ${"%" + k + "%"}`)))
+        .orderBy(desc(webhookQueue.id))
+        .limit(20)
+    : [];
+
+  /*
+   * `card_webhook_events` is the ONLY table holding a raw provider payload, and it has no Drizzle
+   * export — it is created by migrate_security.ts and extended by migrate_swerv.ts — so it must
+   * be queried with raw SQL. Parameterised, never interpolated.
+   */
+  let cardWebhookEvents: unknown[] = [];
+  const cardId = (cardLeg?.withdrawal as any)?.cardId ?? null;
+  if (cardId || keys.length) {
+    /*
+     * Built with `sql.join` so every reference is a bound parameter. The keys originate from
+     * `gateway_transaction_reference`, which is a value a PROVIDER chose — never a string this
+     * codebase can vouch for — so it must not reach the statement text even with hand-rolled
+     * quote doubling.
+     */
+    const matchers = [
+      ...(cardId ? [sql`card_id = ${String(cardId)}`] : []),
+      ...(keys.length ? [sql`event_key IN (${sql.join(keys.map((k) => sql`${k}`), sql`, `)})`] : []),
+    ];
+    try {
+      const result = await db.execute(sql`
+        SELECT id, event_key, event_type, card_id, provider, process_status, process_error,
+               signature_verified, raw_payload, received_at, processed_at
+          FROM card_webhook_events
+         WHERE ${sql.join(matchers, sql` OR `)}
+         ORDER BY id DESC
+         LIMIT 20
+      `);
+      cardWebhookEvents = Array.isArray(result) ? result : ((result as any)?.rows ?? []);
+    } catch (err) {
+      // The table exists only after migrate_security has run. A trace must still render.
+      console.error(`[Trace] card_webhook_events unavailable: ${String(err)}`);
+    }
+  }
+
+  const quarantine = keys.length
+    ? await db
+        .select()
+        .from(inboundCreditQuarantine)
+        .where(inArray(inboundCreditQuarantine.providerRef, keys))
+        .limit(10)
+    : [];
+
+  /*
+   * Idempotency is best-effort and labelled as such.
+   *
+   * There is no foreign key from `idempotency_keys` to a transaction — the only link is the
+   * serialised HTTP response in `response_body`, which for money routes embeds the transaction.
+   * So this searches by the owning user and a text match on the reference. Presented as
+   * corroborating evidence, never as a join, because a false match here would attribute somebody
+   * else's request to this transaction.
+   */
+  const ownerUserId =
+    walletById.get(ledger.fromWalletId ?? -1)?.userId ??
+    walletById.get(ledger.toWalletId ?? -1)?.userId ??
+    null;
+  const idempotency = ownerUserId
+    ? await db
+        .select({
+          id: idempotencyKeys.id,
+          scope: idempotencyKeys.scope,
+          requestKey: idempotencyKeys.requestKey,
+          state: idempotencyKeys.state,
+          responseStatus: idempotencyKeys.responseStatus,
+          createdAt: idempotencyKeys.createdAt,
+          settledAt: idempotencyKeys.settledAt,
+        })
+        .from(idempotencyKeys)
+        .where(
+          and(
+            eq(idempotencyKeys.userId, ownerUserId),
+            or(
+              sql`${idempotencyKeys.responseBody} LIKE ${"%" + String(ledger.id) + "%"}`,
+              sql`${idempotencyKeys.responseBody} LIKE ${"%" + String(ledger.walletTransactionReference) + "%"}`,
+            ),
+          ),
+        )
+        .orderBy(desc(idempotencyKeys.id))
+        .limit(5)
+    : [];
+
+  const firstWebhook = webhooks[0] as any;
+
+  return {
+    ledger: {
+      ...ledger,
+      /*
+       * Both zones, because the ledger stores UTC and every human involved in a Nigerian
+       * dispute works in WAT. A timeline where one row is UTC and the customer's screenshot is
+       * WAT is an hour-long argument about whether two events are the same event.
+       */
+      createdAtUtc: ledger.createdAt ? new Date(ledger.createdAt).toISOString() : null,
+      createdAtWat: ledger.createdAt
+        ? new Date(ledger.createdAt).toLocaleString("en-NG", { timeZone: "Africa/Lagos" })
+        : null,
+    },
+    counterparties: {
+      fromWallet: walletById.get(ledger.fromWalletId ?? -1) ?? null,
+      toWallet: walletById.get(ledger.toWalletId ?? -1) ?? null,
+    },
+    idempotency,
+    transfer: transfer ?? null,
+    cardLeg,
+    webhooks: webhooks.map((w: any) => ({ ...w, normalisedRef: normaliseEventRef(w.eventRef) })),
+    queue,
+    cardWebhookEvents,
+    quarantine,
+    timeline: buildTimeline({
+      createdAt: ledger.createdAt,
+      ledgerStatus: ledger.status,
+      direction: ledger.direction,
+      gatewayReference,
+      transferStatus: transfer?.status ?? null,
+      transferCreatedAt: transfer?.createdAt ?? null,
+      webhookAt: firstWebhook?.processedAt ?? null,
+      webhookStatus: firstWebhook?.status ?? null,
+      settledAt: (cardLeg?.withdrawal as any)?.confirmedAt ?? transfer?.refundActionedAt ?? null,
+    }),
+    evidenceGaps: describeEvidenceGaps({
+      hasCardLeg: !!cardLeg,
+      walletWebhookCount: webhooks.length,
+    }),
+    /*
+     * Advertised by the API rather than hardcoded in the console, so the one place that knows
+     * which endpoint owns which transition is the server. A future reader of the UI cannot
+     * accidentally invent a shortcut.
+     */
+    availableActions: [
+      ...(transfer?.status === "pending"
+        ? [{
+            action: "requery_provider",
+            endpoint: `/api/admin/transfers/${transfer.id}/requery`,
+            method: "POST",
+            note: "Reads the provider, then feeds the outcome to the existing transfer state machine. Never credits a wallet.",
+          }]
+        : []),
+      ...(transfer?.refundStatus === "REQUESTED"
+        ? [{
+            action: "approve_refund",
+            endpoint: `/api/admin/transfers/${transfer.id}/approve-refund`,
+            method: "POST",
+            note: "The single authoritative path that returns a failed transfer's money.",
+          }]
+        : []),
+      ...(ownerUserId
+        ? [{
+            action: "force_reconcile",
+            endpoint: `/api/admin/users/${ownerUserId}/balance`,
+            method: "PATCH",
+            note: "Existing dual-controlled balance adjustment (USER_BALANCE_ADJUST). Requires a second approver.",
+          }]
+        : []),
+      {
+        action: "export_audit",
+        endpoint: `/api/admin/transactions/${ledger.id}/trace.csv`,
+        method: "GET",
+        note: "Downloadable record of this trace for a bank dispute.",
+      },
+    ],
+  };
+}
+
+/**
+ * The trace as CSV.
+ *
+ * Hand-rolled with the same quoting idiom as `GET /api/admin/export` and the STR export, rather
+ * than adding a dependency for three lines. Every value is quoted and inner quotes are doubled,
+ * because a merchant descriptor or a narration can and does contain commas.
+ */
+export function traceToCsv(trace: TransactionTrace): string {
+  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines: string[] = [];
+
+  lines.push(esc("SECTION") + "," + esc("FIELD") + "," + esc("VALUE"));
+  const push = (section: string, obj: unknown) => {
+    if (!obj || typeof obj !== "object") return;
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      lines.push([esc(section), esc(k), esc(typeof v === "object" ? JSON.stringify(v) : v)].join(","));
+    }
+  };
+
+  push("ledger", trace.ledger);
+  push("from_wallet", trace.counterparties.fromWallet);
+  push("to_wallet", trace.counterparties.toWallet);
+  push("transfer", trace.transfer);
+  push("card_withdrawal", trace.cardLeg?.withdrawal);
+  push("card_transaction", trace.cardLeg?.cardTransaction);
+  trace.webhooks.forEach((w, i) => push(`webhook_${i + 1}`, w));
+  trace.cardWebhookEvents.forEach((e, i) => push(`card_webhook_${i + 1}`, e));
+  trace.quarantine.forEach((q, i) => push(`quarantine_${i + 1}`, q));
+  trace.idempotency.forEach((k, i) => push(`idempotency_${i + 1}`, k));
+  trace.timeline.forEach((s, i) =>
+    lines.push([esc(`timeline_${i + 1}`), esc(s.stage), esc(`${s.state} @ ${s.at ?? "—"} — ${s.label}`)].join(",")),
+  );
+
+  /*
+   * The gaps go in the EXPORT, not just the screen. This file is what gets attached to a
+   * chargeback response or handed to a regulator, and a reader who finds no raw payload section
+   * will otherwise conclude the evidence was withheld rather than never captured.
+   */
+  trace.evidenceGaps.forEach((g) =>
+    lines.push([esc("not_captured"), esc(g.field), esc(g.reason)].join(",")),
+  );
+
+  return lines.join("\n");
+}

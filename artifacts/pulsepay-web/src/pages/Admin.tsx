@@ -14,6 +14,7 @@ import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
+import TransactionTrace from "@/components/admin/TransactionTrace";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
   Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
@@ -1857,6 +1858,8 @@ export default function Admin() {
   // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  /** The transaction whose forensic trace is open, if any. Drilled into from the transactions tab. */
+  const [traceTxId, setTraceTxId] = useState<number | null>(null);
 
   const { data: stats, isLoading: statsLoading } = useQuery<{
     totalUsers: number; totalTransactions: number; totalVolume: string; totalSupportMessages: number;
@@ -3088,22 +3091,93 @@ export default function Admin() {
    * client; they belong to the admin shell and are still used by every tab.
    */
   const navigateToTab = (newTab: AdminTab) => {
-    window.history.pushState({ adminNav: true, tab: newTab, userId: null }, "");
+    window.history.pushState({ adminNav: true, tab: newTab, userId: null, traceTxId: null }, "");
     setHistoryDepth(d => d + 1);
     setTab(newTab);
     setSelectedUserId(null);
+    setTraceTxId(null);
     setSearch("");
   };
 
   const navigateToUser = (userId: string) => {
-    window.history.pushState({ adminNav: true, tab: "users", userId }, "");
+    window.history.pushState({ adminNav: true, tab: "users", userId, traceTxId: null }, "");
     setHistoryDepth(d => d + 1);
     setSelectedUserId(userId);
+    setTraceTxId(null);
     // Drop any revealed details when moving to another customer. Keyed state would make
     // this unnecessary, but clearing it means a revealed value cannot outlive the reason
     // it was revealed for.
     setRevealedContact(null);
   };
+
+  /*
+   * Drill into one transaction's forensic trace.
+   *
+   * A history entry rather than a modal, so the browser Back button leaves the trace instead of
+   * leaving the admin console — and so the URL carries `?trace=<id>`, which means an operator
+   * can paste the exact transaction under investigation into a support ticket. A colleague
+   * opening that link lands on the same evidence rather than on "find transaction 84213".
+   */
+  const navigateToTrace = (txId: number) => {
+    const url = `${window.location.pathname}?trace=${txId}`;
+    window.history.pushState({ adminNav: true, tab: "transactions", userId: null, traceTxId: txId }, "", url);
+    setHistoryDepth(d => d + 1);
+    setTab("transactions");
+    setSelectedUserId(null);
+    setTraceTxId(txId);
+  };
+
+  /*
+   * Restore state when the browser goes back.
+   *
+   * WITHOUT THIS, BACK DID NOTHING. `navigateToTab` and `navigateToUser` have always pushed
+   * history entries and `navigateBack` has always called `history.back()`, but no listener
+   * existed anywhere in the web app — so the entry popped, wouter saw no path change (every
+   * pushState passed the same URL), React state was untouched, and the operator stayed exactly
+   * where they were while `historyDepth` climbed forever. The in-console Back button and the
+   * hardware/browser Back button were both inert.
+   *
+   * Reading `event.state` rather than tracking our own stack, because the browser is the only
+   * thing that knows where Back actually leads once the operator has used it more than once.
+   */
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      const state = (event.state ?? null) as
+        | { adminNav?: boolean; tab?: AdminTab; userId?: string | null; traceTxId?: number | null }
+        | null;
+      setRevealedContact(null);
+      if (!state?.adminNav) {
+        /*
+         * The entry that predates the console's own navigation. That was the landing view, so
+         * restore it — including depth 0, which is what re-hides the Back button. Guessing
+         * `d - 1` here would leave a Back button that goes nowhere.
+         */
+        setHistoryDepth(0);
+        setTab("overview");
+        setSelectedUserId(null);
+        setTraceTxId(null);
+        return;
+      }
+      setHistoryDepth(d => Math.max(0, d - 1));
+      setTab(state.tab ?? "overview");
+      setSelectedUserId(state.userId ?? null);
+      setTraceTxId(state.traceTxId ?? null);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  /*
+   * Open the trace named in the URL on first paint, so `?trace=<id>` is a shareable link into a
+   * specific investigation and not just something this page happens to write.
+   */
+  useEffect(() => {
+    const requested = Number(new URLSearchParams(window.location.search).get("trace"));
+    if (Number.isInteger(requested) && requested > 0) {
+      setTab("transactions");
+      setTraceTxId(requested);
+    }
+  }, []);
 
   const navigateBack = () => {
     if (historyDepth > 0) window.history.back();
@@ -4308,7 +4382,20 @@ export default function Admin() {
           <RiskPanel active={tab === "risk"} />
         )}
 
-        {tab === "transactions" && (
+        {/*
+          The trace replaces the transactions list rather than sitting above it. An investigator
+          reading a trace is doing one thing, and a 6,000-row list underneath it is 6,000 chances
+          to lose their place.
+        */}
+        {tab === "transactions" && traceTxId !== null && (
+          <TransactionTrace
+            txId={traceTxId}
+            onBack={() => (historyDepth > 0 ? window.history.back() : setTraceTxId(null))}
+            onDualControl={describeDualControl}
+          />
+        )}
+
+        {tab === "transactions" && traceTxId === null && (
           <div className="space-y-4">
             {(pendingTransfers ?? []).length > 0 && (
               <div className="rounded-xl border border-amber-300/60 bg-amber-50 dark:bg-amber-950/20 p-4 space-y-3">
@@ -4407,6 +4494,16 @@ export default function Admin() {
                         <p className={`text-sm font-bold ${isIncoming ? "text-green-600 dark:text-green-400" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
                         <StatusBadge status={tx.status} />
                       </div>
+                      {/*
+                        On every row, not only the failed ones. "It says completed but the money
+                        never arrived" is the commonest dispute there is, and a trace button that
+                        only appears on rows already known to be wrong cannot answer it.
+                      */}
+                      <Button size="sm" variant="ghost" className="text-xs shrink-0 gap-1"
+                        onClick={() => navigateToTrace(Number(tx.id))}
+                        data-testid={`btn-trace-tx-${tx.id}`}>
+                        <Fingerprint className="w-3.5 h-3.5" /> Trace
+                      </Button>
                     </div>
                   );
                 })}
