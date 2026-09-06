@@ -22,8 +22,9 @@
  */
 import { db } from "./db";
 import { bankControls, transactions } from "@workspace/db";
-import { eq, and, inArray, lt } from "drizzle-orm";
+import { eq, and, inArray, isNull, lt, or } from "drizzle-orm";
 import { storage } from "./storage";
+import { isDuplicateRefund } from "./refundGuard";
 import {
   flutterwaveEnabled,
   validateBillCustomer,
@@ -116,7 +117,11 @@ async function resolveBillerItem(
 async function markTx(txId: number, status: string, providerRef?: string) {
   const set: Record<string, any> = { status };
   // Shared generic provider-reference column on the ledger.
-  if (providerRef) set.gatewayTransactionReference = providerRef;
+  if (providerRef) {
+    set.gatewayTransactionReference = providerRef;
+    // Claim the row, so each reconciler can scope itself to its own vends. See the sweep above.
+    set.billProvider = "flutterwave";
+  }
   await db.update(transactions).set(set).where(eq(transactions.id, txId));
 }
 
@@ -137,8 +142,9 @@ async function refundOnce(
     });
     return true;
   } catch (err: any) {
-    const msg = String(err?.message || "");
-    if (err?.code === "23505" || /duplicate key|unique constraint/i.test(msg)) return false;
+    // Deep classification — see refundGuard.ts. The old shallow check could not match a
+    // Drizzle-wrapped error, so a correctly prevented double refund threw instead of returning.
+    if (isDuplicateRefund(err)) return false;
     throw err;
   }
 }
@@ -295,6 +301,17 @@ export async function reconcilePendingBills(): Promise<void> {
         eq(transactions.status, "processing"),
         inArray(transactions.type, BILL_TYPES as unknown as string[]),
         lt(transactions.createdAt, olderThan),
+        /*
+         * Own rows plus legacy NULLs — same reasoning as the 9PSB sweep. NULL stays included so
+         * pending bills written before `bill_provider` existed keep being reconciled; rows another
+         * provider has claimed are excluded, which matters now that VTpass references cannot be
+         * rebuilt from the row and so must never be interpreted by this reconciler.
+         *
+         * The reference-prefix filter below still applies and is left in place: it is a second,
+         * independent check that a row really is this provider's, and belt-and-braces on a refund
+         * path is worth keeping.
+         */
+        or(isNull(transactions.billProvider), eq(transactions.billProvider, "flutterwave")),
       ),
     );
   if (!stale.length) return;

@@ -59,7 +59,8 @@ beforeAll(async () => {
       available_balance_before numeric(12,2), available_balance_after numeric(12,2),
       type text NOT NULL, direction text,
       status text NOT NULL DEFAULT 'completed', note text,
-      created_at timestamp DEFAULT now()
+      created_at timestamp DEFAULT now(),
+      bill_provider text
     );
     CREATE TABLE bank_transfers (
       id serial PRIMARY KEY, user_id text, wallet_id integer,

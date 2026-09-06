@@ -86,7 +86,8 @@ beforeAll(async () => {
     CREATE TABLE transactions (
       id serial PRIMARY KEY, from_wallet_id integer, to_wallet_id integer,
       amount numeric(10,2) NOT NULL, type text NOT NULL,
-      status text NOT NULL DEFAULT 'completed', created_at timestamp DEFAULT now()
+      status text NOT NULL DEFAULT 'completed', created_at timestamp DEFAULT now(),
+      bill_provider text
     );
   `);
 });

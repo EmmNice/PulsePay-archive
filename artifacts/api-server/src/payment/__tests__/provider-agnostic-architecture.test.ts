@@ -78,7 +78,12 @@ describe("capability configuration", () => {
      * fail-closed default, not a routing intention.
      */
     expect(providersFor("bank_credit")).toEqual(["psb"]);
-    expect(providersFor("bills")).toEqual(["psb", "flutterwave"]);
+    /*
+     * Three deep since VTpass was contracted as the airtime/data fallback. Order is the whole
+     * configuration: VTpass is ahead of Flutterwave, and because it answers `unconfigured` for
+     * electricity and cable, those two fall straight through to Flutterwave exactly as before.
+     */
+    expect(providersFor("bills")).toEqual(["psb", "vtpass", "flutterwave"]);
     expect(providersFor("card_funding")).toEqual(["flutterwave"]);
     expect(providersFor("disbursement")).toEqual(["psb"]);
     expect(providersFor("card_issuing_usd")).toEqual(["swerv"]);
@@ -385,14 +390,48 @@ describe("core logic does not compare provider names", () => {
 });
 
 describe("provider names are validated against the closed union", () => {
-  it("knows exactly the providers the factory can resolve", () => {
+  it("knows exactly the provider names that may be configured", () => {
     // Kept closed deliberately: a bad name should fail the build, not a payment.
-    // `swerv` was added 2026-08-31 as the USD card issuer. Updating this list is
-    // the intended cost of adding a provider — it forces the addition to be
-    // deliberate and reviewed rather than incidental.
+    // `swerv` was added 2026-08-31 as the USD card issuer; `vtpass` 2026-09-05 as the
+    // airtime/data bills fallback. Updating this list is the intended cost of adding a
+    // provider — it forces the addition to be deliberate and reviewed rather than incidental.
     expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(
-      ["allawee", "flutterwave", "mock", "psb", "swerv"].sort(),
+      ["allawee", "flutterwave", "mock", "psb", "swerv", "vtpass"].sort(),
     );
+  });
+
+  it("refuses a bills-only provider for a capability it cannot serve", () => {
+    /*
+     * VTpass has no `IPaymentProvider` adapter — it vends airtime and data through
+     * `BILL_PROVIDERS` and has no accounts, transfers, cards or KYC to implement. So the factory
+     * cannot resolve it, and a name that resolves cleanly here but throws at the factory would
+     * fail at the moment somebody was moving money.
+     *
+     * `PROVIDER_DISBURSEMENT=vtpass` is one typo away and would otherwise pass every check:
+     * known name, real credentials, `providerConfigured` true.
+     */
+    const before = process.env.PROVIDER_DISBURSEMENT;
+    try {
+      process.env.PROVIDER_DISBURSEMENT = "vtpass";
+      // Nobody valid named → falls back to the built-in default rather than an empty chain.
+      expect(providersFor("disbursement")).toEqual(["psb"]);
+      process.env.PROVIDER_DISBURSEMENT = "vtpass,psb";
+      expect(providersFor("disbursement")).toEqual(["psb"]);
+    } finally {
+      if (before === undefined) delete process.env.PROVIDER_DISBURSEMENT;
+      else process.env.PROVIDER_DISBURSEMENT = before;
+    }
+  });
+
+  it("still accepts it for bills, which is the one thing it does serve", () => {
+    const before = process.env.PROVIDER_BILLS;
+    try {
+      process.env.PROVIDER_BILLS = "vtpass,psb";
+      expect(providersFor("bills")).toEqual(["vtpass", "psb"]);
+    } finally {
+      if (before === undefined) delete process.env.PROVIDER_BILLS;
+      else process.env.PROVIDER_BILLS = before;
+    }
   });
 
   it("every capability has an env var and a default", () => {

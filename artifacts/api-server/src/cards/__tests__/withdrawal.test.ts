@@ -125,7 +125,8 @@ beforeAll(async () => {
       note text,
       created_at timestamp DEFAULT now(),
       assigned_admin_id text,
-      transfer_note text
+      transfer_note text,
+      bill_provider text
     );
     -- Every column the drizzle model selects — drizzle's bare .select() reads
     -- every declared column, and a partial table fails the whole query rather

@@ -87,7 +87,8 @@ beforeAll(async () => {
       type text NOT NULL, direction text,
       status text NOT NULL DEFAULT 'completed', note text,
       created_at timestamp DEFAULT now(),
-      assigned_admin_id text, transfer_note text
+      assigned_admin_id text, transfer_note text,
+      bill_provider text
     );
     CREATE TABLE platform_revenue (
       id serial PRIMARY KEY, type text NOT NULL, amount numeric(12,2) NOT NULL,

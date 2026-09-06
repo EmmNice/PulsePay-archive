@@ -73,7 +73,20 @@ export type { HealthCheckDTO };
  *
  * Monnify and Paystack were removed entirely on 2026-08-12.
  */
-export type ProviderName = "psb" | "allawee" | "swerv" | "flutterwave" | "mock";
+/**
+ * Every provider PulsePay can name.
+ *
+ * NOT every entry implements this interface. `vtpass` is a BILLS-ONLY provider: it vends
+ * airtime and data through `BILL_PROVIDERS` in bills.ts and has no accounts, transfers, cards
+ * or KYC, so there is no `VtpassAdapter` and `PaymentProviderFactory` cannot resolve it. That is
+ * correct rather than a gap — bills were deliberately kept off this interface (see
+ * `FlutterwaveAdapter`: `deliverBill` "carries wallet-refund semantics that don't fit this
+ * interface"), so a bills-only vendor has nothing to implement.
+ *
+ * `BILLS_ONLY_PROVIDERS` in ProviderCapabilities.ts stops such a name being selected for a
+ * capability it cannot serve, which is what keeps the factory from ever being asked.
+ */
+export type ProviderName = "psb" | "allawee" | "swerv" | "flutterwave" | "vtpass" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */

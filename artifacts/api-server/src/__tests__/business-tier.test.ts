@@ -86,7 +86,8 @@ beforeAll(async () => {
       type text NOT NULL,
       direction text,
       status text NOT NULL DEFAULT 'completed',
-      created_at timestamp NOT NULL DEFAULT now()
+      created_at timestamp NOT NULL DEFAULT now(),
+      bill_provider text
     );
   `);
 });

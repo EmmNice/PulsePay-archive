@@ -93,8 +93,19 @@ const ENV_KEY: Record<Capability, string> = {
 const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   bank_credit: ["psb"],
   card_funding: ["flutterwave"],
-  // 9PSB VAS primary, Flutterwave fallback — the arrangement bills.ts hard-coded.
-  bills: ["psb", "flutterwave"],
+  /*
+   * 9PSB VAS primary, then VTpass, then Flutterwave.
+   *
+   * VTpass sits ahead of Flutterwave because it is the contracted fallback for airtime and
+   * data, and because it reports its real commission on every vend — so a vend it serves can be
+   * costed exactly, which a Flutterwave vend cannot. It serves ONLY airtime and data: for
+   * electricity and cable it answers `unconfigured` and the chain moves on to Flutterwave
+   * untouched.
+   *
+   * Order is the whole configuration. One entry means no fallback; `PROVIDER_BILLS` overrides
+   * this list without a code change.
+   */
+  bills: ["psb", "vtpass", "flutterwave"],
   disbursement: ["psb"],
   /*
    * ── Card issuing: Swerv for USD, nothing for NGN ───────────────────────────
@@ -148,8 +159,30 @@ const KNOWN_PROVIDERS: readonly ProviderName[] = [
   "allawee",
   "swerv",
   "flutterwave",
+  "vtpass",
   "mock",
 ];
+
+/**
+ * Providers that serve ONLY bills, and therefore have no `IPaymentProvider` adapter.
+ *
+ * ## Why this list exists rather than a comment
+ *
+ * VTpass vends airtime and data. It has no accounts, no transfers, no cards and no KYC, so
+ * there is nothing for it to implement on `IPaymentProvider` and `PaymentProviderFactory` will
+ * throw "No adapter registered" if anything asks for it.
+ *
+ * Nothing does today — bills route through `BILL_PROVIDERS` in bills.ts, not the factory. But
+ * `PROVIDER_DISBURSEMENT=vtpass` is a single typo away, and it would resolve cleanly here, pass
+ * `providerConfigured` (the credentials are real), and then throw at the moment somebody tried
+ * to send money. So the name is refused for any capability it cannot serve, using the same
+ * loud-and-ignore path as an unknown name.
+ */
+const BILLS_ONLY_PROVIDERS: readonly ProviderName[] = ["vtpass"];
+
+export function isBillsOnlyProvider(name: ProviderName): boolean {
+  return BILLS_ONLY_PROVIDERS.includes(name);
+}
 
 function isKnownProvider(value: string): value is ProviderName {
   return (KNOWN_PROVIDERS as readonly string[]).includes(value);
@@ -259,6 +292,19 @@ function parseList(capability: Capability, raw: string): ProviderName[] {
       );
       continue;
     }
+    /*
+     * A bills-only provider named for anything else is refused here rather than at the moment
+     * money is being moved. `PaymentProviderFactory` has no adapter for it, so accepting the
+     * name would produce a chain that resolves, reports itself configured, and then throws
+     * "No adapter registered" on the first real payment.
+     */
+    if (capability !== "bills" && isBillsOnlyProvider(name)) {
+      console.error(
+        `[ProviderCapabilities] ${ENV_KEY[capability]} names "${piece}", which only serves bills — ignoring it. ` +
+          `It has no IPaymentProvider adapter, so it cannot serve ${capability}.`,
+      );
+      continue;
+    }
     if (!out.includes(name)) out.push(name);
   }
   return out;
@@ -364,6 +410,8 @@ export function providerConfigured(name: ProviderName): boolean {
       return paymentConfig.allawee.enabled;
     case "swerv":
       return paymentConfig.swerv.enabled;
+    case "vtpass":
+      return paymentConfig.vtpass.enabled;
     case "mock":
       // The test double needs no credentials.
       return true;

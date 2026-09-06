@@ -93,7 +93,8 @@ beforeAll(async () => {
       note                          text,
       created_at                    timestamp DEFAULT now(),
       assigned_admin_id             text,
-      transfer_note                 text
+      transfer_note                 text,
+      bill_provider                 text
     );
     -- Present so the pre-transaction recovery guard runs its real query and finds no
     -- outstanding debt, rather than failing open on a missing table. The guard catching
