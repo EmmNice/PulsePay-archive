@@ -125,12 +125,25 @@ afterAll(async () => {
 // ── 1. The numbers ──────────────────────────────────────────────────────────
 
 describe("the tier table matches the product spec", () => {
-  // These are the figures the business signed off. A change here is a change to
-  // what customers are allowed to move, so it should never happen by accident.
+  /*
+   * These are the figures the business signed off. A change here is a change to what
+   * customers are allowed to move, so it should never happen by accident.
+   *
+   * Tier 2's daily was ₦100,000 and is now ₦200,000, changed deliberately. The old
+   * value conflated two different regulated numbers: ₦100,000 is the maximum SINGLE
+   * deposit for a tier 2 account, while CBN's revised mobile-money limits put the
+   * DAILY cumulative transaction limit at ₦200,000 against the ₦500,000 cumulative
+   * balance this table already used. So tier 2 is now the one tier where the
+   * per-transaction and daily caps legitimately differ.
+   *
+   * What it cost while wrong: a Tier 2 customer who had sent ₦100,000 was refused for
+   * the rest of the day at half their entitlement, and advised to complete Tier 3
+   * verification to unlock a limit that was already theirs.
+   */
   it.each([
     [0, 3_000, 3_000, 20_000],
     [1, 50_000, 50_000, 300_000],
-    [2, 100_000, 100_000, 500_000],
+    [2, 100_000, 200_000, 500_000],
     [3, 2_000_000, 2_000_000, 5_000_000],
   ])("tier %i: per-txn %i, daily %i, balance cap %i", (tier, perTxn, daily, cap) => {
     const t = TIER_LIMITS[tier as 0 | 1 | 2 | 3];
@@ -180,7 +193,8 @@ describe("per-transaction ceiling", () => {
 
 describe("rolling daily ceiling", () => {
   it("rejects when prior spend plus this amount would breach it", () => {
-    const r = evaluateSpend({ tier: 2, amount: 30_000, spent: 80_000 });
+    // Tier 2's daily is ₦200,000, so the breach point moved with it.
+    const r = evaluateSpend({ tier: 2, amount: 30_000, spent: 180_000 });
     expect(r?.code).toBe("KYC_DAILY_LIMIT_EXCEEDED");
     expect(r?.remaining).toBe(20_000);
   });

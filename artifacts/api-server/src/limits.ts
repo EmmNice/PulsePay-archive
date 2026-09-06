@@ -22,8 +22,8 @@
  * `perTransaction` did not exist anywhere in the codebase before this module.
  */
 
-import { sql, and, eq, gte, ne, notInArray } from "drizzle-orm";
-import { transactions, users, wallets } from "@workspace/db";
+import { sql, and, eq, gte, inArray, ne, notInArray } from "drizzle-orm";
+import { cardSettings, transactions, users, wallets } from "@workspace/db";
 import { db } from "./db";
 import { evaluateTransferHold } from "./transferHold";
 
@@ -52,9 +52,230 @@ export interface TierLimits {
 export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
   0: { label: "Basic Profile",   perTransaction: 3_000,     daily: 3_000,     balanceCap: 20_000 },
   1: { label: "Verified Wallet", perTransaction: 50_000,    daily: 50_000,    balanceCap: 300_000 },
-  2: { label: "Premium Wallet",  perTransaction: 100_000,   daily: 100_000,   balanceCap: 500_000 },
+  /*
+   * Tier 2 daily raised from ₦100,000 to ₦200,000.
+   *
+   * ₦100,000 was too strict, and the mistake was a conflation of two different
+   * regulated numbers. CBN's revised mobile-money limits put KYC level 2 at a
+   * ₦200,000 daily CUMULATIVE transaction limit against a ₦500,000 cumulative
+   * balance — which is the pairing our ₦500,000 balanceCap already came from. The
+   * ₦100,000 figure is the maximum SINGLE deposit for a tier 2 account, i.e. a
+   * per-transaction cap, and it is kept as exactly that.
+   *
+   * So the two caps are deliberately no longer equal at this tier: ₦100,000 in one
+   * go, ₦200,000 across a rolling day. Every other tier keeps a single value for
+   * both because no separate single-transaction figure is published for them.
+   *
+   * The effect of the old value on real customers: a Tier 2 user who had sent
+   * ₦100,000 was refused for the rest of the day at half the allowance they were
+   * entitled to, and told to "complete Tier 3 verification" to fix a limit that was
+   * already theirs.
+   */
+  2: { label: "Premium Wallet",  perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
   3: { label: "Ultimate Wallet", perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
 } as const;
+
+/**
+ * The highest value an operator may configure per tier.
+ *
+ * Regulatory ceilings, not defaults. They exist because the settings introduced
+ * below could otherwise widen a limit past what PulsePay is licensed to allow, and
+ * a misconfigured limit is not a UX problem — it is unlicensed money movement,
+ * discovered by an examiner rather than by us.
+ *
+ * Tier 3's daily ceiling is the ₦5,000,000 cumulative figure, which is ABOVE our
+ * ₦2,000,000 default. That is deliberate: raising it becomes a compliance decision
+ * that needs no deploy, and lowering any limit is always available.
+ */
+export const REGULATORY_TIER_CEILINGS: Readonly<
+  Record<KycTier, { perTransaction: number; daily: number }>
+> = {
+  0: { perTransaction: 3_000, daily: 3_000 },
+  1: { perTransaction: 50_000, daily: 50_000 },
+  2: { perTransaction: 100_000, daily: 200_000 },
+  3: { perTransaction: 5_000_000, daily: 5_000_000 },
+} as const;
+
+/**
+ * Settings keys an operator may set, one per tier per cap.
+ *
+ * Stored in `card_settings`, which is the de-facto application settings table
+ * despite its name — `fx_base_rate` and every card fee already live there, so a
+ * second key/value table would mean two places to look for "what is configured".
+ *
+ * Only `perTransaction` and `daily` are configurable. `balanceCap` deliberately is
+ * NOT: it is enforced on the inbound credit path through the synchronous
+ * `balanceCapFor`, and exposing a knob that silently does nothing on that path is
+ * worse than exposing no knob at all.
+ */
+export function tierLimitSettingKey(tier: KycTier, cap: "per_txn" | "daily"): string {
+  return `tier_${tier}_${cap}_limit_ngn`;
+}
+
+export const TIER_LIMIT_SETTING_KEYS: readonly string[] = ([0, 1, 2, 3] as KycTier[]).flatMap(
+  (tier) => [tierLimitSettingKey(tier, "per_txn"), tierLimitSettingKey(tier, "daily")],
+);
+
+/**
+ * Validate one operator-supplied limit.
+ *
+ * Returns the accepted number, or an explanation of the refusal. Refuses anything
+ * above the regulatory ceiling and anything non-positive — a zero would read as
+ * "unlimited" to a careless reader of the comparison while actually freezing every
+ * payment on that tier.
+ */
+export function validateTierLimit(
+  tier: KycTier,
+  cap: "perTransaction" | "daily",
+  value: number,
+): { ok: true; value: number } | { ok: false; reason: string } {
+  if (!Number.isFinite(value) || value <= 0) {
+    return { ok: false, reason: "must be a positive amount in naira" };
+  }
+  const ceiling = REGULATORY_TIER_CEILINGS[tier][cap];
+  if (value > ceiling) {
+    return {
+      ok: false,
+      reason:
+        `exceeds the regulatory ceiling of ${formatLimit(ceiling)} for Tier ${tier}. ` +
+        `This limit cannot be raised from the admin console — it needs a licence change, not a setting.`,
+    };
+  }
+  return { ok: true, value: Math.floor(value) };
+}
+
+/** True when this settings key configures a tier limit. */
+export function isTierLimitSettingKey(key: string): boolean {
+  return TIER_LIMIT_SETTING_KEYS.includes(key);
+}
+
+/**
+ * Validate a tier-limit setting by key, in the shape the admin settings route uses.
+ *
+ * Mirrors `cardFx.validateFxSetting` deliberately: these keys go through the existing
+ * `PATCH /api/admin/card-settings/:key`, which is already super-admin gated, already
+ * writes an audit entry naming the old and new value, and already refuses unknown
+ * keys. A second endpoint for "the other kind of money setting" would duplicate all
+ * three and inevitably drift from them.
+ */
+export function validateTierLimitSetting(
+  key: string,
+  value: unknown,
+): { ok: true } | { ok: false; error: string } {
+  const match = /^tier_([0-3])_(per_txn|daily)_limit_ngn$/.exec(key);
+  if (!match) return { ok: false, error: `"${key}" is not a tier limit setting.` };
+
+  const tier = Number(match[1]) as KycTier;
+  const cap = match[2] === "daily" ? ("daily" as const) : ("perTransaction" as const);
+  const parsed = Number.parseFloat(String(value).trim());
+
+  const checked = validateTierLimit(tier, cap, parsed);
+  if (checked.ok) return { ok: true };
+  return {
+    ok: false,
+    error:
+      `Tier ${tier} ${cap === "daily" ? "daily" : "per-transaction"} limit ${checked.reason}` +
+      ` (regulatory ceiling: ${formatLimit(REGULATORY_TIER_CEILINGS[tier][cap])}).`,
+  };
+}
+
+/**
+ * The limits actually in force, defaults overlaid with operator settings.
+ *
+ * Read fresh on every call, matching `getFxConfig` and `cardFailurePolicy`: a
+ * cached limit is a limit that keeps applying after compliance has changed it,
+ * which during an incident is exactly the wrong behaviour.
+ *
+ * Never throws. A settings table that cannot be read falls back to the defaults
+ * rather than to "no limit" — the whole module fails closed, and a limit check that
+ * cannot consult its configuration must not become permissive.
+ */
+export async function effectiveTierLimits(
+  exec: Executor,
+  opts?: {
+    /**
+     * Set when `exec` is a transaction that must survive this read failing.
+     *
+     * In Postgres, ONE failed statement aborts the entire transaction — every
+     * subsequent statement returns "current transaction is aborted". So a plain
+     * try/catch around a read inside the debit transaction does not achieve what it
+     * looks like it achieves: the catch runs, the defaults are chosen, and then the
+     * debit fails anyway on a poisoned transaction. The fallback would be dead code
+     * that reads as a safety net.
+     *
+     * A savepoint is the only way to make the read genuinely recoverable in-place.
+     * This was caught by tests whose schema had no `card_settings` table: nine of
+     * them failed with "Failed query: UPDATE wallets" — the UPDATE, not the SELECT,
+     * which is precisely the poisoning.
+     */
+    inTransaction?: boolean;
+  },
+): Promise<Readonly<Record<KycTier, TierLimits>>> {
+  const merged: Record<KycTier, TierLimits> = {
+    0: { ...TIER_LIMITS[0] },
+    1: { ...TIER_LIMITS[1] },
+    2: { ...TIER_LIMITS[2] },
+    3: { ...TIER_LIMITS[3] },
+  };
+
+  const SAVEPOINT = "pulsepay_tier_limits";
+  if (opts?.inTransaction) {
+    try {
+      await (exec as any).execute(sql.raw(`SAVEPOINT ${SAVEPOINT}`));
+    } catch {
+      // No savepoint means no protected read. Use the defaults rather than risk
+      // aborting a transaction that is about to move money.
+      return merged;
+    }
+  }
+
+  try {
+    const rows = await exec
+      .select({ key: cardSettings.key, value: cardSettings.value })
+      .from(cardSettings)
+      .where(inArray(cardSettings.key, [...TIER_LIMIT_SETTING_KEYS]));
+
+    if (opts?.inTransaction) {
+      await (exec as any).execute(sql.raw(`RELEASE SAVEPOINT ${SAVEPOINT}`));
+    }
+
+    for (const row of rows) {
+      const match = /^tier_([0-3])_(per_txn|daily)_limit_ngn$/.exec(row.key);
+      if (!match) continue;
+      const tier = Number(match[1]) as KycTier;
+      const cap = match[2] === "daily" ? ("daily" as const) : ("perTransaction" as const);
+      const parsed = Number.parseFloat(row.value);
+      // Re-validated on READ, not only on write. A value that reached the table by
+      // another route — a hand-run UPDATE, a restored dump, a migration — must not be
+      // able to widen a limit past the ceiling just because it skipped the API.
+      const checked = validateTierLimit(tier, cap, parsed);
+      if (checked.ok) merged[tier] = { ...merged[tier], [cap]: checked.value };
+      else {
+        console.error(
+          `[Limits] ignoring configured ${row.key}="${row.value}" — ${checked.reason}`,
+        );
+      }
+    }
+  } catch (err) {
+    console.error(
+      `[Limits] could not read configured tier limits, using defaults: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    if (opts?.inTransaction) {
+      /*
+       * Unpoison the transaction so the caller's debit can still proceed under the
+       * default limits. Defaults are the SAFE direction here: every one of them is at
+       * or below its regulatory ceiling, so falling back can only ever be as strict or
+       * stricter than what an operator configured.
+       */
+      await (exec as any)
+        .execute(sql.raw(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`))
+        .catch(() => {});
+    }
+  }
+
+  return merged;
+}
 
 // ── Account type ────────────────────────────────────────────────────────────
 
@@ -100,10 +321,16 @@ export function normalizeAccountType(raw: string | null | undefined): AccountTyp
 export function limitsFor(input: {
   tier: number | null | undefined;
   accountType?: string | null;
+  /**
+   * The configured table from `effectiveTierLimits`. Omitted falls back to the
+   * compiled defaults, which keeps every existing synchronous caller — and the pure
+   * unit tests — working unchanged.
+   */
+  configured?: Readonly<Record<KycTier, TierLimits>>;
 }): TierLimits {
   return normalizeAccountType(input.accountType) === "BUSINESS"
     ? BUSINESS_LIMITS
-    : TIER_LIMITS[normalizeTier(input.tier)];
+    : (input.configured ?? TIER_LIMITS)[normalizeTier(input.tier)];
 }
 
 /**
@@ -279,6 +506,15 @@ export interface SpendContext {
   hourly?: { count: number; amount: number };
   /** Payments made in the rolling 24h window. Omit to skip the daily count cap. */
   dailyCount?: number;
+  /**
+   * Operator-configured limits from `effectiveTierLimits`.
+   *
+   * Passed in rather than read here so this function stays pure — which is what lets
+   * the identical decision run in the pre-flight middleware and again inside the
+   * debit transaction with no possibility of the two disagreeing. Omitting it uses
+   * the compiled defaults.
+   */
+  configured?: Readonly<Record<KycTier, TierLimits>>;
   now?: Date;
 }
 
@@ -367,7 +603,11 @@ export async function measureVelocity(
  */
 export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const now = ctx.now ?? new Date();
-  const limits = limitsFor({ tier: ctx.tier, accountType: ctx.accountType });
+  const limits = limitsFor({
+    tier: ctx.tier,
+    accountType: ctx.accountType,
+    configured: ctx.configured,
+  });
   const isBusiness = normalizeAccountType(ctx.accountType) === "BUSINESS";
 
   /*
@@ -579,6 +819,15 @@ export async function assertSpendWithinLimits(
   const spent = await sumDailySpend(tx, opts.walletId, opts.now);
   const hourly = await measureVelocity(tx, opts.walletId, rolling1hStart(opts.now));
   const daily = await measureVelocity(tx, opts.walletId, rolling24hStart(opts.now));
+  /*
+   * Read inside the transaction, like the tier and the account type.
+   *
+   * A limit lowered by compliance mid-incident must bind on the very next payment.
+   * Reading it in the middleware only would let a request that was already past
+   * pre-flight settle against the old, wider limit — which is the same class of race
+   * the in-transaction check exists to close.
+   */
+  const configured = await effectiveTierLimits(tx, { inTransaction: true });
 
   const rejection = evaluateSpend({
     tier: normalizeTier(userRow?.kycTier),
@@ -594,6 +843,7 @@ export async function assertSpendWithinLimits(
     transferHoldReason: userRow?.transferHoldReason ?? null,
     hourly,
     dailyCount: daily.count,
+    configured,
     now: opts.now,
   });
 

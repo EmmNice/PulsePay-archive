@@ -349,6 +349,8 @@ import {
   normalizeAccountType,
   assertSpendWithinLimits,
   LimitExceededError,
+  isTierLimitSettingKey,
+  validateTierLimitSetting,
 } from "../limits";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
@@ -11613,7 +11615,14 @@ export async function registerRoutes(
        * a known FX key is upserted and anything else must already exist.
        */
       const [existing] = await db.select().from(cardSettings).where(eq(cardSettings.key, key));
-      if (!existing && !cardFx.isFxSettingKey(key)) {
+      /*
+       * Tier limit keys are upsertable for the same reason the FX limit keys are: they
+       * are deliberately unseeded, because an absent row means "use the compiled
+       * default". Requiring the row to pre-exist would offer a setting that could never
+       * be saved.
+       */
+      const isTierLimit = isTierLimitSettingKey(key);
+      if (!existing && !cardFx.isFxSettingKey(key) && !isTierLimit) {
         res.status(404).json({
           message: `Unknown card setting "${key}"`,
           hint: "Compare against GET /api/admin/card-settings.",
@@ -11621,7 +11630,18 @@ export async function registerRoutes(
         return;
       }
 
-      const validation = cardFx.validateFxSetting(key, value);
+      /*
+       * Tier limits validate against a REGULATORY ceiling, not just a sane range.
+       *
+       * An operator may tighten a limit freely; raising one past what PulsePay is
+       * licensed to allow is refused here and refused again when the value is read, so
+       * the ceiling holds even for a value written straight into the table. See
+       * limits.ts — a limit widened beyond the licence is unlicensed money movement,
+       * and it would be found by an examiner rather than by us.
+       */
+      const validation = isTierLimit
+        ? validateTierLimitSetting(key, value)
+        : cardFx.validateFxSetting(key, value);
       if (!validation.ok) {
         res.status(400).json({ message: validation.error });
         return;
