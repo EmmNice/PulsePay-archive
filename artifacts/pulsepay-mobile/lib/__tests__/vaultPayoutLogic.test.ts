@@ -183,13 +183,19 @@ describe('the countdown copy', () => {
 });
 
 describe('creating a vault can actually lock it', () => {
-  it('offers flexible plus three real lock periods', () => {
+  it('offers flexible plus six real lock periods', () => {
     /*
      * `lockDays` was never sent by the mobile create screen, so every vault a mobile customer
      * made was flexible — the early-break penalty could not apply to any of them, and the same
      * customer got a different product depending on which app they used.
+     *
+     * The short end (7, 14, 21) was added afterwards. A vault pays no interest and costs 2.5% to
+     * break, so the useful commitment is often a fortnight; the list starting at 30 days meant
+     * somebody saving for something three weeks out had to choose between paying the penalty and
+     * having no commitment at all. The custom calendar covers everything in between — see
+     * lib/__tests__/vaultLockDates.test.ts.
      */
-    expect(LOCK_OPTIONS.map((o) => o.days)).toEqual([0, 30, 90, 180]);
+    expect(LOCK_OPTIONS.map((o) => o.days)).toEqual([0, 7, 14, 21, 30, 90, 180]);
   });
 
   it('keeps flexible as an explicit choice of zero, not an absent field', () => {

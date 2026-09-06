@@ -381,7 +381,7 @@ import {
   validateTierLimitSetting,
 } from "../limits";
 import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
-import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import { quoteVaultBreak, readLockDays, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { settleDuePayouts } from "../vault/settle";
 import {
@@ -13554,16 +13554,53 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const { name, targetAmount, lockDays } = req.body;
       if (!name || !targetAmount) { res.status(400).json({ message: "Name and target amount required" }); return; }
 
+      /*
+       * ── VALIDATE, DO NOT COERCE ──────────────────────────────────────────
+       *
+       * These three values went into the database exactly as they arrived. The lock period was
+       * the dangerous one: `lockDays > 0 ? new Date(Date.now() + lockDays * 86400000)` is happy
+       * to build a date centuries out, and once a vault is locked the only way back to the money
+       * is the 2.5% early-break penalty. It also silently downgraded — a negative or
+       * unparseable value made `> 0` false, so a customer who asked for a commitment got an
+       * unlocked vault and was told nothing.
+       *
+       * That was survivable while the client offered exactly four fixed choices. It is not now
+       * that a calendar picker can send any number of days. See `readLockDays`.
+       */
+      const lock = readLockDays(lockDays);
+      if ("error" in lock) { res.status(400).json({ message: lock.error }); return; }
+
+      /*
+       * `parseFloat` returned NaN for a non-numeric target and the row was written with it — a
+       * savings goal that no deposit can ever reach, and arithmetic against it yields NaN
+       * forever after. A target is also the one figure on the create screen the customer is
+       * held to for the whole lock period, so it is worth refusing rather than rounding.
+       */
+      const target = parseFloat(String(targetAmount));
+      if (!Number.isFinite(target) || target <= 0) {
+        res.status(400).json({ message: "Enter a savings target greater than zero." }); return;
+      }
+
+      /*
+       * The name is rendered in the app, on the vault list, in transaction notes ("Deposit to
+       * vault: …") and in email. Unbounded input there is a display problem in five places at
+       * once; 60 characters is comfortably more than "Emergency fund" and less than a paragraph.
+       */
+      const vaultName = String(name).trim();
+      if (!vaultName || vaultName.length > 60) {
+        res.status(400).json({ message: "Give this vault a name of up to 60 characters." }); return;
+      }
+
       const wallet = await getOrCreateWallet(userId);
-      const lockUntil = lockDays > 0 ? new Date(Date.now() + lockDays * 86400000) : undefined;
+      const lockUntil = lock.days > 0 ? new Date(Date.now() + lock.days * 86400000) : undefined;
 
       const vault = await storage.createVaultSaving({
         userId,
         walletId: wallet.id,
-        name,
-        targetAmount: parseFloat(targetAmount),
+        name: vaultName,
+        targetAmount: target,
         lockUntil,
-        isLocked: !!lockDays && lockDays > 0,
+        isLocked: lock.days > 0,
       });
       res.status(201).json(vault);
     } catch (e: any) {

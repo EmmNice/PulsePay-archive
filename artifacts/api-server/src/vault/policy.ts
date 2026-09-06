@@ -92,3 +92,73 @@ function round2(n: number): number {
 export function penaltyNote(vaultName: string): string {
   return `Early-break penalty (${VAULT_EARLY_BREAK_PENALTY_LABEL}) on vault: ${vaultName}`;
 }
+
+
+/**
+ * The longest a customer may lock savings away.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * A year. Long enough for every horizon the product offers — the presets stop at 180 days — and
+ * short enough that a mistake is survivable.
+ *
+ * The ceiling has to exist because a custom date picker means `lockDays` is no longer drawn from a
+ * fixed list of four. `POST /api/vault/create` computed `Date.now() + lockDays * 86400000` on
+ * whatever arrived in the body, with no validation at all: `lockDays: 1000000` produced a real,
+ * storable date in the year 4700, and the money behind it could only be retrieved by paying the
+ * 2.5% early-break penalty. Vaults pay no interest, so there is no upside to weigh against that.
+ *
+ * Mirrored by `VAULT_MAX_LOCK_DAYS` in pulsepay-mobile/lib/vaultLogic.ts, which caps the picker,
+ * the same way `EARLY_BREAK_RATE_COPY` there mirrors the penalty label above. The client cap is a
+ * courtesy; this one is the rule.
+ */
+export const VAULT_MAX_LOCK_DAYS = 365;
+
+/**
+ * Read a lock period off a request body.
+ *
+ * Returns days on success and a customer-facing sentence on failure, rather than throwing or
+ * coercing. The previous behaviour of the create route was to coerce, and each coercion lost
+ * something:
+ *
+ *   `"30"`        `> 0` is true for a numeric string, so it locked — by luck, not intent.
+ *   `"soon"`      `> 0` is false, so the vault was created UNLOCKED and the customer was told
+ *                 nothing. They chose a commitment and silently did not get one.
+ *   `30.5`        a fractional day, stored as a lock expiring at an arbitrary time of day.
+ *   `-30`         `> 0` is false, so unlocked. Same silent downgrade as `"soon"`.
+ *   `1e9`         a lock until the year 4700, behind a 2.5% penalty.
+ *
+ * Absent is NOT an error: it means flexible, which is a real product and what every vault created
+ * before `lockDays` was wired up actually is.
+ */
+export function readLockDays(raw: unknown): { days: number } | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return { days: 0 };
+
+  /*
+   * Only a number or a string is a period. Checked before stringifying, because `String([])` is
+   * `""` and `Number("")` is 0 — so an array arriving where a number belongs would have been read
+   * as "flexible" and the vault created unlocked, which is the silent downgrade this whole function
+   * exists to stop. A body shape we do not understand must not be half-understood.
+   */
+  if (typeof raw !== "number" && typeof raw !== "string") {
+    return { error: "Choose how long to lock this vault for." };
+  }
+
+  // `Number` rather than `parseInt`, so "30abc" is rejected instead of becoming 30.
+  const days = typeof raw === "number" ? raw : Number(raw.trim());
+  // A string of only whitespace reaches here as 0 via `Number("")`; that is not a stated choice.
+  if (typeof raw === "string" && raw.trim() === "") return { days: 0 };
+  if (!Number.isFinite(days)) {
+    return { error: "Choose how long to lock this vault for." };
+  }
+  if (!Number.isInteger(days)) {
+    return { error: "A lock period has to be a whole number of days." };
+  }
+  if (days < 0) {
+    return { error: "A lock period cannot be negative." };
+  }
+  if (days > VAULT_MAX_LOCK_DAYS) {
+    return {
+      error: `A vault can be locked for up to ${VAULT_MAX_LOCK_DAYS} days. Choose an earlier date.`,
+    };
+  }
+  return { days };
+}

@@ -9,7 +9,15 @@ import { api } from '@/lib/api';
 import { FormInput } from '@/components/FormInput';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
-import { LOCK_OPTIONS, EARLY_BREAK_RATE_COPY } from '@/lib/vaultLogic';
+import { LockDatePicker } from '@/components/LockDatePicker';
+import {
+  LOCK_OPTIONS,
+  EARLY_BREAK_RATE_COPY,
+  formatLockDate,
+  lockUnlockDate,
+  maxLockDate,
+  minLockDate,
+} from '@/lib/vaultLogic';
 
 export default function VaultCreateScreen() {
   const colors = useColors();
@@ -27,6 +35,16 @@ export default function VaultCreateScreen() {
    * customer got two different products depending on which app they used.
    */
   const [lockDays, setLockDays] = useState(0);
+  /**
+   * The custom date, when one was picked.
+   *
+   * Held alongside `lockDays` rather than derived from it, because two different choices can
+   * produce the same number: tapping the "30 days" chip and picking a date thirty days out are
+   * indistinguishable once both are `30`. Keeping the date is what lets the chip row show nothing
+   * selected while the custom row shows the date the customer actually chose.
+   */
+  const [customDate, setCustomDate] = useState<Date | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -129,11 +147,12 @@ export default function VaultCreateScreen() {
           <Text style={[styles.lockLabel, { color: colors.foreground }]}>Lock period</Text>
           <View style={styles.lockRow}>
             {LOCK_OPTIONS.map((opt) => {
-              const active = lockDays === opt.days;
+              // Not active while a custom date is in force, even when the day counts coincide.
+              const active = !customDate && lockDays === opt.days;
               return (
                 <TouchableOpacity
                   key={opt.days}
-                  onPress={() => { setLockDays(opt.days); setError(''); }}
+                  onPress={() => { setLockDays(opt.days); setCustomDate(null); setError(''); }}
                   style={[
                     styles.lockChip,
                     {
@@ -156,18 +175,79 @@ export default function VaultCreateScreen() {
                 </TouchableOpacity>
               );
             })}
+
+            {/*
+              The custom date, as one more chip in the same row.
+
+              A separate control below would have read as a different kind of setting; it is the
+              same decision as the presets, just expressed as a day rather than a duration — which
+              is how people actually hold a deadline ("until school fees are due", not "in 47
+              days"). The chip shows the chosen date once there is one, so the row states the
+              answer rather than only offering the question.
+            */}
+            <TouchableOpacity
+              onPress={() => { setPickerOpen(true); setError(''); }}
+              style={[
+                styles.lockChip,
+                {
+                  backgroundColor: customDate ? colors.primary : colors.card,
+                  borderColor: customDate ? colors.primary : colors.border,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: !!customDate }}
+              accessibilityLabel={
+                customDate ? `Custom date, ${formatLockDate(customDate)}` : 'Pick a custom date'
+              }
+              testID="option-lock-custom"
+            >
+              <Text
+                style={[
+                  styles.lockChipText,
+                  { color: customDate ? colors.primaryForeground : colors.foreground },
+                ]}
+              >
+                {customDate ? formatLockDate(customDate) : 'Pick a date'}
+              </Text>
+            </TouchableOpacity>
           </View>
           {/*
             The penalty is stated BEFORE the vault is created, not discovered at withdrawal. The
             rate itself comes from the shared copy constant so this line, the withdraw screen and
             the server cannot each name a different figure.
+
+            The unlock DATE is stated alongside the period, for both the presets and the custom
+            choice. "Locked for 90 days" is the value the API takes; "unlocks on 4 December" is the
+            one a customer can check against the thing they are saving for, and it is the difference
+            between a considered commitment and a guess that costs 2.5% to undo.
           */}
           <Text style={[styles.lockHint, { color: lockDays === 0 ? colors.mutedForeground : colors.warning }]}>
             {lockDays === 0
               ? 'Flexible. Save or withdraw any time, with no penalty.'
-              : `Locked for ${lockDays} days. Breaking it early costs a ${EARLY_BREAK_RATE_COPY} penalty on your savings.`}
+              : `Locked for ${lockDays} ${lockDays === 1 ? 'day' : 'days'}, until ${
+                  formatLockDate(customDate ?? lockUnlockDate(lockDays)!)
+                }. Breaking it early costs a ${EARLY_BREAK_RATE_COPY} penalty on your savings.`}
           </Text>
         </View>
+
+        <LockDatePicker
+          visible={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          min={minLockDate()}
+          max={maxLockDate()}
+          initial={customDate}
+          onConfirm={(date, days) => {
+            /*
+             * Both, from the picker. `days` is what the API takes and `date` is what the screen
+             * shows — recomputing either here would be a second implementation of the same
+             * arithmetic, free to disagree with the figure the customer just confirmed.
+             */
+            setCustomDate(date);
+            setLockDays(days);
+            setPickerOpen(false);
+            setError('');
+          }}
+        />
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
         <Button title="Create Vault" onPress={handleCreate} loading={loading} size="lg" />
       </ScrollView>

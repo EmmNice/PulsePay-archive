@@ -41,7 +41,12 @@ import { pool } from "./db.js";
 
 interface SeedBrand {
   billerId: string;
-  kind: "network" | "cable" | "disco";
+  /*
+   * `broadband` is the fourth, added with Smile and Spectranet. Kept as a closed union rather than
+   * a bare string so a typo becomes a compile error instead of a row the clients silently never
+   * match — which is exactly the shape of the bug that left broadband with no brand at all.
+   */
+  kind: "network" | "cable" | "disco" | "broadband";
   label: string;
   hint?: string;
   domain: string;

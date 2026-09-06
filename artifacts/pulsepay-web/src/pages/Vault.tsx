@@ -136,8 +136,20 @@ export default function Vault() {
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
 
+  /*
+   * The short periods were missing here as well as on mobile. A vault pays no interest and costs
+   * 2.5% to break, so the useful commitment is often a fortnight — "leave this alone until payday".
+   * Without them a customer saving for something three weeks out had to pick a month and plan to
+   * pay the penalty, or pick Flexible and get no commitment at all.
+   *
+   * Kept in step with `LOCK_OPTIONS` in pulsepay-mobile/lib/vaultLogic.ts. Two clients offering
+   * different lock periods is the same defect as the two offering different DISCOs.
+   */
   const LOCK_OPTIONS = [
     { id: "flexible" as const, label: "Flexible (No Lock)" },
+    { id: "7" as const, label: "7 Days (1 Week)" },
+    { id: "14" as const, label: "14 Days (2 Weeks)" },
+    { id: "21" as const, label: "21 Days (3 Weeks)" },
     { id: "30" as const, label: "30 Days (1 Month)" },
     { id: "90" as const, label: "90 Days (3 Months)" },
     { id: "180" as const, label: "180 Days (6 Months)" },
@@ -835,6 +847,16 @@ export default function Vault() {
                 <Input
                   type="date"
                   min={new Date(Date.now() + 86400000).toISOString().split("T")[0]}
+                  /*
+                   * There was no `max`, so this field would accept the year 3000 and
+                   * `getLockDays()` would return around 356,000. The server now refuses anything
+                   * over a year with a message, but being refused after choosing a date is a
+                   * worse experience than not being offered it — and until that validation existed,
+                   * such a vault was created, with the money behind a 2.5% break penalty.
+                   *
+                   * Mirrors VAULT_MAX_LOCK_DAYS in api-server/src/vault/policy.ts.
+                   */
+                  max={new Date(Date.now() + 365 * 86400000).toISOString().split("T")[0]}
                   value={customDate}
                   onChange={(e) => setCustomDate(e.target.value)}
                   className="mt-1.5"
