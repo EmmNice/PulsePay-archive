@@ -38,6 +38,30 @@ const SUBSCRIPTION_COLUMNS: { name: string; definition: string }[] = [
   { name: "last_failure_reason", definition: "text" },
   { name: "current_cycle_key", definition: "text" },
   { name: "updated_at", definition: "timestamp DEFAULT now()" },
+
+  /** Customer-initiated pause. See SUBSCRIPTION_STATUS.PAUSED in subscriptions/policy.ts. */
+  { name: "paused_at", definition: "timestamp" },
+
+  /*
+   * ── THE MANDATE ────────────────────────────────────────────────────────────
+   *
+   * Evidence that the customer authorised this recurring debit, and the ceiling they agreed to.
+   * Deliberately a record rather than a stored credential — see the schema docblock for why a
+   * replayable token would be a bearer credential for someone else's wallet with nothing to
+   * present it to.
+   *
+   * All three are NULLABLE and stay null on existing rows, which is the grandfathering rule:
+   * a subscription created before the mandate existed keeps billing its stored amount, but
+   * `authorised_max_amount IS NULL` means no ceiling was ever consented to, so the engine must
+   * refuse to re-price such a row UPWARD. Backfilling a ceiling here would be inventing consent
+   * that was never given.
+   */
+  { name: "authorised_at", definition: "timestamp" },
+  { name: "authorisation_method", definition: "text" },
+  { name: "authorised_max_amount", definition: "numeric(12,2)" },
+
+  /** The cycle already warned about, so the hourly pre-debit sweep cannot re-warn. */
+  { name: "last_warned_cycle_key", definition: "text" },
 ];
 
 export async function runSubscriptionDunningMigration(): Promise<void> {
@@ -97,6 +121,17 @@ export async function runSubscriptionDunningMigration(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS subscriptions_due_idx
       ON subscriptions (is_active, status, next_payment_date)
+  `);
+
+  /*
+   * The pre-debit warning sweep looks for rows becoming due in the next 24 hours — a different
+   * query from the due-set above, which wants `next_payment_date <= now`. Without this it scans
+   * every subscription in the table every hour.
+   */
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS subscriptions_upcoming_idx
+      ON subscriptions (status, next_payment_date)
+      WHERE is_active = true
   `);
 
   console.log("[Migration] Subscription dunning + billing audit ready");

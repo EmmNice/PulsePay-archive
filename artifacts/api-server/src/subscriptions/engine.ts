@@ -53,12 +53,13 @@
  * write an attempt row carrying the amount, the balance observed under lock, and
  * the ledger id when money moved.
  */
-import { and, asc, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
 import {
   subscriptionBillingAttempts,
   subscriptions,
   transactions,
+  users,
   wallets,
   type Subscription,
 } from "@workspace/db";
@@ -73,13 +74,20 @@ import {
 } from "./billerTarget.js";
 import {
   BILLING_OUTCOME,
+  DUNNING_WINDOW_HOURS,
   MAX_ATTEMPTS_PER_CYCLE,
+  PAUSABLE_STATUSES,
+  RESUMABLE_STATUSES,
   SUBSCRIPTION_STATUS,
   advanceDueDate,
   cycleKeyFor,
   nextRetryAfter,
   type BillingOutcome,
 } from "./policy.js";
+import { notifyUser } from "../notifications/notifyUser.js";
+import { queueEmail } from "../email/outbox.js";
+import { formatNaira, subscriptionPausedEmailHtml } from "../email.js";
+import { priceRecurringCharge } from "./pricing.js";
 
 /** Subscriptions claimed per pass. Bounded so one pass cannot hold the DB all day. */
 const DEFAULT_BATCH_SIZE = 50;
@@ -320,6 +328,80 @@ export async function billSubscription(
       };
     }
 
+    /*
+     * ── WHAT THIS CYCLE COSTS TODAY ────────────────────────────────────────
+     *
+     * The stored amount was captured once at sign-up and used to be debited for ever. A DSTV
+     * bouquet moving from ₦19,000 to ₦21,000 meant the engine kept sending ₦19,000, the provider
+     * rejected it, and the renewal failed every month for a reason nothing in the app explained.
+     * Recurring renewals also escaped the convenience fee the interactive routes charge.
+     *
+     * `priceRecurringCharge` re-prices data and cable from their catalogues, adds the admin fee
+     * where one applies, and checks the total against the customer's mandate ceiling. Airtime and
+     * electricity are NOT re-priced: their amounts are the customer's choice, not a tariff.
+     *
+     * ## Why this sits here specifically
+     *
+     * It reads a catalogue, which can mean a network call, and the engine's rule is that provider
+     * I/O never happens while a wallet row is locked — that is why delivery is deferred to after
+     * the transaction. So this runs BEFORE `SELECT ... FOR UPDATE` on the wallet: the only lock
+     * held is the subscription row, taken with `SKIP LOCKED`, so no other worker ever waits on it.
+     * The catalogue is cached, and every failure path returns null, which means "charge the stored
+     * amount" — the exact behaviour that shipped before this existed. A provider having a bad
+     * afternoon degrades to the old behaviour rather than suspending somebody's television.
+     */
+    const charge = await priceRecurringCharge({
+      storedAmount: amount,
+      target: target?.ok ? target.target : null,
+      authorisedMaxAmount: sub.authorisedMaxAmount,
+    });
+
+    if (charge.refusedReason) {
+      /*
+       * The price has risen past what the customer authorised. NOT charged, and not suspended
+       * silently — this needs them to confirm the new amount, which is a different action from
+       * topping up, so it gets its own outcome rather than being reported as a failed payment.
+       *
+       * `PAST_DUE` with no retry armed rather than `SUSPENDED`: nothing is wrong with the
+       * subscription, and re-running the ladder would just re-refuse the same price every six
+       * hours. `nextPaymentDate` is deliberately left where it is, so the cycle stays claimable
+       * the moment the customer re-authorises.
+       */
+      await recordAttempt(tx, {
+        subscriptionId: sub.id,
+        walletId: sub.walletId,
+        cycleKey,
+        attemptNumber,
+        outcome: BILLING_OUTCOME.PRICE_EXCEEDS_MANDATE,
+        amount: charge.total.toFixed(2),
+        detail:
+          `Live price ${charge.total.toFixed(2)} exceeds the authorised ceiling ` +
+          `${charge.ceiling === null ? "(none recorded)" : charge.ceiling.toFixed(2)}`,
+      });
+      await tx
+        .update(subscriptions)
+        .set({
+          status: SUBSCRIPTION_STATUS.PAST_DUE,
+          lastAttemptAt: now,
+          lastFailureReason: BILLING_OUTCOME.PRICE_EXCEEDS_MANDATE,
+          currentCycleKey: cycleKey,
+          nextRetryAt: null,
+          updatedAt: now,
+        })
+        .where(eq(subscriptions.id, sub.id));
+      return {
+        subscriptionId: sub.id,
+        outcome: BILLING_OUTCOME.PRICE_EXCEEDS_MANDATE,
+        amount: charge.total,
+        cycleKey,
+        attemptNumber,
+        detail: charge.refusedReason,
+      };
+    }
+
+    /** What the wallet is debited: the product price plus any admin convenience fee. */
+    const chargeTotal = charge.total;
+
     // Lock the wallet, then read the balance we are about to act on.
     await tx.execute(sql`SELECT id FROM wallets WHERE id = ${sub.walletId} FOR UPDATE`);
     const [wallet] = await tx.select().from(wallets).where(eq(wallets.id, sub.walletId)).limit(1);
@@ -362,8 +444,8 @@ export async function billSubscription(
     // and no JS comparison can disagree with it.
     const [debited] = await tx
       .update(wallets)
-      .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-      .where(and(eq(wallets.id, sub.walletId), sql`${wallets.balance} >= ${amount.toFixed(2)}::numeric`))
+      .set({ balance: sql`${wallets.balance} - ${chargeTotal.toFixed(2)}::numeric` })
+      .where(and(eq(wallets.id, sub.walletId), sql`${wallets.balance} >= ${chargeTotal.toFixed(2)}::numeric`))
       .returning();
 
     if (!debited) {
@@ -378,11 +460,13 @@ export async function billSubscription(
         cycleKey,
         attemptNumber,
         outcome: givingUp ? BILLING_OUTCOME.ABANDONED : BILLING_OUTCOME.INSUFFICIENT_FUNDS,
-        amount: amount.toFixed(2),
+        // The TOTAL we tried to take, not the stored amount — otherwise the attempt row would
+        // under-report the shortfall by the fee, and the customer would top up too little.
+        amount: chargeTotal.toFixed(2),
         balanceAtAttempt: wallet.balance,
         detail: givingUp
           ? `Abandoned after ${attemptNumber} attempts across the dunning ladder`
-          : `Balance ${wallet.balance} short of ${amount.toFixed(2)}`,
+          : `Balance ${wallet.balance} short of ${chargeTotal.toFixed(2)}`,
       });
 
       await tx
@@ -414,7 +498,7 @@ export async function billSubscription(
       return {
         subscriptionId: sub.id,
         outcome: givingUp ? BILLING_OUTCOME.ABANDONED : BILLING_OUTCOME.INSUFFICIENT_FUNDS,
-        amount,
+        amount: chargeTotal,
         cycleKey,
         attemptNumber,
         detail: givingUp ? "Dunning exhausted — subscription suspended" : "Insufficient funds",
@@ -428,11 +512,19 @@ export async function billSubscription(
       .values({
         fromWalletId: sub.walletId,
         toWalletId: null,
-        amount: amount.toFixed(2),
         type: "subscription",
         status: "completed",
-        note: `Paid ${sub.name} subscription`,
-        ...runningBalance(debited.balance, amount.toFixed(2), "DEBIT"),
+        amount: chargeTotal.toFixed(2),
+        /*
+         * The fee is named in the note when there is one. A customer comparing their statement
+         * against the bouquet price needs to see where the difference came from — an unexplained
+         * ₦200 on a renewal is exactly the kind of line that becomes a support ticket.
+         */
+        note:
+          charge.fee > 0
+            ? `Paid ${sub.name} subscription (incl. ${formatNaira(charge.fee)} fee)`
+            : `Paid ${sub.name} subscription`,
+        ...runningBalance(debited.balance, chargeTotal.toFixed(2), "DEBIT"),
       })
       .returning();
 
@@ -445,7 +537,7 @@ export async function billSubscription(
       cycleKey,
       attemptNumber,
       outcome: BILLING_OUTCOME.CHARGED,
-      amount: amount.toFixed(2),
+      amount: chargeTotal.toFixed(2),
       balanceAtAttempt: wallet.balance,
       transactionId: ledger.id,
       /*
@@ -474,7 +566,18 @@ export async function billSubscription(
         target: target.target,
         ledgerId: ledger.id,
         walletId: sub.walletId,
-        amount,
+        /*
+         * The PRODUCT price goes to the provider — never the total. The convenience fee is ours,
+         * and sending it as part of the vend would ask the biller to deliver ₦200 more of service
+         * than the customer bought.
+         */
+        amount: charge.base,
+        /*
+         * But a refund returns the TOTAL. The wallet was debited base + fee, so refunding only the
+         * base would quietly keep our fee for a service that was never delivered — which is the
+         * one thing a failed renewal must not do.
+         */
+        refundAmount: chargeTotal,
         subscriptionName: sub.name,
       };
     }
@@ -527,7 +630,16 @@ interface PendingDelivery {
   target: ResolvedBillerTarget;
   ledgerId: number;
   walletId: number;
+  /** The PRODUCT price sent to the provider. Excludes our convenience fee. */
   amount: number;
+  /**
+   * What a failed delivery returns to the wallet: the full debit, fee included.
+   *
+   * Separate from `amount` because they diverged the moment recurring charges started carrying the
+   * admin convenience fee. Refunding `amount` alone would keep our fee for a service that was
+   * never delivered.
+   */
+  refundAmount: number;
   subscriptionName: string;
 }
 
@@ -554,8 +666,12 @@ async function settleDelivery(pending: PendingDelivery, database: Database): Pro
       customerId: target.customerId,
       amount: pending.amount,
       walletId: pending.walletId,
-      // The full amount goes back. A renewal carries no discount margin to keep.
-      refundAmount: pending.amount,
+      /*
+       * The FULL debit goes back, including the convenience fee — which is why this is no longer
+       * `pending.amount`. A renewal carries no discount margin to keep, and keeping the fee for a
+       * delivery that failed would be charging for nothing.
+       */
+      refundAmount: pending.refundAmount,
       refundNote: `Refund: ${pending.subscriptionName} auto-renew (${describeTarget(target)}) failed`,
       needsValidation: target.needsValidation,
       ...(target.itemId ? { itemId: target.itemId } : {}),
@@ -658,6 +774,24 @@ export async function processSubscriptionQueue(
           default:
             summary.errors += 1;
         }
+        /*
+         * ── TELL THE CUSTOMER ──────────────────────────────────────────────
+         *
+         * AFTER the transaction has committed, and outside it. This module sent no notifications
+         * of any kind: not on a failed charge, not when dunning gave up and suspended the
+         * subscription. A customer's DSTV stopped renewing and the only way to find out was to
+         * open the app and read a status badge.
+         *
+         * Awaited rather than fired and forgotten, but `notifyFailure` swallows its own errors —
+         * so a broken push transport cannot stall the queue, and a notification failure can never
+         * be mistaken for a billing failure by the summary above.
+         */
+        if (
+          result.outcome === BILLING_OUTCOME.INSUFFICIENT_FUNDS ||
+          result.outcome === BILLING_OUTCOME.ABANDONED
+        ) {
+          await notifyFailure(database, result);
+        }
       } catch (err: any) {
         /*
          * The transaction rolled back, so nothing moved and the subscription is
@@ -672,6 +806,90 @@ export async function processSubscriptionQueue(
   }
 
   return summary;
+}
+
+/**
+ * Tell the customer a recurring charge could not be taken.
+ *
+ * ## Two different messages, because they are two different situations
+ *
+ * `INSUFFICIENT_FUNDS` — we will try again. The customer can fix this by topping up, and the
+ * message says when the next attempt is, so it reads as a reminder rather than a failure.
+ *
+ * `ABANDONED` — we have stopped trying. This one has to say three things explicitly: that billing
+ * has stopped, that **nothing is locked or frozen**, and that they can restart it. The brief is
+ * emphatic that a failed subscription must not lock the account, and a customer who is told only
+ * "payment failed" by a bank app reasonably assumes the worst.
+ *
+ * Never throws. A notification is not worth failing a billing pass over, and swallowing here keeps
+ * the queue's error count meaning "billing errors" rather than "billing or messaging errors".
+ */
+async function notifyFailure(database: Database, result: BillingResult): Promise<void> {
+  try {
+    const [row] = await database
+      .select({
+        name: subscriptions.name,
+        nextRetryAt: subscriptions.nextRetryAt,
+        userId: wallets.userId,
+        email: users.email,
+        firstName: users.firstName,
+      })
+      .from(subscriptions)
+      .innerJoin(wallets, eq(wallets.id, subscriptions.walletId))
+      .leftJoin(users, eq(users.id, wallets.userId))
+      .where(eq(subscriptions.id, result.subscriptionId))
+      .limit(1);
+
+    if (!row?.userId) return;
+
+    const abandoned = result.outcome === BILLING_OUTCOME.ABANDONED;
+    const amount = formatNaira(result.amount);
+
+    const title = abandoned ? `${row.name} has been paused` : `${row.name} payment did not go through`;
+    const body = abandoned
+      ? `We could not collect ${amount} for ${row.name} after ${result.attemptNumber} tries, so it is paused. ` +
+        `Nothing is locked — top up and restart it whenever you are ready.`
+      : `Your wallet was short of ${amount} for ${row.name}. We will try again automatically — ` +
+        `top up to make sure it goes through.`;
+
+    await notifyUser({
+      userId: row.userId,
+      title,
+      body,
+      type: abandoned ? "alert" : "warning",
+      channelId: "transactions",
+      data: { url: "/subscriptions" },
+      /*
+       * Keyed by cycle AND attempt. Cycle alone would send one message for a failure and then
+       * nothing when the same cycle was later abandoned — which is the one the customer most needs.
+       */
+      dedupeKey: `sub-failed:${result.subscriptionId}:${result.cycleKey}:${result.attemptNumber}`,
+    });
+
+    /*
+     * Email only for the terminal outcome. A retryable shortfall is transient and usually resolved
+     * by the customer the same day, so emailing every rung of the ladder would train them to
+     * ignore the address that also carries their receipts. Being suspended is not transient.
+     */
+    if (abandoned && row.email) {
+      await queueEmail({
+        dedupeKey: `sub-abandoned:${result.subscriptionId}:${result.cycleKey}`,
+        to: row.email,
+        userId: row.userId,
+        category: "subscription_paused",
+        subject: `${row.name} is paused — payment could not be collected`,
+        html: subscriptionPausedEmailHtml({
+          firstName: row.firstName || "there",
+          name: row.name,
+          amount: result.amount,
+          attempts: result.attemptNumber,
+          windowHours: DUNNING_WINDOW_HOURS,
+        }),
+      });
+    }
+  } catch (err: any) {
+    console.error(`[Subscriptions] could not notify failure for ${result.subscriptionId}: ${err?.message}`);
+  }
 }
 
 /**
@@ -699,18 +917,94 @@ export async function resumeSubscription(
       lastFailureReason: null,
       nextPaymentDate: now,
       currentCycleKey: null,
+      // Cleared so a resumed subscription does not keep claiming it is paused.
+      pausedAt: null,
+      /*
+       * Cleared so the pre-debit sweep will warn about the next cycle. The key names the cycle
+       * already warned about; leaving a stale one could suppress the warning for the cycle this
+       * resume creates.
+       */
+      lastWarnedCycleKey: null,
       updatedAt: now,
     })
     .where(
       and(
         eq(subscriptions.id, subscriptionId),
         eq(subscriptions.walletId, walletId),
-        eq(subscriptions.status, SUBSCRIPTION_STATUS.SUSPENDED),
+        /*
+         * BOTH resumable states, not just SUSPENDED.
+         *
+         * This was `eq(status, SUSPENDED)`, and combined with the mobile toggle calling CANCEL for
+         * its OFF position it made stopping a subscription a one-way door: a customer who meant
+         * "skip a month" cancelled it, and then could not turn it back on because a cancelled row
+         * is not suspended. They had to create a new subscription and pay a fresh first cycle.
+         *
+         * `PAUSED` (they chose to stop) and `SUSPENDED` (the engine gave up after dunning) are
+         * both intact subscriptions with billing halted, so both restart from here. `CANCELLED`
+         * is deliberately absent — it is terminal, and that is the whole distinction.
+         */
+        inArray(subscriptions.status, [...RESUMABLE_STATUSES]),
       ),
     )
     .returning();
 
   return resumed ?? null;
+}
+
+/**
+ * Stop billing at the customer's request, keeping the subscription intact.
+ *
+ * ## Why this is not just "cancel with a nicer word"
+ *
+ * Cancelling is terminal and resuming refuses it. Pausing sets `PAUSED`, which IS resumable, so
+ * the customer gets their schedule back exactly as it was — same amount, same frequency, same
+ * delivery target, and critically the same MANDATE. They authorised this standing debit once; a
+ * pause does not withdraw that consent, so resuming does not require re-authorising. Cancelling
+ * does withdraw it, which is why a new subscription needs a fresh PIN.
+ *
+ * ## What it deliberately does not touch
+ *
+ * `currentCycleKey` is left alone. It is the idempotency token for the cycle in flight, and
+ * clearing it would let the engine re-bill a cycle that had already been charged if the customer
+ * paused and resumed inside the same period. `retryCount` and `nextRetryAt` ARE cleared: dunning
+ * state describes an attempt in progress, and pausing ends that attempt — leaving a retry armed
+ * would mean a paused subscription had a scheduled charge waiting for it.
+ */
+export async function pauseSubscription(
+  subscriptionId: number,
+  walletId: number,
+  opts: { now?: Date; database?: Database } = {},
+): Promise<Subscription | null> {
+  const database = opts.database ?? db;
+  const now = opts.now ?? new Date();
+
+  const [paused] = await database
+    .update(subscriptions)
+    .set({
+      isActive: false,
+      status: SUBSCRIPTION_STATUS.PAUSED,
+      pausedAt: now,
+      retryCount: 0,
+      nextRetryAt: null,
+      /*
+       * Cleared because it describes the last FAILURE, and a paused subscription has not failed.
+       * Leaving it set would let the detail screen report a pause as a payment problem.
+       */
+      lastFailureReason: null,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(subscriptions.id, subscriptionId),
+        eq(subscriptions.walletId, walletId),
+        // Only something currently billing can be paused. Pausing a cancelled or already-paused
+        // row would report success for a state change that did not happen.
+        inArray(subscriptions.status, [...PAUSABLE_STATUSES]),
+      ),
+    )
+    .returning();
+
+  return paused ?? null;
 }
 
 /** Attempt history for one subscription, newest first. For support and the customer. */

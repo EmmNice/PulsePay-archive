@@ -21,6 +21,7 @@ import { sweepHighValue } from "./risk/highValue";
 import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
+import { runPreDebitSweep } from "./subscriptions/preDebit";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import { terminalErrorHandler } from "./http-errors";
@@ -1583,6 +1584,44 @@ app.use("/api/", generalApiLimiter);
         `${Object.keys(outcome.suppressed).length ? `, suppressed ${JSON.stringify(outcome.suppressed)}` : ""}`,
     );
   }, false);
+
+  /**
+   * The pre-debit sweep — tell a customer their wallet is short BEFORE a recurring charge.
+   *
+   * ## Why this is separate from the biller
+   *
+   * The subscription biller answers "what is due now" and moves money. This answers "what is due
+   * tomorrow" and moves none. Before it existed, the first time a subscription's amount was ever
+   * compared against a wallet balance was inside the charge transaction on execution day — so an
+   * underfunded customer's entire experience was: silence, a failed charge, silence, two retries,
+   * silence, suspension. The engine sends no notifications of any kind.
+   *
+   * ## Hourly, and why that is not the same as hourly warnings
+   *
+   * The frequency here is resolution, not volume. `last_warned_cycle_key` claims the cycle before
+   * anything is sent, so a customer is warned exactly once per charge no matter how often this
+   * runs — and running hourly is what makes "24 hours before" mean roughly that, rather than
+   * "somewhere in the day before".
+   *
+   * ## `runOnBoot` is TRUE, unlike fin-watch
+   *
+   * Deliberately the opposite choice, for a deliberately different reason. Fin's alerts are
+   * observations that can wait; this one is a deadline the customer can still act on, and the
+   * per-cycle claim makes a boot run idempotent. A deploy at 23:00 must not be the reason somebody
+   * misses a renewal they had eight hours left to fund.
+   */
+  scheduleCronJob("subscription-pre-debit", 60 * 60_000, async () => {
+    const outcome = await runPreDebitSweep();
+    /*
+     * `funded` and `alreadyWarned` are logged alongside `warned`, because a sweep that sent nothing
+     * has three completely different explanations — nobody is short, everybody was already told, or
+     * it is broken — and without the counts they are indistinguishable in production.
+     */
+    console.log(
+      `[Subscriptions] pre-debit: scanned ${outcome.scanned}, warned ${outcome.warned}, ` +
+        `funded ${outcome.funded}, already warned ${outcome.alreadyWarned}, failed ${outcome.failed}`,
+    );
+  });
 
   // ── Deep-link association documents — MUST stay above serveStatic ───────────
   // The mobile app claims https://pulsepay.com.ng/app on both platforms, and each

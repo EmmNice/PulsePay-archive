@@ -373,7 +373,7 @@ import {
   isCancellable,
   minutesRemaining,
 } from "../vault/payoutPolicy";
-import { processSubscriptionQueue, billingHistory, resumeSubscription } from "../subscriptions/engine";
+import { processSubscriptionQueue, billingHistory, pauseSubscription, resumeSubscription } from "../subscriptions/engine";
 import {
   deactivateFundingCard,
   forgetFundingCard,
@@ -397,9 +397,13 @@ import { FacialVerificationService } from "../biometrics";
 import {
   advanceDueDate,
   cycleKeyFor,
+  isPausable,
+  isResumable,
   isSupportedFrequency,
+  SUBSCRIPTION_STATUS,
   SUPPORTED_FREQUENCIES,
 } from "../subscriptions/policy";
+import { authorisationMethodOf, authorisedCeilingFor } from "../subscriptions/mandate";
 import * as cardFees from "../cards/fees";
 import * as feeWaterfall from "../cards/feeWaterfall";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
@@ -2215,7 +2219,23 @@ export async function registerRoutes(
    * optional delivery targets, and including an absent optional field in the fingerprint
    * buys nothing while widening the surface for an accidental key change.
    */
-  app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
+  /*
+   * ── requirePinForDebit: THE GAP THIS ROUTE HAD ─────────────────────────────
+   *
+   * This route was the only customer-initiated debit in the app that took money without a PIN.
+   * It charges the first cycle immediately, up to ₦1,000,000, and its middleware chain went
+   * straight from `financialLimiter` to `enforceKycLimits` — no `requirePinForDebit`, no
+   * `requireRecentActivity`. Every comparable route has both: airtime, data, electricity, cable,
+   * card funding, card reveal and vault withdrawal.
+   *
+   * It also establishes a MANDATE — standing authority for a background job to debit this wallet
+   * every cycle with nobody present. That is strictly more than a single payment, so authorising
+   * it with less than a single payment requires was exactly backwards.
+   *
+   * `requireRecentActivity` is included for the same reason it is on the bill routes: a debit
+   * authorised by a session resumed from cold should re-establish that the customer is there.
+   */
+  app.post(api.subscriptions.create.path, isAuthenticated, idempotent("wallet.subscription", fingerprintOf({ body: ["name", "amount", "frequency", "nextPaymentDate"] })), checkSuspension, requireKycVerified, checkPermission("canUseWallet"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.subscription"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
@@ -2306,12 +2326,29 @@ export async function registerRoutes(
         if (currentBalance < amountNum) {
           throw new Error(`Insufficient balance. Available: ₦${currentBalance.toLocaleString("en-NG")}`);
         }
-        // Create subscription record
+        /*
+         * Create the subscription, WITH its mandate.
+         *
+         * `authorisedMaxAmount` is the ceiling this standing authority may ever debit in one
+         * cycle, and it is what makes live re-pricing safe: a provider tariff rise can move the
+         * charge, but never past a figure the customer saw and authorised. It is set from the
+         * amount on the authorisation screen plus the headroom in
+         * `subscriptions/policy.ts` — see `authorisedCeilingFor` for why a ceiling exactly equal
+         * to the amount would suspend a subscription over a ₦1 tariff change.
+         *
+         * `authorisationMethod` records what was actually satisfied. `requirePinForDebit` accepts
+         * a PIN, a biometric grant or a WebAuthn assertion, and which one it was is the evidence
+         * that matters in a dispute — "they authorised it with Face ID on this device" is a
+         * different claim from "someone typed the PIN".
+         */
         const [newSub] = await tx.insert(subscriptions).values([{
           ...input,
           nextPaymentDate,
           walletId: wallet.id,
           isActive: true,
+          authorisedAt: new Date(),
+          authorisationMethod: authorisationMethodOf(req),
+          authorisedMaxAmount: authorisedCeilingFor(amountNum).toFixed(2),
         }]).returning();
         sub = newSub;
         /*
@@ -2425,11 +2462,64 @@ export async function registerRoutes(
   });
 
   /**
-   * POST /api/subscriptions/:id/resume — restart a subscription suspended by dunning.
+   * POST /api/subscriptions/:id/pause — stop billing at the customer's request, reversibly.
+   *
+   * ## The route that was missing, and the damage it did
+   *
+   * There was no pause anywhere: no status, no endpoint, no UI. The mobile detail screen offers an
+   * on/off toggle, and its OFF position called **cancel** — so a customer who meant "skip this
+   * month" ended the subscription instead. Worse, it was irreversible: `resumeSubscription`
+   * accepted only `SUSPENDED`, so a cancelled row could never be turned back on. Undoing an
+   * accidental pause meant creating a new subscription and paying a fresh first cycle.
+   *
+   * ## No PIN, deliberately
+   *
+   * The same reasoning as cancelling a vault payout. Pausing moves no money — it *stops* money
+   * moving — so the worst an attacker achieves is halting the customer's own DSTV renewal, which
+   * is the safe direction of every scenario worth guarding against. Requiring a PIN would block a
+   * customer trying to stop a debit they cannot afford, which is exactly when they need it most.
+   *
+   * `requireNoLockout` is likewise absent for the same reason it is absent from vault withdrawal:
+   * being locked out must not prevent somebody stopping their own recurring payments.
+   */
+  app.post("/api/subscriptions/:id/pause", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const id = parseInt(String(req.params.id), 10);
+    if (!Number.isInteger(id)) { res.status(400).json({ message: "Invalid subscription id" }); return; }
+    try {
+      const userId = getUserId(req);
+      const wallet = await storage.getWallet(userId);
+      if (!wallet) { res.status(404).json({ message: "Subscription not found" }); return; }
+      const paused = await pauseSubscription(id, wallet.id);
+      if (!paused) {
+        /*
+         * Owner-scoped in the UPDATE, so "not yours" and "not pausable" are indistinguishable
+         * here. Reported as 409 rather than 404 because the common case by far is a double tap on
+         * something already paused, and telling that customer "not found" would be alarming
+         * nonsense about a subscription plainly on their screen.
+         */
+        res.status(409).json({
+          code: "NOT_PAUSABLE",
+          message: "This subscription is not currently billing, so there is nothing to pause.",
+        });
+        return;
+      }
+      res.json(paused);
+    } catch (err: any) {
+      internalError(res, err, "Failed to pause subscription");
+    }
+  });
+
+  /**
+   * POST /api/subscriptions/:id/resume — restart a subscription the customer paused, or one
+   * dunning suspended.
    *
    * No debit happens here. The next biller pass charges it, from a fresh cycle:
    * taking money the instant someone presses resume, for a period they did not
    * have the service, is how a recovery turns into a dispute.
+   *
+   * The MANDATE is not re-taken. The customer authorised this standing debit once, and a pause
+   * does not withdraw that consent — only cancelling does, which is why a new subscription needs a
+   * fresh PIN and this does not.
    */
   app.post("/api/subscriptions/:id/resume", isAuthenticated, checkSuspension, requireNoLockout, async (req: any, res) => {
     const id = parseInt(String(req.params.id), 10);
@@ -2441,8 +2531,13 @@ export async function registerRoutes(
       const resumed = await resumeSubscription(id, wallet.id);
       if (!resumed) {
         res.status(409).json({
+          /*
+           * Code kept as NOT_SUSPENDED for compatibility with clients already handling it, but the
+           * message no longer says "not suspended" — resume now accepts a customer PAUSE as well,
+           * and the old wording would be wrong for the commoner of the two cases.
+           */
           code: "NOT_SUSPENDED",
-          message: "This subscription is not suspended, so there is nothing to resume.",
+          message: "This subscription is not paused, so there is nothing to resume.",
         });
         return;
       }
