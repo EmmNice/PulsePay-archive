@@ -59,8 +59,15 @@ import { sanitiseCounterparty } from "../ai/finContext.js";
  * funding a card or a vault moves money between the customer's own pockets. Counting it
  * as spending tells somebody they spent money that is still theirs, which is the single
  * most misleading thing a spending breakdown can do.
+ *
+ * `refund` is the fourth for a closely related reason. A refund is money arriving, but it is
+ * not INCOME — it is an expense being cancelled. Counted as income, a ₦2,000 fee that was
+ * charged and refunded appeared twice on one screen: ₦2,000 under "Fees and charges" as money
+ * the customer had spent, and ₦2,000 under "Money in" as money they had earned. Net change
+ * came out right, which is exactly why it went unnoticed — the two errors cancelled in the
+ * total while both category rows lied.
  */
-export type MoneyFlow = "in" | "out" | "internal";
+export type MoneyFlow = "in" | "out" | "internal" | "refund";
 
 export type CategoryKey =
   | "airtime"
@@ -90,6 +97,29 @@ export interface Category {
   key: string;
   /** What a customer would call it. Used verbatim in Fin's replies. */
   label: string;
+  /**
+   * For a `refund` flow: the category this credit cancels out, or null when it cancels
+   * nothing that was counted.
+   *
+   * ── WHY BOTH CASES EXIST ────────────────────────────────────────────────────
+   *
+   * A refund is not income, but what it offsets depends on whether its original debit is
+   * still in the totals, and the two refund paths in this codebase differ:
+   *
+   *   card_issuance_refund — the `card_issuance_fee` debit stays `completed`, so it IS
+   *     counted under Fees. The refund must subtract from Fees, taking the pair to zero.
+   *     `offsets: "fees"`.
+   *
+   *   bill_refund — the failed bill's debit row is flipped to `status: "refunded"` (see
+   *     bills.ts, psb-bills.ts, flutterwave-bills.ts), which `isSettled` already excludes.
+   *     There is nothing left to subtract from, so subtracting anywhere would drive a
+   *     category negative for money that was never counted. `offsets: null` — the credit is
+   *     excluded too, and the pair nets to zero by both legs being absent.
+   *
+   * Getting this backwards in either direction is a visible money bug, which is why it is an
+   * explicit field per type rather than a rule inferred from the name.
+   */
+  offsets?: string | null;
   flow: MoneyFlow;
 }
 
@@ -223,8 +253,21 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   funding: { key: "income", label: "Money in", flow: "in" },
   topup: { key: "income", label: "Money in", flow: "in" },
   credit: { key: "income", label: "Money in", flow: "in" },
-  bill_refund: { key: "income", label: "Refunds", flow: "in" },
-  card_issuance_refund: { key: "income", label: "Refunds", flow: "in" },
+  /*
+   * Refunds are NOT income. See `Category.offsets` for why these three differ.
+   */
+  bill_refund: { key: "fees", label: "Refunds", flow: "refund", offsets: null },
+  card_issuance_refund: { key: "fees", label: "Refunds", flow: "refund", offsets: "fees" },
+  /*
+   * `reversal` is deliberately LEFT as income, and that is a known remaining inaccuracy
+   * rather than an oversight.
+   *
+   * Two different things write this type — `cards/reversal.ts` when a card transaction is
+   * reversed, and the 9PSB payout-reversal path — and I could not establish from the code
+   * whether the original wallet debit survives as `completed` in either case. Guessing wrong
+   * would make Net change wrong by the reversal amount, which is worse than the present
+   * overstatement of Money in. It needs the pairing confirmed before it moves.
+   */
   reversal: { key: "income", label: "Refunds", flow: "in" },
 
   card_maintenance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
