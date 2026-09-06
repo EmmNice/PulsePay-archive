@@ -15,13 +15,24 @@ import { MockPaymentProvider } from "../../payment/__tests__/mocks/MockPaymentPr
 
 const cardAdapter = await import("../../card_provider_adapter.js");
 
+/**
+ * USD now resolves to Swerv, so the USD assertions use `swervMock`.
+ *
+ * `allaweeMock` is still registered, and deliberately: the "stored provider wins" suite below
+ * exercises LEGACY Allawee cards, which must stay addressable after the USD default moved.
+ * That is the whole point of `getCardProvider` preferring the card's own recorded issuer over
+ * the currency default, and dropping the Allawee mock would delete the regression guard for it.
+ */
+let swervMock: MockPaymentProvider;
 let allaweeMock: MockPaymentProvider;
 let psbMock: MockPaymentProvider;
 const ORIGINAL_FLAG = process.env.NGN_CARDS_VIA_9PSB;
 
 beforeEach(() => {
+  swervMock = new MockPaymentProvider("swerv");
   allaweeMock = new MockPaymentProvider("allawee");
   psbMock = new MockPaymentProvider("psb");
+  PaymentProviderFactory.override("swerv", swervMock);
   PaymentProviderFactory.override("allawee", allaweeMock);
   PaymentProviderFactory.override("psb", psbMock);
 });
@@ -35,16 +46,22 @@ afterEach(() => {
 describe("createCard", () => {
   it("USD always creates at Allawee, regardless of the NGN flag", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    allaweeMock.setResponse("createVirtualCard", {
+    swervMock.setResponse("createVirtualCard", {
       cardId: "USD-1", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
       cardType: "MASTERCARD", currency: "USD", balance: 0, status: "active", nameOnCard: "A B",
     });
     await cardAdapter.createCard({ userId: "u1", currency: "USD", nameOnCard: "A B" });
-    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("createVirtualCard")).toHaveLength(1);
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 
-  it("NGN creates at Allawee when the flag is unset (today's default)", async () => {
+  it("NGN still resolves to the fail-closed default, NOT to the USD issuer", async () => {
+    /*
+     * The important half of the USD default flip: it must not drag NGN along with it. NGN
+     * resolves to the retired provider by design (see the DEFAULTS note) — the point here is
+     * that a naira request does not land on Swerv, which refuses non-USD outright and would
+     * report a Swerv-branded error for a product PulsePay never contracted.
+     */
     delete process.env.NGN_CARDS_VIA_9PSB;
     allaweeMock.setResponse("createVirtualCard", {
       cardId: "NGN-1", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
@@ -52,6 +69,7 @@ describe("createCard", () => {
     });
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
     expect(allaweeMock.calls("createVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("createVirtualCard")).toHaveLength(0);
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 
@@ -63,6 +81,7 @@ describe("createCard", () => {
     });
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
     expect(psbMock.calls("createVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("createVirtualCard")).toHaveLength(0);
     expect(allaweeMock.calls("createVirtualCard")).toHaveLength(0);
   });
 });
@@ -71,21 +90,21 @@ describe("freezeCard / unfreezeCard / terminateCard / getCard", () => {
   it("route by the CARD'S currency argument, not a global default", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
 
-    allaweeMock.setResponse("freezeVirtualCard", { cardId: "USD-1", status: "frozen" });
+    swervMock.setResponse("freezeVirtualCard", { cardId: "USD-1", status: "frozen" });
     psbMock.setResponse("freezeVirtualCard", { cardId: "NGN-1", status: "frozen" });
 
     await cardAdapter.freezeCard("USD-1", "USD");
     await cardAdapter.freezeCard("NGN-1", "NGN");
 
-    expect(allaweeMock.calls("freezeVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("freezeVirtualCard")[0].args[0]).toBe("USD-1");
+    expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("freezeVirtualCard")[0].args[0]).toBe("USD-1");
     expect(psbMock.calls("freezeVirtualCard")).toHaveLength(1);
     expect(psbMock.calls("freezeVirtualCard")[0].args[0]).toBe("NGN-1");
   });
 
   it("getCard resolves per-currency and never crosses providers", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    allaweeMock.setResponse("getVirtualCard", { cardId: "USD-1", cvv: "111", status: "active" });
+    swervMock.setResponse("getVirtualCard", { cardId: "USD-1", cvv: "111", status: "active" });
     psbMock.setResponse("getVirtualCard", { cardId: "NGN-1", cvv: "222", status: "active" });
 
     const usd = await cardAdapter.getCard("USD-1", "USD");
@@ -99,24 +118,24 @@ describe("freezeCard / unfreezeCard / terminateCard / getCard", () => {
 describe("fundCardUsdAtIssuer", () => {
   it("always calls Allawee, unaffected by the NGN routing flag", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    allaweeMock.setResponse("fundVirtualCard", { cardId: "USD-1" });
+    swervMock.setResponse("fundVirtualCard", { cardId: "USD-1" });
     await cardAdapter.fundCardUsdAtIssuer({ cardId: "USD-1", amountUsd: 10 });
-    expect(allaweeMock.calls("fundVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("fundVirtualCard")).toHaveLength(1);
     expect(psbMock.calls("fundVirtualCard")).toHaveLength(0);
   });
 });
 
 describe("withdrawFromCard", () => {
   it("USD calls Allawee's withdrawFromVirtualCard", async () => {
-    allaweeMock.setResponse("withdrawFromVirtualCard", { cardId: "USD-1" });
+    swervMock.setResponse("withdrawFromVirtualCard", { cardId: "USD-1" });
     await cardAdapter.withdrawFromCard({ cardId: "USD-1", currency: "USD", amount: 5 });
-    expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
   });
 
   it("NGN never calls a provider — local ledger only, as before the routing split", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
     await cardAdapter.withdrawFromCard({ cardId: "NGN-1", currency: "NGN", amount: 5000 });
-    expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
+    expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
     expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 });
@@ -124,18 +143,18 @@ describe("withdrawFromCard", () => {
 describe("getMerchantTokens / revokeMerchantToken", () => {
   it("route by currency", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
-    allaweeMock.setResponse("listMerchantTokens", []);
+    swervMock.setResponse("listMerchantTokens", []);
     psbMock.setResponse("listMerchantTokens", []);
     await cardAdapter.getMerchantTokens("USD-1", "USD");
     await cardAdapter.getMerchantTokens("NGN-1", "NGN");
-    expect(allaweeMock.calls("listMerchantTokens")).toHaveLength(1);
+    expect(swervMock.calls("listMerchantTokens")).toHaveLength(1);
     expect(psbMock.calls("listMerchantTokens")).toHaveLength(1);
 
-    allaweeMock.setResponse("revokeMerchantToken", { success: true, merchantName: "X" });
+    swervMock.setResponse("revokeMerchantToken", { success: true, merchantName: "X" });
     psbMock.setResponse("revokeMerchantToken", { success: true, merchantName: "Y" });
     await cardAdapter.revokeMerchantToken("USD-1", "tok1", "USD");
     await cardAdapter.revokeMerchantToken("NGN-1", "tok2", "NGN");
-    expect(allaweeMock.calls("revokeMerchantToken")).toHaveLength(1);
+    expect(swervMock.calls("revokeMerchantToken")).toHaveLength(1);
     expect(psbMock.calls("revokeMerchantToken")).toHaveLength(1);
   });
 });

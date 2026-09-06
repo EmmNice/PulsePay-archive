@@ -270,12 +270,46 @@ export class SwervAdapter implements IPaymentProvider {
         name_on_card: params.nameOnCard,
       };
 
-      // `amount` pre-funds the card at creation. Only sent when the caller
-      // explicitly asked for it, so a card is never silently funded — and the
-      // unit conversion goes through the one module that owns that decision.
+      /*
+       * ── Pre-funding at creation is REFUSED, on a documented unit ambiguity ────
+       *
+       * `POST /cards` takes an optional `amount` that pre-funds the card. This used to send
+       * `toWireAmount(fundingAmountUsd, currency)`, i.e. MINOR units — and Swerv's docs say
+       * that one field is MAJOR units, in two independent places:
+       *
+       *   Create Card reference: "amount is expressed in the currency's major unit. For
+       *     example, 1000 means NGN 1,000, not 1,000 kobo."
+       *   Card overview:         "Amount to pre-fund the card, expressed in the currency's
+       *     major unit."
+       *
+       * The same overview page describes Fund Card and Withdraw as "the smallest currency
+       * unit". So this is not the docs contradicting themselves — it reads as a genuine
+       * PER-ENDPOINT rule: create is major, fund/withdraw are minor. Swerv's blanket verbal
+       * confirmation ("smallest unit", twice) covers the fund/withdraw amounts we actually
+       * send and does not address this field specifically.
+       *
+       * `amounts.ts` applies ONE unit to every endpoint, so it cannot express that rule. And
+       * the two possible readings differ by 100×: a $10 pre-fund sent as `1000` is either $10
+       * or $1,000 of real money moved at issuance.
+       *
+       * Refusing beats guessing here for a reason that would not apply to fund/withdraw: this
+       * path has NO callers. `routes.ts` issues cards with `{ userId, currency, nameOnCard }`
+       * and funds them afterwards through `fundVirtualCard`, which is documented consistently
+       * and already correct. So the ambiguity costs nothing to decline and everything to get
+       * wrong — and issuing then funding leaves an explicit, settled funding row rather than an
+       * implicit balance appearing at creation.
+       *
+       * See question 1 in the Swerv follow-ups. When they confirm the unit for THIS field,
+       * delete this guard and give `toWireAmount` a per-endpoint unit.
+       */
       if (typeof params.fundingAmountUsd === "number" && params.fundingAmountUsd > 0) {
-        this.assertMoneyMovementAllowed("createVirtualCard(fundingAmountUsd)");
-        body.amount = toWireAmount(params.fundingAmountUsd, currency);
+        throw new ValidationError(
+          PROVIDER,
+          `refusing to pre-fund at creation: Swerv documents POST /cards \`amount\` as the ` +
+            `currency's MAJOR unit while fund/withdraw use the smallest unit, and the two ` +
+            `readings differ by 100x. Issue the card first, then call fundVirtualCard — that ` +
+            `endpoint's unit is unambiguous and already correct.`,
+        );
       }
 
       const created = await swervClient.request<SwervCardCreationResponse>("POST", "/cards", body);

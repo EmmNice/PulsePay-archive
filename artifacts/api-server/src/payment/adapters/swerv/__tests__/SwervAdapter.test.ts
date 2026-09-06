@@ -152,22 +152,96 @@ describe("createVirtualCard", () => {
     expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
   });
 
-  it("sends the amount when pre-funding is explicitly requested", async () => {
+  /*
+   * ── Reversed: pre-funding at creation is now REFUSED ──────────────────────────
+   *
+   * This was:
+   *
+   *     it("sends the amount when pre-funding is explicitly requested", …)
+   *       await adapter.createVirtualCard({ …, fundingAmountUsd: 10 });
+   *       expect(request.mock.calls[0][2]).toMatchObject({ amount: 1000 });
+   *
+   * `amount: 1000` for a $10 pre-fund is MINOR units. Swerv documents that specific field as
+   * the currency's MAJOR unit, in two independent places — the Create Card reference ("1000
+   * means NGN 1,000, not 1,000 kobo") and the Card overview ("expressed in the currency's
+   * major unit") — while the same overview calls Fund and Withdraw "the smallest currency
+   * unit".
+   *
+   * That reads as a genuine per-endpoint rule, not a doc inconsistency, and Swerv's blanket
+   * "smallest unit" confirmations were about the fund/withdraw amounts we actually send. So
+   * the old assertion pinned one of two readings that differ by 100× on a path with NO
+   * callers, and pinned the one their docs contradict.
+   *
+   * `routes.ts` issues with `{ userId, currency, nameOnCard }` and funds afterwards through
+   * `fundVirtualCard`, whose unit is unambiguous. Declining costs nothing; guessing risks
+   * moving $1,000 instead of $10 at issuance.
+   */
+  it("refuses to pre-fund at creation, rather than guess a 100x unit ambiguity", async () => {
+    await expect(
+      adapter.createVirtualCard({
+        userId: "u",
+        currency: "USD",
+        nameOnCard: "N",
+        fundingAmountUsd: 10,
+      }),
+    ).rejects.toThrow(/MAJOR unit/i);
+  });
+
+  it("refuses before calling the provider, so no card is created unfunded", async () => {
+    /*
+     * The ordering that matters. If the guard ran after `POST /cards`, a refused pre-fund
+     * would leave a real card issued with a zero balance and an error at the call site — the
+     * worst of both outcomes.
+     */
+    request.mockClear();
+    await expect(
+      adapter.createVirtualCard({
+        userId: "u",
+        currency: "USD",
+        nameOnCard: "N",
+        fundingAmountUsd: 10,
+      }),
+    ).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("points the caller at fundVirtualCard instead of leaving them stuck", async () => {
+    const err = await adapter
+      .createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N", fundingAmountUsd: 10 })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("fundVirtualCard");
+  });
+
+  it("still issues normally when no pre-funding is requested", async () => {
+    // The guard must be scoped to the ambiguous field only — ordinary issuance is untouched.
     request
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
-    await adapter.createVirtualCard({
-      userId: "u",
-      currency: "USD",
-      nameOnCard: "N",
-      fundingAmountUsd: 10,
-    });
+    const card = await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
-    expect(request.mock.calls[0][2]).toMatchObject({ amount: 1000 });
+    expect(card.cardId).toBe("card_new_1");
+    expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
   });
 
   it("refuses to pre-fund when money movement is switched off", async () => {
+    /*
+     * Kept, but it no longer proves what it used to.
+     *
+     * This asserted `UnsupportedOperationError` from `assertMoneyMovementAllowed` — the
+     * SWERV_ALLOW_MONEY_MOVEMENT kill switch was the thing that closed the pre-funding path.
+     * The unit-ambiguity guard now refuses it BEFORE that check, so a ValidationError arrives
+     * first and the kill switch is no longer reachable here.
+     *
+     * Worth keeping rather than deleting: the property that matters to a reader is "the switch
+     * being off cannot result in money moving at issuance", and that still holds — more
+     * strongly, since the path is now closed whatever the switch says. Asserting the specific
+     * error class would just pin which guard happens to be first.
+     */
     process.env.SWERV_ALLOW_MONEY_MOVEMENT = "false";
     await expect(
       adapter.createVirtualCard({
@@ -176,7 +250,7 @@ describe("createVirtualCard", () => {
         nameOnCard: "N",
         fundingAmountUsd: 10,
       }),
-    ).rejects.toBeInstanceOf(UnsupportedOperationError);
+    ).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
 

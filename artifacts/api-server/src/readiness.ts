@@ -69,6 +69,33 @@ export interface CheckImpact {
   blocking: boolean;
 }
 
+/**
+ * The environment variables that configure the CURRENT card issuer.
+ *
+ * One definition, referenced by both the `swerv` credential check and the `cardIssuing`
+ * blocking rollup, so the report cannot name one vendor's variables in one place and another's
+ * in the other.
+ *
+ * Named after the ROLE, not the vendor. When the issuer changes, this constant and the adapter
+ * change; nothing else in this file mentions a card vendor's credentials. That is the whole
+ * point of the rename — the previous version spelled `ALLAWEE_API_KEY` into a blocking gap,
+ * and an operator following it would have restored a credential for a retired provider.
+ */
+const CARD_ISSUER_ENV_VARS = ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"] as const;
+
+/**
+ * Every `ProviderFlags` key that represents a card issuer.
+ *
+ * The one place to edit when an issuer is added or dropped. `features.virtualCards` and the
+ * `cardIssuing` rollup both fold over this, so neither has to name a vendor.
+ *
+ * `allaweeEnabled` stays in the list even though Allawee is retired: `providerConfigured`
+ * enforces the retirement, and this file's job is to report what credentials are present, not
+ * to re-litigate whether they would be honoured. Dropping it would make a deployment that
+ * still has the old key look like it has no issuer at all, which is a different untruth.
+ */
+const CARD_ISSUER_FLAGS = ["allaweeEnabled", "swervEnabled"] as const satisfies readonly (keyof ProviderFlags)[];
+
 export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   database: {
     envVars: ["DATABASE_URL"],
@@ -98,6 +125,9 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   /*
    * ── Neither card issuer blocks on its own ────────────────────────────────────
    *
+   * (See CARD_ISSUER_ENV_VARS above for why the blocking rollup does not spell out a
+   * vendor's variables inline.)
+   *
    * Both were `blocking: true` when only Allawee existed, which was right then and became
    * actively misleading the moment there were two issuers: removing `ALLAWEE_API_KEY` from a
    * deployment that issues through Swerv reported a BLOCKING gap naming a RETIRED provider's
@@ -110,16 +140,22 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
    */
   allawee: {
     envVars: ["ALLAWEE_API_KEY"],
-    breaks: "Virtual cards via Allawee (RETIRED — Swerv is the current issuer).",
+    breaks: "Virtual cards via Allawee (RETIRED — restoring this key does not re-enable issuing).",
     blocking: false,
   },
   swerv: {
-    envVars: ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"],
+    envVars: [...CARD_ISSUER_ENV_VARS],
     breaks: "Virtual cards via Swerv, the current USD card issuer.",
     blocking: false,
   },
   cardIssuing: {
-    envVars: ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"],
+    /*
+     * Named from `CARD_ISSUER_ENV_VARS` rather than written out, so the blocking gap always
+     * names the CURRENT issuer's variables. Hardcoding Swerv's here would have recreated the
+     * defect this rollup exists to fix — a report pointing at whichever vendor happened to be
+     * live when the line was written.
+     */
+    envVars: [...CARD_ISSUER_ENV_VARS],
     breaks: "Virtual cards entirely — no card issuer is configured, so issuance fails rather than inventing a card.",
     blocking: true,
   },
@@ -376,7 +412,15 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
      * The rollup that decides whether card issuing works at all, rather than whether one
      * particular issuer's key is present. This is the check that carries `blocking: true`.
      */
-    cardIssuing: flags.allaweeEnabled || flags.swervEnabled,
+    /*
+     * ANY issuer, expressed as a fold over the set rather than `a || b`.
+     *
+     * `flags.allaweeEnabled || flags.swervEnabled` meant adding or removing a card issuer was
+     * an edit to this line, in a file whose job is to report rather than to route. Folding the
+     * list means a new issuer is added in exactly one place — `CARD_ISSUER_FLAGS` — and both
+     * this rollup and `features.virtualCards` follow automatically.
+     */
+    cardIssuing: CARD_ISSUER_FLAGS.some((k) => flags[k]),
     flutterwave: flags.flutterwaveEnabled,
     flutterwaveWebhookSecret: !!env.FLW_SECRET_HASH,
     email: flags.emailConfigured,

@@ -80,10 +80,15 @@ const ENV_KEY: Record<Capability, string> = {
 /**
  * Defaults that reproduce TODAY'S BEHAVIOUR exactly.
  *
- * This matters more than it looks: this refactor must not change which vendor
- * serves any capability. Anyone who deploys it without setting a single new
- * environment variable gets the same routing they had before — 9PSB for banking,
- * Flutterwave as the bills fallback, Allawee for both card currencies.
+ * This mattered more than it looked when the capability layer was introduced: that refactor
+ * must not change which vendor serves any capability, so the defaults reproduced the routing
+ * the hardcoded call sites had — 9PSB for banking, Flutterwave as the bills fallback, Allawee
+ * for both card currencies.
+ *
+ * The card half of that is no longer true and the note is kept to explain why it changed.
+ * Allawee has since been retired and Swerv is the USD issuer, so "reproduce the old routing"
+ * would now mean defaulting to a provider this file itself refuses. See the card-issuing
+ * entries below.
  */
 const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   bank_credit: ["psb"],
@@ -91,10 +96,45 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   // 9PSB VAS primary, Flutterwave fallback — the arrangement bills.ts hard-coded.
   bills: ["psb", "flutterwave"],
   disbursement: ["psb"],
-  // Allawee issues both currencies today. NGN moves to 9PSB (or anyone else) by
-  // configuration once that issuer's card API is implemented.
+  /*
+   * ── Card issuing: Swerv for USD, nothing for NGN ───────────────────────────
+   *
+   * Both of these defaulted to `["allawee"]`, which contradicted this same file: `allawee`
+   * is in `RETIRED_PROVIDERS` below, and `providerConfigured` refuses a retired provider as
+   * its FIRST statement, before it ever looks at credentials.
+   *
+   * So a deployment that set no `PROVIDER_CARD_ISSUING_*` variable resolved card issuing to
+   * `"allawee"`, then found it unconfigured, and card issuing was unavailable out of the box
+   * — while `logCapabilityRouting` printed a ⚠ line about a retired provider at every boot.
+   * Swerv only worked if someone knew to set `PROVIDER_CARD_ISSUING_USD=swerv` explicitly,
+   * which is exactly the kind of undocumented required-variable that makes a provider switch
+   * feel like a code change.
+   *
+   * USD now defaults to the provider that actually issues USD cards. A deployment with Swerv
+   * credentials works with no capability variables set at all.
+   */
+  card_issuing_usd: ["swerv"],
+  /*
+   * NGN has no live issuer, and that is stated rather than disguised.
+   *
+   * Allawee is retired and PulsePay has NOT contracted Swerv's naira card — `SwervAdapter`
+   * refuses non-USD outright, see `CONTRACTED_CURRENCIES` there. `NGN_CARDS_VIA_9PSB=true`
+   * routes NGN to 9PSB for anyone who implements that card API.
+   *
+   * `["allawee"]` is deliberately KEPT here, and the reasoning is worth being explicit about
+   * because it looks wrong: the value has to be a `ProviderName`, the list must never be
+   * empty (`providersFor` guarantees that), and every naming option is a lie of some kind.
+   * Naming `swerv` would claim an uncontracted product and route naira requests into an
+   * adapter that refuses them with a Swerv-branded error. Naming `psb` would claim a card API
+   * that is not implemented. Naming the retired provider resolves to `providerConfigured`
+   * returning false, which is the honest answer — NGN card issuing is not available — and
+   * `logCapabilityRouting` already prints a ⚠ naming the retirement at boot, so the state is
+   * announced rather than silent.
+   *
+   * It is a fail-closed default, not a routing intention. If an NGN issuer is ever
+   * contracted, set `PROVIDER_CARD_ISSUING_NGN` and this line becomes irrelevant.
+   */
   card_issuing_ngn: ["allawee"],
-  card_issuing_usd: ["allawee"],
 };
 
 /**

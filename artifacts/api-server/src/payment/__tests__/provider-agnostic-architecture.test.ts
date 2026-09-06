@@ -60,17 +60,30 @@ afterEach(() => {
 });
 
 describe("capability configuration", () => {
-  it("defaults reproduce the pre-refactor routing exactly", () => {
+  it("defaults route each capability at its live provider", () => {
     /*
-     * The whole refactor must be a no-op for an existing deployment: 9PSB banking,
-     * 9PSB bills with a Flutterwave fallback, Allawee for both card currencies.
+     * When the capability layer was introduced this test asserted the refactor was a NO-OP:
+     * the defaults reproduced the routing the hardcoded call sites had, Allawee included.
+     *
+     * The card half is deliberately no longer a no-op. `card_issuing_usd` defaulted to
+     * `["allawee"]`, which contradicted `RETIRED_PROVIDERS` in the same file — so a deployment
+     * that set no capability variables resolved USD issuing to a provider `providerConfigured`
+     * refuses as its first statement. Card issuing was unavailable out of the box and Swerv
+     * only worked if someone knew to set `PROVIDER_CARD_ISSUING_USD=swerv`, which is exactly
+     * the undocumented required-variable that makes switching provider feel like a code change.
+     *
+     * `card_issuing_ngn` still names the retired provider, and that IS deliberate — see the
+     * long note on DEFAULTS. There is no contracted NGN issuer, the list cannot be empty, and
+     * resolving to a provider that reports unconfigured is the honest answer. It is a
+     * fail-closed default, not a routing intention.
      */
     expect(providersFor("bank_credit")).toEqual(["psb"]);
     expect(providersFor("bills")).toEqual(["psb", "flutterwave"]);
     expect(providersFor("card_funding")).toEqual(["flutterwave"]);
     expect(providersFor("disbursement")).toEqual(["psb"]);
+    expect(providersFor("card_issuing_usd")).toEqual(["swerv"]);
+    // Fail-closed: resolves, then reports unconfigured. See the DEFAULTS note.
     expect(providersFor("card_issuing_ngn")).toEqual(["allawee"]);
-    expect(providersFor("card_issuing_usd")).toEqual(["allawee"]);
   });
 
   it("lets a whole chain be reordered from configuration alone", () => {
@@ -145,6 +158,7 @@ describe("capability configuration", () => {
     // means the operator was unsure, and unsure must not redirect card issuing.
     for (const v of ["TRUE", "1", "yes", "on", " true", ""]) {
       process.env.NGN_CARDS_VIA_9PSB = v;
+      // NGN, so unaffected by the USD default flip — still the fail-closed value.
       expect(providersFor("card_issuing_ngn"), `value ${JSON.stringify(v)}`).toEqual(["allawee"]);
     }
   });
