@@ -813,10 +813,7 @@ describe("the protective freeze notifies the customer", () => {
      * to say, and telling someone twice that their card is paused reads as a second fault.
      */
     await reachThreshold("notify");
-    await failures.recordCardFailure({
-      provider: "swerv",
-      ...billableNsf("notify_4"),
-    });
+    await failures.recordCardFailure(billableNsf("notify_4"));
     expect(notifications).toHaveLength(1);
   });
 
