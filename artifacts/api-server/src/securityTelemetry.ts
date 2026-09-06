@@ -35,6 +35,7 @@ export type SecurityEventType =
    * The card is frozen immediately rather than after a threshold.
    */
   | "card_fraud_decline"
+  | "card_repeated_decline_review"
   | "api_abuse"
   /**
    * A client quoted one price for a cable package and the provider's catalogue says another.
@@ -585,6 +586,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // The issuer's own risk system firing on a live card. High: it means somebody
   // attempted a transaction the issuer considered fraudulent.
   card_fraud_decline: "high",
+  /*
+   * Medium, not high. The card is already frozen, so nothing further is at risk; this asks a
+   * human to decide whether anything beyond the freeze is warranted. Raising it to high would
+   * put it alongside fraud in the queue and make the queue less useful.
+   */
+  card_repeated_decline_review: "medium",
   api_abuse: "high",
   /*
    * `medium`. No money moves at the wrong price — the catalogue figure is what gets debited —

@@ -108,6 +108,10 @@ async function resetDb() {
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
+      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
+      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      consecutive_declines integer NOT NULL DEFAULT 0,
+      decline_review_required_at timestamp,
       masked_number text,
       currency text DEFAULT 'USD',
       balance numeric(10,2) NOT NULL DEFAULT '0.00',
@@ -464,18 +468,84 @@ describe("promoting an unknown failure once Swerv confirms the charge", () => {
 // ── The threshold freeze ─────────────────────────────────────────────────────
 
 describe("the repeated-failure freeze", () => {
-  it("freezes on the third eligible billable failure, not before", async () => {
-    await failures.recordCardFailure(billableNsf("ref_1"));
-    expect(transitions).toHaveLength(0);
-    await failures.recordCardFailure(billableNsf("ref_2"));
-    expect(transitions).toHaveLength(0);
+  /*
+   * ── Rewritten: the freeze is now on the FIRST eligible decline ───────────────
+   *
+   * This required two declines to pass without a freeze and the third to trigger it. That was
+   * right when the only measure was a rolling window, and it is now the wrong requirement.
+   *
+   * The protection exists to stop a merchant retrying a subscription against an empty card,
+   * and every retry costs a provider decline fee. Waiting for a third strike meant paying for
+   * two declines that were entirely predictable after the first — the balance was empty and
+   * nothing about it had changed.
+   *
+   * Safe to be this eager only because of WHAT counts: `eligibleCategories` defaults to
+   * `INSUFFICIENT_FUNDS` alone, so a timeout, an unsupported merchant, a mistyped CVV or one
+   * of PulsePay's own outages cannot reach here. The test below ("does not freeze for
+   * ineligible categories") is the one that holds that line, and it is why freezing on the
+   * first decline is a protection rather than a hair trigger.
+   *
+   * The freeze is also reversible and announced: it clears when the customer tops up, and the
+   * notification says so.
+   */
+  it("freezes on the FIRST eligible billable failure", async () => {
+    const first = await failures.recordCardFailure(billableNsf("ref_1"));
 
-    const third = await failures.recordCardFailure(billableNsf("ref_3"));
-
-    expect(third!.frozen).toBe(true);
+    expect(first!.frozen).toBe(true);
     expect(transitions).toEqual([
       { cardId: CARD, action: "FREEZE", reason: "REPEATED_FAILED_TRANSACTIONS" },
     ]);
+  });
+
+  it("escalates to admin review at the third consecutive decline, and does not terminate", async () => {
+    /*
+     * The second escalation, and deliberately NOT termination.
+     *
+     * A frozen card still attracts the maintenance fee — `frozen` is in
+     * `MAINTENANCE_ELIGIBLE_STATUSES`, `terminated` is not — so terminating here would destroy
+     * the recurring revenue on the card to avoid declines PulsePay already nets a margin on,
+     * and would take the stored PAN and the customer's merchant tokens with it. Freezing
+     * already stopped the retry loop, which is the actual harm.
+     */
+    await failures.recordCardFailure(billableNsf("rv_1"));
+    await failures.recordCardFailure(billableNsf("rv_2"));
+    await failures.recordCardFailure(billableNsf("rv_3"));
+
+    const [card] = await client.query<{
+      consecutive_declines: number;
+      decline_review_required_at: string | null;
+    }>(`SELECT consecutive_declines, decline_review_required_at FROM virtual_cards WHERE card_id = '${CARD}'`)
+      .then((r: any) => r.rows);
+
+    expect(card.consecutive_declines).toBe(3);
+    expect(card.decline_review_required_at).not.toBeNull();
+    // Never terminated by this path — that is a human's decision.
+    expect(transitions.some((t) => t.action === "TERMINATE")).toBe(false);
+  });
+
+  it("a successful funding clears the streak and the outstanding review", async () => {
+    /*
+     * The reset, and the reason the counter lives on the card rather than being derived from
+     * `card_failures`: no query over failures and no amount of elapsed time can see a top-up.
+     *
+     * The review flag clears with it, because it was raised for a card that kept declining
+     * with nothing changing — and money arriving IS the change. A stale flag in an operator's
+     * queue trains them to ignore the queue.
+     */
+    await failures.recordCardFailure(billableNsf("rs_1"));
+    await failures.recordCardFailure(billableNsf("rs_2"));
+    await failures.recordCardFailure(billableNsf("rs_3"));
+
+    await failures.resetConsecutiveDeclines(CARD);
+
+    const [card] = await client.query<{
+      consecutive_declines: number;
+      decline_review_required_at: string | null;
+    }>(`SELECT consecutive_declines, decline_review_required_at FROM virtual_cards WHERE card_id = '${CARD}'`)
+      .then((r: any) => r.rows);
+
+    expect(card.consecutive_declines).toBe(0);
+    expect(card.decline_review_required_at).toBeNull();
   });
 
   it("freezes for three unconfirmed insufficient-funds failures, and charges for none of them", async () => {
@@ -503,9 +573,18 @@ describe("the repeated-failure freeze", () => {
       results.push(await failures.recordCardFailure({ ...billableNsf(key), providerCharges: null }));
     }
 
-    expect(transitions).toEqual([
-      { cardId: CARD, action: "FREEZE", reason: "REPEATED_FAILED_TRANSACTIONS" },
-    ]);
+    /*
+     * The freeze lands on the FIRST of them now, so the transition list is asserted by its
+     * first entry rather than by being exactly one long. The later declines re-run the freeze
+     * against an already-frozen card, which the real `lifecycle.transition` refuses and this
+     * suite's mock allows — so the COUNT here is an artefact of the mock, not behaviour worth
+     * pinning. What matters is that it froze, and froze for the right reason.
+     */
+    expect(transitions[0]).toEqual({
+      cardId: CARD,
+      action: "FREEZE",
+      reason: "REPEATED_FAILED_TRANSACTIONS",
+    });
     // Protected, but not billed: every one of them stayed UNKNOWN and cost the customer nothing.
     for (const r of results) {
       expect(r!.billability).toBe("UNKNOWN");
@@ -539,10 +618,33 @@ describe("the repeated-failure freeze", () => {
   });
 
   it("ignores failures older than the configured window", async () => {
+    /*
+     * Rewritten to isolate the WINDOW measure, which is what this test is about.
+     *
+     * There are now two triggers and they catch different shapes. The streak catches a
+     * merchant retrying against an empty card — the expensive case, stopped immediately. The
+     * window catches a card declining repeatedly across separate top-ups, where the streak
+     * keeps resetting and would never fire.
+     *
+     * So the streak has to be cleared before the window can be tested at all: with it intact
+     * the third decline freezes on the streak regardless of how old the rows are, and this
+     * test would be measuring the wrong trigger. Clearing it is also exactly what a top-up
+     * does, which makes the scenario a real one — two declines, a top-up, and a third decline
+     * long enough afterwards that the window has moved past the first two.
+     */
     await failures.recordCardFailure(billableNsf("ref_1"));
     await failures.recordCardFailure(billableNsf("ref_2"));
-    // Age the first two out of the window.
+
+    // Age the first two out of the window, and clear the streak as a funding would.
     await client.exec(`UPDATE card_failures SET created_at = now() - interval '48 hours'`);
+    await failures.resetConsecutiveDeclines(CARD);
+    transitions.length = 0;
+
+    // Raise the freeze threshold above one so the streak alone cannot trigger it, leaving the
+    // window as the only measure under test.
+    await client.exec(
+      `INSERT INTO card_settings (key, value) VALUES ('card_failure_freeze_after_declines', '3')`,
+    );
 
     const third = await failures.recordCardFailure(billableNsf("ref_3"));
 

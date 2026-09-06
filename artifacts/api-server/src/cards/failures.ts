@@ -36,7 +36,7 @@
  * next funds. That is also the exit from a threshold freeze.
  */
 
-import { and, desc, eq, gte, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { cardFailures, virtualCards, wallets, transactions } from "@workspace/db";
 import { db } from "../db";
 import { runningBalance } from "../money";
@@ -208,6 +208,14 @@ export async function recordCardFailure(
       policy,
     });
   }
+
+  /*
+   * The streak is advanced for a counted failure and RESET by a successful funding, not here.
+   *
+   * Deliberately outside the `counted` branch's freeze logic so the two cannot disagree: the
+   * increment happens once per recorded failure, and `applyProtectionThreshold` reads the
+   * value it produced rather than counting rows a second time.
+   */
 
   console.log(
     `[CardFailure] ${card.cardId} ${describeFailure(category, billability, action)} ` +
@@ -427,6 +435,80 @@ async function applyProtectionThreshold(args: {
 
   const since = new Date(Date.now() - policy.windowHours * 3600_000);
 
+  /*
+   * ── Advance the consecutive streak, and read back what it became ────────────
+   *
+   * `consecutive_declines + 1` in the UPDATE rather than read-then-write, so two deliveries
+   * racing cannot both read 0 and both write 1. `RETURNING` gives the post-increment value,
+   * which is the number the escalations are decided on — no second query, and no window
+   * where another writer could move it between the write and the read.
+   *
+   * This is a STREAK, not a rate: it is reset by `resetConsecutiveDeclines` when the customer
+   * funds the card. The rolling-window count below answers a different question and both are
+   * kept — see the column's own documentation.
+   */
+  const [streakRow] = await db
+    .update(virtualCards)
+    .set({
+      consecutiveDeclines: sql`${virtualCards.consecutiveDeclines} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(eq(virtualCards.cardId, cardId))
+    .returning({ streak: virtualCards.consecutiveDeclines });
+
+  const streak = Number(streakRow?.streak ?? 0);
+
+  /*
+   * ── Escalate to admin review at the higher threshold ────────────────────────
+   *
+   * Not termination. A frozen card still attracts the maintenance fee — `frozen` is in
+   * `MAINTENANCE_ELIGIBLE_STATUSES` and `terminated` is not — so terminating here would
+   * destroy the recurring revenue on the card to avoid declines PulsePay already nets a
+   * margin on, and would take the stored PAN and the customer's merchant tokens with it.
+   * Freezing already stopped the retry loop, which is the actual harm.
+   *
+   * Set BEFORE the freeze attempt, because the review is warranted whether or not the
+   * provider accepts the freeze — arguably more so if it refuses.
+   *
+   * `IS NULL` in the predicate makes this idempotent: the timestamp records when the streak
+   * FIRST reached the threshold, so a fourth and fifth decline do not keep moving it forward
+   * and an operator can still see how long the card has been waiting.
+   */
+  if (streak >= policy.threshold) {
+    await db
+      .update(virtualCards)
+      .set({ declineReviewRequiredAt: new Date() })
+      .where(and(eq(virtualCards.cardId, cardId), isNull(virtualCards.declineReviewRequiredAt)));
+
+    logSecurityEvent("card_repeated_decline_review", {
+      userId: args.userId,
+      endpoint: `card:${cardId}`,
+      severity: "medium",
+      details:
+        `${streak} consecutive funding declines without a successful top-up ` +
+        `(review threshold ${policy.threshold}). Card is frozen; escalated for a human ` +
+        `decision rather than terminated.`,
+    }).catch(() => {});
+
+    console.warn(
+      `[CardFailure] ${cardId} reached ${streak} consecutive declines — flagged for admin review`,
+    );
+  }
+
+  /*
+   * ── The freeze: on the FIRST eligible decline by default ────────────────────
+   *
+   * The rolling-window count is still read, and the freeze fires when EITHER measure is
+   * reached. Keeping both is not belt-and-braces: they catch different shapes. The streak
+   * catches a merchant retrying against an empty card, which is the expensive case and needs
+   * stopping immediately. The window catches a card declining repeatedly across separate
+   * top-ups — where the streak keeps resetting and would never fire — which is a different
+   * problem with the same remedy.
+   *
+   * Safe to freeze this eagerly only because of WHAT counts: `eligibleCategories` defaults to
+   * `INSUFFICIENT_FUNDS` alone, so a timeout, an unsupported merchant or one of our own
+   * outages cannot reach here. That scoping is the whole basis for freeze-on-first.
+   */
   const counted = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(cardFailures)
@@ -439,7 +521,7 @@ async function applyProtectionThreshold(args: {
     );
 
   const total = Number(counted[0]?.n ?? 0);
-  if (total < policy.threshold) return false;
+  if (streak < policy.freezeAfterDeclines && total < policy.threshold) return false;
 
   /*
    * Freeze through the lifecycle state machine, not by writing the status.
@@ -458,9 +540,31 @@ async function applyProtectionThreshold(args: {
       reason: REPEATED_FAILURE_FREEZE_REASON,
     });
     console.warn(
-      `[CardFailure] ${cardId} froze after ${total} eligible billable failures in ` +
-        `${policy.windowHours}h (threshold ${policy.threshold}) — ${result.status}`,
+      `[CardFailure] ${cardId} froze — streak ${streak}/${policy.freezeAfterDeclines}, ` +
+        `window ${total}/${policy.threshold} in ${policy.windowHours}h — ${result.status}`,
     );
+
+    /*
+     * ── One notification per freeze EPISODE ────────────────────────────────────
+     *
+     * Gated on the decline that actually caused the freeze, rather than every decline that
+     * re-runs this code with the card already frozen.
+     *
+     * Two wrong versions of this preceded the gate, and both are worth recording because they
+     * fail in opposite directions:
+     *
+     *   · Keyed on the DAY: a card frozen, topped up, and frozen again the same day sent no
+     *     second notification — a genuinely new event, silently swallowed.
+     *   · Keyed on the STREAK: every subsequent decline produced a new key, so a merchant
+     *     retrying four times told the customer four times their card was paused. Telling
+     *     someone repeatedly about one fault reads as four faults.
+     *
+     * `streak === freezeAfterDeclines` is the decline that crossed the line. A top-up resets
+     * the streak to zero, so the next decline is `1` again and a genuinely new episode
+     * notifies. The dedupe key stays as a second line of defence against a redelivery that
+     * somehow reaches here twice with the same streak.
+     */
+    const causedThisFreeze = streak === policy.freezeAfterDeclines;
 
     /*
      * ── Tell the customer, which nothing did before ────────────────────────────
@@ -484,7 +588,7 @@ async function applyProtectionThreshold(args: {
      * than silence. `notifyUser` swallows its own delivery failures, and a push that cannot
      * be delivered must not make the freeze look like it failed — hence `.catch`.
      */
-    await notifyUser({
+    if (causedThisFreeze) await notifyUser({
       userId: args.userId,
       title: "Card paused",
       body:
@@ -493,7 +597,16 @@ async function applyProtectionThreshold(args: {
       type: "warning",
       channelId: "security",
       data: { url: "/cards" },
-      dedupeKey: `card-protection-freeze:${cardId}:${result.status}:${since.toISOString().slice(0, 10)}`,
+      /*
+       * Keyed on the STREAK, not the day.
+       *
+       * The streak resets when the customer tops up, so a card that is frozen, funded, and
+       * frozen again is a genuinely new event and must notify again — a date-based key would
+       * have swallowed the second one. Repeated declines within one streak still collapse,
+       * because the streak only advances while the card is already frozen and there is
+       * nothing new to tell them.
+       */
+      dedupeKey: `card-protection-freeze:${cardId}:streak-${streak}`,
     }).catch((err) => {
       console.error(
         `[CardFailure] froze ${cardId} but could not notify ${args.userId}: ` +
@@ -585,5 +698,68 @@ export async function recentFailures(cardId: string, limit = 20) {
     .from(cardFailures)
     .where(eq(cardFailures.cardId, cardId))
     .orderBy(desc(cardFailures.createdAt))
+    .limit(limit);
+}
+
+
+/**
+ * Clear the consecutive-decline streak, because the customer fixed the funding problem.
+ *
+ * Called from the funding success path. The streak exists to answer "has this been fixed
+ * yet", and a completed top-up is the only thing that answers it — no elapsed time and no
+ * query over `card_failures` can see a funding event, which is why the counter lives on the
+ * card rather than being derived per read.
+ *
+ * The outstanding admin review is cleared with it. The review was raised because the card
+ * kept declining with nothing changing; money arriving IS the change, and leaving a stale
+ * flag in an operator's queue trains them to ignore the queue.
+ *
+ * Deliberately does NOT unfreeze. Clearing the streak removes the reason the freeze would be
+ * re-applied; lifting it is a state transition that belongs to `lifecycle` and, for a
+ * fee-arrears freeze, to `feeRecovery` — which checks whether anything is still owed. Doing
+ * it here would bypass both and could unfreeze a card frozen for an unrelated reason.
+ *
+ * Idempotent and cheap: a no-op UPDATE on a card with a zero streak and no review.
+ */
+export async function resetConsecutiveDeclines(cardId: string): Promise<void> {
+  try {
+    await db
+      .update(virtualCards)
+      .set({ consecutiveDeclines: 0, declineReviewRequiredAt: null })
+      .where(eq(virtualCards.cardId, cardId));
+  } catch (err) {
+    /*
+     * Swallowed on purpose. This is called after money has already moved onto the card, and
+     * throwing here would fail a funding that actually succeeded. A stale streak is a
+     * recoverable annoyance — the next funding clears it — whereas a false funding failure
+     * sends the customer to support about money they can see.
+     */
+    console.error(
+      `[CardFailure] could not reset the decline streak on ${cardId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * Cards whose consecutive declines reached the review threshold, oldest first.
+ *
+ * The queue the escalation feeds. Ordered by how long each has been waiting because that is
+ * the question an operator triaging it asks first, and it is why the column is a timestamp
+ * rather than a boolean.
+ */
+export async function cardsNeedingDeclineReview(limit = 100) {
+  return db
+    .select({
+      cardId: virtualCards.cardId,
+      userId: virtualCards.userId,
+      status: virtualCards.status,
+      freezeReason: virtualCards.freezeReason,
+      consecutiveDeclines: virtualCards.consecutiveDeclines,
+      reviewRequiredAt: virtualCards.declineReviewRequiredAt,
+    })
+    .from(virtualCards)
+    .where(isNotNull(virtualCards.declineReviewRequiredAt))
+    .orderBy(virtualCards.declineReviewRequiredAt)
     .limit(limit);
 }

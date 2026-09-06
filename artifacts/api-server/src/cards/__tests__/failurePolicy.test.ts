@@ -21,6 +21,7 @@ const {
   validateFailureSetting,
   FAILURE_SETTING_SEEDS,
   DEFAULT_FAILED_TXN_FEE_USD,
+  DEFAULT_FREEZE_AFTER_DECLINES,
   DEFAULT_PROTECTION_THRESHOLD,
   DEFAULT_PROTECTION_WINDOW_HOURS,
   MAX_FAILED_TXN_FEE_USD,
@@ -67,6 +68,7 @@ describe("with nothing configured", () => {
     expect(p.source).toEqual({
       fee: "fallback",
       threshold: "fallback",
+      freezeAfter: "fallback",
       window: "fallback",
       categories: "fallback",
     });
@@ -251,6 +253,7 @@ describe("reading everything at once", () => {
     expect(p.source).toEqual({
       fee: "operator",
       threshold: "operator",
+      freezeAfter: "fallback",
       window: "operator",
       categories: "operator",
     });
@@ -275,6 +278,7 @@ describe("what the admin panel may save", () => {
   it.each([
     ["card_failed_txn_fee_usd", "1.00"],
     ["card_failed_txn_fee_usd", "0"],
+    ["card_failure_freeze_after_declines", "1"],
     ["card_failure_protection_threshold", "3"],
     ["card_failure_protection_window_hours", "24"],
     ["card_failure_protection_categories", "INSUFFICIENT_FUNDS"],
@@ -352,6 +356,7 @@ describe("the migration seeds", () => {
     expect(FAILURE_SETTING_SEEDS.map((s) => s.key).sort()).toEqual(
       [
         "card_failed_txn_fee_usd",
+        "card_failure_freeze_after_declines",
         "card_failure_protection_categories",
         "card_failure_protection_threshold",
         "card_failure_protection_window_hours",
@@ -371,10 +376,17 @@ describe("the migration seeds", () => {
     );
     expect(p.failedTxnFeeUsd).toBe(DEFAULT_FAILED_TXN_FEE_USD);
     expect(p.threshold).toBe(DEFAULT_PROTECTION_THRESHOLD);
+    expect(p.freezeAfterDeclines).toBe(DEFAULT_FREEZE_AFTER_DECLINES);
     expect(p.windowHours).toBe(DEFAULT_PROTECTION_WINDOW_HOURS);
     expect(p.eligibleCategories).toEqual(DEFAULT_PROTECTION_CATEGORIES);
-    // And every one reads as operator-set, not as a silent fallback.
-    expect(Object.values(p.source)).toEqual(["operator", "operator", "operator", "operator"]);
+    /*
+     * Every one reads as operator-set, not as a silent fallback. Asserted as "no fallbacks"
+     * rather than a fixed-length array so adding a setting cannot make this pass by accident
+     * with the new one unseeded — which is exactly what it caught when freeze-after-declines
+     * was added to the policy but not to the seeds.
+     */
+    expect(Object.values(p.source)).not.toContain("fallback");
+    expect(Object.keys(p.source)).toHaveLength(FAILURE_SETTING_SEEDS.length);
   });
 
   it("describes each setting for the operator", () => {

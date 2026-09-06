@@ -117,6 +117,10 @@ beforeAll(async () => {
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
       card_id text NOT NULL UNIQUE,
+      -- The consecutive-decline streak and its review escalation. Mirrors migrate_swerv.ts;
+      -- NOT NULL DEFAULT 0 so the increment cannot evaluate to NULL and stall the streak.
+      consecutive_declines integer NOT NULL DEFAULT 0,
+      decline_review_required_at timestamp,
       masked_number text,
       expiry_month text,
       expiry_year text,

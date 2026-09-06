@@ -432,6 +432,34 @@ export const virtualCards = pgTable("virtual_cards", {
   /** userId or adminId that caused the current non-active state. */
   frozenBy: text("frozen_by"),
   frozenAt: timestamp("frozen_at"),
+  /**
+   * CONSECUTIVE protection-eligible declines, reset by a successful funding.
+   *
+   * Distinct from the rolling-window count in `card_failures`, and both are kept because
+   * they answer different questions. The window count asks "is this card generating
+   * repeated declines right now" — a rate. This asks "has the customer fixed the funding
+   * problem yet" — a streak. A card that declines, is topped up, and declines again a week
+   * later is not the same situation as one declining three times against an empty balance,
+   * and only a streak that resets on success can tell them apart.
+   *
+   * Drives two escalations: the freeze (first decline) and admin review (third). Held on the
+   * card rather than derived per read because the reset point is a funding event, not the
+   * passage of time — there is no query over `card_failures` that can see a top-up.
+   */
+  consecutiveDeclines: integer("consecutive_declines").default(0).notNull(),
+  /**
+   * When the consecutive-decline streak reached the review threshold.
+   *
+   * A timestamp rather than a boolean so an operator can see how long a card has been
+   * waiting, and so clearing it is an explicit write rather than a flag that drifts. Null
+   * once the streak resets.
+   *
+   * This is where auto-termination would have gone. A frozen card still attracts the
+   * maintenance fee (`MAINTENANCE_ELIGIBLE_STATUSES`) and a terminated one does not, so
+   * terminating on the third decline would destroy the recurring revenue on the card to
+   * avoid declines PulsePay already nets a margin on. A human decides instead.
+   */
+  declineReviewRequiredAt: timestamp("decline_review_required_at"),
   nsfDay: integer("nsf_day").default(0).notNull(), // 0=ok, 1=Day1-email, 3=Day3, 7=Day7, 14=Day14-frozen, 30=terminated
   // When the last maintenance cycle was claimed. No amount named here: the price is
   // operator-set in `card_settings.card_maintenance_fee_usd`, and this comment said "$1"
