@@ -2255,6 +2255,92 @@ export const pushReceipts = pgTable(
 );
 export type PushReceiptRow = typeof pushReceipts.$inferSelect;
 
+/**
+ * Queued outbound email.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHY THIS EXISTS
+ *
+ * Email had no queue at all. Every send was either an inline `await` on a request
+ * path — a transfer whose response waited on a mail host — or a fire-and-forget
+ * `void sendEmail(...).catch(() => {})`, which is worse: it means a KYC approval or
+ * a debit alert is lost silently and permanently the moment the provider returns a
+ * 429, with nothing anywhere recording that a customer was never told.
+ *
+ * Postgres-backed rather than Redis/BullMQ, which the brief offered. There is no
+ * Redis in this stack, and adding one would make email delivery depend on a second
+ * datastore that nothing else needs — a new way for notifications to fail, and a new
+ * thing to provision per environment. `push_outbox` above already solved the same
+ * problem the same way and has the operational history to show it works.
+ *
+ * Deliberately NOT used for support ticket correspondence, which stays a direct
+ * send: that caller needs the provider's message id in the same breath to thread the
+ * customer's eventual reply onto the right case, and a queue cannot return it.
+ */
+export const emailOutbox = pgTable(
+  "email_outbox",
+  {
+    id: serial("id").primaryKey(),
+    /**
+     * Identifies the logical event, not the row.
+     *
+     * UNIQUE, so a replayed provider webhook, a retried handler or a double-tapped
+     * request cannot mail the same customer twice. This is the only duplicate
+     * protection that does not depend on a caller remembering to check — and email
+     * is the channel where duplicates are most visible, because the customer keeps
+     * both copies.
+     */
+    dedupeKey: text("dedupe_key").notNull(),
+    /**
+     * Nullable on purpose. Most rows belong to a customer, but operational mail —
+     * float alerts, reconciliation breaks, SLA escalations — is addressed to a
+     * mailbox that is not a user of the product. A NOT NULL column would force those
+     * to invent a user id or bypass the queue.
+     */
+    userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }),
+    toAddress: text("to_address").notNull(),
+    subject: text("subject").notNull(),
+    html: text("html").notNull(),
+    /** Plain-text alternative, when the caller rendered one. */
+    textBody: text("text_body"),
+    /**
+     * Sender identity, or null to resolve at SEND time.
+     *
+     * Null is the normal case, and resolving late is the point: if a deployment ships
+     * with a wrong or unverified From, every queued row would otherwise replay the
+     * broken value even after the operator fixed it. Set explicitly only by a caller
+     * that needs a different identity from the transactional default.
+     */
+    fromAddress: text("from_address"),
+    replyTo: text("reply_to"),
+    /**
+     * What kind of event this is — `kyc_approved`, `card_frozen`, `debit_alert`.
+     *
+     * Not used for routing. It exists so that "did we stop sending card emails?" is a
+     * query rather than an inference from subject lines, and so a stuck category is
+     * visible in the admin diagnostics.
+     */
+    category: varchar("category", { length: 48 }).notNull(),
+    /** pending | sending | sent | abandoned | blocked */
+    status: varchar("status", { length: 16 }).default("pending").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+    lastError: text("last_error"),
+    /** The provider's id for the delivered message. Diagnostics and support requests. */
+    providerMessageId: text("provider_message_id"),
+    /** When the provider accepted it. Acceptance is not delivery. */
+    sentAt: timestamp("sent_at"),
+    /** When a row was claimed by a worker, for detecting a pass that died mid-send. */
+    claimedAt: timestamp("claimed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_email_outbox_dedupe").on(table.dedupeKey),
+    index("idx_email_outbox_due").on(table.nextAttemptAt),
+    index("idx_email_outbox_status").on(table.status),
+  ],
+);
+export type EmailOutboxRow = typeof emailOutbox.$inferSelect;
+
 // ── Temporary Invite Links ───────────────────────────────────────────────────
 export const temporaryInvites = pgTable("temporary_invites", {
   id: serial("id").primaryKey(),

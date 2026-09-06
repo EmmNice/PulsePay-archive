@@ -15242,6 +15242,78 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /**
+   * GET /api/admin/diag/email/outbox — is transactional email actually going out?
+   *
+   * The question "customers stopped receiving emails on Tuesday" was previously
+   * unanswerable: sends were fire-and-forget, so a provider incident left no trace
+   * beyond log lines nobody was tailing. This reports the queue's depth by status and
+   * the most recent failures, which together distinguish the three cases that look
+   * identical from the outside — nothing is being queued (a wiring bug), things are
+   * queued but not draining (the worker or the provider), or things are being
+   * abandoned (the provider is refusing them, and `lastError` says why).
+   */
+  app.get("/api/admin/diag/email/outbox", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    const { emailOutboxHealth } = await import("../email/worker.js");
+    const { emailConfig } = await import("../email/config.js");
+    const { emailOutbox } = await import("@workspace/db");
+    const { desc, inArray } = await import("drizzle-orm");
+
+    const health = await emailOutboxHealth();
+    const failures = await db
+      .select({
+        id: emailOutbox.id,
+        category: emailOutbox.category,
+        subject: emailOutbox.subject,
+        status: emailOutbox.status,
+        attempts: emailOutbox.attempts,
+        lastError: emailOutbox.lastError,
+        createdAt: emailOutbox.createdAt,
+      })
+      .from(emailOutbox)
+      .where(inArray(emailOutbox.status, ["abandoned", "blocked"]))
+      .orderBy(desc(emailOutbox.id))
+      .limit(25);
+
+    res.json({
+      ok: true,
+      // Reported first: in a sandbox deployment every row is `blocked`, and without
+      // this the queue looks broken when it is behaving exactly as configured.
+      deliveryMode: emailConfig.deliveryMode,
+      ...health,
+      // Recipients omitted deliberately — this is a health check, not a mail archive,
+      // and an admin does not need customer addresses to read queue depth.
+      recentFailures: failures,
+    });
+  });
+
+  /**
+   * POST /api/admin/diag/email/outbox/retry — requeue mail we failed to send.
+   *
+   * For after an incident whose cause was ours: an unverified sending domain, a
+   * revoked API key, a sandbox flag left on in production. The attempt budget was
+   * spent against a fault that no longer exists, so it is reset.
+   *
+   * Super-admin, and POST, because it can mail a large number of customers at once —
+   * and because the messages describe events that may now be days old. Reviewing
+   * `recentFailures` first is the point of the GET above.
+   */
+  app.post("/api/admin/diag/email/outbox/retry", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    const { retryAbandonedEmails } = await import("../email/worker.js");
+    const requested = Number(req.body?.limit);
+    const limit = Number.isFinite(requested) ? Math.min(Math.max(1, requested), 2000) : 500;
+
+    const requeued = await retryAbandonedEmails(limit);
+    res.json({
+      ok: true,
+      requeued,
+      message:
+        requeued === 0
+          ? "Nothing was waiting. No abandoned or blocked mail in the outbox."
+          : `${requeued} message(s) requeued. The worker sends them within a minute — confirm the underlying fault is fixed first, or they will be abandoned again.`,
+    });
+  });
+
+  /**
    * POST /api/admin/kyc/docs/backfill — copy pre-S3 documents into the bucket.
    *
    * The same routine as `dist/migrate_kyc_docs_to_s3.mjs`, over HTTP, because on

@@ -165,6 +165,17 @@ const OPS_ONLY: Record<string, string> = {
   // for each would be a wall of buttons nobody reads. `diag/*` is a deliberate family.
   "/api/admin/diag/ai-health": "diagnostic, run by hand",
   "/api/admin/diag/email/self-test": "diagnostic, run by hand",
+  "/api/admin/diag/email/outbox": "diagnostic, run by hand",
+  /*
+   * Deliberately NOT given a button.
+   *
+   * It re-sends every abandoned email at once, and those messages describe events that
+   * may be days old by then — a customer receiving Tuesday's debit alert on Friday, with
+   * no indication it is late, reasonably reads it as a second debit. It is the right
+   * action after a sending-domain or API-key incident and the wrong one to be one click
+   * away from, so it is driven by hand after reading the queue's `recentFailures`.
+   */
+  "/api/admin/diag/email/outbox/retry": "recovery action, run by hand after an incident",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",
