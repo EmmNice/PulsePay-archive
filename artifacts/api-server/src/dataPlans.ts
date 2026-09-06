@@ -150,6 +150,32 @@ export function parseValidityDays(validity: string): number | null {
   if (weeks) return Number(weeks[1]) * 7;
   if (/\bweek(ly)?\b/.test(v)) return 7;
 
+  /*
+   * ── 9PSB'S ABBREVIATED FORMS ───────────────────────────────────────────────
+   *
+   * `GET /vas/api/v1/topup/dataPlans` returns validity strings the patterns above cannot read:
+   *
+   *   "XT300Wkly"    weekly   → was returning null
+   *   "XD500Wkly"    weekly   → was returning null
+   *   "XD1000Mthly"  monthly  → was returning null
+   *
+   * Unparsed meant `bucketForDays(null)` → `monthly`, so the four *weekly* MTN plans in a real
+   * catalogue were filed under Monthly. A customer filtering by "Weekly" could not see plans that
+   * are weekly, and would find them in a group whose heading is wrong about them.
+   *
+   * ## Why these do NOT capture the leading digits
+   *
+   * This is the trap. In `XT300Wkly` the `300` is the plan's PRICE code — XtraTalk ₦300 — not a
+   * count of weeks. Reusing the `(\d+)\s*week` shape above, or expanding "Wkly" into the word
+   * "week" in place, would read it as 300 weeks and file a weekly bundle under `extended` with a
+   * five-and-a-half-year validity. So these match the bare token only and return the fixed period
+   * the abbreviation denotes.
+   *
+   * Placed AFTER the numeric patterns so a spelled-out "2 weeks" still wins with its real count.
+   */
+  if (/m(?:th|nth)ly/.test(v)) return 30;
+  if (/wkly|wks?\b/.test(v)) return 7;
+
   const days = v.match(/(\d+)\s*day/);
   if (days) return Number(days[1]);
   if (/\b(24\s*h(ou)?rs?|daily)\b/.test(v)) return 1;
@@ -232,6 +258,18 @@ export function classifyCadence(validity: string): DataPlanCadence {
     const weeks = weekMatch ? Number(weekMatch[1]) : 1;
     return weeks <= 1 ? "weekly" : "monthly";
   }
+
+  /*
+   * 9PSB's abbreviated forms — "XT300Wkly", "XD1000Mthly". See the same block in
+   * `parseValidityDays` for the full account, including why these must not capture the leading
+   * digits (the 300 in "XT300Wkly" is a price code, not a count of weeks).
+   *
+   * Both functions needed this independently: `\bweek\b` above cannot match "wkly", so these plans
+   * fell through to the `return "monthly"` default. Monthly happened to be right for `Mthly` and
+   * wrong for `Wkly`, which is the worst kind of bug — half the cases silently correct.
+   */
+  if (/m(?:th|nth)ly/.test(v)) return "monthly";
+  if (/wkly|wks?\b/.test(v)) return "weekly";
 
   const dayMatch = v.match(/(\d+)\s*day/);
   const days = dayMatch ? Number(dayMatch[1]) : NaN;

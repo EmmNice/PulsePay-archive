@@ -10,7 +10,14 @@
 
 export type SubscriptionFrequency = 'weekly' | 'monthly' | 'yearly';
 
-export type SubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED';
+/**
+ * Mirrors `SUBSCRIPTION_STATUS` in the server's `subscriptions/policy.ts`.
+ *
+ * `PAUSED` is the customer's own stop, and it is new. Its absence is what forced the detail
+ * screen's on/off toggle to call CANCEL for its off position — so "skip this month" destroyed the
+ * subscription, irreversibly, because resume only accepted `SUSPENDED`.
+ */
+export type SubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'PAUSED' | 'SUSPENDED' | 'CANCELLED';
 
 export interface Subscription {
   id: number;
@@ -77,6 +84,16 @@ export function subscriptionStatusPresentation(sub: Pick<Subscription, 'status' 
       return { label: 'Active', tone: 'success' };
     case 'PAST_DUE':
       return { label: 'Past due', tone: 'warning' };
+    /*
+     * A CHOICE, so it is muted rather than destructive — the tone SUSPENDED carries.
+     *
+     * The two states both stop billing and differ in who decided. Suspended is the engine giving
+     * up after dunning and is a problem to report; paused is the customer's own decision and must
+     * not be dressed as a failure. Showing "Paused" in alarm-red is how somebody comes to believe
+     * their own action broke something.
+     */
+    case 'PAUSED':
+      return { label: 'Paused', tone: 'muted' };
     case 'SUSPENDED':
       return { label: 'Suspended', tone: 'destructive' };
     case 'CANCELLED':
@@ -94,9 +111,30 @@ export function canCancel(sub: Pick<Subscription, 'status' | 'isActive'>): boole
   return sub.isActive;
 }
 
-/** Only a SUSPENDED subscription can be resumed — the server 409s otherwise. */
+/**
+ * A stopped-but-intact subscription can be restarted. Mirrors `RESUMABLE_STATUSES` on the server,
+ * which 409s for anything else.
+ *
+ * This used to be `status === 'SUSPENDED'` only, and combined with the toggle below calling CANCEL
+ * for its off position it made stopping a subscription a one-way door: a customer who meant "skip a
+ * month" cancelled it, and could not turn it back on because a cancelled row is not suspended. They
+ * had to create a new subscription and pay a fresh first cycle.
+ */
 export function canResume(sub: Pick<Subscription, 'status'>): boolean {
-  return sub.status === 'SUSPENDED';
+  return sub.status === 'SUSPENDED' || sub.status === 'PAUSED';
+}
+
+/**
+ * Only something currently billing can be paused. Mirrors `PAUSABLE_STATUSES` on the server.
+ *
+ * `PAST_DUE` counts: a subscription mid-dunning is still trying to charge, and pausing it is a
+ * perfectly reasonable response to "I cannot afford this right now" — arguably the most useful
+ * moment for the control to work.
+ */
+export function canPause(sub: Pick<Subscription, 'status' | 'isActive'>): boolean {
+  if (sub.status) return sub.status === 'ACTIVE' || sub.status === 'PAST_DUE';
+  // Older rows with no lifecycle column: active means billing, so it can be paused.
+  return sub.isActive;
 }
 
 export interface SubscriptionDraft {
