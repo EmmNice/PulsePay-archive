@@ -166,7 +166,24 @@ describe('the note formats this parser depends on still exist', () => {
      * chips silently go empty — no error, just a feature that stops existing. Asserting the
      * format here is what turns that into a failing test.
      */
-    expect(ROUTES).toContain('`Data bundle (${input.network} ${resolved.plan.size} · ${resolved.plan.validity}) for ${input.phoneNumber}`');
+    /*
+     * The note grew a broadband branch, and for a MOBILE DATA purchase it still renders
+     * byte-identically: `productLabel` is `input.network` and `destination` is
+     * `input.phoneNumber` on that path, so the string this parser matches is unchanged.
+     */
+    expect(ROUTES).toContain('`${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`');
+  });
+
+  it('a BROADBAND purchase deliberately contributes no recent number', () => {
+    /*
+     * Not an accident of wording — the reason the broadband branch says "Broadband" rather than
+     * reusing "Data bundle". These chips are tapped to spend money on a PHONE LINE, and a Smile
+     * account number is not one. Offering it here would put an unspendable identifier in front of
+     * a customer buying mobile data, so the prefix anchor in RECOGNISED must keep excluding it.
+     */
+    expect(
+      recentRecipients([{ note: 'Broadband (Smile 1GB · 1days) for 12345678901' }]),
+    ).toEqual([]);
   });
 
   it('the airtime route still writes "Airtime top-up (...) for <phone>"', () => {

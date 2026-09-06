@@ -94,8 +94,16 @@ describe('the Services tab is not a second copy of Home', () => {
   });
 
   it('keeps what Home does not offer', () => {
+    /*
+     * Broadband sits here rather than on Home, and that FOLLOWS the rule this list already
+     * states instead of breaking it: a destination one tap away from every screen does not also
+     * belong in a menu. Broadband has no Home tile, so Services is the only place it can live —
+     * and it has to live somewhere, because the vending path shipped once with no entry point at
+     * all. See broadbandReachability.test.ts.
+     */
     expect(SERVICE_ROWS.map((s) => s.label)).toEqual([
       'Transactions',
+      'Broadband',
       'Referrals',
       'Help & support',
     ]);

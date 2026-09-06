@@ -127,3 +127,68 @@ export function isCompleteNigerianMsisdn(phone: string | null | undefined): bool
       : digits;
   return national.length === 10;
 }
+
+
+/**
+ * ── BROADBAND PROVIDERS ─────────────────────────────────────────────────────
+ *
+ * Smile and Spectranet, kept deliberately SEPARATE from `NETWORK_IDS` above.
+ *
+ * They are not mobile networks and must not be modelled as ones. A customer buying a Smile bundle
+ * types an ACCOUNT NUMBER, not a phone line — so none of the machinery that makes `NetworkId` work
+ * applies: there is no prefix to detect, `detectNetwork` can never return one, and the provider that
+ * resolves an MSISDN to a network (9PSB) does not know these exist.
+ *
+ * That distinction is the whole reason broadband shipped unreachable the first time. The vending path
+ * was complete, but the only way to ask for a bundle was a screen that inferred the network from a
+ * phone number — an inference that can never produce "Smile". Adding these to `NETWORK_IDS` would
+ * have repeated the mistake in a different place: every `detectNetwork` caller would have gained a
+ * value it can never return, and the customer would still have had no way to say what they wanted.
+ *
+ * A broadband purchase is therefore an explicit CHOICE, all the way down.
+ */
+export const BROADBAND_PROVIDER_IDS = ['Smile', 'Spectranet'] as const;
+export type BroadbandProviderId = (typeof BROADBAND_PROVIDER_IDS)[number];
+
+/** Match a provider name from any source — a client, a stored key — onto our id. */
+export function normaliseBroadbandProvider(
+  name: string | null | undefined,
+): BroadbandProviderId | null {
+  const value = String(name ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s_-]+/g, '');
+  if (!value) return null;
+  if (value.startsWith('SMILE')) return 'Smile';
+  if (value.startsWith('SPECTRANET')) return 'Spectranet';
+  return null;
+}
+
+/** The customer-facing name. Both trade under their own names, so no aliasing is needed. */
+export function broadbandProviderLabel(id: BroadbandProviderId): string {
+  return id;
+}
+
+/**
+ * What to call the number the customer has to type.
+ *
+ * They genuinely differ, and getting it wrong is not cosmetic: a customer told to enter an "account
+ * number" when their provider calls it a "customer ID" will look for something that does not exist on
+ * their bill and give up. Held here so both clients say the same thing.
+ */
+export function broadbandAccountLabel(id: BroadbandProviderId): string {
+  return id === 'Smile' ? 'Smile account number' : 'Spectranet customer ID';
+}
+
+/**
+ * Is this plausibly a broadband account identifier?
+ *
+ * Deliberately loose — length only, with no format rule. Smile issues numeric account numbers of
+ * varying length and Spectranet customer IDs are alphanumeric, so a strict pattern would reject
+ * valid customers, and the authoritative check is the provider's own. Refusing something obviously
+ * incomplete is worth doing client-side; guessing their format is not.
+ */
+export function isPlausibleBroadbandAccount(value: string | null | undefined): boolean {
+  const trimmed = String(value ?? '').trim();
+  return trimmed.length >= 4 && trimmed.length <= 32 && /^[A-Za-z0-9./-]+$/.test(trimmed);
+}

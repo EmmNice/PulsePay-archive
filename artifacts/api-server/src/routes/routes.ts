@@ -154,6 +154,7 @@ import * as psbVas from "../psb-vas";
 import * as vtpassApi from "../vtpass";
 import { handleVtpassCallback } from "../webhooks/vtpassCallback";
 import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
+import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
 import * as allawee from "../allawee";
 import { AllaweeError } from "../allawee";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -1809,14 +1810,105 @@ export async function registerRoutes(
     res.json(payload);
   });
 
-  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
+  /*
+   * ── THE FINGERPRINT MUST NAME THE BROADBAND FIELDS TOO ─────────────────────
+   *
+   * `provider` and `customerId` were added to this allowlist at the same moment broadband started
+   * using this route, and leaving them out would have been a live double-spend guard turned into a
+   * bug. The idempotency key is derived from the allowlisted fields only, so with the broadband
+   * fields absent EVERY broadband purchase by one customer would hash to the same key — the second
+   * distinct bundle within the 120-second window would be answered with a REPLAY of the first, and
+   * the customer would be told their purchase succeeded while nothing was bought.
+   *
+   * `fingerprintOf`'s own docblock warns about the mirror image of this (an ignored field
+   * manufacturing a NEW key and defeating dedupe). This is the other direction: missing fields
+   * collapsing distinct purchases into one.
+   */
+  /*
+   * GET /api/broadband/providers — the selectable broadband providers.
+   *
+   * Served rather than hardcoded per client, for the reason the DISCO and network lists were
+   * centralised: two hand-maintained copies drift, and a client offering a provider the server
+   * cannot vend fails at the moment the customer commits.
+   */
+  app.get("/api/broadband/providers", isAuthenticated, checkSuspension, async (_req: any, res) => {
+    res.json({ providers: broadbandProviders() });
+  });
+
+  /*
+   * GET /api/broadband/plans?provider=Smile — that provider's current bundles.
+   *
+   * No phone number, and no network detection. A broadband account is not a mobile line, so there is
+   * nothing to infer — the provider is an explicit choice the customer already made. That is the
+   * whole reason broadband is not part of the Data screen.
+   *
+   * 200 even when unavailable: "we could not load the catalogue" is a normal state for a client to
+   * render, not a request error. Same contract as GET /api/data/plans.
+   */
+  app.get("/api/broadband/plans", isAuthenticated, checkSuspension, async (req: any, res) => {
+    const provider = String(req.query?.provider ?? "").trim();
+    if (!provider) {
+      res.status(400).json({ message: "Choose a broadband provider." });
+      return;
+    }
+    const catalogue = await broadbandCatalogue(provider);
+    /*
+     * Decorate each plan with the price the wallet will actually be DEBITED — the same
+     * treatment GET /api/data/plans gives mobile bundles, and for the same reason.
+     *
+     * Without this the screen shows VTpass's face value while the purchase handler quietly
+     * charges `quoteDataPurchase(...)`'s discounted figure, so a Smile-specific instant
+     * discount would be invisible at the point of sale. The direction of that error is
+     * harmless — the customer is charged less than quoted — but the two numbers disagreeing
+     * at all is what makes a receipt look wrong, and it is the reason the mobile-data display
+     * path was fixed in the first place. Broadband must not re-introduce it one route over.
+     *
+     * `network: catalogue.provider` is not a category error: the purchase handler keys the
+     * same quote on the provider name (see `productLabel`), so a commercial team sets a Smile
+     * discount with the exact mechanism they already use per network. Display and charge must
+     * be keyed identically or they cannot agree.
+     *
+     * `price` is deliberately left as the untouched face value: `resolveBroadbandPlan` reads
+     * `plan.price` and applies the discount itself, so baking it in here would discount twice.
+     */
+    let payload: unknown = catalogue;
+    if (catalogue.available && catalogue.plans.length && catalogue.provider) {
+      const pct = await getControlNumber("data_commission_percent");
+      const rules = await getDiscountRules();
+      const keyedOn = catalogue.provider;
+      const plans = catalogue.plans.map((p) => {
+        const q = quoteDataPurchase({
+          faceValue: p.price,
+          network: keyedOn,
+          planId: p.planId,
+          dataCommissionPercent: pct,
+          rules,
+        });
+        return { ...p, payable: q.payable, discount: q.discount, discountPercent: q.percent };
+      });
+      payload = { ...catalogue, plans };
+    }
+    res.json(payload);
+  });
+
+  app.post(api.transactions.data.path, isAuthenticated, idempotent("bill.data", fingerprintOf({ body: ["network", "phoneNumber", "provider", "customerId", "planId"] })), checkSuspension, requireFundingAccount(getUserId), requireService("data_enabled"), checkPermission("canBuyData"), requireNoLockout, financialLimiter, requireRecentActivity, requirePinForDebit(getUserId), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("bill.data", async (req: any) => {
     // Same catalogue lookup the handler makes for pricing, so the fraud engine
     // scores the actual charge rather than a client-supplied figure that has had
     // no bearing on the price since the pricing fix above. Read-only and cached
     // (see dataPlans.ts), so resolving it twice costs nothing beyond the handler's
     // own lookup a moment later.
     const body = req.body ?? {};
-    if (typeof body.phoneNumber !== "string" || typeof body.planId !== "string") return NaN;
+    if (typeof body.planId !== "string") return NaN;
+    /*
+     * Score the broadband charge too. Returning NaN for it would have exempted every broadband
+     * purchase from fraud controls — a silent hole opened by adding a product, which is exactly how
+     * a control stops covering what it is believed to cover.
+     */
+    if (typeof body.provider === "string") {
+      const b = await resolveBroadbandPlan(body.provider, body.planId);
+      return "error" in b ? NaN : b.plan.price;
+    }
+    if (typeof body.phoneNumber !== "string") return NaN;
     const resolved = await resolveDataPlan(body.phoneNumber, body.planId);
     return "error" in resolved ? NaN : resolved.plan.price;
   }), async (req: any, res) => {
@@ -1837,7 +1929,31 @@ export async function registerRoutes(
        * at all, which the old flow could not do: its plan ids were invented in the
        * browser and would never have resolved at the provider.
        */
-      const resolved = await resolveDataPlan(input.phoneNumber, input.planId);
+      /*
+       * ── ONE ROUTE, TWO PRODUCTS ──────────────────────────────────────────
+       *
+       * `provider` present means BROADBAND — Smile or Spectranet. The two differ in exactly three
+       * ways and are identical in every other respect, which is why they share this route rather
+       * than getting a second money-moving path:
+       *
+       *   what identifies the destination   a mobile line, or an account number / customer ID
+       *   which catalogue prices it         9PSB's, or VTpass's own
+       *   what appears on the statement     the network, or the provider
+       *
+       * Everything after that — the debit, the exactly-once guard, the PIN step-up, the KYC and
+       * compliance limits, the fraud scoring, the `data_enabled` kill switch, the refund semantics
+       * and the provider chain — is deliberately shared. Broadband is separate in the UI and in the
+       * catalogue; it is not separate in the ledger.
+       */
+      const isBroadband = !!input.provider;
+      /** The thing being topped up: a phone line, or a broadband account. */
+      const destination = isBroadband ? input.customerId! : input.phoneNumber!;
+      /** What the statement and the product key call it. */
+      const productLabel = isBroadband ? input.provider! : input.network!;
+
+      const resolved = isBroadband
+        ? await resolveBroadbandPlan(input.provider!, input.planId)
+        : await resolveDataPlan(input.phoneNumber!, input.planId);
       if ("error" in resolved) {
         res.status(422).json({ code: "DATA_PLAN_UNAVAILABLE", message: resolved.error });
         return;
@@ -1859,7 +1975,9 @@ export async function registerRoutes(
       // exactly the price they saw. A FLAT per-plan rule wins; otherwise the percentage applies.
       const dataQuote = quoteDataPurchase({
         faceValue: amount,
-        network: input.network,
+        // The provider name stands in for the network on a broadband buy, so a commercial team can
+        // set a Smile-specific discount with the same mechanism they already use per network.
+        network: productLabel,
         planId: input.planId,
         dataCommissionPercent: dataCommissionPct,
         rules: dataRules,
@@ -1871,23 +1989,34 @@ export async function registerRoutes(
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
         dataChargeAmount,
-        `Data bundle (${input.network} ${resolved.plan.size} · ${resolved.plan.validity}) for ${input.phoneNumber}`,
+        `${isBroadband ? "Broadband" : "Data bundle"} (${productLabel} ${resolved.plan.size} · ${resolved.plan.validity}) for ${destination}`,
         "data",
         { enforceLimitsForUserId: userId },
       );
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "data",
         transactionId: transaction.id,
-        productKey: `${input.network}:${input.planId}`,
-        customerId: input.phoneNumber,
+        /*
+         * `smile:<variation_code>` for broadband. `vtpass-bills.ts` resolves that to serviceID
+         * `smile-direct` and the variation directly, with no admin mapping — because the planId a
+         * customer could select came from VTpass's own catalogue in the first place.
+         */
+        productKey: `${isBroadband ? productLabel.toLowerCase() : productLabel}:${input.planId}`,
+        customerId: destination,
         amount, // deliver full face value; the discount (if any) is our margin
         walletId: wallet.id,
         refundAmount: dataChargeAmount, // refund exactly what was debited
-        refundNote: `Refund: data (${input.network} - ${input.planId}) for ${input.phoneNumber} failed`,
+        refundNote: `Refund: ${isBroadband ? "broadband" : "data"} (${productLabel} - ${input.planId}) for ${destination} failed`,
         needsValidation: false,
         emailAddress: u?.email || undefined,
-        phoneNumber: input.phoneNumber,
+        /*
+         * VTpass sends its receipt SMS to `phone`, which for broadband is NOT the destination — a
+         * Smile account number is not a mobile line. The customer's own registered number is used so
+         * the receipt reaches a human, falling back to the destination for the mobile-data case
+         * where they are the same thing.
+         */
+        phoneNumber: isBroadband ? (u?.phone || undefined) : destination,
       });
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
@@ -1899,7 +2028,12 @@ export async function registerRoutes(
           "data_commission",
           dataCommission,
           String(transaction.id),
-          `Data commission ${dataCommissionPct}% (${input.network} - ${input.planId}) for user ${userId}`,
+          /*
+           * `productLabel`, not `input.network` — which is UNDEFINED on a broadband buy and
+           * would have written "Data commission 3% (undefined - 624)" into the revenue ledger,
+           * making every broadband margin unattributable to the provider that earned it.
+           */
+          `${isBroadband ? "Broadband" : "Data"} commission ${dataCommissionPct}% (${productLabel} - ${input.planId}) for user ${userId}`,
           { wholesaleCost: dataChargeAmount, netMargin: dataCommission },
         ).catch(() => {});
       }
@@ -1907,8 +2041,14 @@ export async function registerRoutes(
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
-          subject: `📶 Data Purchase of ${formatAmount(dataChargeAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: "Data", amount: dataChargeAmount, description: `${input.network} data for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
+          /*
+           * `productLabel` and `destination`, never `input.network`/`input.phoneNumber` — both are
+           * UNDEFINED on a broadband purchase. This email would have gone to the customer reading
+           * "undefined data for undefined", which is the single most visible way a new product can
+           * announce that it was bolted onto an existing route without reading it.
+           */
+          subject: `📶 ${isBroadband ? "Broadband" : "Data"} Purchase of ${formatAmount(dataChargeAmount)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));

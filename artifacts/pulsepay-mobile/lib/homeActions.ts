@@ -112,6 +112,20 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * destination that is one tap away from every screen does not also belong in a menu.
    * The parenthetical "(Money AI)" is gone with it: the product is called Fin.
    */
+  /*
+   * Broadband — Smile and Spectranet.
+   *
+   * HERE and not in the Home quick actions above, and that follows the rule this list already
+   * states rather than breaking it: a destination one tap away from every screen does not also
+   * belong in a menu. Broadband is not on Home, so Services is where it belongs.
+   *
+   * It is also deliberately NOT folded into the Data quick action. Data starts from a phone number
+   * and detects the network from it; a Smile customer has an account number and no detectable
+   * network, so that flow cannot express what they want. Keeping them apart is why broadband is
+   * reachable at all — the first attempt shipped the vending path with no entry point, because the
+   * only way in inferred a network that can never be "Smile".
+   */
+  { icon: 'wifi', label: 'Broadband', route: '/broadband' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   { icon: 'help-circle', label: 'Help & support', route: '/support' },
 ];
