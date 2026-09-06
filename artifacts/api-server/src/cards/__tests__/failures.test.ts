@@ -52,6 +52,34 @@ vi.mock("../../securityTelemetry", () => ({
   getClientIp: () => "127.0.0.1",
 }));
 
+/**
+ * Captured notifications. Mocked rather than left live so the freeze message is assertable —
+ * and so a test suite cannot enqueue a real push.
+ */
+const notifications: Array<{ userId: string; title: string; body: string; dedupeKey: string }> = [];
+const notifiedKeys = new Set<string>();
+let notifyShouldFail = false;
+vi.mock("../../notifications/notifyUser", () => ({
+  async notifyUser(input: { userId: string; title: string; body: string; dedupeKey: string }) {
+    if (notifyShouldFail) throw new Error("push infrastructure down");
+    /*
+     * Honours `UNIQUE (dedupe_key)`, which is the real function's contract.
+     *
+     * A mock that appended unconditionally would pass whatever key the caller invented,
+     * including one that changes on every call — so the "does not re-notify" test would be
+     * measuring the mock rather than the dedupe key. Simulating the constraint is what makes
+     * that test check the thing actually under our control: whether the key is STABLE for one
+     * freeze.
+     */
+    if (notifiedKeys.has(input.dedupeKey)) {
+      return { inAppWritten: false, queued: false, duplicate: true };
+    }
+    notifiedKeys.add(input.dedupeKey);
+    notifications.push(input);
+    return { inAppWritten: true, queued: true, duplicate: false };
+  },
+}));
+
 const failures = await import("../failures.js");
 const recovery = await import("../feeRecovery.js");
 
@@ -733,5 +761,88 @@ describe("which credits trigger recovery", () => {
     // A refund of our own fee or a referral bonus should not be immediately swallowed by
     // arrears recovery — the customer did not choose to put that money in.
     expect(recovery.isCustomerFundingType(type as string)).toBe(false);
+  });
+});
+
+
+/**
+ * ── The customer is told their card was paused ─────────────────────────────────
+ *
+ * A protective freeze made the card stop working and notified nobody. From the customer's
+ * side that is indistinguishable from the card being broken: their subscription fails, the
+ * merchant emails them about a payment problem, and PulsePay — which caused it deliberately
+ * and for their benefit — said nothing.
+ */
+describe("the protective freeze notifies the customer", () => {
+  beforeEach(() => {
+    notifications.length = 0;
+    notifiedKeys.clear();
+    notifyShouldFail = false;
+  });
+
+  /** Drive a card to the freeze threshold, using the suite's own NSF fixture. */
+  async function reachThreshold(tag = "notify") {
+    let last: Awaited<ReturnType<typeof failures.recordCardFailure>> = null;
+    for (let i = 0; i < 3; i++) {
+      last = await failures.recordCardFailure(billableNsf(`${tag}_${i}`));
+    }
+    return last;
+  }
+
+  it("sends one notification when the freeze lands", async () => {
+    const last = await reachThreshold("n_one");
+    expect(last!.frozen).toBe(true);
+    expect(notifications).toHaveLength(1);
+  });
+
+  it("names the remedy, not the mechanism", async () => {
+    /*
+     * "Top up your card" is actionable. "Protective freeze triggered by three billable
+     * declines in a rolling 24-hour window" is not — the customer cannot act on a threshold,
+     * and naming it invites a support ticket asking what it means.
+     */
+    await reachThreshold("n_remedy");
+    const msg = notifications[0];
+    expect(msg.body).toMatch(/top up/i);
+    expect(msg.body).not.toMatch(/threshold|window|billab/i);
+  });
+
+  it("does not re-notify for further declines in the same window", async () => {
+    /*
+     * The card is already frozen after the third; a fourth and fifth decline have nothing new
+     * to say, and telling someone twice that their card is paused reads as a second fault.
+     */
+    await reachThreshold("notify");
+    await failures.recordCardFailure({
+      provider: "swerv",
+      ...billableNsf("notify_4"),
+    });
+    expect(notifications).toHaveLength(1);
+  });
+
+  it("does not notify when the freeze did not happen", async () => {
+    /*
+     * Telling someone their card is paused when it is not is worse than silence — they would
+     * top up to fix a problem that does not exist, and stop trusting the message that matters.
+     */
+    notifications.length = 0;
+    transitionShouldFail = true;
+    try {
+      const last = await reachThreshold("n_nofreeze");
+      expect(last!.frozen).toBe(false);
+      expect(notifications).toHaveLength(0);
+    } finally {
+      transitionShouldFail = false;
+    }
+  });
+
+  it("still freezes when the notification cannot be delivered", async () => {
+    /*
+     * The freeze is the protection; the message is the courtesy. A push that cannot be sent
+     * must not make a successful freeze report as a failed one.
+     */
+    notifyShouldFail = true;
+    const last = await reachThreshold("n_pushdown");
+    expect(last!.frozen).toBe(true);
   });
 });
