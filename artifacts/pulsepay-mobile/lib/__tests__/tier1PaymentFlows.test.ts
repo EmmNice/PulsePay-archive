@@ -304,11 +304,26 @@ describe('3. buy data is a dropdown + sheet, priced, with a CTA that is always r
     expect(DISCOUNT).not.toMatch(/ off`/);
   });
 
-  it('reveals a bottom pay button only once a plan is chosen, naming price and bundle', () => {
+  it('reveals a bottom pay button only once a plan is chosen, naming the price', () => {
     expect(DATA).toMatch(/\{chosenPlan \? \(/);
-    // The button names the DISCOUNTED price (payable), falling back to face value on an older
-    // server that does not send `payable`.
-    expect(DATA).toMatch(/Pay ₦\$\{\(chosenPlan\.payable \?\? chosenPlan\.price\)\.toLocaleString\(\)\} · \$\{chosenPlan\.size\}/);
+    /*
+     * The button names the DISCOUNTED price (payable), falling back to face value on an older
+     * server that does not send `payable`.
+     *
+     * It used to name the bundle too — `Pay ₦50 · ${chosenPlan.size}` — and `size` is the
+     * provider's own name for it, which for the social packs is a list of applications. The commit
+     * control became a paragraph clipped at whatever width the handset was. The bundle moved to the
+     * caption below, asserted next. See lib/__tests__/billCtaLabels.test.ts.
+     */
+    expect(DATA).toMatch(/Pay ₦\$\{\(chosenPlan\.payable \?\? chosenPlan\.price\)\.toLocaleString\(\)\}`/);
+    /*
+     * Against the stripped source. The comment in `data-plans.tsx` that explains this change
+     * quotes the old label verbatim, so a negative assertion over the raw file matches the
+     * explanation of the fix and reports the bug as still present.
+     */
+    expect(strip(DATA)).not.toMatch(/Pay ₦[^`]*\$\{chosenPlan\.size\}/);
+    // Still named on the screen, immediately under the button that spends the money.
+    expect(DATA).toMatch(/\{chosenPlan\.size\} · \{chosenPlan\.validity\}/);
     // Pinned outside the ScrollView, or it scrolls with the grid instead of staying reachable.
     const body = strip(DATA);
     expect(body.indexOf('</ScrollView>')).toBeLessThan(body.indexOf('styles.ctaBar'));

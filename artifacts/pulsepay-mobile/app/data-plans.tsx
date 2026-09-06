@@ -629,7 +629,21 @@ export default function DataPlansScreen() {
           <Button
             title={
               chosenPlan
-                ? `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`
+                ? /*
+                   * The amount and nothing else.
+                   *
+                   * This was `Pay ₦50 · ${chosenPlan.size}`, and `size` is whatever the provider
+                   * calls the bundle. For the social packs that is a list — "WhatsApp, Twitter,
+                   * Facebook" — so the commit button became a paragraph, truncated by the button
+                   * at whatever width the device happened to be, which is the one control that
+                   * must be unambiguous at a glance.
+                   *
+                   * The bundle has not stopped being shown: it is named on the plan tile the
+                   * customer just tapped, repeated in the caption directly below this, and listed
+                   * again on the review sheet before any PIN is asked for. Three places, none of
+                   * them load-bearing for the decision to press.
+                   */
+                  `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()}`
                 : /*
                    * "Check the phone number" rather than "Enter phone number" once something has
                    * been typed. Telling a customer who has just typed eleven digits to enter a
@@ -648,8 +662,16 @@ export default function DataPlansScreen() {
             disabled={!phoneReady}
           />
           {chosenPlan ? (
-            <Text style={[styles.ctaCaption, { color: colors.mutedForeground }]}>
-              {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
+            /*
+             * The bundle name moved here from the button. `numberOfLines={2}` because the social
+             * packs name every app they cover and this bar is pinned above the navigation inset —
+             * an unbounded wrap would push the button it is meant to describe off the screen.
+             */
+            <Text
+              style={[styles.ctaCaption, { color: colors.mutedForeground }]}
+              numberOfLines={2}
+            >
+              {chosenPlan.size} · {chosenPlan.validity} · {formatNgPhone(phoneNumber) || phoneNumber}
             </Text>
           ) : null}
         </View>
