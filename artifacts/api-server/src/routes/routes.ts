@@ -15190,17 +15190,25 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * that fixing the DNS can be confirmed without registering a throwaway account
    * to see whether an email arrives.
    *
-   * Body: `{ "to": "you@example.com" }`, defaulting to EMAIL_FROM's own address.
+   * Body: `{ "to": "you@example.com" }`, defaulting to the transactional Reply-To.
    * POST because it has an outbound side effect. Super-admin for the same reason.
    */
   app.post("/api/admin/diag/email/self-test", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     const { emailConfig } = await import("../email/config.js");
     const { sendEmail, activeEmailProviderName } = await import("../email/send.js");
 
-    // EMAIL_FROM is "Name <addr@host>"; the bare address is the safe default
-    // recipient, because it is a mailbox the operator demonstrably controls.
-    const fromRaw = emailConfig.from;
-    const fallback = fromRaw.match(/<([^>]+)>/)?.[1] ?? fromRaw;
+    /*
+     * The default recipient is the Reply-To, not the From.
+     *
+     * The From is now `no-reply@`, which is by design a mailbox nobody reads — and
+     * quite possibly one that does not accept mail at all. Defaulting the self-test
+     * there would make it report success while the message went nowhere anybody
+     * could look, which is the exact failure this route exists to detect. The
+     * Reply-To is a human mailbox by definition.
+     */
+    const fromRaw = emailConfig.transactionalFrom;
+    const replyTo = emailConfig.transactionalReplyTo;
+    const fallback = replyTo.match(/<([^>]+)>/)?.[1] ?? replyTo;
     const to = typeof req.body?.to === "string" && req.body.to.includes("@") ? req.body.to.trim() : fallback;
 
     const stamp = new Date().toISOString();
@@ -15218,7 +15226,11 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       ok: result.ok,
       provider: activeEmailProviderName(),
       from: fromRaw,
+      replyTo,
       to,
+      // Reported because `skipped: "sandbox_blocked"` is otherwise baffling: the
+      // provider is configured, the key works, and nothing was sent.
+      deliveryMode: emailConfig.deliveryMode,
       providerMessageId: result.providerMessageId,
       skipped: result.skipped ?? null,
       // Verbatim. A summarised provider error is what made this undiagnosable.

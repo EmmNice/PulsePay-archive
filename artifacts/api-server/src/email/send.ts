@@ -12,6 +12,8 @@
 
 import { activeEmailProvider, activeEmailProviderProblem } from "./registry.js";
 import { recordProviderFailure } from "../providerDiag.js";
+import { emailConfig } from "./config.js";
+import { resolveDeliveryFromConfig, sandboxSubject } from "./delivery.js";
 import type { OutboundEmail, SendResult } from "./types.js";
 
 /**
@@ -59,6 +61,30 @@ export function activeEmailProviderName(): string | null {
  * ignore it exactly as before.
  */
 export async function sendEmail(message: OutboundEmail): Promise<SendResult> {
+  /*
+   * The transactional identity is the DEFAULT, and the support identity is the
+   * opt-out. This direction is the whole point.
+   *
+   * The obvious alternative — leave `sendEmail` alone and add
+   * `sendTransactionalEmail` for system events — requires every one of the ~30
+   * existing call sites to be found and changed, and requires every future one to
+   * remember. The failure mode of forgetting is invisible: the email sends, looks
+   * right, and lands in the support team's mailbox as a reply nobody expects. There
+   * is no test that can catch "the author of a new alert used the wrong function",
+   * short of enumerating call sites forever.
+   *
+   * Inverted, forgetting is harmless. Ticket correspondence, the one category that
+   * genuinely needs a replyable human sender, lives in a single module
+   * (support/notify.ts) that says so explicitly by passing `from`.
+   */
+  if (message.from === undefined || message.replyTo === undefined) {
+    message = {
+      ...message,
+      from: message.from ?? emailConfig.transactionalFrom,
+      replyTo: message.replyTo ?? emailConfig.transactionalReplyTo,
+    };
+  }
+
   const provider = activeEmailProvider();
   if (!provider) {
     const problem = activeEmailProviderProblem();
@@ -83,6 +109,38 @@ export async function sendEmail(message: OutboundEmail): Promise<SendResult> {
 
   if (message.headers && !provider.capabilities.threadingHeaders) {
     message = { ...message, headers: undefined };
+  }
+
+  /*
+   * The environment guard, applied here rather than in the adapter.
+   *
+   * In `send` because it is a property of the deployment, not of the courier: a
+   * second provider added later must not be able to bypass it by forgetting to
+   * implement it, and "which addresses may this box mail" is not something a vendor
+   * adapter should have an opinion about.
+   */
+  const delivery = resolveDeliveryFromConfig(message.to);
+  if (delivery.action === "block") {
+    console.warn(`[email] blocked "${message.subject}" to ${message.to} — ${delivery.reason}`);
+    return {
+      ok: false,
+      providerMessageId: null,
+      provider: provider.name,
+      // "no recipient" keeps its own reason so an empty `to` is still distinguishable
+      // from the sandbox refusing a real one.
+      skipped: message.to?.trim() ? "sandbox_blocked" : "no_recipient",
+      error: delivery.reason,
+    };
+  }
+  if (delivery.action === "redirect") {
+    console.log(
+      `[email] sandbox redirect: "${message.subject}" for ${delivery.originalTo} → ${delivery.to}`,
+    );
+    message = {
+      ...message,
+      to: delivery.to,
+      subject: sandboxSubject(message.subject, delivery.originalTo),
+    };
   }
 
   try {

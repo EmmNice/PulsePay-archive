@@ -117,7 +117,9 @@ export class ResendProvider implements EmailProvider {
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          from: emailConfig.from,
+          // `sendEmail` fills this in for every message that goes through it. The
+          // fallback covers a direct adapter call, which only tests make.
+          from: message.from ?? emailConfig.from,
           to: [message.to],
           subject: message.subject,
           html: message.html,

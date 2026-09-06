@@ -28,6 +28,27 @@ export type SupportedEmailProvider = (typeof SUPPORTED_EMAIL_PROVIDERS)[number];
  */
 export const ANNOUNCED_EMAIL_PROVIDERS = ["pulseassist"] as const;
 
+/**
+ * How much of the real world this deployment is allowed to mail.
+ *
+ *   live    — send to the address on the message. Production only.
+ *   sandbox — redirect everything to one inbox, or refuse if none is configured.
+ *   test    — the unit-test transport. No network, so nothing to protect.
+ */
+export const EMAIL_DELIVERY_MODES = ["live", "sandbox", "test"] as const;
+export type EmailDeliveryMode = (typeof EMAIL_DELIVERY_MODES)[number];
+
+/**
+ * The default transactional identity.
+ *
+ * Hard-coded to the apex domain rather than read from a variable with no default,
+ * because the alternative to "we know our own no-reply address" is every system
+ * email silently falling back to the support mailbox — which is the state this
+ * exists to end.
+ */
+export const DEFAULT_TRANSACTIONAL_FROM = "PulsePay <no-reply@pulsepay.com.ng>";
+export const DEFAULT_SUPPORT_ADDRESS = "support@pulsepay.com.ng";
+
 function env(name: string): string | undefined {
   const raw = process.env[name];
   if (raw === undefined) return undefined;
@@ -44,8 +65,16 @@ interface EmailConfigShape {
   readonly providerSupported: boolean;
   /** True when providerName is a known-but-unbuilt provider. */
   readonly providerAnnounced: boolean;
-  /** The From header for all outbound mail. */
+  /** The From header for mail that does not name its own sender. */
   readonly from: string;
+  /** The From header for system-generated mail. Non-replyable. */
+  readonly transactionalFrom: string;
+  /** The Reply-To put on system-generated mail, pointing at a mailbox humans read. */
+  readonly transactionalReplyTo: string;
+  /** Whether real recipients may be mailed. See email/delivery.ts. */
+  readonly deliveryMode: EmailDeliveryMode;
+  /** In sandbox mode, the single address every message is redirected to. */
+  readonly sandboxRecipient: string | undefined;
   /** Address customers are invited to reply to, and the inbound mailbox. */
   readonly supportEmail: string | undefined;
   /** Where SLA-breach alerts go. */
@@ -83,6 +112,55 @@ export const emailConfig: EmailConfigShape = {
 
   get from(): string {
     return env("EMAIL_FROM") ?? "PulsePay <info@pulsepay.com.ng>";
+  },
+
+  /**
+   * Who system-generated mail comes from.
+   *
+   * Falls back to the no-reply default and NOT to `emailConfig.from`. Chaining to
+   * `from` would look tidier and would quietly reinstate the bug: a deployment that
+   * has `EMAIL_FROM=…info@…` set — which every existing one does — would keep
+   * sending KYC decisions and debit alerts from the mailbox support staff work out
+   * of, and the switch to no-reply would appear to have been made while changing
+   * nothing.
+   */
+  get transactionalFrom(): string {
+    return env("EMAIL_FROM_TRANSACTIONAL") ?? DEFAULT_TRANSACTIONAL_FROM;
+  },
+
+  /**
+   * Where a reply to a no-reply message is steered.
+   *
+   * A `From` nobody reads and no `Reply-To` at all means a customer answering
+   * "Didn't authorise this?" with "no I did not" is heard by no one. That is worse
+   * than mailing from the support address, so this address always resolves.
+   */
+  get transactionalReplyTo(): string {
+    return env("EMAIL_REPLY_TO") ?? env("SUPPORT_EMAIL") ?? DEFAULT_SUPPORT_ADDRESS;
+  },
+
+  /**
+   * Resolved delivery mode.
+   *
+   * `EMAIL_DELIVERY_MODE` is checked first and is the only way to mark a staging
+   * deployment, because staging runs with `NODE_ENV=production` (Railway sets it,
+   * and so do the build tooling and half the libraries in the stack). Inferring
+   * "this is not production" from NODE_ENV alone would classify staging as live and
+   * let a rehearsal mail real customers.
+   */
+  get deliveryMode(): EmailDeliveryMode {
+    const explicit = env("EMAIL_DELIVERY_MODE")?.toLowerCase();
+    if (explicit && (EMAIL_DELIVERY_MODES as readonly string[]).includes(explicit)) {
+      return explicit as EmailDeliveryMode;
+    }
+    const nodeEnv = (env("NODE_ENV") ?? "development").toLowerCase();
+    if (nodeEnv === "test") return "test";
+    if (nodeEnv === "production") return "live";
+    return "sandbox";
+  },
+
+  get sandboxRecipient(): string | undefined {
+    return env("EMAIL_SANDBOX_RECIPIENT");
   },
 
   get supportEmail(): string | undefined {
