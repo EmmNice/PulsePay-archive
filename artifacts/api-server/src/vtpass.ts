@@ -158,22 +158,36 @@ interface VtpassEnvelope {
  * `secret-key`, GET with `public-key`. Getting this backwards returns `087 INVALID CREDENTIALS`,
  * so it is derived from the method rather than passed in by each caller.
  */
+/**
+ * `POST_AUTH_GET` is an HTTP GET carrying the POST credential pair.
+ *
+ * Not a hack for its own sake: `/api/balance` is a GET that refuses the `public-key` header at the
+ * middleware layer (see `walletBalance`). Naming the case rather than special-casing the path inside
+ * the header block keeps the credential rule readable — one look tells you which pair a call uses.
+ */
+type VtpassMethod = "GET" | "POST" | "POST_AUTH_GET";
+
 async function vtpassFetch(
   path: string,
-  method: "GET" | "POST",
+  method: VtpassMethod,
   body: Record<string, unknown> | null,
   label: string,
 ): Promise<{ httpStatus: number; envelope: VtpassEnvelope; raw: string }> {
   const cfg = paymentConfig.vtpass;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), vtpassTimeoutMs());
+  const httpMethod = method === "POST" ? "POST" : "GET";
+  const usesSecret = method === "POST" || method === "POST_AUTH_GET";
   try {
     const res = await fetch(`${cfg.baseUrl}${path}`, {
-      method,
+      method: httpMethod,
       headers: {
         "api-key": cfg.apiKey,
-        ...(method === "POST"
-          ? { "secret-key": cfg.secretKey, "Content-Type": "application/json" }
+        ...(usesSecret
+          ? {
+              "secret-key": cfg.secretKey,
+              ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+            }
           : { "public-key": cfg.publicKey }),
         Accept: "application/json",
       },
@@ -541,7 +555,28 @@ export async function serviceVariations(serviceID: string): Promise<VtpassVariat
  * as a customer's failed top-up.
  */
 export async function walletBalance(): Promise<number | null> {
-  const { envelope } = await vtpassFetch("/api/balance", "GET", null, "balance");
+  /*
+   * ── AUTHENTICATED AS A PRIVILEGED CALL, NOT AS A "GET" ─────────────────────
+   *
+   * Their authentication page says GET takes `api-key` + `public-key` and POST takes `api-key` +
+   * `secret-key`. `/api/balance` does not follow that split, and probing the live sandbox showed it
+   * clearly — the SHAPE of the rejection differs by which key is sent:
+   *
+   *   api-key only              → {"code":"087","message":"INVALID CREDENTIALS"}   (their envelope)
+   *   api-key + secret-key      → {"code":"087","message":"INVALID CREDENTIALS"}   (their envelope)
+   *   api-key + public-key      → "Invalid Credentials."                           (a bare string)
+   *   all three                 → "Invalid Credentials."                           (a bare string)
+   *
+   * A well-formed `087` envelope means the request reached their application layer and was judged
+   * there; the bare string is an earlier, middleware-level refusal. So sending `public-key` to this
+   * endpoint gets the request rejected before it is even considered — which means the documented
+   * "GET uses the public key" rule would have made this call fail permanently, even once the
+   * credentials are valid.
+   *
+   * Forced onto the secret-key path for that reason. This is the balance check readiness alarms on,
+   * so a permanently-failing version of it would have hidden an empty prepaid wallet.
+   */
+  const { envelope } = await vtpassFetch("/api/balance", "POST_AUTH_GET", null, "balance");
   const contents = (envelope as VtpassEnvelope)?.["contents"] as Record<string, unknown> | undefined;
   const raw =
     contents?.["balance"] ??

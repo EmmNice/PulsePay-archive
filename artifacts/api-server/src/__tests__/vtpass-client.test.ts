@@ -218,6 +218,39 @@ describe("the request id satisfies VTpass's rule", () => {
     expect(vtpassRequestId("data", 42, AT)).toBe("202609051030VTD0000000042");
   });
 
+  it("authenticates the balance check with the SECRET key, not the public one", async () => {
+    /*
+     * Found by running against their real sandbox, not by reading the docs.
+     *
+     * Their authentication page says GET takes `public-key`. `/api/balance` does not honour that: with
+     * `public-key` it answers a bare `"Invalid Credentials."` string from middleware, and WITHOUT it
+     * a proper `{"code":"087"}` envelope from the application layer. The envelope means the request
+     * was actually considered; the bare string means it was refused before that.
+     *
+     * So the documented rule would have left this call failing permanently even once the credentials
+     * are valid — and this is the balance readiness alarms on for an empty prepaid wallet, so a
+     * permanently-broken version would have hidden the one thing it exists to report.
+     */
+    const src = (await import("node:fs")).readFileSync(
+      (await import("node:path")).join(import.meta.dirname, "..", "vtpass.ts"),
+      "utf8",
+    );
+    const fn = src.slice(src.indexOf("export async function walletBalance"));
+    expect(fn.slice(0, fn.indexOf("\n}"))).toContain('"POST_AUTH_GET"');
+    // And the header rule must actually send the secret key for that mode.
+    expect(src).toContain("const usesSecret = method === \"POST\" || method === \"POST_AUTH_GET\";");
+  });
+
+  it("does not send a JSON content-type on a credential-only GET", () => {
+    // A GET with `Content-Type: application/json` and no body is malformed, and some gateways
+    // reject it outright — which would look like an auth failure and send somebody hunting for keys.
+    const src = require("node:fs").readFileSync(
+      require("node:path").join(import.meta.dirname, "..", "vtpass.ts"),
+      "utf8",
+    );
+    expect(src).toContain('...(method === "POST" ? { "Content-Type": "application/json" } : {})');
+  });
+
   it("recognises its own references and rejects the other providers'", () => {
     expect(isVtpassRequestId("202609051030VTA0000000042")).toBe(true);
     expect(isVtpassRequestId("9PA000000000000042")).toBe(false);

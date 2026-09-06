@@ -78,16 +78,24 @@ function lagosStamp(now = new Date()): string {
 let seq = 0;
 const requestId = (tag: string) => `${lagosStamp()}VT${tag}${String(++seq).padStart(6, "0")}`;
 
-async function call(path: string, method: "GET" | "POST", body?: unknown) {
+/** Mirrors `VtpassMethod` in api-server/src/vtpass.ts — see `walletBalance` for why the third exists. */
+type Method = "GET" | "POST" | "POST_AUTH_GET";
+
+async function call(path: string, method: Method, body?: unknown) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const httpMethod = method === "POST" ? "POST" : "GET";
+  const usesSecret = method === "POST" || method === "POST_AUTH_GET";
   try {
     const res = await fetch(`${BASE}${path}`, {
-      method,
+      method: httpMethod,
       headers: {
         "api-key": API_KEY,
-        ...(method === "POST"
-          ? { "secret-key": SECRET_KEY, "Content-Type": "application/json" }
+        ...(usesSecret
+          ? {
+              "secret-key": SECRET_KEY,
+              ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+            }
           : { "public-key": PUBLIC_KEY }),
         Accept: "application/json",
       },
@@ -156,12 +164,52 @@ async function main() {
   line(`\nVTpass sandbox smoke — ${BASE}`);
   line("=".repeat(78));
 
-  // 0. Preflight: credentials and the prepaid float. VTpass is prepaid; an empty wallet answers 018
-  //    to everything and looks exactly like a broken integration.
+  /*
+   * 0. Preflight: do the credentials authenticate at all, and is the prepaid float funded?
+   *
+   * This stops FIRST on an auth failure rather than running eleven scenarios that all fail the same
+   * way. The first version of this script did exactly that and printed ten identical "NO_ATTEMPT
+   * (HTTP 401)" lines, which buried the single fact that mattered.
+   *
+   * `/api/balance` is authenticated with the SECRET key even though it is a GET — see the note in
+   * api-server/src/vtpass.ts. Sending `public-key` here is refused at their middleware layer, before
+   * the request is even considered.
+   */
   line("\n[0] Preflight");
-  const bal = await call("/api/balance", "GET");
+  const bal = await call("/api/balance", "POST_AUTH_GET");
+  const authRefused =
+    bal.httpStatus === 401 ||
+    codeOf(bal.body) === "087" ||
+    /invalid credentials/i.test(String(bal.raw ?? ""));
+
+  if (authRefused) {
+    line(`  credentials                        → REJECTED (HTTP ${bal.httpStatus}) ${String(bal.raw ?? "").slice(0, 80)}`);
+    /*
+     * A note on why the catalogue is not evidence: `/api/service-variations` answers 200 with NO
+     * credentials at all — verified against their sandbox. So a working catalogue fetch says nothing
+     * about whether the keys are valid, and reading it as a green light is the trap this warns about.
+     */
+    const pub = await call("/api/service-variations?serviceID=mtn-data", "GET");
+    const pubOk = Array.isArray(pub.body?.content?.variations ?? pub.body?.content?.varations);
+    line(`  (catalogue reachable: ${pubOk ? "yes" : "no"} — but that endpoint needs no credentials, so it proves nothing)`);
+    refuse(
+      "VTpass rejected these credentials on this host.\n\n" +
+        "  Check, in order of likelihood:\n" +
+        "    1. API AUTHENTICATION TYPE on the VTpass profile must be set to 'all' or 'API keys'.\n" +
+        "       Their own setup instructions list this as a required step, and if it is set to Basic\n" +
+        "       Auth the key headers are refused exactly like this.\n" +
+        "    2. Are these the BILLS api keys? The VTpass MESSAGING dashboard issues its own PK_/SK_\n" +
+        "       pair, which does not authenticate the bills API.\n" +
+        "    3. Were the api-key and the PK_/SK_ pair generated at the same time? Regenerating the\n" +
+        "       pair invalidates the previous one, so a separately-copied api-key will not match.\n" +
+        "    4. Sandbox and live have SEPARATE profiles and separate keys. Sandbox keys come from the\n" +
+        "       sandbox profile.",
+    );
+  }
+
   const balance = bal.body?.contents?.balance ?? bal.body?.balance ?? null;
-  line(`  wallet balance                     → ${balance ?? `UNREADABLE (HTTP ${bal.httpStatus}) ${bal.raw?.slice(0, 120) ?? ""}`}`);
+  line(`  credentials                        → accepted`);
+  line(`  wallet balance                     → ${balance ?? `UNREADABLE (HTTP ${bal.httpStatus})`}`);
   if (balance !== null && Number(balance) <= 0) {
     refuse("the sandbox wallet balance is zero — every vend will answer 018 LOW WALLET BALANCE. Fund it first.");
   }
