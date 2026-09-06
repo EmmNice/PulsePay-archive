@@ -340,3 +340,78 @@ describe("the delivery is indistinguishable from a real one except for the calle
     expect(result.body).toMatchObject({ parseError: expect.any(String) });
   });
 });
+
+
+/**
+ * ── The two decline branches, and why both need simulating ────────────────────
+ *
+ * Swerv charge us $0.50 for a declined transaction; PulsePay charges the customer $1.00
+ * (`DEFAULT_FAILED_TXN_FEE_USD`). Whether that pass-through happens at all is decided by ONE
+ * field: `charges` on the `card.transaction` payload.
+ *
+ *   · `charges` absent  → the failure stays UNKNOWN, no customer fee, PulsePay absorbs $0.50
+ *   · `charges` > 0     → the failure is BILLABLE, and the customer is charged $1.00
+ *
+ * That is the only working route to a billable decline. The `card.charges` event cannot name
+ * the transaction it charged for — Swerv have confirmed no field links the two — so the
+ * correlation path is dark until they expose an originating id.
+ *
+ * The first version of this simulator sent no `charges` field at all, which meant the branch
+ * that actually takes money from a customer was the one branch still untested. That is the
+ * wrong half to leave uncovered.
+ */
+describe("a simulated decline can exercise both billability branches", () => {
+  it("omits `charges` by default, leaving the failure unbilled", async () => {
+    /*
+     * Absent, not zero. The two mean different things to `determineBillability`: absent leaves
+     * the failure UNKNOWN and costs the customer nothing, which is the correct direction to be
+     * wrong in. Sending `charges: 0` would assert an absence of charge that Swerv did not.
+     */
+    const { simulateSwervCardWebhook } = await load({ pending: null });
+    const result = await simulateSwervCardWebhook({
+      event: "transaction_declined",
+      cardId: "card_1",
+      fetchImpl: fetchSpy(),
+    });
+    expect((result.payload as any).data).not.toHaveProperty("charges");
+  });
+
+  it("sends `charges` in the smallest unit when a provider fee is simulated", async () => {
+    // $0.50 — the figure Swerv gave — as 50 minor units, the same convention as `amount`.
+    const { simulateSwervCardWebhook } = await load({ pending: null });
+    const result = await simulateSwervCardWebhook({
+      event: "transaction_declined",
+      cardId: "card_1",
+      providerCharge: 0.5,
+      fetchImpl: fetchSpy(),
+    });
+    expect((result.payload as any).data.charges).toBe(50);
+  });
+
+  it("treats a zero provider charge as no charge, not as a charge of zero", async () => {
+    const { simulateSwervCardWebhook } = await load({ pending: null });
+    const result = await simulateSwervCardWebhook({
+      event: "transaction_declined",
+      cardId: "card_1",
+      providerCharge: 0,
+      fetchImpl: fetchSpy(),
+    });
+    expect((result.payload as any).data).not.toHaveProperty("charges");
+  });
+
+  it("does not put `charges` on a withdrawal settlement", async () => {
+    /*
+     * Scoped to the decline. A `charges` field on a WITHDRAW settlement would be a different
+     * claim — Swerv deduct any withdrawal fee from the proceeds rather than reporting it here —
+     * and simulating one would invite the handler to bill a customer for withdrawing.
+     */
+    const { simulateSwervCardWebhook } = await load({ pending: PENDING });
+    const result = await simulateSwervCardWebhook({
+      event: "withdraw_completed",
+      cardId: "card_1",
+      providerCharge: 0.5,
+      fetchImpl: fetchSpy(),
+    });
+    expect((result.payload as any).data).not.toHaveProperty("charges");
+  });
+});
