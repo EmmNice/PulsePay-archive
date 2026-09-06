@@ -54,6 +54,7 @@ import { cardFailurePolicy } from "./failurePolicy";
 import { getFxConfig } from "./fx";
 import * as lifecycle from "./lifecycle";
 import { logSecurityEvent } from "../securityTelemetry";
+import { notifyUser } from "../notifications/notifyUser";
 
 export interface RecordFailureInput {
   cardId: string;
@@ -460,6 +461,46 @@ async function applyProtectionThreshold(args: {
       `[CardFailure] ${cardId} froze after ${total} eligible billable failures in ` +
         `${policy.windowHours}h (threshold ${policy.threshold}) — ${result.status}`,
     );
+
+    /*
+     * ── Tell the customer, which nothing did before ────────────────────────────
+     *
+     * A protective freeze made the card stop working and notified nobody. From the
+     * customer's side that is indistinguishable from the card being broken: their
+     * subscription fails, the merchant emails them about a payment problem, and PulsePay —
+     * which caused it deliberately and for their benefit — said nothing.
+     *
+     * The message names the remedy rather than the mechanism. "Top up your card" is
+     * actionable; "protective freeze triggered by three billable declines in a rolling
+     * 24-hour window" is not, and the customer cannot do anything with the threshold.
+     *
+     * `security` channel rather than `transactions`: it is max-importance on Android, and a
+     * card that has stopped working is worth interrupting for. `dedupeKey` is the freeze
+     * itself, so the fourth and fifth declines in the same window cannot re-notify — the
+     * card is already frozen and there is nothing new to say.
+     *
+     * Deliberately AFTER the freeze succeeded and inside the try: a notification telling
+     * someone their card is paused, sent when the freeze did not actually take, is worse
+     * than silence. `notifyUser` swallows its own delivery failures, and a push that cannot
+     * be delivered must not make the freeze look like it failed — hence `.catch`.
+     */
+    await notifyUser({
+      userId: args.userId,
+      title: "Card paused",
+      body:
+        "Your card was paused after repeated failed payment attempts. " +
+        "Top up your card balance to reactivate it.",
+      type: "warning",
+      channelId: "security",
+      data: { url: "/cards" },
+      dedupeKey: `card-protection-freeze:${cardId}:${result.status}:${since.toISOString().slice(0, 10)}`,
+    }).catch((err) => {
+      console.error(
+        `[CardFailure] froze ${cardId} but could not notify ${args.userId}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+
     return true;
   } catch (err) {
     // Already frozen, or terminated, or the provider refused. Not a reason to throw:
