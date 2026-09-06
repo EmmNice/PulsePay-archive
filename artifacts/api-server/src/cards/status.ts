@@ -85,6 +85,18 @@ export type FreezeReason =
   /** Too many wrong card-PIN attempts. */
   | "PIN_LOCKOUT"
   /**
+   * The account is under Post No Debit.
+   *
+   * PND stops naira leaving the wallet, and on its own that is not enough: a card that is
+   * ALREADY funded holds dollars at the issuer and is spendable at any merchant in the
+   * world without touching a PulsePay route. 9PSB has confirmed that enforcement is
+   * entirely ours, so there is no bank-side backstop behind this — if the cards are not
+   * frozen, PND does not actually stop money leaving.
+   *
+   * Not customer-liftable: CUSTOMER_LIFTABLE is an allowlist of one.
+   */
+  | "PND"
+  /**
    * Too many eligible, provider-confirmed-billable failed authorisations in the window.
    *
    * A distinct reason rather than reusing `ADMIN_RISK` or `NSF`, because the exit is
@@ -285,6 +297,14 @@ export function unfreezeBlockedMessage(reason: string | null | undefined): strin
       return "This card is frozen while our risk team reviews recent activity. Please contact support@pulsepay.com.ng and we'll help you straight away.";
     case "DEVICE_COMPROMISE":
       return "This card was frozen because a lost or compromised device was reported. For your protection we need to verify your identity before unfreezing it — please contact support@pulsepay.com.ng.";
+    case "PND":
+      /*
+       * Deliberately says no more than the wallet-level PND message does. The card freeze
+       * and the wallet restriction are one event from the customer's side, and a card
+       * screen that hinted at an investigation would disclose more than the transfer
+       * screen does — the inconsistency itself would be informative.
+       */
+      return "Card payments are paused on this account while we complete a review. Please contact support@pulsepay.com.ng — they can tell you what is needed.";
     case "PIN_LOCKOUT":
       return "This card is frozen after several incorrect PIN attempts. Reset your card PIN to unfreeze it, or contact support@pulsepay.com.ng.";
     case "NSF":

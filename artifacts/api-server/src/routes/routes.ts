@@ -3581,17 +3581,19 @@ export async function registerRoutes(
         restricted,
         reason,
         /*
-         * Reported honestly. 9PSB exposes no debit-only restriction, so the sync row will
-         * settle as `unsupported` and somebody must act at the bank by hand. Returning
-         * `{ ok: true }` alone would let an admin believe the bank had been told.
+         * Reported so the operator knows what is actually in force, and — just as
+         * importantly — that there is nothing left for them to do at the bank. 9PSB have
+         * confirmed PND is enforced by PulsePay, so an earlier draft of this message telling
+         * them to "apply the restriction with 9PSB directly" would have had compliance raise
+         * a ticket with the bank on every single PND.
          */
-        providerSync: {
+        cardsAffected: result.cardsAffected,
+        enforcement: {
+          walletDebits: "refused",
+          inboundCredits: restricted ? "held in escrow" : "credited normally",
+          cards: restricted ? `${result.cardsAffected} frozen` : `${result.cardsAffected} unfrozen`,
+          provider: "not required — 9PSB confirmed PND is enforced by PulsePay",
           syncLogId: result.syncLogId,
-          status: "queued",
-          note:
-            "The local restriction is in force immediately. 9PSB currently exposes no " +
-            "debit-only restriction endpoint, so this will be recorded as `unsupported` in " +
-            "compliance_sync_logs and must be applied with 9PSB directly.",
         },
       });
     } catch (e: any) {

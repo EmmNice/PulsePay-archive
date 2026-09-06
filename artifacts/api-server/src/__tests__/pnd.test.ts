@@ -32,10 +32,44 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
+/**
+ * Captured card lifecycle calls.
+ *
+ * Mocked rather than left live because `transition` calls the card issuer over the
+ * network. What is under test is that PND reaches for the freeze at all, with the right
+ * reason and scope — not the issuer conversation, which has its own suite.
+ */
+const cardCalls: Array<{ kind: string; userId?: string; cardId?: string; reason?: string; override?: boolean }> = [];
+let freezeShouldThrow = false;
+vi.mock("../cards/lifecycle", () => ({
+  async freezeAllCardsForUser(opts: any) {
+    if (freezeShouldThrow) throw new Error("issuer unreachable");
+    cardCalls.push({ kind: "freezeAll", userId: opts.userId, reason: opts.reason });
+    // One result per live card, which is what the real function returns.
+    const res = await client.query<{ card_id: string }>(
+      `SELECT card_id FROM virtual_cards WHERE user_id = '${opts.userId}' AND status IN ('active','unfreeze_pending')`,
+    );
+    for (const row of res.rows) {
+      await client.exec(
+        `UPDATE virtual_cards SET status = 'frozen', freeze_reason = '${opts.reason}' WHERE card_id = '${row.card_id}'`,
+      );
+    }
+    return res.rows.map((r) => ({ cardId: r.card_id, status: "frozen" }));
+  },
+  async transition(req: any) {
+    cardCalls.push({ kind: req.action, cardId: req.cardId, override: req.overridePolicy });
+    await client.exec(
+      `UPDATE virtual_cards SET status = 'active', freeze_reason = NULL WHERE card_id = '${req.cardId}'`,
+    );
+    return { cardId: req.cardId, status: "active" };
+  },
+}));
+
 const { evaluateSpend, assertSpendWithinLimits, LimitExceededError } = await import("../limits.js");
 const {
   setPnd,
   pndStateFor,
+  pndCardsNeedingFreeze,
   PND_CUSTOMER_MESSAGE,
   psbRestrictionProvider,
   drainRestrictionSync,
@@ -86,6 +120,13 @@ beforeAll(async () => {
       id serial PRIMARY KEY, key text NOT NULL UNIQUE, value text NOT NULL,
       description text, updated_at timestamp, updated_by text
     );
+    CREATE TABLE virtual_cards (
+      id serial PRIMARY KEY,
+      user_id varchar NOT NULL,
+      card_id text NOT NULL UNIQUE,
+      status text NOT NULL DEFAULT 'active',
+      freeze_reason text
+    );
   `);
   // The production DDL verbatim, so a drift between it and this suite cannot go green.
   for (const sql of PND_COLUMNS_SQL) await client.exec(sql);
@@ -96,6 +137,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await client.exec(`
+    DELETE FROM virtual_cards;
     DELETE FROM compliance_sync_logs;
     DELETE FROM transactions;
     DELETE FROM wallets;
@@ -104,6 +146,8 @@ beforeEach(async () => {
     INSERT INTO wallets (id, user_id, balance) VALUES (${WALLET}, '${USER}', '500000.00');
     SELECT setval('wallets_id_seq', 1);
   `);
+  cardCalls.length = 0;
+  freezeShouldThrow = false;
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -336,52 +380,190 @@ describe("setPnd", () => {
   });
 });
 
+// ── 3b. The cards ────────────────────────────────────────────────────────────
+//
+// Blocking naira debits does nothing about a card that is ALREADY funded: those dollars
+// sit at the issuer and are spendable at any merchant in the world without a request ever
+// reaching PulsePay. There is no route to guard, so no middleware and no branch in
+// evaluateSpend can help. 9PSB have confirmed enforcement is entirely ours, so nothing
+// sits behind this — a PND that leaves funded cards live stops the smaller half of the
+// outflow and reports success.
+
+describe("PND and virtual cards", () => {
+  beforeEach(async () => {
+    await client.exec(
+      `INSERT INTO virtual_cards (user_id, card_id, status) VALUES ('${USER}', 'card-1', 'active'), ('${USER}', 'card-2', 'active')`,
+    );
+  });
+
+  it("freezes every live card when PND is applied", async () => {
+    const result = await setPnd({
+      userId: USER, restricted: true, reason: "NIBSS fraud report",
+      actorId: "admin-1", provider: "psb",
+    });
+
+    expect(result.cardsAffected).toBe(2);
+    expect(cardCalls).toEqual([{ kind: "freezeAll", userId: USER, reason: "PND" }]);
+    const cards = await rows(`SELECT status, freeze_reason FROM virtual_cards ORDER BY card_id`);
+    expect(cards.map((c) => c.status)).toEqual(["frozen", "frozen"]);
+    expect(cards.map((c) => c.freeze_reason)).toEqual(["PND", "PND"]);
+  });
+
+  it("uses a freeze reason the customer cannot lift themselves", async () => {
+    /*
+     * CUSTOMER_LIFTABLE is an allowlist of one ("CUSTOMER"), so PND is non-liftable
+     * automatically — but the property is worth pinning, because a PND the subject can
+     * clear from their own app is not a restriction.
+     */
+    const { customerMayUnfreeze } = await import("../cards/status.js");
+    expect(customerMayUnfreeze("PND")).toBe(false);
+  });
+
+  it("releases only the cards PND froze, never a fraud or arrears hold", async () => {
+    /*
+     * Lifting a compliance restriction says nothing about a fraud hold, unpaid arrears, a
+     * reported device compromise, or a freeze the customer applied themselves. A blanket
+     * unfreeze would quietly clear all of them.
+     */
+    await setPnd({ userId: USER, restricted: true, reason: "under review", actorId: "a1", provider: "psb" });
+    // A third card, frozen for a different reason entirely.
+    await client.exec(
+      `INSERT INTO virtual_cards (user_id, card_id, status, freeze_reason) VALUES ('${USER}', 'card-3', 'frozen', 'FRAUD_ENGINE')`,
+    );
+    cardCalls.length = 0;
+
+    const lift = await setPnd({
+      userId: USER, restricted: false, reason: "review completed, cleared",
+      actorId: "a2", provider: "psb",
+    });
+
+    expect(lift.cardsAffected).toBe(2);
+    expect(cardCalls.every((c) => c.kind === "UNFREEZE")).toBe(true);
+    expect(cardCalls.map((c) => c.cardId).sort()).toEqual(["card-1", "card-2"]);
+
+    const fraudCard = (await rows(`SELECT status, freeze_reason FROM virtual_cards WHERE card_id = 'card-3'`))[0];
+    expect(fraudCard.status).toBe("frozen");
+    expect(fraudCard.freeze_reason).toBe("FRAUD_ENGINE");
+  });
+
+  it("overrides the unfreeze policy, because PND is not a customer freeze", async () => {
+    await setPnd({ userId: USER, restricted: true, reason: "under review", actorId: "a1", provider: "psb" });
+    cardCalls.length = 0;
+    await setPnd({ userId: USER, restricted: false, reason: "cleared by compliance", actorId: "a1", provider: "psb" });
+    expect(cardCalls.every((c) => c.override === true)).toBe(true);
+  });
+
+  it("keeps the wallet restriction even when the card freeze fails", async () => {
+    /*
+     * The wallet lock is committed before the issuer is called, and must survive the call
+     * failing. Reporting failure to the admin would tempt a retry — and a retry hits
+     * `alreadyInState` and does nothing at all, leaving them worse off than the honest
+     * partial success.
+     */
+    freezeShouldThrow = true;
+    const result = await setPnd({
+      userId: USER, restricted: true, reason: "issuer down but restrict anyway",
+      actorId: "a1", provider: "psb",
+    });
+
+    expect(result.alreadyInState).toBe(false);
+    expect(result.cardsAffected).toBe(0);
+    expect((await pndStateFor(USER)).restricted).toBe(true);
+    // And the wallet is genuinely restricted, not merely flagged.
+    await expect(
+      testDb.transaction(async (tx: any) =>
+        assertSpendWithinLimits(tx, { userId: USER, walletId: WALLET, amount: 1_000 }),
+      ),
+    ).rejects.toThrow(LimitExceededError);
+  });
+
+  it("surfaces a live card on a restricted account for reconciliation", async () => {
+    /*
+     * The recovery path for the case above, and for a card created before PND existed. A
+     * non-empty result means a restricted customer can still spend, so it belongs on a
+     * dashboard rather than in a log line nobody tails.
+     */
+    freezeShouldThrow = true;
+    await setPnd({ userId: USER, restricted: true, reason: "issuer down", actorId: "a1", provider: "psb" });
+
+    const stranded = await pndCardsNeedingFreeze();
+    expect(stranded).toHaveLength(2);
+    expect(stranded[0].userId).toBe(USER);
+  });
+
+  it("reports nothing to reconcile once the cards are frozen", async () => {
+    await setPnd({ userId: USER, restricted: true, reason: "under review", actorId: "a1", provider: "psb" });
+    expect(await pndCardsNeedingFreeze()).toHaveLength(0);
+  });
+
+  it("does not touch cards when the account was already restricted", async () => {
+    await setPnd({ userId: USER, restricted: true, reason: "first", actorId: "a1", provider: "psb" });
+    cardCalls.length = 0;
+    const second = await setPnd({ userId: USER, restricted: true, reason: "second officer", actorId: "a2", provider: "psb" });
+    expect(second.alreadyInState).toBe(true);
+    expect(second.cardsAffected).toBe(0);
+    expect(cardCalls).toHaveLength(0);
+  });
+});
+
 // ── 4. The provider side ─────────────────────────────────────────────────────
 
 describe("the 9PSB restriction adapter", () => {
-  it("reports that it cannot do this, rather than substituting a wallet suspension", async () => {
+  it("reports nothing is owed to the bank, because 9PSB enforce PND our side", async () => {
     /*
-     * `change_wallet_status(SUSPENDED)` is the available hammer and it is deliberately not
-     * used: suspension stops INBOUND too, so it would stop the customer's salary arriving.
-     * That is disproportionate and the opposite of what PND means, and reaching for it is a
-     * compliance decision about a specific case rather than a fallback in a worker.
+     * 9PSB have confirmed PND is PulsePay's to enforce: money may arrive, and stopping it
+     * leaving is our job, with no endpoint to call.
+     *
+     * `not_required` rather than `unsupported`, and the difference is operational. An
+     * earlier draft returned `unsupported` with "apply the restriction with 9PSB directly",
+     * which would have sent a compliance officer to the bank on every single PND for a
+     * control the bank does not hold.
      */
     expect(psbRestrictionProvider.supportsRestrictions()).toBe(false);
     const outcome = await psbRestrictionProvider.applyRestriction({
       userId: USER, accountNumber: "1234567890", reason: "x",
     });
-    expect(outcome.status).toBe("unsupported");
-    expect(outcome.status === "unsupported" && outcome.error).toContain("inbound");
+    expect(outcome.status).toBe("not_required");
+    // Must NOT instruct anybody to contact the bank.
+    expect(outcome.status === "not_required" && outcome.note).not.toMatch(/contact|directly|raise/i);
+    // And must name the three things that ARE in force, so the record is self-explaining.
+    expect(outcome.status === "not_required" && outcome.note).toMatch(/escrow/i);
+    expect(outcome.status === "not_required" && outcome.note).toMatch(/card/i);
   });
 });
 
 describe("drainRestrictionSync", () => {
-  it("marks an unsupported operation terminally, not as a failure", async () => {
+  it("settles a 9PSB row as not_required, with nothing left open", async () => {
     /*
-     * `unsupported` is distinct from `failed` on purpose. The local restriction IS in
-     * force; this row only records that the provider was never told. Marking it failed
-     * would fill the queue an operator scans for real problems with rows that can never
-     * succeed, and every PND would sit there looking broken.
+     * Settled, not failed and not pending. The restriction is fully in force and the bank
+     * has no part to play, so this row is COMPLETE — `synced_at` is stamped for exactly
+     * that reason. Leaving it null would make "restrictions not yet confirmed" a query
+     * that never empties, and every PND would sit in it looking broken.
      */
     await setPnd({ userId: USER, restricted: true, reason: "fraud report", actorId: "a1", provider: "psb" });
 
     const stats = await drainRestrictionSync();
-    expect(stats).toMatchObject({ claimed: 1, unsupported: 1, failed: 0, retrying: 0 });
+    expect(stats).toMatchObject({ claimed: 1, notRequired: 1, failed: 0, retrying: 0 });
 
     const [log] = await rows(`SELECT * FROM compliance_sync_logs`);
-    expect(log.status).toBe("unsupported");
-    expect(log.last_error).toContain("9PSB");
+    expect(log.status).toBe("not_required");
+    expect(log.synced_at).not.toBeNull();
     // Terminal: a second pass does not pick it up again.
     expect((await drainRestrictionSync()).claimed).toBe(0);
   });
 
-  it("reports unsupported for a provider with no adapter registered", async () => {
+  it("RETRIES a provider with no adapter, rather than settling it", async () => {
+    /*
+     * The distinction that matters: a missing adapter is OUR configuration gap and a deploy
+     * can fix it, unlike `not_required`, which is a settled fact about the provider.
+     * Settling it would discard the record that a restriction was never mirrored anywhere.
+     */
     await setPnd({ userId: USER, restricted: true, reason: "fraud report", actorId: "a1", provider: "mystery-bank" });
     const stats = await drainRestrictionSync();
-    expect(stats.unsupported).toBe(1);
-    expect((await rows(`SELECT last_error FROM compliance_sync_logs`))[0].last_error).toContain(
-      "No restriction adapter",
-    );
+    expect(stats).toMatchObject({ retrying: 1, notRequired: 0 });
+    const [log] = await rows(`SELECT status, last_error FROM compliance_sync_logs`);
+    expect(log.status).toBe("pending");
+    expect(log.last_error).toContain("No restriction adapter");
   });
 
   it("counts the attempt at claim time", async () => {
@@ -398,7 +580,7 @@ describe("drainRestrictionSync", () => {
 
   it("returns clean stats on an empty queue", async () => {
     expect(await drainRestrictionSync()).toEqual({
-      claimed: 0, synced: 0, retrying: 0, failed: 0, unsupported: 0,
+      claimed: 0, synced: 0, retrying: 0, failed: 0, notRequired: 0,
     });
   });
 });
