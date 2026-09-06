@@ -1,132 +1,117 @@
+/**
+ * PulsePay SMS — the domain layer.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Templates, and one `sendSms` that hands a finished message to whichever courier is configured.
+ * The vendor lives in `sms/providers/`, selected by `sms/registry.ts` from `SMS_PROVIDER`.
+ *
+ * ## What changed, and why it needed to
+ *
+ * This file used to BE the Termii integration: a module-level `const TERMII_API_KEY`, an inline
+ * `fetch` to `v3.api.termii.com`, and a Termii-shaped body. Seven other modules then read
+ * `TERMII_API_KEY` directly to decide things that had nothing to do with Termii — whether phone
+ * verification could complete, whether the sandbox OTP was armed, what readiness should report.
+ * So "change the SMS provider" was not a configuration change; it was an edit to the signup flow,
+ * the readiness report and the security telemetry.
+ *
+ * `email/` had already solved exactly this, and its own header records the same starting state.
+ * This mirrors it: a port, a registry, config through getters, and templates kept OUT of the
+ * provider because a courier knows how to move a message, not what a PulsePay OTP is.
+ *
+ * ## The contract callers depend on
+ *
+ * `sendSms` NEVER throws. Its callers treat SMS as fire-and-forget alerting, and an alert failure
+ * must not roll back the payment it was describing. Callers that care inspect the result —
+ * `sendVerificationCode` does, and must, because phone verification is mandatory and a silent
+ * failure would strand a customer permanently.
+ */
+
+import { activeSmsProvider, smsDeliverable as registryDeliverable } from "./sms/registry.js";
+import { maskPhoneForLog } from "./sms/phone.js";
 import { recordProviderFailure } from "./providerDiag.js";
-/**
- * PulsePay SMS Service — Termii (Nigerian telecom-grade SMS)
- * Docs: https://developers.termii.com
- *
- * Set TERMII_API_KEY in Railway environment variables.
- * SMS_SENDER_ID defaults to "PulsePay" (must be approved by Termii).
- */
+import type { SmsSendResult } from "./sms/types.js";
 
-const TERMII_API_KEY = process.env.TERMII_API_KEY;
-
-/**
- * Whether SMS can actually be delivered.
- *
- * Without the key, sendSms() returns early and logs — no error is thrown and no
- * message is sent, so OTP and alert failures are completely silent. Exported so
- * diagnostics can report the gap instead of it being discovered by a user who
- * never receives their OTP.
- */
-export const smsConfigured = !!TERMII_API_KEY;
+export type { SmsProvider, OutboundSms, SmsSendResult, SmsSkipReason } from "./sms/types.js";
+export {
+  activeSmsProvider,
+  activeSmsProviderName,
+  activeSmsProviderProblem,
+  logSmsProviderStatus,
+  overrideSmsProvider,
+  resetSmsProviders,
+} from "./sms/registry.js";
 
 /**
- * Whether SMS can be delivered RIGHT NOW, read at call time.
+ * Whether SMS can be delivered RIGHT NOW.
  *
- * `smsConfigured` above is evaluated at import, so it cannot change without a
- * restart and cannot be exercised by a test that sets the variable. Callers that
- * make a decision on it need the live value.
+ * The one question the rest of the platform asks, and it is asked of the CAPABILITY rather than of
+ * a vendor. `contactVerification.ts` gates mandatory phone verification on this, and
+ * `sandboxPhoneCode()` disarms the fixed sandbox code on it, so its meaning is load-bearing in two
+ * places that are not about SMS at all.
+ *
+ * There used to be a second export, `smsConfigured`, evaluated at import. It could not change
+ * without a restart, could not be exercised by a test that set the variable, and disagreed with
+ * this function — the exact snapshot bug `email/config.ts` documents. Deleted rather than kept as
+ * an alias: two names for one question is how they drift apart again.
  */
 export function smsDeliverable(): boolean {
-  return !!(process.env.TERMII_API_KEY ?? "").trim();
-}
-
-/**
- * A phone number reduced to what is useful in a log line.
- *
- * Enough to match a log entry against a support ticket the customer is already
- * quoting the number in; not enough to be a list of customer phone numbers for
- * anyone who can read the log stream.
- */
-function maskPhoneForLog(phone: string): string {
-  const digits = String(phone).replace(/\D/g, "");
-  if (digits.length < 6) return "•••";
-  return `${digits.slice(0, 3)}•••${digits.slice(-3)}`;
+  return registryDeliverable();
 }
 
 /**
  * What happened to a message.
  *
- * `sendSms` used to return `void`, so a caller could not tell a delivered message
- * from a skipped or failed one — the exact shape of the bug that let signup answer
- * "check your email" when nothing had been sent. Now that phone verification is
- * mandatory, a silent SMS failure would strand a customer permanently, so the
- * outcome has to be reportable.
+ * Preserved shape — `{ ok, skipped?, error? }` — so the four call sites and their tests are
+ * unchanged. `provider` is available on the richer `SmsSendResult` the port returns, for
+ * diagnostics that want to know which courier carried it.
  */
 export interface SmsResult {
   ok: boolean;
   skipped?: "not_configured";
   error?: string;
 }
-const SMS_SENDER_ID = process.env.SMS_SENDER_ID || "PulsePay";
 
 export async function sendSms(phone: string, message: string): Promise<SmsResult> {
-  /*
-   * Never throws, by design — the same contract as sendEmail. Around thirty
-   * callers treat SMS as fire-and-forget alerting, and an alert failure must not
-   * roll back the payment it was describing. Callers that CARE must inspect the
-   * returned result; `sendVerificationCode` does.
-   */
-  const apiKey = (process.env.TERMII_API_KEY ?? "").trim();
-  if (!apiKey) {
+  const provider = activeSmsProvider();
+  if (!provider) {
     /*
-     * The message body never goes to the log.
-     *
-     * This logged `message.slice(0, 50)`. `smsOtp()` renders "Your PulsePay
-     * verification code is: 123456. Valid for 5 mins…" — the prefix is 35
-     * characters, so the slice contained the complete six-digit code, printed next
-     * to the phone number it was issued for. And this is the branch taken whenever
-     * Termii is unconfigured, which is the state the deployment has been in.
-     *
-     * The length is enough to tell a truncated template from a missing one.
+     * `SMS_PROVIDER` names something this build cannot resolve. Deliberately NOT falling back to a
+     * default courier — see `activeSmsProviderProblem` — so the failure is visible instead of
+     * being quietly served by the provider the operator was trying to move away from.
      */
-    console.log(`[SMS] TERMII_API_KEY not set — skipping SMS to ${maskPhoneForLog(phone)} (${message.length} chars)`);
+    console.error(
+      `[SMS] no usable provider — skipping SMS to ${maskPhoneForLog(phone)} ` +
+        `(${message.length} chars). Check SMS_PROVIDER.`,
+    );
+    recordProviderFailure("sms", "sendSms", {
+      message: "SMS_PROVIDER does not name a provider this build implements.",
+    });
     return { ok: false, skipped: "not_configured" };
   }
 
-  // Normalize Nigerian phone number → 234XXXXXXXXXX
-  let normalized = phone.replace(/\D/g, "");
-  if (normalized.startsWith("0")) normalized = "234" + normalized.slice(1);
-  if (!normalized.startsWith("234")) normalized = "234" + normalized;
+  // The provider is contractually forbidden from throwing, but a bug there must not become a
+  // rolled-back payment in a caller that only wanted to send an alert.
+  const result: SmsSendResult = await provider
+    .send({ to: phone, body: message })
+    .catch((err: any): SmsSendResult => ({
+      ok: false,
+      provider: provider.name,
+      error: String(err?.message ?? err),
+    }));
 
-  try {
-    const res = await fetch("https://v3.api.termii.com/api/sms/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        to: normalized,
-        from: SMS_SENDER_ID,
-        sms: message,
-        type: "plain",
-        channel: "generic",
-        api_key: apiKey,
-      }),
-    });
-    const data = await res.json() as any;
-    /*
-     * Trust the HTTP status as well as the body.
-     *
-     * This checked only `data.code === "ok" || data.message_id`, so a non-2xx
-     * Termii response whose body happened to carry a `message_id` was reported as
-     * delivered — and `sendVerificationCode` believes this return value.
-     */
-    if (res.ok && (data.code === "ok" || data.message_id)) {
-      // Again, no message body: the happy path was logging 40 characters, which is
-      // five of the six OTP digits, for every customer who ever received one.
-      console.log(`[SMS] Sent to ${maskPhoneForLog(normalized)} (${message.length} chars)`);
-      return { ok: true };
-    }
-    const detail = JSON.stringify(data).slice(0, 300);
-    console.error(`[SMS] Termii error: ${detail}`);
-    recordProviderFailure("sms", "sendSms", { message: `Termii rejected the message: ${detail}` });
-    return { ok: false, error: detail };
-  } catch (err: any) {
-    console.error("[SMS] Failed to send:", err);
-    recordProviderFailure("sms", "sendSms", err);
-    return { ok: false, error: err?.message ?? "unknown SMS transport error" };
-  }
+  if (result.ok) return { ok: true };
+  return {
+    ok: false,
+    ...(result.skipped === "not_configured" || result.skipped === "unsupported_provider"
+      ? { skipped: "not_configured" as const }
+      : {}),
+    ...(result.error ? { error: result.error } : {}),
+  };
 }
 
 // ─── SMS Message Templates ────────────────────────────────────────────────────
+//
+// Deliberately here and not on the provider port. A courier moves a message; it does not know what
+// a PulsePay OTP or a debit alert is. Same boundary `email/types.ts` draws for ticket emails.
 
 export function smsOtp(code: string, expiry = "5 mins"): string {
   return `Your PulsePay verification code is: ${code}. Valid for ${expiry}. Do not share this code with anyone.`;

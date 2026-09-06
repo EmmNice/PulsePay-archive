@@ -231,46 +231,51 @@ export function describeEvidenceGaps(input: {
 
   if (!input.hasCardLeg) {
     /*
-     * There is genuinely no raw bank-webhook body in this database. `webhook_logs` stores only
-     * (provider, event_ref, event_type, status, processed_at) — no payload column at all — and
-     * `webhook_queue.payload` is deliberately trimmed to { ref, kind, amount, accountNumber }
-     * with headers redacted, because an inbound credit body carries a third party's name and
-     * NUBAN. Only `card_webhook_events.raw_payload` holds a full body.
+     * There is genuinely no raw bank-webhook body in this database, and that stays true by decision
+     * rather than by omission: `webhook_logs` stores only (provider, event_ref, event_type, status,
+     * processed_at) — no payload column at all — and `webhook_queue.payload` is deliberately trimmed
+     * to { ref, kind, amount, accountNumber } with headers redacted, because an inbound credit body
+     * carries a third party's name and NUBAN. Storing it would mean retaining third-party PII
+     * indefinitely for a row nothing reads. Only `card_webhook_events.raw_payload` holds a full body,
+     * and that is a payload we are contractually entitled to keep.
      */
     gaps.push({
       field: "Raw provider webhook JSON",
       reason:
-        "Not stored for bank/wallet events. webhook_logs has no payload column, and the replay " +
-        "queue keeps only { ref, kind, amount, accountNumber } with headers redacted, because an " +
-        "inbound credit body contains a third party's name and account number. The receipt itself " +
-        "(reference, type, status, timestamp) is recorded and shown above. Card events do carry a " +
-        "full raw payload.",
+        "Not captured/stored for bank or wallet events, by design. webhook_logs has no payload " +
+        "column, and the replay queue keeps only { ref, kind, amount, accountNumber } with headers " +
+        "redacted, because an inbound credit body contains a third party's name and account number " +
+        "that PulsePay has no reason to retain. The receipt itself — reference, event type, status " +
+        "and timestamp — IS recorded and is shown above. Card events do carry a full raw payload.",
     });
   }
 
   gaps.push({
     field: "Provider HTTP status codes",
     reason:
-      "Not recoverable per transaction. Upstream failures go to an in-memory, bounded, " +
+      "Not captured/stored per transaction. Upstream failures go to an in-memory, bounded, " +
       "digit-scrubbed buffer (GET /api/admin/diag/provider-errors) that is not linked to a " +
-      "transaction and does not survive a restart. Use the transfer's own status and the requery " +
-      "outcome instead.",
+      "transaction and does not survive a restart. Nothing here is reconstructed or inferred — " +
+      "use the transfer's own status and the requery outcome, which are recorded.",
   });
 
   gaps.push({
     field: "9PSB NIP session ID",
     reason:
-      "Not a separate column. On an inbound credit, 9PSB's `nipsessionid` IS the provider " +
-      "reference we store — so the reference shown above already is the session ID. Outbound " +
-      "payouts are correlated by PulsePay's own reference; 9PSB returns no session ID we persist.",
+      "Not a separate column, because it is not a separate value. On an inbound credit, 9PSB's " +
+      "`nipsessionid` IS the provider reference PulsePay stores (PsbInboundWebhook maps it straight " +
+      "to providerRef) — so the reference shown above already is the session ID, under its own name. " +
+      "Outbound payouts are correlated by PulsePay's own reference; 9PSB returns no session ID we " +
+      "persist, so none is shown rather than one being invented.",
   });
 
   if (input.walletWebhookCount === 0) {
     gaps.push({
       field: "Inbound confirmation",
       reason:
-        "No webhook receipt matched this transaction's references. That is a genuine absence, not " +
-        "a storage gap — the prefixed `receipt_` and `released:<ts>:` forms were both searched.",
+        "No webhook receipt matched this transaction's references. That is a genuine absence rather " +
+        "than a storage gap — the prefixed `receipt_` and `released:<ts>:` forms were both searched, " +
+        "so if a delivery had been recorded it would appear above.",
     });
   }
 

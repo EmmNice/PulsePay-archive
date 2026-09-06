@@ -212,9 +212,19 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
       "The assistant answers nothing — every AI reply falls back to the generic unavailable message. AI_PROVIDER names a provider whose credentials are not reachable by the server process.",
     blocking: false,
   },
+  /**
+   * SMS, reported by capability rather than by vendor.
+   *
+   * `envVars` names the variable the CURRENTLY CONFIGURED provider needs, chosen at request time —
+   * see `computeReadiness`. Hardcoding `TERMII_API_KEY` meant the report would keep demanding a
+   * Termii key after a provider switch and would call a correctly-configured deployment broken.
+   * Exactly the fix `email` already carries.
+   */
   sms: {
-    envVars: ["TERMII_API_KEY"],
-    breaks: "All SMS (including OTP) is silently skipped.",
+    envVars: ["SMS_PROVIDER", "TERMII_API_KEY"],
+    breaks:
+      "All SMS (including OTP) is silently skipped — and because phone verification is mandatory, " +
+      "the fixed sandbox code stays armed to keep signup possible.",
     blocking: false,
   },
   pushNotifications: {
@@ -300,7 +310,12 @@ export interface ProviderFlags {
   emailProvider: string | null;
   /** Why the configured email provider could not be resolved, if it could not. */
   emailProviderProblem: string | null;
+  /** Whether the ACTIVE SMS provider can deliver — not whether one particular vendor's key is set. */
   smsConfigured: boolean;
+  /** Which SMS provider is configured, for the diagnostic block. */
+  smsProvider?: string | null;
+  /** Why the configured SMS provider cannot be used, when it cannot. */
+  smsProviderProblem?: string | null;
   expoPushConfigured: boolean;
   /**
    * Deep-link association documents, per platform.
@@ -350,10 +365,41 @@ export interface ProviderFlags {
  * hypothetical environment rather than only the live one.
  */
 function sandboxPhoneOtpIsActive(env: NodeJS.ProcessEnv): boolean {
-  // Active whenever there is no SMS provider: the code defaults rather than
-  // requiring configuration, because phone verification is mandatory and a
-  // deployment with neither could not open an account at all.
-  return !(env.TERMII_API_KEY ?? "").trim();
+  /*
+   * Active whenever there is no SMS provider: the code defaults rather than requiring
+   * configuration, because phone verification is mandatory and a deployment with neither could not
+   * open an account at all.
+   *
+   * Provider-agnostic, and derived from `env` rather than by importing the registry, so this file
+   * keeps its property that every check is a pure function of the environment it is handed — which
+   * is what lets readiness be tested against a hypothetical deployment. The credential variable is
+   * chosen from `SMS_PROVIDER`, so adding a courier means adding one line here rather than
+   * discovering that the sandbox bypass silently stayed armed.
+   */
+  return !smsCredentialPresent(env);
+}
+
+/**
+ * The env var that proves the CONFIGURED SMS provider can send, and whether it is set.
+ *
+ * Kept beside `sandboxPhoneOtpIsActive` because the two must never disagree: one decides whether a
+ * verification bypass is live and the other reports it.
+ */
+const SMS_PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
+  termii: ["TERMII_API_KEY"],
+};
+
+export function smsEnvVarsFor(providerName: string): readonly string[] {
+  return SMS_PROVIDER_ENV_VARS[providerName.toLowerCase()] ?? ["SMS_PROVIDER"];
+}
+
+function smsCredentialPresent(env: NodeJS.ProcessEnv): boolean {
+  const name = (env.SMS_PROVIDER ?? "termii").trim().toLowerCase();
+  const vars = SMS_PROVIDER_ENV_VARS[name];
+  // An unknown provider name has no credential that could make it work, so SMS is not deliverable
+  // and the sandbox code stays armed — which is the safe direction.
+  if (!vars) return false;
+  return vars.every((v) => !!(env[v] ?? "").trim());
 }
 
 export interface ReadinessReport {
@@ -473,6 +519,17 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
        */
       if (k === "email" && flags.emailProviderProblem) {
         return { check: k, ...impact, envVars: ["EMAIL_PROVIDER"], breaks: flags.emailProviderProblem };
+      }
+      /*
+       * Same substitution for SMS. When the configured provider cannot be resolved at all, the
+       * problem IS the provider name, so that is what the report names — rather than sending the
+       * operator to set a credential for a courier they are trying to move away from.
+       */
+      if (k === "sms") {
+        if (flags.smsProviderProblem) {
+          return { check: k, ...impact, envVars: ["SMS_PROVIDER"], breaks: flags.smsProviderProblem };
+        }
+        return { check: k, ...impact, envVars: [...smsEnvVarsFor(flags.smsProvider ?? "termii")] };
       }
       /*
        * Same rule for storage: if the operator explicitly asked for local disk,

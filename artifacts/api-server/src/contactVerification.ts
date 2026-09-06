@@ -69,10 +69,11 @@ export const MAX_ATTEMPTS = 5;
 /**
  * Whether phone verification is a hard requirement right now.
  *
- * `sendSms()` returns silently when TERMII_API_KEY is unset, so on a deployment
- * with no SMS provider a mandatory phone step would issue a code that is never
- * delivered and lock out every new customer. Enforcement therefore follows the
- * provider: required when SMS can actually be sent, advisory when it cannot.
+ * `sendSms()` returns silently when no SMS provider is configured, so on such a
+ * deployment a mandatory phone step would issue a code that is never delivered and
+ * lock out every new customer. Enforcement therefore follows the CAPABILITY:
+ * required when SMS can actually be sent, advisory when it cannot — which is what
+ * `smsDeliverable()` answers, whichever courier is behind it.
  *
  * This is not a bypass a customer can trigger — it is the operator's own
  * configuration, and `/api/diag/readiness` reports `sms` as a blocking gap while
@@ -115,10 +116,12 @@ export function phoneVerificationEnforced(): boolean {
  *      below, and the contradiction is worth naming rather than leaving for the next
  *      reader to resolve against the code.)
  *
- *   2. **It disarms itself at go-live.** The moment `TERMII_API_KEY` is set, real
+ *   2. **It disarms itself at go-live.** The moment ANY SMS provider is configured, real
  *      codes are delivered and this returns null regardless of the other variable.
  *      Turning on SMS is therefore sufficient to close it — nobody has to remember
- *      to also remove this.
+ *      to also remove this. It asks `smsDeliverable()`, i.e. the capability, rather than
+ *      one vendor's variable: keyed on `TERMII_API_KEY` it would have silently stayed
+ *      armed through a provider switch, while real codes were being delivered.
  *
  *   3. **It is loud.** `/api/diag/readiness` reports it under
  *      `fabricatedDataSwitches`, and every acceptance writes a security event.
@@ -127,9 +130,15 @@ export function phoneVerificationEnforced(): boolean {
  * single shared secret must not unlock both factors at once.
  */
 export function sandboxPhoneCode(): string | null {
-  const termii = (process.env.TERMII_API_KEY ?? "").trim();
-  // A real SMS provider always wins. This is what makes go-live self-closing.
-  if (termii) return null;
+  /*
+   * A real SMS provider always wins, whichever one it is. This is what makes go-live self-closing.
+   *
+   * This used to read `process.env.TERMII_API_KEY` directly, which tied a signup-security decision
+   * to one vendor's variable name: switching provider would have silently left the bypass armed
+   * while real codes were being delivered. Asking the capability instead means any configured
+   * courier closes it.
+   */
+  if (smsDeliverable()) return null;
 
   /*
    * Defaults to 1234 when there is no SMS provider.
@@ -143,8 +152,8 @@ export function sandboxPhoneCode(): string | null {
    * Defaulting costs nothing in real terms. A deployment with no SMS provider
    * cannot verify a phone number by any means, so this grants no capability that a
    * correctly-configured one has; it only decides whether the flow is testable or
-   * dead. The property that actually matters is unchanged: the moment
-   * TERMII_API_KEY is set this returns null, real codes are sent, and the default
+   * dead. The property that actually matters is unchanged: the moment any SMS
+   * provider is configured this returns null, real codes are sent, and the default
    * is gone without anyone having to remember it.
    *
    * `SANDBOX_PHONE_OTP` still overrides, and setting it to an invalid value falls
@@ -321,8 +330,9 @@ export async function issueCode(opts: {
     recordProviderFailure("sms", "sendVerificationCode", {
       message:
         "No SMS provider configured and SANDBOX_PHONE_OTP is unset, so the mandatory phone " +
-        "verification step cannot be completed. Set TERMII_API_KEY for real delivery, or " +
-        "SANDBOX_PHONE_OTP for sandbox testing.",
+        "verification step cannot be completed. Configure SMS_PROVIDER and its credentials for " +
+        "real delivery (see /api/diag/readiness, which names the variable the ACTIVE provider " +
+        "needs), or set SANDBOX_PHONE_OTP for sandbox testing.",
     });
     console.error(
       `[ContactVerification] SMS is not configured and no sandbox code is set — ${masked} CANNOT verify.`,
@@ -424,7 +434,7 @@ export async function verifyCode(opts: {
       severity: "high",
       details:
         "Phone verified with the configured SANDBOX_PHONE_OTP because no SMS provider is set. " +
-        "Set TERMII_API_KEY to disable this automatically.",
+        "Configuring any SMS provider disables this automatically.",
     }).catch(() => {});
     return { ok: true };
   }

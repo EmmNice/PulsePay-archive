@@ -41,12 +41,34 @@ export const vtpassConfigured = () => paymentConfig.vtpass.enabled;
 export const vtpassSandboxMode = () => !paymentConfig.vtpass.isLive;
 
 /**
- * One deadline per call, shorter against the sandbox for the reason psb-vas.ts documents at
- * length: a flaky test host does not answer slowly, it does not answer at all, so patience only
- * buys a longer hang. `PAYMENT_REQUEST_TIMEOUT_MS` is shared with the other providers.
+ * One deadline per call.
+ *
+ * ── THE SANDBOX DEADLINE IS LONGER, NOT SHORTER — MEASURED, NOT ASSUMED ──────
+ *
+ * This started at 15s, copying the reasoning `psb-vas.ts` documents at length: a flaky test host
+ * does not answer slowly, it does not answer at all, so patience only buys a longer hang. That is
+ * true of 9PSB's sandbox. It is **demonstrably false** of VTpass's.
+ *
+ * Measured against their sandbox: a genuine `016 TRANSACTION FAILED` for a declined airtime vend
+ * takes **22.6 seconds** to arrive. It arrives correctly and completely — it is simply slow. At a
+ * 15-second deadline every failed vend was therefore aborted as a timeout, classified INDETERMINATE
+ * and parked as `processing` to wait for the reconciler, instead of being refunded immediately on a
+ * verdict the provider had actually given.
+ *
+ * Never WRONG — an aborted call is genuinely indeterminate and parking it is the safe answer — but
+ * it made the immediate-refund path unreachable in sandbox, so the one branch most worth testing
+ * could not be tested. And 22.6s against a 30s production deadline is uncomfortably little
+ * headroom for the same branch in live.
+ *
+ * So: 45s in sandbox, above the observed worst case with margin. Live keeps the shared
+ * `PAYMENT_REQUEST_TIMEOUT_MS`, and `VTPASS_LIVE_TIMEOUT_MS` can raise it independently if live
+ * turns out to be as slow as sandbox.
  */
-const TIMEOUT_LIVE_MS = Number.parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
-const TIMEOUT_SANDBOX_MS = Number.parseInt(process.env.VTPASS_SANDBOX_TIMEOUT_MS ?? "15000", 10);
+const TIMEOUT_LIVE_MS = Number.parseInt(
+  process.env.VTPASS_LIVE_TIMEOUT_MS ?? process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000",
+  10,
+);
+const TIMEOUT_SANDBOX_MS = Number.parseInt(process.env.VTPASS_SANDBOX_TIMEOUT_MS ?? "45000", 10);
 
 export const vtpassTimeoutMs = () => (vtpassSandboxMode() ? TIMEOUT_SANDBOX_MS : TIMEOUT_LIVE_MS);
 
@@ -104,7 +126,12 @@ export function lagosStamp(now: Date = new Date()): string {
  *   - The transaction id makes it traceable back to the ledger row by eye, which matters
  *     precisely because this reference CANNOT be recomputed from the row.
  */
-export const VTPASS_KIND_LETTER = { airtime: "A", data: "D" } as const;
+export const VTPASS_KIND_LETTER = {
+  airtime: "A",
+  data: "D",
+  electricity: "E",
+  cable: "C",
+} as const;
 export type VtpassBillKind = keyof typeof VTPASS_KIND_LETTER;
 
 export function vtpassRequestId(kind: VtpassBillKind, txId: number, now: Date = new Date()): string {
@@ -122,7 +149,7 @@ export function vtpassRequestId(kind: VtpassBillKind, txId: number, now: Date = 
 
 /** Is this stored reference one of ours? Used to tell a VTpass row from a 9PSB or FW one. */
 export function isVtpassRequestId(ref: string | null | undefined): boolean {
-  return !!ref && /^\d{12}VT[AD]\d+$/.test(ref);
+  return !!ref && /^\d{12}VT[ADEC]\d+$/.test(ref);
 }
 
 // ── Transport ────────────────────────────────────────────────────────────────
@@ -167,6 +194,12 @@ async function vtpassFetch(
       method,
       headers: {
         "api-key": cfg.apiKey,
+        /*
+         * The credential pair is chosen by VERB, which is VTpass's own split and is confirmed by a
+         * live matrix against both endpoints: GET authenticates with `public-key`, POST with
+         * `secret-key`, and each rejects the other's key with 087. Getting it backwards is not a
+         * subtle failure — nothing works.
+         */
         ...(method === "POST"
           ? { "secret-key": cfg.secretKey, "Content-Type": "application/json" }
           : { "public-key": cfg.publicKey }),
@@ -388,12 +421,22 @@ export interface VtpassPayInput {
   requestId: string;
   serviceID: string;
   amount?: number;
-  /** The recipient MSISDN. */
+  /** The recipient MSISDN. Always required — VTpass sends the receipt here. */
   phone: string;
-  /** Data only: the number the bundle lands on. */
+  /** The thing being topped up: data MSISDN, meter number, smartcard number, broadband id. */
   billersCode?: string;
-  /** Data only: the plan code from GET /api/service-variations. */
+  /** The plan / bouquet / meter-type code from GET /api/service-variations. */
   variationCode?: string;
+  /**
+   * TV only: `change` for a new or different bouquet, `renew` to repeat the current one.
+   *
+   * VTpass treats these as different products. A renewal may be cheaper than the list price
+   * ("according to the discretion of DSTV"), and a `change` sent for what the customer asked to
+   * renew would charge the full price for something they already had.
+   */
+  subscriptionType?: "change" | "renew";
+  /** TV only: number of months. */
+  quantity?: number;
 }
 
 export interface VtpassReply {
@@ -420,16 +463,67 @@ export async function pay(input: VtpassPayInput): Promise<VtpassReply> {
   };
   if (input.billersCode) body.billersCode = input.billersCode;
   if (input.variationCode) body.variation_code = input.variationCode;
+  if (input.subscriptionType) body.subscription_type = input.subscriptionType;
+  if (typeof input.quantity === "number") body.quantity = input.quantity;
   /*
-   * `amount` is optional for a variation product and VTpass says it is IGNORED there — the
-   * variation code fixes the price. Sent anyway when we have it, because it makes the request
-   * self-describing in their dashboard during a dispute, and omitted for variation buys where a
-   * mismatched figure could only cause confusion.
+   * `amount` is sent whenever the CALLER supplies one, and the caller decides.
+   *
+   * Whether an amount belongs in the request is a per-product judgement this transport layer has no
+   * business making. A data bundle or a TV bouquet is priced by its `variation_code` and VTpass
+   * ignores any amount sent alongside it — but ELECTRICITY also uses `variation_code`, there for the
+   * meter type (`prepaid`/`postpaid`), and its amount is free-form and mandatory. A rule like
+   * "omit the amount when there is a variation code" would therefore vend electricity for nothing.
+   * `vtpass-bills.ts` passes an amount exactly when the product needs one.
    */
-  if (typeof input.amount === "number" && !input.variationCode) body.amount = input.amount;
+  if (typeof input.amount === "number") body.amount = input.amount;
 
   const { httpStatus, envelope } = await vtpassFetch("/api/pay", "POST", body, `pay ${input.serviceID}`);
   return toReply(httpStatus, envelope);
+}
+
+/**
+ * POST /api/merchant-verify — confirm a meter, smartcard or broadband account holder.
+ *
+ * READ-ONLY: it looks a customer up, it vends nothing. Exposed here as transport only; the outcome
+ * vocabulary and the never-throw contract live in `billers/vtpassCatalogue.ts`, because "is this
+ * meter valid?" is a domain question and this file only moves bytes.
+ */
+export async function merchantVerify(input: {
+  serviceID: string;
+  billersCode: string;
+  /** Electricity: `prepaid` | `postpaid`. Omitted for TV. */
+  type?: string;
+}): Promise<VtpassReply> {
+  const body: Record<string, unknown> = {
+    serviceID: input.serviceID,
+    billersCode: input.billersCode,
+  };
+  if (input.type) body.type = input.type;
+  const { httpStatus, envelope } = await vtpassFetch(
+    "/api/merchant-verify",
+    "POST",
+    body,
+    `merchant-verify ${input.serviceID}`,
+  );
+  return toReply(httpStatus, envelope);
+}
+
+/**
+ * The prepaid-electricity token, when there is one.
+ *
+ * VTpass returns it in `purchased_code` — the same field is an empty string for airtime, data and
+ * TV. A prepaid electricity vend whose token we drop is a vend the customer cannot use, so this is
+ * read on every settle path, not just the happy one.
+ */
+export function purchasedTokenOf(envelope: unknown): string | null {
+  const e = envelope as VtpassEnvelope | null;
+  const raw =
+    e?.purchased_code ??
+    (e?.content?.transactions as Record<string, unknown> | undefined)?.["purchased_code"];
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return null;
+  // VTpass prefixes the token with a label on some discos, e.g. "Token : 1234-5678-…".
+  return s.replace(/^token\s*:\s*/i, "").trim() || null;
 }
 
 /** POST /api/requery. Read-only: it reports, it never vends. */
@@ -475,6 +569,26 @@ export async function serviceVariations(serviceID: string): Promise<VtpassVariat
  * as a customer's failed top-up.
  */
 export async function walletBalance(): Promise<number | null> {
+  /*
+   * A plain GET, so `api-key` + `public-key` — VTpass's documented split, which a live credential
+   * matrix confirms is universal:
+   *
+   *   GET  /api/balance  + public-key → authenticated;  + secret-key → 087
+   *   POST /api/requery  + secret-key → authenticated;  + public-key → 087
+   *
+   * ── A MISDIAGNOSIS WORTH RECORDING ─────────────────────────────────────────
+   *
+   * This briefly sent the SECRET key instead, on the strength of the rejection SHAPE differing by
+   * header: with `public-key` the sandbox answered a bare `"Invalid Credentials."` string, and
+   * without it a `{"code":"087"}` envelope. That looked like evidence that this endpoint refused the
+   * public key at a middleware layer.
+   *
+   * It was not. The key pair being tested was simply dead, and the two shapes were noise from an
+   * invalid credential taking different paths — not a statement about which header belongs where.
+   * With a VALID pair the documented rule holds exactly. Inferring an API's auth rules from the
+   * error messages of broken credentials is the mistake; the fix is to get working credentials
+   * first, which is what `scripts/src/vtpass-auth-check.ts` now exists to do in five seconds.
+   */
   const { envelope } = await vtpassFetch("/api/balance", "GET", null, "balance");
   const contents = (envelope as VtpassEnvelope)?.["contents"] as Record<string, unknown> | undefined;
   const raw =

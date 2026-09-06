@@ -218,6 +218,32 @@ describe("the request id satisfies VTpass's rule", () => {
     expect(vtpassRequestId("data", 42, AT)).toBe("202609051030VTD0000000042");
   });
 
+  it("pairs the credential with the HTTP verb, GET→public and POST→secret", async () => {
+    /*
+     * VTpass's documented split, verified against their live sandbox with a valid key pair:
+     *
+     *   GET  /api/balance  + public-key → authenticated ✅   + secret-key → 087 ❌
+     *   POST /api/requery  + secret-key → authenticated ✅   + public-key → 087 ❌
+     *
+     * Pinned because this was briefly got WRONG in the other direction. While the credentials under
+     * test were dead, the SHAPE of the rejection differed by header — a bare `"Invalid Credentials."`
+     * string with the public key, a `{"code":"087"}` envelope without it — and that was read as
+     * evidence that `/api/balance` refused the public key. It was noise from an invalid key, not a
+     * fact about the endpoint. The lesson is in the assertion: an API's auth rules cannot be inferred
+     * from the error messages of broken credentials.
+     */
+    const src = (await import("node:fs")).readFileSync(
+      (await import("node:path")).join(import.meta.dirname, "..", "vtpass.ts"),
+      "utf8",
+    );
+    expect(src).toContain(
+      '...(method === "POST"\n          ? { "secret-key": cfg.secretKey, "Content-Type": "application/json" }\n          : { "public-key": cfg.publicKey }),',
+    );
+    // And the balance check is a plain GET, so it takes the public key.
+    const fn = src.slice(src.indexOf("export async function walletBalance"));
+    expect(fn.slice(0, fn.indexOf("\n}"))).toContain('"/api/balance", "GET"');
+  });
+
   it("recognises its own references and rejects the other providers'", () => {
     expect(isVtpassRequestId("202609051030VTA0000000042")).toBe(true);
     expect(isVtpassRequestId("9PA000000000000042")).toBe(false);
