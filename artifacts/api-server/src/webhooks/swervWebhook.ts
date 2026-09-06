@@ -74,6 +74,7 @@ import type {
 } from "../payment/adapters/swerv/types.js";
 import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
+import { emailCardSpend } from "../cards/emails.js";
 import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
 import { recordMerchantSighting } from "../cards/merchantService.js";
 import { classifyRecurring } from "../cards/recurringCharge.js";
@@ -895,6 +896,39 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
         updatedAt: new Date(),
       })
       .where(eq(virtualCards.cardId, providerCardId));
+  }
+
+  /*
+   * Tell the customer about a settled merchant charge.
+   *
+   * This is the notice that catches fraud. A virtual card is not in anyone's pocket and its
+   * activity is not visible anywhere the customer passes by, so a charge they did not make is
+   * something they can only learn about from us — and `cardSpendEmailHtml` has sat imported
+   * and never invoked since it was written.
+   *
+   * Narrow on purpose. `status === "SUCCESS"` and `type === "DEBIT"` only: a DECLINED
+   * transaction has its own notice with its own fee, a REVERSED one is money coming back, a
+   * CREDIT is a funding announced by the funding path, and both the withdrawal and the
+   * synchronous-funding branches have already returned before this line. So what remains is
+   * exactly "a merchant successfully charged this card".
+   *
+   * Queued and not awaited-for-correctness: a webhook handler that fails because a mail host
+   * was slow gets the event redelivered, and re-running a money-moving handler to retry an
+   * email is a bad trade.
+   */
+  if (status === "SUCCESS" && type === "DEBIT" && amount > 0) {
+    void emailCardSpend({
+      userId: card.userId,
+      cardId: providerCardId,
+      amountUsd: amount,
+      // The cleaned label when a rule justified one, and the raw acquirer string otherwise —
+      // which is what `ParsedDescriptor.label`'s null case documents as the correct fallback.
+      // "POS-NETFLIX-US" is unlovely but it is something the customer can recognise; an
+      // empty merchant on a charge alert is not.
+      merchant: parsedMerchant.label ?? rawMerchant,
+      reference: providerRef ?? providerTxnId ?? "—",
+      providerEventKey: providerTxnId || `${providerCardId}:${data.updated_at ?? ""}`,
+    });
   }
 
   console.log(

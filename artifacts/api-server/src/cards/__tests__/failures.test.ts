@@ -121,6 +121,9 @@ async function resetDb() {
       balance numeric(10,2) NOT NULL DEFAULT '0.00',
       status text NOT NULL DEFAULT 'active',
       freeze_reason text,
+      -- Mirrors migrate_fraud.ts. Read by feeRecovery's unfreeze notice, which keys the
+      -- email on the freeze episode it is ending rather than on the card alone.
+      frozen_at timestamp,
       nsf_day integer NOT NULL DEFAULT 0,
       provider text,
       updated_at timestamp

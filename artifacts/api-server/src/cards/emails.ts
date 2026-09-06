@@ -32,6 +32,8 @@ import {
   cardCreationFailedEmailHtml,
   cardDeclineFeeEmailHtml,
   cardFrozenEmailHtml,
+  cardFundedEmailHtml,
+  cardSpendEmailHtml,
   cardUnfrozenEmailHtml,
 } from "../email.js";
 
@@ -258,5 +260,84 @@ export async function emailCardDeclineFee(args: {
     });
   } catch (err) {
     console.error(`[CardEmail] decline-fee email failed for ${args.cardId}: ${String(err)}`);
+  }
+}
+
+
+/**
+ * A merchant charge that went through.
+ *
+ * `cardSpendEmailHtml` has existed, imported and unused, since it was written. This is the
+ * "card subscription / merchant charge" notice — and it is the one that catches fraud,
+ * because a card the customer is not carrying and cannot see being used is one whose misuse
+ * they can only learn about from us. The template says so and offers the freeze.
+ *
+ * Only for a settled DEBIT. A decline has its own notice, a reversal is a credit, and a
+ * funding is announced by `emailCardFunded`.
+ */
+export async function emailCardSpend(args: {
+  userId: string;
+  cardId: string;
+  amountUsd: number;
+  merchant: string | null;
+  reference: string;
+  providerEventKey: string;
+}): Promise<void> {
+  try {
+    const [to, card] = await Promise.all([recipient(args.userId), cardContext(args.cardId)]);
+    if (!to) return;
+    await queueEmail({
+      /*
+       * The provider's transaction id, which is also what `card_webhook_events` dedupes
+       * redeliveries on. A redelivered charge webhook must not mail the customer a second
+       * time about one purchase — that reads as being charged twice, which is precisely the
+       * alarm this email is supposed to raise honestly.
+       */
+      dedupeKey: `card-spend:${args.providerEventKey}`,
+      to: to.email,
+      userId: args.userId,
+      category: "card_spend",
+      subject: `Card charged $${args.amountUsd.toFixed(2)}${args.merchant ? ` at ${args.merchant}` : ""}`,
+      html: cardSpendEmailHtml({
+        firstName: to.firstName,
+        amount: args.amountUsd,
+        merchant: args.merchant || "Online merchant",
+        cardLast4: card?.last4 ?? "••••",
+        reference: args.reference,
+      }),
+    });
+  } catch (err) {
+    console.error(`[CardEmail] spend email failed for ${args.cardId}: ${String(err)}`);
+  }
+}
+
+/** The card was topped up from the naira wallet. */
+export async function emailCardFunded(args: {
+  userId: string;
+  cardId: string;
+  amountUsd: number;
+  newCardBalanceUsd: number;
+  reference: string;
+}): Promise<void> {
+  try {
+    const [to, card] = await Promise.all([recipient(args.userId), cardContext(args.cardId)]);
+    if (!to) return;
+    await queueEmail({
+      // The funding's own reference. A retry replayed by the idempotency middleware carries
+      // the same one, so it cannot produce a second receipt.
+      dedupeKey: `card-funded:${args.reference}`,
+      to: to.email,
+      userId: args.userId,
+      category: "card_funded",
+      subject: `Card funded — $${args.amountUsd.toFixed(2)}`,
+      html: cardFundedEmailHtml({
+        firstName: to.firstName,
+        amount: args.amountUsd,
+        cardLast4: card?.last4 ?? "••••",
+        newCardBalance: args.newCardBalanceUsd,
+      }),
+    });
+  } catch (err) {
+    console.error(`[CardEmail] funded email failed for ${args.cardId}: ${String(err)}`);
   }
 }

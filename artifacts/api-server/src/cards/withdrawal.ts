@@ -71,6 +71,7 @@ import { cardTransactions, cardWithdrawals, transactions, virtualCards, wallets 
 import * as cardAdapter from "../card_provider_adapter";
 import { db } from "../db";
 import { recordProviderFailure } from "../providerDiag";
+import { emailWalletCredit } from "../email/walletAlerts";
 import { storage } from "../storage";
 import * as cardFx from "./fx";
 import { raiseAndRecoverObligation } from "./obligations";
@@ -580,7 +581,15 @@ export async function confirmWithdrawal(args: {
         .set({ walletTransactionId: credited.transaction.id })
         .where(eq(cardWithdrawals.id, claimed.id));
 
-      return { claimed: true as const, row: claimed, netNgn };
+      // The post-credit balance is carried out so the email can state it without a
+      // second read, which could observe a later movement and report a balance that was
+      // never true at the moment of this credit.
+      return {
+        claimed: true as const,
+        row: claimed,
+        netNgn,
+        newWalletBalanceNgn: parseFloat(String(credited.wallet.balance)),
+      };
     });
 
     if (!result.claimed) return { ok: true, alreadyConfirmed: true };
@@ -591,6 +600,29 @@ export async function confirmWithdrawal(args: {
      * outside the transaction because revenue recording must never fail a completed
      * withdrawal.
      */
+    /*
+     * The inflow alert. This credit was previously silent.
+     *
+     * A card withdrawal is the one money movement in PulsePay the customer cannot watch
+     * happen: `POST /cards/:id/withdraw` answers `{ message }` because the issuer's response
+     * cannot confirm the funds moved, so the naira arrives whenever the settlement webhook
+     * does — minutes or hours later, with the customer having long since closed the screen.
+     * They were told "we're processing it" and then nothing.
+     *
+     * `creditAlertEmailHtml` existed for exactly this and had never been called.
+     *
+     * Keyed on the withdrawal row id, which is claimed by the conditional UPDATE above — so
+     * a redelivered settlement webhook takes the `alreadyConfirmed` branch and never reaches
+     * here, and the key is a second guard behind that rather than the only one.
+     */
+    void emailWalletCredit({
+      userId: result.row.userId,
+      amountNgn: result.netNgn,
+      description: `Withdrawal from ${result.row.currency} card ···${String(result.row.cardId).slice(-4)}`,
+      newBalanceNgn: result.newWalletBalanceNgn,
+      dedupeKey: `card-withdrawal:${result.row.id}`,
+    });
+
     const feeNgn = parseFloat(String(result.row.feeNgn ?? "0"));
     if (feeNgn > 0) {
       try {
