@@ -24,7 +24,7 @@ import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew'
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
-import { isIndeterminateOutcome } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
@@ -99,7 +99,6 @@ export default function ElectricityScreen() {
   const [pinError, setPinError] = useState('');
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
   /*
@@ -127,8 +126,8 @@ export default function ElectricityScreen() {
     const amt = parseFloat(amount);
     if (!amt || amt < 500) { setError('Minimum amount is ₦500'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     setReviewOpen(true);
   };
 
@@ -213,8 +212,8 @@ export default function ElectricityScreen() {
       }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');

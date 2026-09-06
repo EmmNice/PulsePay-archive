@@ -41,7 +41,7 @@ import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { DataBundleSheet, planPricing, type SheetBucket, type SheetPlan } from '@/components/DataBundleSheet';
 import { ProviderMark } from '@/components/ProviderMark';
-import { isIndeterminateOutcome } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { describePinOutcome } from '@/lib/pinOutcome';
@@ -207,12 +207,12 @@ export default function BroadbandScreen() {
          * `CheckoutSheet` has no prop for it and state nothing renders is state that rots. The
          * count matters enough to show: the account locks for 24 hours after the fourth miss, so
          * a customer who is one attempt away should be told before they spend it.
+         *
+         * This was written out longhand here and nowhere else, which is why the other four
+         * screens were silently dropping the count. It now lives in `pinErrorText` and all five
+         * screens call it.
          */
-        setPinError(
-          described.attemptsLeft !== null
-            ? `${described.message} ${described.attemptsLeft} ${described.attemptsLeft === 1 ? 'try' : 'tries'} left.`
-            : described.message,
-        );
+        setPinError(pinErrorText(described));
         if (described.sendToPinSetup) {
           setCheckout(false);
           router.push('/(auth)/pin-setup');

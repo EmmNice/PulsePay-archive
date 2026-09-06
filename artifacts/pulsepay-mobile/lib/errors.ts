@@ -283,6 +283,46 @@ export function toUserMessage(
   return message;
 }
 
+/**
+ * The sentence to put on the PIN keypad, attempts included.
+ *
+ * ## Why the count has to be in the message
+ *
+ * `attemptsLeft` was captured into its own `useState` on airtime, data, electricity and cable —
+ * and never read. Four screens stored the single most consequential number on the screen and
+ * dropped it: the account locks for 24 hours after the fourth wrong PIN, and a customer on their
+ * last try saw the same flat "That Payment PIN is incorrect." as on their first.
+ *
+ * It had a second effect nobody would predict. `CheckoutSheet` cleared its PIN boxes when the
+ * error STRING changed, and `WRONG_PIN` resolves to a constant sentence — so a second consecutive
+ * wrong PIN changed nothing, the boxes stayed full, and the keypad refused further input.
+ * `broadband.tsx` was the only screen that appended the count, which made its message differ each
+ * time, which is why broadband alone never locked up. The sheet no longer depends on the copy for
+ * that, but the coincidence is why this is one shared function rather than a fifth hand-written
+ * variant.
+ *
+ * ## Why it lives here and not next to `describePinOutcome`
+ *
+ * `lib/pinOutcome.ts` imports `ApiError` from `lib/api.ts`, which reaches React Native — whose
+ * Flow-typed source the test runner cannot parse, so nothing importing it is unit-testable. See
+ * this file's header: staying free of those imports is the whole reason this module is testable,
+ * and copy is exactly what belongs in it.
+ *
+ * The parameter is structural rather than `PinOutcome` for the same reason: it needs two fields,
+ * so requiring the type would reintroduce the import it exists to avoid.
+ */
+export function pinErrorText(outcome: { message: string; attemptsLeft: number | null }): string {
+  if (outcome.attemptsLeft === null) return outcome.message;
+  /*
+   * Zero adds nothing, deliberately. The server returns ACCOUNT_LOCKED once no attempts remain —
+   * that carries its own copy and closes the keypad — so reaching here with zero would mean the
+   * two disagree, and counting down to a lock that has already been applied is worse than silence.
+   */
+  if (outcome.attemptsLeft <= 0) return outcome.message;
+  const tries = outcome.attemptsLeft === 1 ? 'try' : 'tries';
+  return `${outcome.message} ${outcome.attemptsLeft} ${tries} left.`;
+}
+
 /** Logs the real error and returns the safe string, so detail is never lost. */
 export function reportError(
   error: unknown,

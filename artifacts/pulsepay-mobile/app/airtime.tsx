@@ -16,7 +16,7 @@ import { useColors } from '@/hooks/useColors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
-import { INDETERMINATE_DEBIT_MESSAGE, isIndeterminateOutcome } from '@/lib/errors';
+import { INDETERMINATE_DEBIT_MESSAGE, isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
@@ -119,7 +119,6 @@ export default function AirtimeScreen() {
    */
   const [step, setStep] = useState<'form' | 'pin'>('form');
   const [pinError, setPinError] = useState('');
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
 
   /**
    * Set when the debit was sent and no answer came back.
@@ -206,8 +205,8 @@ export default function AirtimeScreen() {
     const amt = parseFloat(amount);
     if (!amt || amt < 50) { setError('Minimum amount is ₦50'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     // One key for this intent, minted before anything is sent. See `purchaseKey`.
     setPurchaseKey(`airtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     setReviewOpen(true);
@@ -323,8 +322,8 @@ export default function AirtimeScreen() {
       if (outcome.keepPinOpen) {
         // Wrong PIN, or no PIN set yet. Keep the keypad up with the reason on it
         // rather than dropping the customer back to a form that says nothing.
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');

@@ -26,7 +26,7 @@ import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { ProviderMark } from '@/components/ProviderMark';
 import { CABLE_BRANDS } from '@/lib/providerBrands';
-import { isIndeterminateOutcome } from '@/lib/errors';
+import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import {
@@ -128,7 +128,6 @@ export default function CableScreen() {
   const [pinError, setPinError] = useState('');
   /** Set when the debit was sent and no answer came back. See components/UnconfirmedDebit. */
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
   /** The order-review sheet, shown between the form and the PIN. */
   const [reviewOpen, setReviewOpen] = useState(false);
   /*
@@ -153,8 +152,8 @@ export default function CableScreen() {
     if (!smartcardNumber.trim()) { setError('Enter smartcard number'); return; }
     if (!planName) { setError('Select a package'); return; }
     setError('');
+    // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
-    setAttemptsLeft(null);
     setReviewOpen(true);
   };
 
@@ -234,8 +233,8 @@ export default function CableScreen() {
       }
       const outcome = describePinOutcome(err);
       if (outcome.keepPinOpen) {
-        setPinError(outcome.message);
-        setAttemptsLeft(outcome.attemptsLeft);
+        // The attempt count is part of the sentence; see pinErrorText. The account locks after four.
+        setPinError(pinErrorText(outcome));
         if (outcome.sendToPinSetup) {
           setStep('form');
           router.push('/(auth)/pin-setup');
