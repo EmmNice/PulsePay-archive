@@ -9,7 +9,9 @@ import { logger } from "./lib/logger";
 import { registerWellKnownRoutes } from "./deepLinks/wellKnownRoute";
 import { registerClientErrorRoute } from "./clientErrors";
 import { runPushDevicesMigration } from "./migrate_push_devices";
+import { runEmailOutboxMigration } from "./migrate_email_outbox";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
+import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
@@ -1056,6 +1058,23 @@ app.use("/api/", generalApiLimiter);
 
   try {
     /*
+     * email_outbox — durable queue for transactional email.
+     *
+     * Same category as push, and non-fatal for the same reason: an account that cannot
+     * send an email still holds the customer's money correctly.
+     *
+     * The consequence of it failing is specific and worth naming: `queueEmail` logs and
+     * returns an error rather than throwing, so every notification becomes a log line
+     * instead of an email. That is the behaviour email already had everywhere before
+     * this queue existed, so a failure here is a return to the old floor, not a new hole.
+     */
+    await runEmailOutboxMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Email outbox migration failed — transactional email will not be queued, continuing to serve");
+  }
+
+  try {
+    /*
      * support_kb_entries, support_handoffs — the AI support centre.
      *
      * Non-fatal, in the same category as push and Fin rather than the five that guard money.
@@ -1315,6 +1334,25 @@ app.use("/api/", generalApiLimiter);
   scheduleCronJob("push-receipt-poll", 30 * 60_000, async () => {
     await pollReceipts();
     await pruneSentOutbox();
+  }, false);
+
+  /*
+   * Deliver queued email.
+   *
+   * Every 30 seconds, and not longer, because these are transaction notifications: a
+   * debit alert that arrives half a minute after the debit is a receipt, and one that
+   * arrives twenty minutes later is a fright. The pass is bounded to 100 rows, so it
+   * cannot outrun its own interval no matter how deep the queue is.
+   *
+   * Pruning runs hourly rather than in the same tick — it deletes month-old delivered
+   * rows, so running it 120 times an hour would be 120 no-op DELETEs an hour for the
+   * life of the process.
+   */
+  scheduleCronJob("email-outbox-drain", 30_000, async () => {
+    await drainEmailOutbox();
+  });
+  scheduleCronJob("email-outbox-prune", 60 * 60_000, async () => {
+    await pruneSentEmailOutbox();
   }, false);
 
   /*
