@@ -10,6 +10,7 @@ import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { FraudQueue } from "@/components/admin/FraudQueue";
+import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
@@ -22,7 +23,8 @@ import {
   CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
   MessageCircle, Send, Circle, ChevronRight, ChevronLeft, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
-  Ban, Undo2, CornerUpLeft, RefreshCw,
+  Ban,
+  Lock, Undo2, CornerUpLeft, RefreshCw,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2, Percent,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
@@ -56,7 +58,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2140,6 +2142,21 @@ export default function Admin() {
    * Compliance-gated on the server, so this is only fetched for an admin who can act on it —
    * otherwise every support admin would get a 404 on every page load.
    */
+  /*
+   * At page level, not inside RiskPanel, so the badge is live while another tab is open — the
+   * same reasoning as the support and fraud counts. A queue you have to open to discover is a
+   * queue people wait in.
+   *
+   * Counts `openUnusual`, not `open`: the shipped naira thresholds match Tier 2's own limits, so
+   * `open` includes every compliant power user and a badge showing it would read as an alarm
+   * that never clears — which trains people to ignore the badge.
+   */
+  const { data: riskSummary } = useQuery<{ openUnusual: number }>({
+    queryKey: ["/api/admin/risk/summary"],
+    queryFn: async () => (await apiRequest("GET", `/api/admin/risk/summary`)).json(),
+    refetchInterval: 30000,
+  });
+
   const { data: fraudSummary } = useQuery<{ totals: { awaitingReview: number } }>({
     queryKey: ["/api/admin/fraud/summary"],
     queryFn: async () => {
@@ -2824,6 +2841,47 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update suspension.", variant: "destructive" }),
   });
 
+  const [pndReason, setPndReason] = useState("");
+
+  /**
+   * Post No Debit.
+   *
+   * Deliberately a separate control from Suspend rather than a mode of it. Suspension blocks
+   * roughly seventy routes including reading a balance and downloading a statement, and it
+   * revokes every live session — right for "this account should not be used at all", wrong for
+   * an investigation, where the customer still needs to see their own history and still needs
+   * to receive their salary.
+   *
+   * PND stops one thing: money leaving. Wallet debits are refused, the customer's cards are
+   * frozen (a funded card spends at any merchant without touching PulsePay), and inbound
+   * deposits are held in escrow rather than bounced back to the sender.
+   *
+   * Lifting requires a second approver; applying does not. `describeDualControl` surfaces that
+   * the same way the suspend control does.
+   */
+  const pndMutation = useMutation({
+    mutationFn: async ({ userId, restricted, reason }: { userId: string; restricted: boolean; reason: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/pnd`, { restricted, reason });
+      return { awaitingApproval: await describeDualControl(res), restricted, body: await res.json().catch(() => null) };
+    },
+    onSuccess: ({ awaitingApproval, restricted, body }) => {
+      if (awaitingApproval) return;
+      refetchUserDetail();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setPndReason("");
+      const cards = body?.cardsAffected ?? 0;
+      toast({
+        title: restricted ? "Post No Debit applied" : "Post No Debit lifted",
+        // Names what actually changed. A bare "done" leaves the officer unsure whether the
+        // cards were caught, which is the half that is easy to miss.
+        description: restricted
+          ? `Outgoing payments blocked, incoming deposits held in escrow${cards ? `, ${cards} card(s) frozen` : ""}. No action needed at 9PSB.`
+          : `Outgoing payments restored${cards ? `, ${cards} card(s) unfrozen` : ""}.`,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update Post No Debit.", variant: "destructive" }),
+  });
+
   const unblockMutation = useMutation({
     mutationFn: ({ userId }: { userId: string }) => apiRequest("POST", `/api/admin/users/${userId}/unblock`),
     onSuccess: () => {
@@ -3115,6 +3173,9 @@ export default function Admin() {
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
       : []),
+    ...(isSuperAdmin || isComplianceAdmin
+      ? [{ key: "risk" as const, label: "Risk", icon: TrendingUp, count: riskSummary?.openUnusual || undefined }]
+      : []),
     ...(isSuperAdmin ? [{ key: "tx-monitor" as const, label: "TX Monitoring", icon: Activity }] : []),
     ...(isSuperAdmin ? [{ key: "doc-vault" as const, label: "Document Vault", icon: Database }] : []),
     ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
@@ -3358,6 +3419,75 @@ export default function Admin() {
                               ) : (
                                 <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
                               )}
+
+                              {/*
+                                Post No Debit — the proportionate control next to the blunt one.
+                                Money in, no money out: wallet debits refused, cards frozen,
+                                inbound deposits held in escrow instead of bounced.
+                              */}
+                              <div className="mt-4 pt-4 border-t border-border/50 space-y-2">
+                                {!userDetail.user?.pndRestrictedAt ? (
+                                  <>
+                                    <p className="text-xs text-muted-foreground leading-relaxed">
+                                      <strong className="text-foreground">Post No Debit</strong> — blocks all outgoing
+                                      payments and freezes cards. Deposits still arrive but are held in escrow. The
+                                      customer keeps access to their balance and history.
+                                    </p>
+                                    <Input
+                                      placeholder="Reason (required, min 8 chars)..."
+                                      value={pndReason}
+                                      onChange={(e) => setPndReason(e.target.value)}
+                                      className="text-sm"
+                                      data-testid="admin-pnd-reason"
+                                    />
+                                    <Button
+                                      variant="destructive"
+                                      size="sm"
+                                      className="w-full"
+                                      onClick={() => pndMutation.mutate({ userId: userDetail.user.id, restricted: true, reason: pndReason })}
+                                      disabled={pndReason.trim().length < 8 || pndMutation.isPending}
+                                      data-testid="admin-pnd-apply-btn"
+                                    >
+                                      <Lock className="w-3.5 h-3.5 mr-1" />
+                                      {pndMutation.isPending ? "Applying..." : "PND / Restrict Account"}
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="rounded-lg bg-destructive/10 border border-destructive/30 p-3">
+                                      <p className="text-xs font-semibold text-destructive mb-1">Under Post No Debit</p>
+                                      <p className="text-xs text-muted-foreground">
+                                        Since {new Date(userDetail.user.pndRestrictedAt).toLocaleString()}
+                                        {userDetail.user?.pndReason ? ` — ${userDetail.user.pndReason}` : ""}
+                                      </p>
+                                    </div>
+                                    <Input
+                                      placeholder="Why is it being lifted? (min 8 chars)..."
+                                      value={pndReason}
+                                      onChange={(e) => setPndReason(e.target.value)}
+                                      className="text-sm"
+                                      data-testid="admin-pnd-lift-reason"
+                                    />
+                                    <Button
+                                      size="sm"
+                                      className="w-full"
+                                      onClick={() => pndMutation.mutate({ userId: userDetail.user.id, restricted: false, reason: pndReason })}
+                                      disabled={pndReason.trim().length < 8 || pndMutation.isPending}
+                                      data-testid="admin-pnd-lift-btn"
+                                    >
+                                      <Undo2 className="w-3.5 h-3.5 mr-1" />
+                                      {pndMutation.isPending ? "Lifting..." : "Lift Post No Debit"}
+                                    </Button>
+                                    {/*
+                                      Stated up front rather than discovered on click. Lifting needs a
+                                      second approver; applying does not, because applying protects.
+                                    */}
+                                    <p className="text-[11px] text-muted-foreground">
+                                      Lifting requires approval from a second compliance admin.
+                                    </p>
+                                  </>
+                                )}
+                              </div>
                             </div>
                           )}
 
@@ -4119,6 +4249,10 @@ export default function Admin() {
         */}
         {tab === "fraud" && (isSuperAdmin || isComplianceAdmin) && (
           <FraudQueue active={tab === "fraud"} />
+        )}
+
+        {tab === "risk" && (isSuperAdmin || isComplianceAdmin) && (
+          <RiskPanel active={tab === "risk"} />
         )}
 
         {tab === "transactions" && (

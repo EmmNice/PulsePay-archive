@@ -2603,6 +2603,76 @@ export type GuestSupportMessage = typeof guestSupportMessages.$inferSelect;
  * are complementary — a PND application writes an immutable audit row AND a mutable
  * sync row.
  */
+/**
+ * High-value transaction flags.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * A record that an account crossed a monitoring threshold, and what an officer decided
+ * about it.
+ *
+ * ── WHY NOT `fraud_alerts` ───────────────────────────────────────────────────
+ *
+ * `fraud_alerts` is append-only, enforced by a BEFORE UPDATE OR DELETE trigger, and it
+ * holds a RULE ENGINE's verdict — a score, the rule codes that fired, a decision to allow
+ * or block. A high-value flag is neither: it asserts nothing is wrong. Most of these rows
+ * are a customer legitimately using the allowance their tier grants them, and the review
+ * question is "has somebody looked at this?" rather than "was this fraud?".
+ *
+ * Reusing that table would also mean the review state could not be updated at all, because
+ * the trigger forbids it — every "mark reviewed" would have to be an insert into a second
+ * table, for a workflow whose whole content is a mutable acknowledgement.
+ */
+export const highValueFlags = pgTable(
+  "high_value_flags",
+  {
+    id: serial("id").primaryKey(),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** `naira_single` | `naira_daily` | `naira_monthly` | `usd_single` | `usd_monthly` */
+    trigger: varchar("trigger", { length: 32 }).notNull(),
+    /** `NGN` or `USD`. The amounts below are in this currency, never converted. */
+    currency: varchar("currency", { length: 8 }).notNull(),
+    /** What was measured — the single amount, or the cumulative total for the window. */
+    observedAmount: numeric("observed_amount", { precision: 18, scale: 2 }).notNull(),
+    /** The threshold that was crossed, snapshotted. */
+    thresholdAmount: numeric("threshold_amount", { precision: 18, scale: 2 }).notNull(),
+    /** The customer's KYC tier when it fired, for context on review. */
+    kycTier: integer("kyc_tier"),
+    /**
+     * True when the observed amount was still within the customer's OWN tier limit.
+     *
+     * The single most useful column here, because of how the shipped thresholds are set:
+     * ₦100,000 single and ₦200,000 daily are exactly Tier 2's limits, so a compliant Tier 2
+     * customer using their full allowance trips this every day. Without this flag those rows
+     * are indistinguishable from genuinely unusual activity and the queue becomes noise; with
+     * it, an officer can filter to "crossed the threshold AND exceeded what their tier
+     * normally allows" in one click.
+     */
+    atTierCeiling: boolean("at_tier_ceiling").notNull().default(false),
+    /** open | reviewed */
+    status: varchar("status", { length: 16 }).notNull().default("open"),
+    reviewedBy: text("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at"),
+    reviewNote: text("review_note"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    index("high_value_flags_status_idx").on(table.status, table.createdAt),
+    index("high_value_flags_user_idx").on(table.userId, table.createdAt),
+    /*
+     * One open flag per user per trigger.
+     *
+     * Without this, a cumulative threshold re-fires on every transaction once it is crossed:
+     * a customer ₦10 over their 30-day limit would generate a flag per payment for the rest
+     * of the month. Partial on `status = 'open'` so that a NEW flag can be raised after an
+     * officer has reviewed and closed the previous one — which is the signal that matters,
+     * because it means the behaviour continued after somebody looked.
+     */
+    uniqueIndex("high_value_flags_open_unique")
+      .on(table.userId, table.trigger)
+      .where(sql`${table.status} = 'open'`),
+  ],
+);
+export type HighValueFlag = typeof highValueFlags.$inferSelect;
+
 export const complianceSyncLogs = pgTable(
   "compliance_sync_logs",
   {

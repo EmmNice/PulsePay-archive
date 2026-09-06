@@ -66,13 +66,6 @@ const UNWIRED: Record<string, string> = {
    */
   accountStatementEmailHtml: "superseded by statementDeliveryEmailHtml; pinned by statement-api-contract.test.ts",
   /*
-   * Threshold alerting is not built. There is no setting for "large", no per-customer
-   * override, and no agreement on whether it is an absolute naira figure or a multiple of
-   * the customer's own usual transaction — and shipping a hard-coded threshold would mean
-   * either alerting constantly or never. Wire it when the threshold has an owner.
-   */
-  largeTxAlertEmailHtml: "no large-transaction threshold setting exists to trigger it",
-  /*
    * Every outflow PulsePay performs already has a specific, better template — transfers,
    * bills, airtime, data, electricity, cable, card funding — and a generic debit alert
    * alongside one of those tells the customer twice about one transaction.

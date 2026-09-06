@@ -352,6 +352,7 @@ import {
   isTierLimitSettingKey,
   validateTierLimitSetting,
 } from "../limits";
+import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
 import { quoteVaultBreak, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { settleDuePayouts } from "../vault/settle";
@@ -3458,6 +3459,104 @@ export async function registerRoutes(
       internalError(res, e);
     }
   });
+
+  // ── Admin: Risk & High Spenders ─────────────────────────────────────────────
+  //
+  // Before this there was no high-value monitoring of any kind. The fraud engine scores
+  // behaviour and can block a payment, but its largest amount concept is a ₦200,000 velocity
+  // aggregate over thirty minutes — nothing asked "who is moving a lot of money", which is
+  // the question a regulator asks and the one an EDD programme is built on.
+
+  /**
+   * GET /api/admin/risk/summary — counts for the tab header and the sidebar badge.
+   *
+   * Returns the active thresholds alongside the counts, because the first question anybody
+   * asks about a queue of this shape is "flagged against what?" — and the thresholds are now
+   * configurable, so the answer is not in the source.
+   */
+  app.get("/api/admin/risk/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
+    try {
+      const { highValueSummary } = await import("../risk/highValue.js");
+      res.json({ ok: true, ...(await highValueSummary()) });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * GET /api/admin/risk/high-spenders — the queue.
+   *
+   * `unusualOnly` is the filter that makes this usable. The shipped naira thresholds are
+   * identical to Tier 2's own limits, so a compliant Tier 2 customer using their full
+   * allowance is flagged every day; `unusualOnly=true` narrows to flags where the customer
+   * exceeded what their tier normally permits. Without it the queue is mostly law-abiding
+   * power users, and a queue like that stops being read.
+   */
+  app.get("/api/admin/risk/high-spenders", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const { listHighValueFlags } = await import("../risk/highValue.js");
+      const status = ["open", "reviewed", "all"].includes(String(req.query.status))
+        ? (String(req.query.status) as "open" | "reviewed" | "all")
+        : "open";
+      const limit = Number.parseInt(String(req.query.limit ?? "50"), 10);
+      const offset = Number.parseInt(String(req.query.offset ?? "0"), 10);
+
+      const result = await listHighValueFlags({
+        status,
+        unusualOnly: String(req.query.unusualOnly) === "true",
+        limit: Number.isFinite(limit) ? limit : 50,
+        offset: Number.isFinite(offset) ? offset : 0,
+      });
+      res.json({ ok: true, ...result });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * POST /api/admin/risk/high-spenders/review — mark flags reviewed.
+   *
+   * A batch, because the realistic action is "these fourteen are all the same regular
+   * customer at their tier ceiling". Re-reviewing is a server-side no-op rather than an
+   * error: the UPDATE is conditional on `status = 'open'`, so a second click cannot overwrite
+   * who looked first.
+   */
+  app.post("/api/admin/risk/high-spenders/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+    try {
+      const { markHighValueReviewed } = await import("../risk/highValue.js");
+      const ids = Array.isArray(req.body?.ids)
+        ? req.body.ids.map((n: any) => Number.parseInt(String(n), 10)).filter(Number.isFinite)
+        : [];
+      if (ids.length === 0) { res.status(400).json({ message: "ids[] is required" }); return; }
+
+      const reviewed = await markHighValueReviewed({
+        ids,
+        adminId: getUserId(req),
+        note: typeof req.body?.note === "string" ? req.body.note : undefined,
+      });
+      await auditLog(req, "HIGH_VALUE_FLAGS_REVIEWED", "user", String(ids[0]), {
+        ids,
+        reviewed,
+        note: req.body?.note ?? null,
+      });
+      res.json({ ok: true, reviewed, requested: ids.length });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * There is deliberately no GET /api/admin/risk/thresholds.
+   *
+   * One was written and then deleted: `GET /api/admin/risk/summary` already returns the
+   * effective thresholds, so a second endpoint returning the same values in a slightly
+   * different shape is two things to keep in step and one of them will drift. The wiring
+   * audit caught it as an orphan, which is exactly what that audit is for.
+   *
+   * Editing a threshold goes through PATCH /api/admin/card-settings/:key, which is already
+   * super-admin gated and already writes an audit entry naming the old and new value. The
+   * Risk panel names the keys on screen so an operator knows what to change.
+   */
 
   /**
    * PATCH /api/admin/users/:userId/pnd — Post No Debit.
@@ -11809,7 +11908,7 @@ export async function registerRoutes(
        * be saved.
        */
       const isTierLimit = isTierLimitSettingKey(key);
-      if (!existing && !cardFx.isFxSettingKey(key) && !isTierLimit) {
+      if (!existing && !cardFx.isFxSettingKey(key) && !isTierLimit && !isRiskThresholdKey(key)) {
         res.status(404).json({
           message: `Unknown card setting "${key}"`,
           hint: "Compare against GET /api/admin/card-settings.",
@@ -11826,9 +11925,20 @@ export async function registerRoutes(
        * limits.ts — a limit widened beyond the licence is unlicensed money movement,
        * and it would be found by an examiner rather than by us.
        */
+      /*
+       * Risk thresholds are upsertable and validated like the tier limits, and for the same
+       * reason: they are deliberately unseeded so an absent row means "use the shipped
+       * default". Unlike the tier limits there is no regulatory ceiling — a monitoring
+       * threshold cannot make anything unlawful — so validation only refuses a typo, notably
+       * a zero, which would flag every transaction on the platform rather than disable the
+       * check.
+       */
+      const isRiskThreshold = isRiskThresholdKey(key);
       const validation = isTierLimit
         ? validateTierLimitSetting(key, value)
-        : cardFx.validateFxSetting(key, value);
+        : isRiskThreshold
+          ? validateRiskThreshold(key, value)
+          : cardFx.validateFxSetting(key, value);
       if (!validation.ok) {
         res.status(400).json({ message: validation.error });
         return;

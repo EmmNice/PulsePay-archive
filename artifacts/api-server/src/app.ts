@@ -11,9 +11,11 @@ import { registerClientErrorRoute } from "./clientErrors";
 import { runPushDevicesMigration } from "./migrate_push_devices";
 import { runEmailOutboxMigration } from "./migrate_email_outbox";
 import { runPndMigration } from "./migrate_pnd";
+import { runHighValueMigration } from "./migrate_high_value";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
+import { sweepHighValue } from "./risk/highValue";
 import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
@@ -1080,6 +1082,20 @@ app.use("/api/", generalApiLimiter);
 
   try {
     /*
+     * high_value_flags — the compliance monitoring queue.
+     *
+     * Monitoring, not a control: nothing on the money path reads it and `assessHighValue`
+     * swallows its own failures, so a failure here costs the queue its rows and a customer
+     * their large-transaction email. It cannot let a payment through that should have been
+     * stopped, which is the only thing that would justify refusing to boot.
+     */
+    await runHighValueMigration();
+  } catch (e) {
+    logger.error({ err: e }, "High-value flag migration failed — risk monitoring will not record, continuing to serve");
+  }
+
+  try {
+    /*
      * email_outbox — durable queue for transactional email.
      *
      * Same category as push, and non-fatal for the same reason: an account that cannot
@@ -1388,6 +1404,22 @@ app.use("/api/", generalApiLimiter);
   scheduleCronJob("restriction-sync", 2 * 60_000, async () => {
     await drainRestrictionSync();
   });
+
+  /*
+   * Re-measure cumulative spend against the current thresholds.
+   *
+   * The per-debit hook in `storage.debitWallet` catches a threshold crossed by SPENDING. It
+   * cannot catch one crossed by the threshold itself MOVING — when compliance lowers a
+   * figure, every existing customer needs re-evaluating against it, and nothing would do
+   * that without this sweep. Hourly, because a compliance change should be reflected within
+   * the hour and the windows measured are 24 hours and 30 days.
+   *
+   * Not on boot: the per-debit hook covers ongoing activity, and running a 500-account sweep
+   * during every deploy's cold start buys nothing.
+   */
+  scheduleCronJob("high-value-sweep", 60 * 60_000, async () => {
+    await sweepHighValue();
+  }, false);
 
   /*
    * Ask 9PSB what became of Tier 2 upgrades whose webhook never arrived.
