@@ -315,124 +315,36 @@ export const PaymentService = Object.freeze({
     );
   },
 
-  // ── Virtual Cards (→ Allawee) ──────────────────────────────────────────────
-
-  createVirtualCard(params: {
-    userId: string;
-    currency: string;
-    nameOnCard: string;
-    fundingAmountUsd?: number;
-  }): Promise<VirtualCardDTO> {
-    return callWithRetry("allawee", "createVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").createVirtualCard(params),
-    );
-  },
-
-  getVirtualCard(cardId: string): Promise<VirtualCardDTO> {
-    return callWithRetry("allawee", "getVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").getVirtualCard(cardId),
-    );
-  },
-
-  listVirtualCards(userId: string): Promise<VirtualCardDTO[]> {
-    return callWithRetry("allawee", "listVirtualCards", () =>
-      PaymentProviderFactory.getProvider("allawee").listVirtualCards(userId),
-    );
-  },
-
-  freezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
-    return callWithRetry("allawee", "freezeVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").freezeVirtualCard(cardId),
-    );
-  },
-
-  unfreezeVirtualCard(cardId: string): Promise<CardStatusDTO> {
-    return callWithRetry("allawee", "unfreezeVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").unfreezeVirtualCard(cardId),
-    );
-  },
-
-  terminateVirtualCard(cardId: string): Promise<void> {
-    return callWithRetry("allawee", "terminateVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").terminateVirtualCard(cardId),
-    );
-  },
-
-  fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt> {
-    return callWithRetry("allawee", "fundVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").fundVirtualCard(cardId, amountUsd),
-    );
-  },
-
-  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt> {
-    return callWithRetry("allawee", "withdrawFromVirtualCard", () =>
-      PaymentProviderFactory.getProvider("allawee").withdrawFromVirtualCard(cardId, amountUsd),
-    );
-  },
-
-  getCardTransactions(cardId: string): Promise<CardTransactionDTO[]> {
-    return callWithRetry("allawee", "getCardTransactions", () =>
-      PaymentProviderFactory.getProvider("allawee").getCardTransactions(cardId),
-    );
-  },
-
-  // ── Customer Management (→ Allawee) ───────────────────────────────────────
-
-  createCustomer(params: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    bvn: string;
-    dateOfBirth: string;
-    phone: string;
-  }): Promise<CustomerDTO> {
-    return callWithRetry("allawee", "createCustomer", () =>
-      PaymentProviderFactory.getProvider("allawee").createCustomer(params),
-    );
-  },
-
-  verifyCustomerAddress(params: {
-    customerId: string;
-    address: string;
-    city: string;
-    state: string;
-    country?: string;
-    documentType?: string;
-    documentUrl?: string;
-  }): Promise<CustomerDTO> {
-    return callWithRetry("allawee", "verifyCustomerAddress", () =>
-      PaymentProviderFactory.getProvider("allawee").verifyCustomerAddress(params),
-    );
-  },
-
-  getCustomer(customerId: string): Promise<CustomerDTO> {
-    return callWithRetry("allawee", "getCustomer", () =>
-      PaymentProviderFactory.getProvider("allawee").getCustomer(customerId),
-    );
-  },
-
-  terminateCustomerCards(customerId: string): Promise<void> {
-    return callWithRetry("allawee", "terminateCustomerCards", () =>
-      PaymentProviderFactory.getProvider("allawee").terminateCustomerCards(customerId),
-    );
-  },
-
-  // ── Merchant Tokens (→ Allawee) ────────────────────────────────────────────
-
-  listMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]> {
-    return callWithRetry("allawee", "listMerchantTokens", () =>
-      PaymentProviderFactory.getProvider("allawee").listMerchantTokens(cardId),
-    );
-  },
-
-  revokeMerchantToken(
-    cardId: string,
-    tokenId: string,
-  ): Promise<{ success: boolean; merchantName: string }> {
-    return callWithRetry("allawee", "revokeMerchantToken", () =>
-      PaymentProviderFactory.getProvider("allawee").revokeMerchantToken(cardId, tokenId),
-    );
-  },
+  /*
+   * ── Virtual cards, customers and merchant tokens are NOT here ───────────────
+   *
+   * Deleted, not moved. This facade carried sixteen card/customer/merchant-token methods,
+   * each naming `"allawee"` twice — once as the retry/telemetry label and once as
+   * `getProvider("allawee")` — for thirty-two hardcoded vendor literals routing card work at
+   * a provider that is now in `RETIRED_PROVIDERS`.
+   *
+   * Every one of them had ZERO callers outside `PaymentService.test.ts`. The real card path
+   * goes through `card_provider_adapter.getCardProvider(currency, issuedBy)`, which resolves
+   * the provider from the CARD'S OWN recorded issuer first and falls back to
+   * `cardProviderNameFor(currency)` — so a legacy Allawee card stays addressable after USD
+   * issuance moves to Swerv, which a hardcoded facade could never do.
+   *
+   * Three reasons deleting beat rewiring:
+   *
+   * 1. Most of these took only a `cardId`, with no currency and no stored issuer, so there
+   *    was no correct provider for them to resolve. The signature could not express the
+   *    routing the feature actually needs. That is why the adapter exists and why every call
+   *    site already used it.
+   * 2. They bypassed `providerConfigured`, so they would have called a retired vendor rather
+   *    than refusing. Live dead code that reaches a decommissioned provider is worse than
+   *    absent code.
+   * 3. Keeping them "for symmetry" is what made the vendor's name look load-bearing
+   *    throughout the payment layer.
+   *
+   * The banking and card-funding methods above stay hardcoded to `"psb"` and
+   * `"flutterwave"` deliberately: those capabilities have one provider each, and
+   * `ProviderCapabilities` is where that would change if it ever stopped being true.
+   */
 
   // ── Webhook Processing ─────────────────────────────────────────────────────
 

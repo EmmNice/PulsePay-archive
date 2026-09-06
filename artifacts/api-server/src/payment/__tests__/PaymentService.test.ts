@@ -9,6 +9,8 @@
  *   - Factory override pattern for test isolation
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { PaymentService } from "../PaymentService.js";
 import { PaymentProviderFactory } from "../PaymentProviderFactory.js";
@@ -256,65 +258,80 @@ describe("PaymentService.verifyCardPayment", () => {
   });
 });
 
-// ── Virtual Cards (→ Allawee) ─────────────────────────────────────────────────
+/**
+ * ── The card / customer / merchant-token facade was DELETED ───────────────────
+ *
+ * `PaymentService` used to carry sixteen of these methods, and this file tested five of them:
+ * createVirtualCard, freezeVirtualCard, unfreezeVirtualCard, createCustomer and
+ * listMerchantTokens. Each asserted "routes to Allawee".
+ *
+ * They were removed rather than repointed, and the tests went with them, because:
+ *
+ *   · Every one had ZERO callers outside this file. The real card path is
+ *     `card_provider_adapter.getCardProvider(currency, issuedBy)`, which resolves from the
+ *     CARD'S OWN recorded issuer first — so a legacy Allawee card stays addressable after USD
+ *     issuance moved to Swerv. A facade hardcoded to one vendor cannot do that.
+ *   · Most took only a `cardId`: no currency, no stored issuer, therefore no correct provider
+ *     to resolve. The signatures could not express the routing the feature needs.
+ *   · They called `getProvider("allawee")` directly, bypassing `providerConfigured` — so they
+ *     would have reached a RETIRED provider rather than refusing.
+ *
+ * A test asserting that dead code routes to a retired vendor is worse than no test: it makes
+ * the hardcoding look load-bearing and it would have to be "fixed" every time the issuer
+ * changed. What is worth pinning is that the facade stays gone.
+ */
+describe("PaymentService exposes no card or customer methods", () => {
+  const REMOVED = [
+    "createVirtualCard",
+    "getVirtualCard",
+    "listVirtualCards",
+    "freezeVirtualCard",
+    "unfreezeVirtualCard",
+    "terminateVirtualCard",
+    "fundVirtualCard",
+    "withdrawFromVirtualCard",
+    "getCardTransactions",
+    "createCustomer",
+    "verifyCustomerAddress",
+    "getCustomer",
+    "terminateCustomerCards",
+    "listMerchantTokens",
+    "revokeMerchantToken",
+  ] as const;
 
-describe("PaymentService.createVirtualCard", () => {
-  it("routes to Allawee and returns VirtualCardDTO", async () => {
-    allaweeMock.setResponse("createVirtualCard", fixture_usdVirtualCard);
-    const result = await PaymentService.createVirtualCard({
-      userId: "user-001",
-      currency: "USD",
-      nameOnCard: "JANE DOE",
-    });
-    expect(result.currency).toBe("USD");
-    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(1);
-    expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
-    expect(flwMock.calls("createVirtualCard")).toHaveLength(0);
+  it.each(REMOVED)("%s is not on PaymentService", (method) => {
+    expect(PaymentService).not.toHaveProperty(method);
   });
-});
 
-describe("PaymentService.freezeVirtualCard", () => {
-  it("routes to Allawee", async () => {
-    allaweeMock.setResponse("freezeVirtualCard", fixture_frozenCard);
-    const result = await PaymentService.freezeVirtualCard("allawee-card-uuid-001");
-    expect(result.status).toBe("frozen");
+  it("the banking and card-funding methods are untouched", () => {
+    /*
+     * Guards the blast radius. The deletion was scoped to the card block; `psb` and
+     * `flutterwave` remain hardcoded on purpose, because those capabilities have one provider
+     * each and `ProviderCapabilities` is where that would change.
+     */
+    for (const kept of [
+      "createVirtualAccount",
+      "initializeCardPayment",
+      "verifyCardPayment",
+      "verifyBvn",
+      "upgradeWalletTier",
+      "disburseFunds",
+    ]) {
+      expect(PaymentService).toHaveProperty(kept);
+    }
   });
-});
 
-describe("PaymentService.unfreezeVirtualCard", () => {
-  it("routes to Allawee", async () => {
-    allaweeMock.setResponse("unfreezeVirtualCard", fixture_activeCard);
-    const result = await PaymentService.unfreezeVirtualCard("allawee-card-uuid-001");
-    expect(result.status).toBe("active");
-  });
-});
+  it("no vendor name is hardcoded against a card operation any more", () => {
+    /*
+     * The facade named `"allawee"` thirty times across those sixteen methods. This reads the
+     * source so the assertion cannot be satisfied by the methods merely being renamed.
+     */
+    const src = readFileSync(join(__dirname, "..", "PaymentService.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-// ── Customer Management (→ Allawee) ───────────────────────────────────────────
-
-describe("PaymentService.createCustomer", () => {
-  it("routes to Allawee and returns CustomerDTO", async () => {
-    allaweeMock.setResponse("createCustomer", fixture_customer);
-    const result = await PaymentService.createCustomer({
-      firstName: "Jane",
-      lastName: "Doe",
-      email: "jane@example.com",
-      bvn: "12345678901",
-      dateOfBirth: "1990-01-15",
-      phone: "08031234567",
-    });
-    expect(result.status).toBe("APPROVED");
-    expect(result.email).toBe("jane@example.com");
-  });
-});
-
-// ── Merchant Tokens (→ Allawee) ───────────────────────────────────────────────
-
-describe("PaymentService.listMerchantTokens", () => {
-  it("routes to Allawee", async () => {
-    allaweeMock.setResponse("listMerchantTokens", fixture_merchantTokens);
-    const result = await PaymentService.listMerchantTokens("allawee-card-uuid-001");
-    expect(result).toHaveLength(1);
-    expect(result[0].merchantName).toBe("Netflix");
+    expect(src).not.toContain('getProvider("allawee")');
+    expect(src).not.toContain('callWithRetry("allawee"');
   });
 });
 
@@ -370,19 +387,4 @@ describe("Cross-provider isolation", () => {
     expect(allaweeMock.calls("verifyBankAccount")).toHaveLength(0);
   });
 
-  it("Allawee operations never touch 9PSB or Flutterwave adapters", async () => {
-    allaweeMock.setResponse("createVirtualCard", fixture_usdVirtualCard);
-    allaweeMock.setResponse("createCustomer", fixture_customer);
-    allaweeMock.setResponse("listMerchantTokens", fixture_merchantTokens);
-
-    await PaymentService.createVirtualCard({ userId: "u1", currency: "USD", nameOnCard: "JANE" });
-    await PaymentService.createCustomer({
-      firstName: "Jane", lastName: "Doe", email: "j@e.com",
-      bvn: "12345678901", dateOfBirth: "1990-01-15", phone: "08031234567",
-    });
-    await PaymentService.listMerchantTokens("card-001");
-
-    expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
-    expect(flwMock.calls("createVirtualCard")).toHaveLength(0);
-  });
 });
